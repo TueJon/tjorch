@@ -15,9 +15,14 @@ the task comes to you with the reason — tjorch never guesses and never silentl
 Requires Node.js 24 or newer and at least one agent CLI on your PATH.
 
 ```sh
-npm install -g tjorch
+git clone https://github.com/TueJon/tjorch.git
+cd tjorch
+pnpm install && pnpm build
+npm link ./packages/cli      # puts `tjorch` on your PATH
 tjorch serve
 ```
+
+An npm package will follow.
 
 In another terminal, in the directory the agent should work in:
 
