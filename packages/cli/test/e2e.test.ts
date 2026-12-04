@@ -24,9 +24,10 @@ case "$brief" in
   *"Answer: blue"*) tjorch turn done "painted it blue" ;;
   *"ASK"*) tjorch turn ask "Which colour?" --option red --option blue ;;
   *"children work"*) tjorch turn done "both children finished" ;;
+  *"SNOOP"*) tjorch task list; echo "list exit: $?"; tjorch task stop 1; echo "stop exit: $?"; tjorch turn done "tried" ;;
   *"PARENT"*)
-    tjorch task new "CHILD one" --agent fake
-    tjorch task new "CHILD two" --agent fake
+    tjorch task new "CHILD one"
+    tjorch task new "CHILD two"
     tjorch turn wait "children work" --for-children ;;
   *"CRASH"*) tjorch turn done "said done, then crashed"; exit 7 ;;
   *) tjorch turn done "did: $TJORCH_TASK" ;;
@@ -77,6 +78,7 @@ async function start(withPlugin = false) {
     run: { pollMs: 25, killGraceMs: 200 },
     plugins: withPlugin ? ["./recorder.mjs"] : [],
     plugin: { recorder: { file: join(home, "events.log") } },
+    pluginRetryMs: 50,
     log: () => {},
   });
 }
@@ -151,16 +153,35 @@ describe("tjorch end to end", () => {
     await start(true);
     await tjorch("task", "new", "ASK then paint", "--agent", "fake");
     await until(() => state(1) === "done", "the plugin answered and the task finished");
-    await server.plugins.idle();
-    server.engine.createTask({ goal: "one more", workspace, agent: "fake" }); // triggers redelivery of the failed event
-    await until(() => state(2) === "done", "second task done");
-    await server.plugins.idle();
-    const lines = readFileSync(join(home, "events.log"), "utf8").trim().split("\n");
+    // The handler failed once on task.done. Nothing else happens on the server; the retry must come by itself.
+    const log = () => readFileSync(join(home, "events.log"), "utf8").trim().split("\n");
+    await until(() => log().some((l) => l.endsWith("task.done")), "redelivery of the failed event");
+    const lines = log();
     const ids = lines.map((l) => Number(l.split(" ")[0]));
     expect(ids).toEqual([...ids].sort((a, b) => a - b));
     expect(new Set(ids).size).toBe(ids.length);
-    expect(lines.filter((l) => l.endsWith("task.done"))).toHaveLength(2);
+    expect(lines.filter((l) => l.endsWith("task.done"))).toHaveLength(1);
     expect(server.engine.getTask(1).result).toBe("painted it blue");
+  });
+
+  it("gives an agent no operator rights: it can end its turn and create children, nothing else", async () => {
+    await start();
+    await tjorch("task", "new", "SNOOP around", "--agent", "fake");
+    await until(() => state(1) === "done", "task done");
+    const log = await tjorch("task", "log", "1");
+    expect(log).toContain('"task list" is for the human');
+    expect(log).toContain("list exit: 1");
+    expect(log).toContain("stop exit: 1");
+    expect(server.engine.listTurns(1)[0]!.stopRequested).toBe(false);
+    const res = await fetch(server.url + "/api/turn/tasks", { method: "POST", body: JSON.stringify({ turn: 1, token: "guess", task: { goal: "x" } }) });
+    expect(res.status).toBe(403);
+  });
+
+  it("allows only one server per data directory", async () => {
+    await start();
+    writeFileSync(join(home, "server.lock"), String(process.ppid)); // as if another live process owned it
+    await expect(serve({ dataDir: home, port: 0, agents: {} })).rejects.toThrow(/already running/);
+    writeFileSync(join(home, "server.lock"), String(process.pid));
   });
 
   it("refuses API calls without the operator token and turn commands outside a turn", async () => {

@@ -37,7 +37,6 @@ export interface Turn {
   taskId: number;
   seq: number;
   agent: string;
-  sessionRef: string | null;
   startedAt: string;
   endedAt: string | null;
   exit: TurnExit | null;

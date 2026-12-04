@@ -2,13 +2,14 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { Automation, Disposition, Task, Turn, Wait } from "@tjorch/core";
-import { serve } from "@tjorch/server";
-import { api, ApiError } from "./client.js";
+import { operatorToken, serve } from "@tjorch/server";
+import { api, ApiError, serverUrl } from "./client.js";
 import { dataDir, loadConfig } from "./config.js";
 
 const HELP = `tjorch — run coding agents on tasks
 
-  tjorch serve                                   start the server (API + dispatcher)
+  tjorch serve                                   start the server (API, dispatcher, web UI)
+  tjorch open                                    print the link to the web UI
 
   tjorch task new "<goal>" [--agent <name>] [--workspace <dir>] [--title <text>] [--parent <id>]
   tjorch task list [--state queued|running|waiting|done]
@@ -36,6 +37,10 @@ export async function main(argv: string[]): Promise<number> {
   try {
     const [group, command, ...rest] = argv;
     if (group === "serve") return await serveCommand();
+    if (group === "open") {
+      process.stdout.write(`${serverUrl()}/#token=${operatorToken(dataDir())}\n`);
+      return 0;
+    }
     if (group === "task" && command) return await taskCommand(command, rest);
     if (group === "automation" && command) return await automationCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);
@@ -56,7 +61,7 @@ async function serveCommand(): Promise<number> {
   const binDir = resolve(dirname(fileURLToPath(import.meta.url)), "../bin");
   const running = await serve({ dataDir: dir, binDir, ...config });
   process.stdout.write(
-    `tjorch is running at ${running.url}\n  data: ${dir}\n  agents: ${Object.keys(config.agents).join(", ") || "(none configured)"}\n  plugins: ${running.plugins.names.join(", ") || "(none)"}\n`,
+    `tjorch is running at ${running.url}\n  data: ${dir}\n  agents: ${Object.keys(config.agents).join(", ") || "(none configured)"}\n  plugins: ${running.plugins.names.join(", ") || "(none)"}\n  web UI: ${running.url}/#token=${running.operatorToken}\n`,
   );
   await new Promise<void>((done) => {
     const shutdown = () => {
@@ -79,6 +84,9 @@ const needText = (value: string | undefined, what: string): string => {
   return value;
 };
 
+/** Inside a turn the CLI acts as the agent: it may create child tasks and end its turn, nothing else. */
+const inTurn = () => (process.env.TJORCH_TURN && process.env.TJORCH_TOKEN ? { turn: Number(process.env.TJORCH_TURN), token: process.env.TJORCH_TOKEN } : null);
+
 async function taskCommand(command: string, args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
@@ -87,14 +95,22 @@ async function taskCommand(command: string, args: string[]): Promise<number> {
   });
   const [first, second] = positionals;
   const out = (text: string) => process.stdout.write(text + "\n");
+  const turn = inTurn();
+  if (turn && command !== "new") throw new ApiError(`inside a turn you can create child tasks (tjorch task new) and end the turn (tjorch turn …); "task ${command}" is for the human`);
   switch (command) {
     case "new": {
+      if (turn) {
+        const child = { goal: needText(first, "a goal"), agent: values.agent, workspace: values.workspace ? resolve(values.workspace) : undefined, title: values.title };
+        const { task } = await api<{ task: Task }>("POST", "/api/turn/tasks", { ...turn, task: child });
+        out(`task ${task.id} created as a child of task ${task.parentId}: ${task.title}`);
+        return 0;
+      }
       const body = {
         goal: needText(first, "a goal"),
         agent: values.agent ?? loadConfig().defaultAgent,
         workspace: resolve(values.workspace ?? process.cwd()),
         title: values.title,
-        parentId: values.parent ? needId(values.parent) : process.env.TJORCH_TASK ? Number(process.env.TJORCH_TASK) : undefined,
+        parentId: values.parent ? needId(values.parent) : undefined,
       };
       const { task } = await api<{ task: Task }>("POST", "/api/tasks", body);
       out(`task ${task.id} created: ${task.title}`);
@@ -161,6 +177,7 @@ async function automationCommand(command: string, args: string[]): Promise<numbe
     options: { schedule: { type: "string" }, agent: { type: "string" }, workspace: { type: "string" }, title: { type: "string" } },
   });
   const out = (text: string) => process.stdout.write(text + "\n");
+  if (inTurn()) throw new ApiError("automations are managed by the human, not from inside a turn");
   switch (command) {
     case "new": {
       const body = {
@@ -208,9 +225,8 @@ async function turnCommand(command: string, args: string[]): Promise<number> {
     allowPositionals: true,
     options: { option: { type: "string", multiple: true }, until: { type: "string" }, "for-task": { type: "string" }, "for-children": { type: "boolean" } },
   });
-  const turn = Number(process.env.TJORCH_TURN);
-  const token = process.env.TJORCH_TOKEN;
-  if (!turn || !token) throw new ApiError("`tjorch turn …` only works inside a turn started by tjorch");
+  const scope = inTurn();
+  if (!scope) throw new ApiError("`tjorch turn …` only works inside a turn started by tjorch");
   const text = needText(positionals[0], "a text argument");
   let disposition: Disposition;
   switch (command) {
@@ -239,7 +255,7 @@ async function turnCommand(command: string, args: string[]): Promise<number> {
       process.stderr.write(`tjorch: unknown command "turn ${command}"\n`);
       return 2;
   }
-  await api("POST", "/api/turn/disposition", { turn, token, disposition });
+  await api("POST", "/api/turn/disposition", { ...scope, disposition });
   process.stdout.write(`recorded: ${command}. End your turn now.\n`);
   return 0;
 }

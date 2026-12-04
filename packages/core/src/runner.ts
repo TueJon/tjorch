@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createWriteStream, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ClaimedTurn, Engine } from "./engine.js";
@@ -57,9 +57,11 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, agent: AgentConfig, 
 
     mkdirSync(dirname(ctx.logFile), { recursive: true });
     const log = createWriteStream(ctx.logFile, { flags: "a" });
+    let logBroken = false;
+    log.on("error", () => (logBroken = true)); // a full disk must not take the server down; the turn goes on unlogged
     let tail = "";
     const capture = (chunk: Buffer) => {
-      log.write(chunk);
+      if (!logBroken) log.write(chunk);
       tail = (tail + chunk.toString("utf8")).slice(-400);
     };
 
@@ -102,18 +104,24 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, agent: AgentConfig, 
 
     child.on("error", (err) => finish("failed", `could not start "${agent.command}": ${err.message}`));
     child.on("spawn", () => {
-      if (child.pid !== undefined) engine.setPid(turn.id, child.pid);
+      if (child.pid !== undefined) engine.setProcess(turn.id, child.pid, processStart(child.pid));
       if (!promptAsArg) child.stdin!.end(brief);
     });
     child.stdin?.on("error", () => {}); // agent closed stdin early; its exit code tells the story
     child.stdout!.on("data", capture);
     child.stderr!.on("data", capture);
-    child.on("close", (code, signal) => {
-      killGroup("SIGKILL"); // nothing the agent started may outlive its turn
-      if (ending) return finish(ending, endingWhy);
-      if (code === 0) return finish("ok");
-      const lastLine = tail.trim().split("\n").at(-1)?.slice(0, 200);
-      finish("failed", `${signal ? "killed by " + signal : "exit code " + code}${lastLine ? " — " + lastLine : ""}`);
+    // The turn is over when the agent itself exits. Whatever it left running is killed, and its
+    // output pipes are given a moment to drain; a helper holding them open cannot stretch the turn.
+    child.on("exit", (code, signal) => {
+      killGroup("SIGKILL");
+      const settle = () => {
+        if (ending) return finish(ending, endingWhy);
+        if (code === 0) return finish("ok");
+        const lastLine = tail.trim().split("\n").at(-1)?.slice(0, 200);
+        finish("failed", `${signal ? "killed by " + signal : "exit code " + code}${lastLine ? " — " + lastLine : ""}`);
+      };
+      child.once("close", settle);
+      setTimeout(settle, 2000).unref();
     });
 
     poll = setInterval(() => {
@@ -124,9 +132,22 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, agent: AgentConfig, 
   });
 }
 
-/** Kills process groups left behind by a previous server process. Call before `engine.recover()`. */
-export function killLeftovers(pids: number[]): void {
-  for (const pid of pids) {
+/** When the process `pid` was started, as the OS reports it; null if it is gone or cannot be asked. */
+export function processStart(pid: number): string | null {
+  try {
+    return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Kills agent process groups left behind by a previous server process. A process is only killed if
+ * it is provably the one we started: same id and same start time. Call before `engine.recover()`.
+ */
+export function killLeftovers(processes: Array<{ pid: number; startedAt: string | null }>): void {
+  for (const { pid, startedAt } of processes) {
+    if (startedAt === null || processStart(pid) !== startedAt) continue;
     try {
       process.kill(-pid, "SIGKILL");
     } catch {

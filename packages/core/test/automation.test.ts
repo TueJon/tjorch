@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 import { cronMatches, Engine, openDb, parseCron } from "../src/index.js";
 
@@ -25,7 +26,7 @@ describe("automations", () => {
     const engine = new Engine(openDb(":memory:"), { now: () => now });
     return { engine, setNow: (iso: string) => (now = new Date(iso)) };
   }
-  const daily = { schedule: "0 8 * * *", goal: "Check the nightly build", agent: "fake", workspace: "/tmp/ws" };
+  const daily = { schedule: "0 8 * * *", goal: "Check the nightly build", agent: "fake", workspace: tmpdir() };
 
   it("creates one ordinary task per scheduled minute, however often it is checked", () => {
     const { engine, setNow } = setup();

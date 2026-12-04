@@ -1,5 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { CommandError, turnLogFile, type Disposition, type Engine } from "@tjorch/core";
 
@@ -10,7 +12,17 @@ export interface ApiOptions {
   operatorToken: string;
   /** Host names the API answers to, e.g. ["127.0.0.1:4580", "localhost:4580"]. Others are refused. */
   allowedHosts: string[];
+  /** Names of the configured agents, for the "new task" form. */
+  agents: string[];
+  defaultAgent?: string;
 }
+
+const UI_DIR = join(dirname(fileURLToPath(import.meta.url)), "../ui");
+const UI_FILES: Record<string, [file: string, type: string]> = {
+  "/": ["index.html", "text/html; charset=utf-8"],
+  "/app.js": ["app.js", "text/javascript; charset=utf-8"],
+  "/style.css": ["style.css", "text/css; charset=utf-8"],
+};
 
 type Handler = (ctx: { params: Record<string, string>; query: URLSearchParams; body: any; res: ServerResponse; actor: string }) => unknown;
 
@@ -36,6 +48,7 @@ export function createApi(options: ApiOptions): Server {
   const id = (params: Record<string, string>, key = "id") => Number(params[key]);
 
   // ---- operator routes
+  route("GET", "/api/meta", () => ({ agents: options.agents, defaultAgent: options.defaultAgent ?? options.agents[0] ?? null }));
   route("GET", "/api/tasks", ({ query }) => {
     const state = query.get("state") ?? undefined;
     const parent = query.get("parent");
@@ -75,7 +88,8 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/api/automations/:id/run", ({ params, actor }) => ({ task: engine.runAutomation(id(params), actor) }));
   route("POST", "/api/automations/:id/remove", ({ params }) => (engine.removeAutomation(id(params)), { ok: true }));
 
-  // ---- agent route: the running turn chooses its next action
+  // ---- agent routes: all a running turn may do is create a child task and choose its next action
+  route("POST", "/api/turn/tasks", ({ body }) => ({ task: engine.createChildTask(Number(body.turn), String(body.token ?? ""), body.task ?? {}) }), true);
   route(
     "POST",
     "/api/turn/disposition",
@@ -91,6 +105,12 @@ export function createApi(options: ApiOptions): Server {
       const url = new URL(req.url ?? "/", "http://local");
       // A browser page on another site can reach 127.0.0.1; the Host check stops DNS rebinding.
       if (!options.allowedHosts.includes(req.headers.host ?? "")) return send(res, 403, { error: "host not allowed" });
+      // The UI itself is static and holds no data; everything it shows comes from the API below.
+      const ui = req.method === "GET" ? UI_FILES[url.pathname] : undefined;
+      if (ui) {
+        res.writeHead(200, { "content-type": ui[1], "cache-control": "no-cache", "content-security-policy": "default-src 'self'; frame-ancestors 'none'", "x-content-type-options": "nosniff" });
+        return void createReadStream(join(UI_DIR, ui[0])).pipe(res);
+      }
       const match = routes.map((r) => ({ r, m: r.method === req.method ? r.pattern.exec(url.pathname) : null })).find((x) => x.m);
       if (!match) return send(res, 404, { error: "not found" });
       const bearer = (req.headers.authorization ?? "").replace(/^Bearer /, "");

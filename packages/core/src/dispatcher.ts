@@ -25,7 +25,7 @@ export class Dispatcher {
 
   /** Cleans up after a previous process, then starts ticking. */
   start(): void {
-    killLeftovers(this.engine.openTurnPids());
+    killLeftovers(this.engine.openTurnProcesses());
     this.engine.recover();
     this.timer = setInterval(() => this.tick(), this.options.tickMs ?? 1000);
     this.tick();

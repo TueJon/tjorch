@@ -30,7 +30,6 @@ const MIGRATIONS: string[] = [
     seq integer not null,
     agent text not null,
     token_hash text not null,
-    session_ref text,
     started_at text not null,
     ended_at text,
     exit text check (exit in ('ok','failed','stopped','interrupted')),
@@ -40,6 +39,7 @@ const MIGRATIONS: string[] = [
     stop_requested integer not null default 0,
     brief_through integer not null default 0,
     pid integer,
+    pid_started text,
     unique (task_id, seq)
   );
   create unique index turns_one_active on turns(task_id) where ended_at is null;

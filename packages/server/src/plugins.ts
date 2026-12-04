@@ -7,6 +7,7 @@ export interface PluginHost {
   names: string[];
   /** Resolves when every plugin has caught up with the events committed so far. */
   idle(): Promise<void>;
+  close(): void;
 }
 
 /**
@@ -19,9 +20,13 @@ export async function loadPlugins(options: {
   baseDir: string;
   config: Record<string, Record<string, unknown>>;
   log: (message: string) => void;
+  /** How long to wait before delivering again to a plugin that failed. Default 15 s. */
+  retryMs?: number;
 }): Promise<PluginHost> {
   const { engine, log } = options;
   const pumps: Array<() => Promise<void>> = [];
+  const retries = new Set<NodeJS.Timeout>();
+  let closed = false;
   const names: string[] = [];
 
   for (const specifier of options.specifiers) {
@@ -64,6 +69,11 @@ export async function loadPlugins(options: {
               for (const handler of handlers) await handler(event);
             } catch (err) {
               log(`[${plugin.name}] failed on event ${event.id} (${event.kind}): ${err instanceof Error ? err.message : err}. It will be delivered again.`);
+              if (!closed) {
+                const timer = setTimeout(() => (retries.delete(timer), void pump()), options.retryMs ?? 15_000);
+                timer.unref();
+                retries.add(timer);
+              }
               return;
             }
             engine.setPluginCursor(plugin.name, event.id);
@@ -76,5 +86,12 @@ export async function loadPlugins(options: {
   const pumpAll = () => void pumps.forEach((pump) => pump());
   engine.onEvent(pumpAll);
   pumpAll();
-  return { names, idle: () => Promise.all(pumps.map((pump) => pump())).then(() => undefined) };
+  return {
+    names,
+    idle: () => Promise.all(pumps.map((pump) => pump())).then(() => undefined),
+    close: () => {
+      closed = true;
+      retries.forEach(clearTimeout);
+    },
+  };
 }

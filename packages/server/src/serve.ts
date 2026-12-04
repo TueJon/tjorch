@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { Dispatcher, Engine, openDb, type AgentConfig } from "@tjorch/core";
@@ -22,6 +22,8 @@ export interface ServeOptions {
   /** Per-plugin configuration, keyed by plugin name. */
   plugin?: Record<string, Record<string, unknown>>;
   log?: (message: string) => void;
+  defaultAgent?: string;
+  pluginRetryMs?: number;
 }
 
 export interface Running {
@@ -43,16 +45,38 @@ export function operatorToken(dataDir: string): string {
   return readFileSync(file, "utf8").trim();
 }
 
+/**
+ * One server per data directory: a second one would treat the first one's running agents as
+ * leftovers. The lock names the owning process and is taken over only if that process is gone.
+ */
+function lockDataDir(dataDir: string): () => void {
+  const file = join(dataDir, "server.lock");
+  if (existsSync(file)) {
+    const pid = Number(readFileSync(file, "utf8").trim());
+    let alive = false;
+    try {
+      process.kill(pid, 0);
+      alive = pid !== process.pid;
+    } catch {
+      // the previous server is gone
+    }
+    if (alive) throw new Error(`tjorch is already running on ${dataDir} (process ${pid})`);
+  }
+  writeFileSync(file, String(process.pid));
+  return () => rmSync(file, { force: true });
+}
+
 /** Starts tjorch: database, API and dispatcher in one process. */
 export async function serve(options: ServeOptions): Promise<Running> {
   const host = options.host ?? "127.0.0.1";
   mkdirSync(options.dataDir, { recursive: true });
+  const unlock = lockDataDir(options.dataDir);
   const db = openDb(join(options.dataDir, "tjorch.db"));
   const engine = new Engine(db, { turnBudget: options.turnBudget });
   const token = operatorToken(options.dataDir);
 
   const allowedHosts: string[] = [];
-  const api: Server = createApi({ engine, dataDir: options.dataDir, operatorToken: token, allowedHosts });
+  const api: Server = createApi({ engine, dataDir: options.dataDir, operatorToken: token, allowedHosts, agents: Object.keys(options.agents), defaultAgent: options.defaultAgent });
   await new Promise<void>((resolve, reject) => {
     api.once("error", reject);
     api.listen(options.port ?? 4580, host, resolve);
@@ -69,6 +93,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     baseDir: options.dataDir,
     config: options.plugin ?? {},
     log: options.log ?? ((message) => process.stderr.write(message + "\n")),
+    retryMs: options.pluginRetryMs,
   });
 
   const dispatcher = new Dispatcher(engine, {
@@ -77,7 +102,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
     dataDir: options.dataDir,
     url,
     binDir: options.binDir,
-    env: { TJORCH_HOME: options.dataDir },
     tickMs: options.tickMs,
     run: options.run,
   });
@@ -91,8 +115,10 @@ export async function serve(options: ServeOptions): Promise<Running> {
     async close() {
       await dispatcher.stop();
       await plugins.idle();
+      plugins.close();
       await new Promise<void>((resolve) => api.close(() => resolve()));
       db.close();
+      unlock();
     },
   };
 }

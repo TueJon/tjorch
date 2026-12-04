@@ -23,7 +23,8 @@ export async function api<T = any>(method: "GET" | "POST", path: string, body?: 
   try {
     res = await fetch(serverUrl() + path, {
       method,
-      headers: { authorization: `Bearer ${operatorToken()}`, "content-type": "application/json", "x-tjorch-actor": process.env.USER ?? "local" },
+      // An agent's CLI never sends the operator token: inside a turn only the turn token counts.
+      headers: { authorization: `Bearer ${process.env.TJORCH_TURN ? "" : operatorToken()}`, "content-type": "application/json", "x-tjorch-actor": process.env.USER ?? "local" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {

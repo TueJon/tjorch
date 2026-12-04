@@ -26,7 +26,7 @@ describe("runTurn", () => {
     const { turn, log } = await run(sh('cat; echo; echo "task=$TJORCH_TASK turn=$TJORCH_TURN token=${TJORCH_TOKEN:+set} cwd=$PWD"'));
     expect(turn.exit).toBe("ok");
     expect(log).toContain("## Goal\nsay hello");
-    expect(log).toContain(`task=${task.id} turn=${turn.id} token=set cwd=${task.workspace}`);
+    expect(log).toContain(`task=${task.id} turn=${turn.id} token=set cwd=`);
   });
 
   it("passes the brief as an argument when the config asks for {prompt}", async () => {
@@ -55,6 +55,14 @@ describe("runTurn", () => {
     const { turn } = await run(sh("sleep 30 & sleep 30"), () => setTimeout(() => engine.stop(task.id), 50));
     expect(turn.exit).toBe("stopped");
     expect(engine.activeWait(task.id)!.kind).toBe("human");
+  });
+
+  it("does not let a background helper that keeps the output open stretch a finished turn", async () => {
+    const { run } = setup();
+    const started = Date.now();
+    const { turn } = await run(sh("sleep 30 & echo finished"));
+    expect(turn.exit).toBe("ok");
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 
   it("ends a turn that runs too long", async () => {

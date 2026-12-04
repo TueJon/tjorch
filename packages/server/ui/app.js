@@ -1,0 +1,344 @@
+// tjorch web UI. No framework, no build step: hash routes, fetch, and a small element helper.
+
+const app = document.getElementById("app");
+const TOKEN_KEY = "tjorch.token";
+
+// The operator token arrives once in the URL fragment (`tjorch open` prints that link).
+const fromHash = /[#&]token=([^&]+)/.exec(location.hash);
+if (fromHash) {
+  localStorage.setItem(TOKEN_KEY, decodeURIComponent(fromHash[1]));
+  history.replaceState(null, "", location.pathname + "#/");
+}
+
+/** h("div", { class: "x", onclick }, child, "text") — text is always inserted as text, never HTML. */
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props ?? {})) {
+    if (value === false || value == null) continue;
+    if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
+    else if (key === "class") el.className = value;
+    else if (key in el && key !== "list") el[key] = value;
+    else el.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child === false || child == null) continue;
+    el.append(child instanceof Node ? child : String(child));
+  }
+  return el;
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) ?? ""}`, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (res.status === 401) throw Object.assign(new Error("unauthorized"), { unauthorized: true });
+  if ((res.headers.get("content-type") ?? "").startsWith("text/plain")) return res.text();
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error ?? `request failed (${res.status})`);
+  return data;
+}
+
+const NEEDS = { decision: "needs your decision", human: "needs you" };
+function stateLabel(task, wait) {
+  if (task.state !== "waiting" || !wait) return task.state;
+  return NEEDS[wait.kind] ?? { time: "waiting for a time", task: `waiting for task ${wait.forTask}`, children: "waiting for children" }[wait.kind];
+}
+function badge(task, wait) {
+  const needs = task.state === "waiting" && wait && wait.kind in NEEDS;
+  return h("span", { class: `badge ${needs ? "needs" : task.state}` }, stateLabel(task, wait));
+}
+const ago = (iso) => {
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+};
+
+// ---------------------------------------------------------------- views
+
+let meta = null;
+async function getMeta() {
+  return (meta ??= await api("GET", "/api/meta"));
+}
+
+async function tasksView() {
+  const { tasks } = await api("GET", "/api/tasks");
+  const groups = [
+    ["Needs you", tasks.filter((t) => t.state === "waiting" && t.wait && t.wait.kind in NEEDS)],
+    ["Running", tasks.filter((t) => t.state === "running")],
+    ["Queued", tasks.filter((t) => t.state === "queued")],
+    ["Waiting", tasks.filter((t) => t.state === "waiting" && !(t.wait && t.wait.kind in NEEDS))],
+    ["Done", tasks.filter((t) => t.state === "done").slice(0, 30)],
+  ].filter(([, list]) => list.length);
+  if (!groups.length) {
+    return h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), ".");
+  }
+  return h(
+    "div",
+    null,
+    groups.map(([title, list]) => [
+      h("h2", null, `${title} · ${list.length}`),
+      h("div", { class: "panel" }, list.map((t) => taskRow(t, t.wait))),
+    ]),
+  );
+}
+
+function taskRow(task, wait) {
+  const sub = task.state === "waiting" && wait ? (wait.question ?? wait.reason) : task.state === "done" ? task.result : ago(task.updatedAt);
+  return h("a", { class: "row", href: `#/task/${task.id}` }, h("span", { class: "id" }, `#${task.id}`), h("span", { class: "title" }, task.title), h("span", { class: "sub" }, sub ?? ""), badge(task, wait));
+}
+
+async function taskView(id) {
+  const { task, wait, turns, children } = await api("GET", `/api/tasks/${id}`);
+  const act = (path, body) => async () => {
+    await api("POST", `/api/tasks/${id}/${path}`, body ?? {});
+    render();
+  };
+  const textForm = (placeholder, label, send) => {
+    const input = h("input", { placeholder, required: true });
+    return h(
+      "form",
+      {
+        class: "inline",
+        onsubmit: async (e) => {
+          e.preventDefault();
+          await send(input.value);
+          render();
+        },
+      },
+      input,
+      h("button", { class: "primary" }, label),
+    );
+  };
+
+  let needs = null;
+  if (task.state === "waiting" && wait?.kind === "decision") {
+    const answer = (value) => api("POST", `/api/tasks/${id}/answer`, { waitId: wait.id, answer: value });
+    needs = h(
+      "div",
+      { class: "needs-box" },
+      h("strong", null, "The agent needs a decision"),
+      h("div", { class: "text" }, wait.question),
+      wait.options && h("div", { class: "options" }, wait.options.map((o) => h("button", { onclick: async () => (await answer(o), render()) }, o))),
+      textForm(wait.options ? "Or answer in your own words" : "Your answer", "Answer", answer),
+    );
+  } else if (task.state === "waiting" && wait?.kind === "human") {
+    needs = h(
+      "div",
+      { class: "needs-box" },
+      h("strong", null, "This task is waiting for you"),
+      h("div", { class: "text" }, wait.reason),
+      textForm("Tell the agent what to do next", "Send and resume", (text) => api("POST", `/api/tasks/${id}/message`, { text })),
+    );
+  } else if (task.state === "waiting" && wait) {
+    needs = h("div", { class: "panel box" }, h("strong", null, stateLabel(task, wait)), h("div", { class: "text" }, wait.reason, wait.wakeAt ? ` (until ${new Date(wait.wakeAt).toLocaleString()})` : ""));
+  }
+
+  return h(
+    "div",
+    null,
+    h("h1", null, `#${task.id} ${task.title}`),
+    h("div", { class: "meta" }, badge(task, wait), h("span", null, `agent ${task.agent}`), h("span", null, task.workspace), task.parentId && h("a", { href: `#/task/${task.parentId}` }, `child of #${task.parentId}`), h("span", null, `updated ${ago(task.updatedAt)}`)),
+    needs,
+    task.result && h("div", { class: "panel box" }, h("strong", null, "Result"), h("div", { class: "text" }, task.result)),
+    h(
+      "div",
+      { class: "actions" },
+      task.state === "running" && h("button", { class: "danger", onclick: act("stop") }, "Stop turn"),
+      task.state === "queued" && h("button", { onclick: act("stop") }, "Take out of the queue"),
+      task.state === "waiting" && wait && !(wait.kind in NEEDS) && h("button", { onclick: act("resume") }, "Resume now"),
+    ),
+    task.state !== "done" && !(task.state === "waiting" && wait?.kind === "human") && textForm("Send a message to the agent (delivered in its next turn)", "Send", (text) => api("POST", `/api/tasks/${id}/message`, { text })),
+    task.state === "done" && textForm("Continue this task with new instructions", "Reopen", (instructions) => api("POST", `/api/tasks/${id}/reopen`, { instructions })),
+    h("h2", null, "Goal"),
+    h("div", { class: "panel box text" }, task.goal),
+    task.handover && [h("h2", null, "Handover"), h("div", { class: "panel box text" }, task.handover)],
+    children.length > 0 && [h("h2", null, `Children · ${children.length}`), h("div", { class: "panel" }, children.map((c) => taskRow(c, null)))],
+    turns.length > 0 && [h("h2", null, `Turns · ${turns.length}`), h("div", { class: "panel" }, [...turns].reverse().map((t, i) => turnBlock(t, i === 0)))],
+  );
+}
+
+const openTurns = new Set();
+function turnBlock(turn, latest) {
+  const running = turn.endedAt === null;
+  const pre = h("pre", { class: "log" }, "…");
+  const load = async () => {
+    const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+    pre.textContent = (await api("GET", `/api/turns/${turn.id}/log`)) || "(no output)";
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+  };
+  const open = openTurns.has(turn.id) || (latest && running);
+  const details = h(
+    "details",
+    {
+      class: "turn",
+      open,
+      ontoggle: (e) => {
+        if (e.target.open) (openTurns.add(turn.id), load());
+        else openTurns.delete(turn.id);
+      },
+    },
+    h(
+      "summary",
+      null,
+      h("span", { class: "id" }, `turn ${turn.seq}`),
+      h("span", { class: "grow" }, turn.reminder ? "reminder: choose a next action" : "", turn.diagnostic ?? ""),
+      turn.disposition && h("span", { class: "badge" }, `→ ${turn.disposition.kind}`),
+      h("span", { class: `badge ${running ? "running" : turn.exit === "ok" ? "done" : "failed"}` }, running ? "running" : turn.exit),
+    ),
+    pre,
+  );
+  if (open) load();
+  return details;
+}
+
+async function newTaskView() {
+  const { agents, defaultAgent } = await getMeta();
+  const goal = h("textarea", { required: true, placeholder: "What should the agent achieve? Be specific about what done looks like." });
+  const workspace = h("input", { required: true, placeholder: "/path/to/the/project", value: localStorage.getItem("tjorch.workspace") ?? "" });
+  const agent = h("select", null, agents.map((a) => h("option", { value: a, selected: a === defaultAgent }, a)));
+  const title = h("input", { placeholder: "Optional — defaults to the first line of the goal" });
+  const error = h("div", { class: "error" });
+  return h(
+    "form",
+    {
+      class: "panel box",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        try {
+          const { task } = await api("POST", "/api/tasks", { goal: goal.value, workspace: workspace.value, agent: agent.value, title: title.value || undefined });
+          localStorage.setItem("tjorch.workspace", workspace.value);
+          location.hash = `#/task/${task.id}`;
+        } catch (err) {
+          error.textContent = err.message;
+        }
+      },
+    },
+    h("h1", null, "New task"),
+    h("label", null, "Goal"),
+    goal,
+    h("label", null, "Workspace (directory the agent works in)"),
+    workspace,
+    h("label", null, "Agent"),
+    agent,
+    h("label", null, "Title"),
+    title,
+    error,
+    h("div", { class: "actions" }, h("button", { class: "primary" }, "Create task"), h("a", { class: "button", href: "#/" }, "Cancel")),
+  );
+}
+
+async function automationsView() {
+  const [{ automations }, { agents, defaultAgent }] = await Promise.all([api("GET", "/api/automations"), getMeta()]);
+  const act = (id, path) => async () => {
+    await api("POST", `/api/automations/${id}/${path}`, {});
+    render();
+  };
+  const goal = h("textarea", { required: true, placeholder: "What should the agent do each time?" });
+  const schedule = h("input", { required: true, placeholder: "0 7 * * 1-5   (minute hour day month weekday)" });
+  const workspace = h("input", { required: true, placeholder: "/path/to/the/project", value: localStorage.getItem("tjorch.workspace") ?? "" });
+  const agent = h("select", null, agents.map((a) => h("option", { value: a, selected: a === defaultAgent }, a)));
+  const error = h("div", { class: "error" });
+  return h(
+    "div",
+    null,
+    h("h1", null, "Automations"),
+    h("div", { class: "meta" }, "A schedule that creates ordinary tasks."),
+    automations.length
+      ? h(
+          "div",
+          { class: "panel" },
+          automations.map((a) =>
+            h(
+              "div",
+              { class: "row" },
+              h("span", { class: "id" }, `#${a.id}`),
+              h("span", { class: "title" }, a.title),
+              h("span", { class: "sub" }, a.schedule),
+              h("span", { class: `badge ${a.enabled ? "done" : ""}` }, a.enabled ? "on" : "off"),
+              h("button", { onclick: act(a.id, "run") }, "Run now"),
+              h("button", { onclick: act(a.id, a.enabled ? "disable" : "enable") }, a.enabled ? "Disable" : "Enable"),
+              h("button", { class: "danger", onclick: act(a.id, "remove") }, "Remove"),
+            ),
+          ),
+        )
+      : h("div", { class: "panel empty" }, "No automations yet."),
+    h("h2", null, "New automation"),
+    h(
+      "form",
+      {
+        class: "panel box",
+        onsubmit: async (e) => {
+          e.preventDefault();
+          try {
+            await api("POST", "/api/automations", { goal: goal.value, schedule: schedule.value, workspace: workspace.value, agent: agent.value });
+            render();
+          } catch (err) {
+            error.textContent = err.message;
+          }
+        },
+      },
+      h("label", null, "Goal"),
+      goal,
+      h("label", null, "Schedule (cron, server local time)"),
+      schedule,
+      h("label", null, "Workspace"),
+      workspace,
+      h("label", null, "Agent"),
+      agent,
+      error,
+      h("div", { class: "actions" }, h("button", { class: "primary" }, "Create automation")),
+    ),
+  );
+}
+
+function tokenView() {
+  const input = h("input", { placeholder: "operator token", autofocus: true });
+  return h(
+    "form",
+    {
+      class: "panel box",
+      onsubmit: (e) => {
+        e.preventDefault();
+        localStorage.setItem(TOKEN_KEY, input.value.trim());
+        render();
+      },
+    },
+    h("h1", null, "Connect"),
+    h("p", null, "Open the link printed by ", h("code", null, "tjorch open"), ", or paste the operator token from the file ", h("code", null, "operator-token"), " in the tjorch data directory."),
+    input,
+    h("div", { class: "actions" }, h("button", { class: "primary" }, "Connect")),
+  );
+}
+
+// ---------------------------------------------------------------- router
+
+let renderSeq = 0;
+async function render({ keepForms = false } = {}) {
+  const seq = ++renderSeq;
+  const route = location.hash.replace(/^#/, "") || "/";
+  // A background refresh must not wipe what the user is typing.
+  if (keepForms && app.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
+  for (const link of document.querySelectorAll("[data-nav]")) link.classList.toggle("active", (link.dataset.nav === "automations") === route.startsWith("/automations"));
+  let view;
+  try {
+    const task = /^\/task\/(\d+)$/.exec(route);
+    if (task) view = await taskView(Number(task[1]));
+    else if (route === "/new") view = keepForms ? null : await newTaskView();
+    else if (route === "/automations") view = await automationsView();
+    else view = await tasksView();
+  } catch (err) {
+    view = err.unauthorized ? tokenView() : h("div", { class: "panel box error" }, err.message);
+  }
+  if (seq !== renderSeq || view === null) return;
+  const scroll = window.scrollY;
+  app.replaceChildren(view);
+  window.scrollTo(0, scroll);
+}
+
+window.addEventListener("hashchange", () => (window.scrollTo(0, 0), render()));
+setInterval(() => document.visibilityState === "visible" && render({ keepForms: true }), 3000);
+render();

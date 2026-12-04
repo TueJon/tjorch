@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CommandError, Engine, openDb } from "../src/index.js";
 
@@ -5,8 +8,12 @@ function setup(options: { turnBudget?: number } = {}) {
   let t = Date.parse("2026-01-01T00:00:00Z");
   const clock = { advance: (ms: number) => (t += ms) };
   const engine = new Engine(openDb(":memory:"), { ...options, now: () => new Date((t += 1000)) });
-  const create = (goal = "do the thing", extra: object = {}) => engine.createTask({ goal, workspace: "/tmp/ws", agent: "fake", ...extra });
-  return { engine, create, clock };
+  const root = mkdtempSync(join(tmpdir(), "tjorch-engine-"));
+  /** A real directory per name, because workspaces must exist. */
+  const ws = (name = "ws") => (mkdirSync(join(root, name), { recursive: true }), join(root, name));
+  const create = (goal = "do the thing", extra: { workspace?: string; [key: string]: unknown } = {}) =>
+    engine.createTask({ goal, agent: "fake", ...extra, workspace: ws(extra.workspace ?? "ws") });
+  return { engine, create, clock, ws, root };
 }
 
 describe("task lifecycle", () => {
@@ -44,8 +51,8 @@ describe("task lifecycle", () => {
 
   it("serves queued tasks first in, first out", () => {
     const { engine, create } = setup();
-    const a = create("a", { workspace: "/tmp/a" });
-    const b = create("b", { workspace: "/tmp/b" });
+    const a = create("a", { workspace: "a" });
+    const b = create("b", { workspace: "b" });
     expect(engine.claimNext()!.task.id).toBe(a.id);
     expect(engine.claimNext()!.task.id).toBe(b.id);
   });
@@ -114,8 +121,8 @@ describe("the stop hook", () => {
 
   it("recovers turns left open by a restart", () => {
     const { engine, create } = setup();
-    const a = create("a", { workspace: "/tmp/a" });
-    const b = create("b", { workspace: "/tmp/b" });
+    const a = create("a", { workspace: "a" });
+    const b = create("b", { workspace: "b" });
     const ca = engine.claimNext()!;
     engine.claimNext();
     engine.setDisposition(ca.turn.id, ca.token, { kind: "done", result: "finished before the crash" });
@@ -145,7 +152,7 @@ describe("the stop hook", () => {
     const { engine, create } = setup();
     create("a");
     create("b");
-    const other = create("c", { workspace: "/tmp/other" });
+    const other = create("c", { workspace: "other" });
     const first = engine.claimNext()!;
     expect(engine.claimNext()!.task.id).toBe(other.id);
     expect(engine.claimNext()).toBeNull();
@@ -206,6 +213,39 @@ describe("decisions and messages", () => {
     expect(engine.activeWait(task.id)!.reason).toBe('the turn was stopped (the agent had chosen "next")');
   });
 
+  it("lets a stop win even when the agent exits cleanly right after it", () => {
+    const { engine, create } = setup();
+    const task = create();
+    const c = engine.claimNext()!;
+    engine.setDisposition(c.turn.id, c.token, { kind: "done", result: "too late" });
+    engine.stop(task.id);
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    expect(engine.getTask(task.id).state).toBe("waiting");
+    expect(engine.getTurn(c.turn.id).exit).toBe("stopped");
+  });
+
+  it("delivers a message again when the turn it was meant for never got going", () => {
+    const { engine, create } = setup();
+    const task = create();
+    engine.message(task.id, "use the staging database");
+    const failed = engine.claimNext()!;
+    engine.endTurn(failed.turn.id, { exit: "failed", diagnostic: "could not start" });
+    engine.resume(task.id);
+    expect(engine.buildBrief(engine.claimNext()!.turn.id)).toContain("use the staging database");
+  });
+
+  it("treats two spellings of one directory as the same workspace, and refuses a missing one", () => {
+    const { engine, create, ws, root } = setup();
+    const real = ws("real");
+    symlinkSync(real, join(root, "alias"));
+    create("a", { workspace: "real" });
+    const b = engine.createTask({ goal: "b", agent: "fake", workspace: join(root, "alias") });
+    expect(b.workspace).toBe(engine.getTask(1).workspace);
+    expect(engine.claimNext()).not.toBeNull();
+    expect(engine.claimNext()).toBeNull();
+    expect(() => engine.createTask({ goal: "c", agent: "fake", workspace: join(root, "missing") })).toThrow(/not an existing directory/);
+  });
+
   it("reopens a finished task with new instructions", () => {
     const { engine, create } = setup();
     const task = create();
@@ -240,20 +280,25 @@ describe("waits and hierarchy", () => {
     const { engine, create } = setup();
     const parent = create("parent");
     const c = engine.claimNext()!;
-    create("child 1", { parentId: parent.id });
-    create("child 2", { parentId: parent.id });
+    const child = engine.createChildTask(c.turn.id, c.token, { goal: "child 1" });
+    expect(child).toMatchObject({ parentId: parent.id, agent: "fake", workspace: parent.workspace, createdBy: `task ${parent.id}` });
+    engine.createChildTask(c.turn.id, c.token, { goal: "child 2" });
+    expect(() => engine.createChildTask(c.turn.id, "wrong", { goal: "x" })).toThrow(/wrong turn token/);
     engine.setDisposition(c.turn.id, c.token, { kind: "wait", reason: "children work", forChildren: true });
     engine.endTurn(c.turn.id, { exit: "ok" });
     finish(engine);
     expect(engine.getTask(parent.id).state).toBe("waiting");
     finish(engine);
     expect(engine.getTask(parent.id).state).toBe("queued");
+    const brief = engine.buildBrief(engine.claimNext()!.turn.id);
+    expect(brief).toContain("## The tasks you waited for");
+    expect(brief).toContain('"child 1" is done: ok');
   });
 
   it("wakes a task waiting for another task when that one is done", () => {
     const { engine, create } = setup();
-    const a = create("a");
-    const b = create("b");
+    const a = create("a", { workspace: "a" });
+    const b = create("b", { workspace: "b" });
     const ca = engine.claimNext()!;
     engine.setDisposition(ca.turn.id, ca.token, { kind: "wait", reason: "needs b", forTask: b.id });
     engine.endTurn(ca.turn.id, { exit: "ok" });
@@ -262,6 +307,32 @@ describe("waits and hierarchy", () => {
     engine.setDisposition(cb.turn.id, cb.token, { kind: "done", result: "ok" });
     engine.endTurn(cb.turn.id, { exit: "ok" }); // settles a's wait in the same step
     expect(engine.getTask(a.id).state).toBe("queued");
+  });
+
+  it("hands back when two tasks choose to wait for each other in the same moment", () => {
+    const { engine, create } = setup();
+    const a = create("a", { workspace: "a" });
+    const b = create("b", { workspace: "b" });
+    const ca = engine.claimNext()!;
+    const cb = engine.claimNext()!;
+    engine.setDisposition(ca.turn.id, ca.token, { kind: "wait", reason: "needs b", forTask: b.id });
+    engine.setDisposition(cb.turn.id, cb.token, { kind: "wait", reason: "needs a", forTask: a.id }); // neither is parked yet
+    engine.endTurn(ca.turn.id, { exit: "ok" });
+    engine.endTurn(cb.turn.id, { exit: "ok" });
+    expect(engine.activeWait(a.id)!.kind).toBe("task");
+    expect(engine.activeWait(b.id)!).toMatchObject({ kind: "human", reason: expect.stringContaining("itself waiting") });
+  });
+
+  it("hands back a child that waits for the parent that waits for its children", () => {
+    const { engine, create } = setup();
+    const parent = create("parent", { workspace: "p" });
+    const cp = engine.claimNext()!;
+    const child = engine.createChildTask(cp.turn.id, cp.token, { goal: "child", workspace: join(parent.workspace, "..") });
+    engine.setDisposition(cp.turn.id, cp.token, { kind: "wait", reason: "children", forChildren: true });
+    engine.endTurn(cp.turn.id, { exit: "ok" });
+    const cc = engine.claimNext()!;
+    expect(() => engine.setDisposition(cc.turn.id, cc.token, { kind: "wait", reason: "parent first", forTask: parent.id })).toThrow(/itself waiting/);
+    expect(child.parentId).toBe(parent.id);
   });
 
   it("rejects a wait without exactly one target", () => {
