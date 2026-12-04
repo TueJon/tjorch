@@ -1,0 +1,16 @@
+{
+  "name": "tjorch-workspace",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "vitest run",
+    "typecheck": "tsc -b"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "typescript": "^5.6",
+    "vitest": "^3"
+  }
+}
