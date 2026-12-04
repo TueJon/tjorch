@@ -50,9 +50,17 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, agent: AgentConfig, 
       finished = true;
       clearInterval(poll);
       clearTimeout(timeout);
-      log.end();
-      engine.endTurn(turn.id, { exit, diagnostic });
-      resolve();
+      // The turn counts as ended only once its log is on disk, so whoever reads it next sees all of it.
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        engine.endTurn(turn.id, { exit, diagnostic });
+        resolve();
+      };
+      if (logBroken) return settle();
+      log.once("error", settle);
+      log.end(settle);
     };
 
     mkdirSync(dirname(ctx.logFile), { recursive: true });
