@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+process.removeAllListeners("warning"); // node:sqlite is still flagged experimental in Node 24
+const { main } = await import("../dist/main.js");
+process.exitCode = await main(process.argv.slice(2));

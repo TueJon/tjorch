@@ -1,0 +1,15 @@
+{
+  "name": "tjorch",
+  "version": "0.1.0",
+  "description": "Run coding agents on tasks. One server, one SQLite file, any agent CLI.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "bin": { "tjorch": "bin/tjorch" },
+  "files": ["dist", "bin"],
+  "scripts": { "build": "tsc -b" },
+  "dependencies": {
+    "@tjorch/core": "workspace:*",
+    "@tjorch/server": "workspace:*",
+    "smol-toml": "^1.3.0"
+  }
+}

@@ -10,6 +10,7 @@ export interface DispatcherOptions {
   dataDir: string;
   url: string;
   binDir?: string;
+  env?: Record<string, string>;
   tickMs?: number;
   run?: Pick<RunContext, "pollMs" | "killGraceMs">;
 }
@@ -44,6 +45,7 @@ export class Dispatcher {
       const run = runTurn(this.engine, claim, agent, {
         url: this.options.url,
         binDir: this.options.binDir,
+        env: this.options.env,
         logFile: turnLogFile(this.options.dataDir, claim.turn.id),
         ...this.options.run,
       }).finally(() => {

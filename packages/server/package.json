@@ -1,0 +1,11 @@
+{
+  "name": "@tjorch/server",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": { "build": "tsc -b" },
+  "dependencies": { "@tjorch/core": "workspace:*" }
+}

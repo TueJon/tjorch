@@ -25,6 +25,8 @@ export interface RunContext {
   logFile: string;
   /** Directory that contains the `tjorch` executable; put first on the agent's PATH. */
   binDir?: string;
+  /** Environment every agent gets, e.g. TJORCH_HOME so the agent's own `tjorch task …` calls find this server. */
+  env?: Record<string, string>;
   /** How often to check for a stop request. Default 1000 ms. */
   pollMs?: number;
   /** Grace period between SIGTERM and SIGKILL. Default 10000 ms. */
@@ -72,6 +74,7 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, agent: AgentConfig, 
       stdio: [promptAsArg ? "ignore" : "pipe", "pipe", "pipe"],
       env: {
         ...process.env,
+        ...ctx.env,
         ...agent.env,
         PATH: ctx.binDir ? `${ctx.binDir}:${process.env.PATH ?? ""}` : process.env.PATH,
         TJORCH_URL: ctx.url,
