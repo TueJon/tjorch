@@ -20,7 +20,7 @@ function h(tag, props, ...children) {
     else if (key in el && key !== "list") el[key] = value;
     else el.setAttribute(key, value);
   }
-  for (const child of children.flat()) {
+  for (const child of children.flat(Infinity)) {
     if (child === false || child == null) continue;
     el.append(child instanceof Node ? child : String(child));
   }
