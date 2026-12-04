@@ -1,1 +1,1 @@
-{ "files": [], "references": [{ "path": "packages/core" }, { "path": "packages/server" }, { "path": "packages/cli" }] }
+{ "files": [], "references": [{ "path": "packages/core" }, { "path": "packages/plugin-api" }, { "path": "packages/server" }, { "path": "packages/cli" }] }

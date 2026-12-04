@@ -4,6 +4,7 @@ import type { Server } from "node:http";
 import { join } from "node:path";
 import { Dispatcher, Engine, openDb, type AgentConfig } from "@tjorch/core";
 import { createApi } from "./api.js";
+import { loadPlugins, type PluginHost } from "./plugins.js";
 
 export interface ServeOptions {
   dataDir: string;
@@ -16,12 +17,18 @@ export interface ServeOptions {
   binDir?: string;
   tickMs?: number;
   run?: { pollMs?: number; killGraceMs?: number };
+  /** Plugin modules: npm package names, or paths relative to the data directory. */
+  plugins?: string[];
+  /** Per-plugin configuration, keyed by plugin name. */
+  plugin?: Record<string, Record<string, unknown>>;
+  log?: (message: string) => void;
 }
 
 export interface Running {
   url: string;
   engine: Engine;
   operatorToken: string;
+  plugins: PluginHost;
   close(): Promise<void>;
 }
 
@@ -56,6 +63,14 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const url = `http://${host}:${port}`;
   writeFileSync(join(options.dataDir, "url"), url + "\n");
 
+  const plugins = await loadPlugins({
+    engine,
+    specifiers: options.plugins ?? [],
+    baseDir: options.dataDir,
+    config: options.plugin ?? {},
+    log: options.log ?? ((message) => process.stderr.write(message + "\n")),
+  });
+
   const dispatcher = new Dispatcher(engine, {
     agents: options.agents,
     maxParallel: options.maxParallel,
@@ -72,8 +87,10 @@ export async function serve(options: ServeOptions): Promise<Running> {
     url,
     engine,
     operatorToken: token,
+    plugins,
     async close() {
       await dispatcher.stop();
+      await plugins.idle();
       await new Promise<void>((resolve) => api.close(() => resolve()));
       db.close();
     },

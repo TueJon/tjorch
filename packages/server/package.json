@@ -7,5 +7,5 @@
   "types": "dist/index.d.ts",
   "files": ["dist"],
   "scripts": { "build": "tsc -b" },
-  "dependencies": { "@tjorch/core": "workspace:*" }
+  "dependencies": { "@tjorch/core": "workspace:*", "@tjorch/plugin-api": "workspace:*" }
 }

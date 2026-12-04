@@ -32,11 +32,16 @@ importers:
 
   packages/core: {}
 
+  packages/plugin-api: {}
+
   packages/server:
     dependencies:
       '@tjorch/core':
         specifier: workspace:*
         version: link:../core
+      '@tjorch/plugin-api':
+        specifier: workspace:*
+        version: link:../plugin-api
 
 packages:
 

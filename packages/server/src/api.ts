@@ -68,6 +68,13 @@ export function createApi(options: ApiOptions): Server {
     return undefined;
   });
 
+  route("GET", "/api/automations", () => ({ automations: engine.listAutomations() }));
+  route("POST", "/api/automations", ({ body }) => ({ automation: engine.createAutomation(body) }));
+  route("POST", "/api/automations/:id/enable", ({ params }) => ({ automation: engine.setAutomationEnabled(id(params), true) }));
+  route("POST", "/api/automations/:id/disable", ({ params }) => ({ automation: engine.setAutomationEnabled(id(params), false) }));
+  route("POST", "/api/automations/:id/run", ({ params, actor }) => ({ task: engine.runAutomation(id(params), actor) }));
+  route("POST", "/api/automations/:id/remove", ({ params }) => (engine.removeAutomation(id(params)), { ok: true }));
+
   // ---- agent route: the running turn chooses its next action
   route(
     "POST",

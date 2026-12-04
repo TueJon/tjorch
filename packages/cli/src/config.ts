@@ -11,6 +11,8 @@ export interface Config {
   turnBudget: number;
   defaultAgent: string;
   agents: Record<string, AgentConfig>;
+  plugins: string[];
+  plugin: Record<string, Record<string, unknown>>;
 }
 
 const DEFAULT_CONFIG = `# tjorch configuration
@@ -20,6 +22,7 @@ host = "127.0.0.1"
 maxParallel = 2        # turns running at the same time
 turnBudget = 50        # turns a task may use before it is handed back to you
 defaultAgent = "claude"
+plugins = []           # npm packages or paths (relative to this directory) of tjorch plugins
 
 # An agent is a program. It receives the turn brief on stdin, or in place of {prompt}.
 # It ends its turn by running \`tjorch turn …\` (see the brief). Any CLI that can run
@@ -58,5 +61,7 @@ export function loadConfig(dir = dataDir()): Config {
     turnBudget: raw.turnBudget ?? 50,
     defaultAgent: raw.defaultAgent ?? Object.keys(agents)[0] ?? "claude",
     agents,
+    plugins: raw.plugins ?? [],
+    plugin: raw.plugin ?? {},
   };
 }

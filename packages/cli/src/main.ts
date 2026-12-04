@@ -1,7 +1,7 @@
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import type { Disposition, Task, Turn, Wait } from "@tjorch/core";
+import type { Automation, Disposition, Task, Turn, Wait } from "@tjorch/core";
 import { serve } from "@tjorch/server";
 import { api, ApiError } from "./client.js";
 import { dataDir, loadConfig } from "./config.js";
@@ -20,6 +20,10 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch task stop <id>                          stop the running turn
   tjorch task reopen <id> "<instructions>"       continue a finished task
 
+  tjorch automation new "<goal>" --schedule "<cron>" [--agent <name>] [--workspace <dir>] [--title <text>]
+  tjorch automation list
+  tjorch automation enable|disable|run|remove <id>
+
 Inside a turn (used by the agent):
   tjorch turn next "<handover>"
   tjorch turn ask "<question>" [--option <a> --option <b>]
@@ -33,6 +37,7 @@ export async function main(argv: string[]): Promise<number> {
     const [group, command, ...rest] = argv;
     if (group === "serve") return await serveCommand();
     if (group === "task" && command) return await taskCommand(command, rest);
+    if (group === "automation" && command) return await automationCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);
     process.stdout.write(HELP);
     return group === undefined || group === "help" || group === "--help" ? 0 : 2;
@@ -50,7 +55,9 @@ async function serveCommand(): Promise<number> {
   const config = loadConfig(dir);
   const binDir = resolve(dirname(fileURLToPath(import.meta.url)), "../bin");
   const running = await serve({ dataDir: dir, binDir, ...config });
-  process.stdout.write(`tjorch is running at ${running.url}\n  data: ${dir}\n  agents: ${Object.keys(config.agents).join(", ") || "(none configured)"}\n`);
+  process.stdout.write(
+    `tjorch is running at ${running.url}\n  data: ${dir}\n  agents: ${Object.keys(config.agents).join(", ") || "(none configured)"}\n  plugins: ${running.plugins.names.join(", ") || "(none)"}\n`,
+  );
   await new Promise<void>((done) => {
     const shutdown = () => {
       process.stdout.write("stopping running turns…\n");
@@ -143,6 +150,49 @@ async function taskCommand(command: string, args: string[]): Promise<number> {
       return 0;
     default:
       process.stderr.write(`tjorch: unknown command "task ${command}"\n`);
+      return 2;
+  }
+}
+
+async function automationCommand(command: string, args: string[]): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { schedule: { type: "string" }, agent: { type: "string" }, workspace: { type: "string" }, title: { type: "string" } },
+  });
+  const out = (text: string) => process.stdout.write(text + "\n");
+  switch (command) {
+    case "new": {
+      const body = {
+        goal: needText(positionals[0], "a goal"),
+        schedule: needText(values.schedule, 'a --schedule such as "0 8 * * 1-5"'),
+        agent: values.agent ?? loadConfig().defaultAgent,
+        workspace: resolve(values.workspace ?? process.cwd()),
+        title: values.title,
+      };
+      const { automation } = await api<{ automation: Automation }>("POST", "/api/automations", body);
+      out(`automation ${automation.id} created: ${automation.title} (${automation.schedule})`);
+      return 0;
+    }
+    case "list": {
+      const { automations } = await api<{ automations: Automation[] }>("GET", "/api/automations");
+      if (!automations.length) out("no automations");
+      for (const a of automations) out(`${String(a.id).padStart(4)}  ${(a.enabled ? "on" : "off").padEnd(3)}  ${a.schedule.padEnd(16)}  ${a.title}`);
+      return 0;
+    }
+    case "enable":
+    case "disable":
+    case "remove":
+      await api("POST", `/api/automations/${needId(positionals[0])}/${command}`, {});
+      out(`automation ${positionals[0]} ${command}d`);
+      return 0;
+    case "run": {
+      const { task } = await api<{ task: Task }>("POST", `/api/automations/${needId(positionals[0])}/run`, {});
+      out(`task ${task.id} created: ${task.title}`);
+      return 0;
+    }
+    default:
+      process.stderr.write(`tjorch: unknown command "automation ${command}"\n`);
       return 2;
   }
 }

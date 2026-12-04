@@ -1,0 +1,11 @@
+{
+  "name": "@tjorch/plugin-api",
+  "version": "1.0.0",
+  "description": "The contract between tjorch and its plugins. Plugins depend on this package only.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": { "build": "tsc -b" }
+}

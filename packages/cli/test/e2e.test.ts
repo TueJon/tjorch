@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,13 +41,44 @@ beforeAll(async () => {
   await run("npx", ["tsc", "-b"], { cwd: root });
 }, 120_000);
 
-async function start() {
+const PLUGIN = `
+import { appendFileSync } from "node:fs";
+let failedOnce = false;
+export default {
+  name: "recorder",
+  apiVersion: 1,
+  register(api) {
+    api.onEvent((event) => {
+      if (event.kind === "task.done" && !failedOnce) { failedOnce = true; throw new Error("flaky network"); }
+      appendFileSync(api.config.file, event.id + " " + event.kind + "\\n");
+      if (event.kind === "task.waiting" && event.payload.kind === "decision") {
+        const wait = api.tasks.wait(event.taskId);
+        api.tasks.answer(event.taskId, wait.id, "blue");
+      }
+    });
+  },
+};
+`;
+
+async function start(withPlugin = false) {
   home = mkdtempSync(join(tmpdir(), "tjorch-e2e-home-"));
+  if (withPlugin) writeFileSync(join(home, "recorder.mjs"), PLUGIN);
   workspace = mkdtempSync(join(tmpdir(), "tjorch-e2e-ws-"));
   const agent = join(home, "fake-agent.sh");
   writeFileSync(agent, AGENT);
   chmodSync(agent, 0o755);
-  server = await serve({ dataDir: home, port: 0, binDir, agents: { fake: { command: agent } }, maxParallel: 3, tickMs: 25, run: { pollMs: 25, killGraceMs: 200 } });
+  server = await serve({
+    dataDir: home,
+    port: 0,
+    binDir,
+    agents: { fake: { command: agent } },
+    maxParallel: 3,
+    tickMs: 25,
+    run: { pollMs: 25, killGraceMs: 200 },
+    plugins: withPlugin ? ["./recorder.mjs"] : [],
+    plugin: { recorder: { file: join(home, "events.log") } },
+    log: () => {},
+  });
 }
 afterEach(async () => {
   await server?.close();
@@ -105,6 +136,31 @@ describe("tjorch end to end", () => {
     await until(() => state(1) === "waiting", "handed back");
     expect(await tjorch("task", "show", "1")).toContain('the turn failed: exit code 7');
     expect(await tjorch("task", "list", "--state", "waiting")).toContain("needs you");
+  });
+
+  it("manages automations from the CLI and runs one by hand", async () => {
+    await start();
+    expect(await tjorch("automation", "new", "nightly check", "--schedule", "0 3 * * *", "--agent", "fake")).toContain("automation 1 created");
+    expect(await tjorch("automation", "list")).toMatch(/1\s+on\s+0 3 \* \* \*\s+nightly check/);
+    await expect(tjorch("automation", "new", "x", "--schedule", "soon")).rejects.toThrow(/5 fields/);
+    expect(await tjorch("automation", "run", "1")).toContain("task 1 created");
+    await until(() => state(1) === "done", "automation task done");
+  });
+
+  it("feeds plugins every event in order, again after a failure, and lets them act", async () => {
+    await start(true);
+    await tjorch("task", "new", "ASK then paint", "--agent", "fake");
+    await until(() => state(1) === "done", "the plugin answered and the task finished");
+    await server.plugins.idle();
+    server.engine.createTask({ goal: "one more", workspace, agent: "fake" }); // triggers redelivery of the failed event
+    await until(() => state(2) === "done", "second task done");
+    await server.plugins.idle();
+    const lines = readFileSync(join(home, "events.log"), "utf8").trim().split("\n");
+    const ids = lines.map((l) => Number(l.split(" ")[0]));
+    expect(ids).toEqual([...ids].sort((a, b) => a - b));
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(lines.filter((l) => l.endsWith("task.done"))).toHaveLength(2);
+    expect(server.engine.getTask(1).result).toBe("painted it blue");
   });
 
   it("refuses API calls without the operator token and turn commands outside a turn", async () => {
