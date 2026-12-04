@@ -96,12 +96,14 @@ across restarts; minutes the server was down are skipped. The task then runs lik
 
 - `tjorch serve` — HTTP API, dispatcher (first in first out, `maxParallel`), automations, plugins.
 - `tjorch task …`, `tjorch automation …` — thin API client for humans and scripts.
-- UI (not built yet) — task list with "needs you" first, task detail with turn log, answer,
+- Web UI (static files, no build step) — task list with "needs you" first, task detail with turn log, answer,
   message, stop, resume, new task, automations.
 - **No login system.** The server binds to `127.0.0.1` and checks the `Host` header. Every request
   needs the operator token, a random secret created in the data directory (`operator-token`, mode
   600) that the CLI reads by itself. Operators who expose tjorch put their own authentication in
-  front. An agent's turn token can only end its own turn.
+  front. An agent's turn token can only create child tasks of its
+  own task and end its own turn; its CLI never sends the operator token. Only one server may run per
+  data directory.
 
 ## Plugin API
 
@@ -123,7 +125,7 @@ The plugin API has its own version; the server refuses a plugin built for anothe
 ```
 packages/
   core/        task model, state machine, SQLite store, dispatcher, runner, cron
-  server/      HTTP API, plugin loader, the serve() entry point
+  server/      HTTP API, web UI, plugin loader, the serve() entry point
   cli/         the `tjorch` binary
   plugin-api/  the plugin contract (types only)
 ```

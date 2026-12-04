@@ -7,8 +7,8 @@ your workspace. The agent works in *turns*, and **every turn must end with an ex
 action**: continue, ask you something, wait, hand back, or done. If an agent crashes or forgets,
 the task comes to you with the reason — tjorch never guesses and never silently retries.
 
-> Status: early. The task engine, CLI, automations and plugin API work and are tested. The web UI
-> is not built yet.
+> Status: early. The task engine, CLI, web UI, automations and plugin API work and are tested.
+> Expect changes before 1.0.
 
 ## Quick start
 
@@ -26,6 +26,7 @@ tjorch task new "Add a --json flag to the export command and cover it with a tes
 tjorch task list
 tjorch task show 1
 tjorch task log 1
+tjorch open        # prints the link to the web UI
 ```
 
 When a task needs you, it says so:
