@@ -5,7 +5,28 @@
   "license": "Apache-2.0",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "files": ["dist", "ui"],
-  "scripts": { "build": "tsc -b" },
-  "dependencies": { "@tjorch/core": "workspace:*", "@tjorch/plugin-api": "workspace:*" }
+  "files": [
+    "NOTICE",
+    "dist",
+    "ui"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "prepack": "cp ../../LICENSE ../../NOTICE ."
+  },
+  "dependencies": {
+    "@tjorch/core": "workspace:*",
+    "@tjorch/plugin-api": "workspace:*"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TueJon/tjorch.git",
+    "directory": "packages/server"
+  },
+  "homepage": "https://github.com/TueJon/tjorch#readme",
+  "author": "Jonas Tüchler",
+  "engines": {
+    "node": ">=24"
+  },
+  "description": "tjorch HTTP API, web UI and plugin loader."
 }

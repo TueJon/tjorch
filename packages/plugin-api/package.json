@@ -6,6 +6,22 @@
   "license": "Apache-2.0",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "files": ["dist"],
-  "scripts": { "build": "tsc -b" }
+  "files": [
+    "NOTICE",
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "prepack": "cp ../../LICENSE ../../NOTICE ."
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TueJon/tjorch.git",
+    "directory": "packages/plugin-api"
+  },
+  "homepage": "https://github.com/TueJon/tjorch#readme",
+  "author": "Jonas Tüchler",
+  "engines": {
+    "node": ">=24"
+  }
 }

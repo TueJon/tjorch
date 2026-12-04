@@ -4,12 +4,40 @@
   "description": "Run coding agents on tasks. One server, one SQLite file, any agent CLI.",
   "type": "module",
   "license": "Apache-2.0",
-  "bin": { "tjorch": "bin/tjorch" },
-  "files": ["dist", "bin"],
-  "scripts": { "build": "tsc -b" },
+  "bin": {
+    "tjorch": "bin/tjorch"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "README.md",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "prepack": "cp ../../README.md ../../LICENSE ../../NOTICE ."
+  },
   "dependencies": {
     "@tjorch/core": "workspace:*",
     "@tjorch/server": "workspace:*",
     "smol-toml": "^1.3.0"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TueJon/tjorch.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/TueJon/tjorch#readme",
+  "author": "Jonas Tüchler",
+  "engines": {
+    "node": ">=24"
+  },
+  "keywords": [
+    "agents",
+    "orchestrator",
+    "claude-code",
+    "codex",
+    "tasks",
+    "automation"
+  ]
 }

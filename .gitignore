@@ -4,3 +4,6 @@ dist
 *.db
 *.db-*
 .tjorch
+packages/*/README.md
+packages/*/LICENSE
+packages/*/NOTICE
