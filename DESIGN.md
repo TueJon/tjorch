@@ -7,58 +7,67 @@ tjorch runs coding agents on tasks. One server process, one SQLite file, any age
 1. **Task-based, simple agent runs.** A task has a goal. An agent runs a turn on it. Every turn
    ends with exactly one explicit *disposition*. Nothing else decides what happens next.
 2. **No workarounds for small cases.** A failure is recorded and handed to the human. The core
-   never guesses, infers progress from prose, or retries side-effecting work on its own.
-3. **One way to do each thing.** One store, one dispatcher, one runner, one command API used by
+   never guesses, never infers progress from prose, and never retries side-effecting work on its own.
+3. **One way to do each thing.** One store, one dispatcher, one runner, one set of commands used by
    the CLI, the UI, plugins and agents alike.
 4. **Small core, extension by plugin.** The core has no company, host, provider or chat-app
-   knowledge. Plugins only import `@tjorch/plugin-api`, so the core can be upgraded freely.
-5. **Zero-setup start.** `npx tjorch` in an empty directory, with one agent CLI installed, works.
+   knowledge. Plugins import `@tjorch/plugin-api` only, so the core can change freely.
+5. **Zero-setup start.** `tjorch serve` in a fresh install, with one agent CLI on the PATH, works.
 
 ## Task model
 
 | Record | Fields |
 |---|---|
 | Task | id, title, goal, workspace, agent, agentOptions, parentId, state, handover, result, createdBy, timestamps, revision |
-| Turn | id, taskId, seq, agent, options, sessionRef, startedAt, endedAt, exit (ok/failed/stopped/interrupted), disposition, diagnostic |
-| Wait | id, taskId, kind (decision/time/task/children/human), reason, wakeAt, question, options, answer — at most one active per task |
-| Event | monotonic id, taskId, turnId, actor, kind, payload — the audit log, the transcript index and the plugin feed |
-| Receipt | actor, requestId, fingerprint, result — makes every command idempotent |
-| Automation | id, title, schedule (cron), goal template, agent, workspace, enabled, lastOccurrence |
+| Turn | id, taskId, seq, agent, startedAt, endedAt, exit (ok / failed / stopped / interrupted), disposition, diagnostic, reminder |
+| Wait | id, taskId, kind (decision / time / task / children / human), reason, wakeAt, forTask, question, options, answer — at most one open per task |
+| Event | increasing id, taskId, turnId, actor, kind, payload — audit log and plugin feed |
+| Receipt | actor, requestId, result — makes task creation idempotent |
+| Automation | id, title, schedule, goal, agent, workspace, enabled, lastSlot |
 
 States: `queued → running → (queued | waiting | done)`, `waiting → queued`, `done → queued` (reopen).
+All changes go through `Engine` commands, each one transaction, each leaving events.
 
 ## Dispositions — the only way a turn ends
 
-The agent ends its turn by calling the `tjorch` CLI (it gets `TJORCH_URL`, `TJORCH_TASK`,
-`TJORCH_TURN` and a turn-scoped token in its environment):
+The agent ends its turn by running the `tjorch` CLI. Its environment carries `TJORCH_URL`,
+`TJORCH_TASK`, `TJORCH_TURN` and `TJORCH_TOKEN`, a secret valid for this turn only.
 
 | Command | Meaning | Next state |
 |---|---|---|
-| `tjorch next "<handover>"` | more work, run another turn | queued |
-| `tjorch ask "<question>" [--option …]` | need a decision from the human | waiting (decision) |
-| `tjorch wait --until <time> \| --for-task <id> \| --for-children "<reason>"` | park until time or other work | waiting |
-| `tjorch handback "<reason>"` | human owns the next move | waiting (human) |
-| `tjorch done "<result>"` | finished | done |
+| `tjorch turn next "<handover>"` | more work, run another turn | queued |
+| `tjorch turn ask "<question>" [--option …]` | need a decision from the human | waiting (decision) |
+| `tjorch turn wait "<reason>" --until <time> \| --for-task <id> \| --for-children` | park until time or other work | waiting |
+| `tjorch turn handback "<reason>"` | the human owns the next move | waiting (human) |
+| `tjorch turn done "<result>"` | finished | done |
 
-**Start hook:** the core builds the turn brief (goal, handover, new human messages, answered
-decision, the disposition protocol) — the task never depends on the agent's own session memory.
+**Start hook.** The core builds the turn brief from stored state only: goal, handover, the answer to
+the last decision, human messages since the previous brief, how the previous turn ended, and the
+protocol above. A task never depends on what the agent remembers.
 
-**Stop hook:** when the agent process exits, the core checks for a disposition from that turn.
-If there is one, it is applied. If there is none, the agent gets exactly one follow-up turn that
-says "you ended without a disposition, choose one"; if that also ends without one, the task goes to
-`waiting (human)` with the turn's diagnostic. Failed spawn, timeout, stop and server restart all
-land in the same place: `waiting (human)`, turn outcome recorded. Adapters for agents with native
-stop hooks (Claude Code) may install `tjorch hook stop`, which blocks the stop until a disposition
-exists, so the follow-up turn is rarely needed.
+**Stop hook.** When the agent's process group is gone, the core decides once:
 
-A turn budget per task (default 50 turns) hands back to the human when exhausted. It never
-completes a task.
+| Process exit | Disposition | Result |
+|---|---|---|
+| clean | chosen | apply it |
+| clean | none, first time | one reminder turn that only asks for the next action |
+| clean | none, again | waiting (human) |
+| failed, timed out, stopped, server restarted | any | waiting (human), with the diagnostic and what the agent had chosen |
+
+The first disposition of a turn stands: repeating it is harmless, changing it is refused. A turn
+budget per task (default 50) hands back to the human when used up and is refilled when the human
+sends the task back to work. It never completes a task.
+
+Only one agent runs in a workspace at a time. Agent processes left behind by a crashed server are
+killed at startup before their turns are recovered.
 
 ## Hierarchy and waits
 
-A task may have a parent. `wait --for-children` and `wait --for-task` are native waits resolved by
-the core when the other task reaches `done` or `waiting (human/decision)`. There are no other
-relationship mechanisms (no dependency graph, no text conventions, no inherited settings).
+A task may have a parent; a task created from inside a turn becomes a child of that turn's task.
+`wait --for-children` and `wait --for-task` resolve when the other tasks are `done` — a child that
+needs the human already shows up for the human. Waits are checked the moment a turn ends and on
+every dispatcher tick. A wait on a task that itself waits for the waiter is refused. There are no
+other relationship mechanisms: no dependency graph, no text conventions, no inherited settings.
 
 ## Agents — one generic adapter
 
@@ -67,61 +76,61 @@ An agent is configuration, not code:
 ```toml
 [agents.claude]
 command = "claude"
-args    = ["-p", "{prompt}", "--output-format", "stream-json"]
-resume  = ["--resume", "{session}"]
-session = { from = "json", path = "session_id" }   # optional: how to find the resume reference
+args = ["-p", "--dangerously-skip-permissions"]
+timeoutMinutes = 120
 ```
 
-The generic adapter spawns the command in the task workspace, streams stdout/stderr into the turn
-log and optionally extracts a session reference. Because dispositions go through the `tjorch`
-CLI, **no output parsing is required** — any CLI that can run a shell command can be an agent.
-Presets for Claude Code and Codex ship as config. A plugin can register a code adapter when a
-CLI needs more (structured events, token usage).
+The runner starts the program in the task's workspace, without a shell, in its own process group.
+The brief goes to stdin, or replaces `{prompt}` in an argument. Output is appended to the turn log.
+Because dispositions go through the `tjorch` CLI, **no output is parsed** — any CLI that can run a
+shell command can be an agent. Every turn starts fresh from the brief; resuming an agent's own
+session is deliberately not part of the first version.
 
 ## Automations
 
-An automation is a schedule that creates ordinary tasks: cron expression + goal template + agent +
-workspace. Each occurrence creates one task with an idempotency key (`automation:<id>:<slot>`).
-It uses the same dispatcher and runner as every other task. Nothing else.
+An automation is a schedule that creates ordinary tasks: a five-field cron expression (server local
+time), a goal, an agent and a workspace. Each scheduled minute creates at most one task, also
+across restarts; minutes the server was down are skipped. The task then runs like any other.
 
 ## Server, CLI, UI
 
-- `tjorch serve` — HTTP + SSE API, dispatcher (FIFO, `maxParallel`), serves the UI.
-- `tjorch` CLI — thin API client: `task new|list|show|message|answer|resume|stop|reopen`,
-  the disposition commands above, `automation …`.
-- UI — task list (filter "needs you"), task detail with turn log, answer/message/stop/resume,
-  new task, automations.
-- **No built-in login.** The server binds to `127.0.0.1` by default. Operators put their own
-  auth in front (reverse proxy, VPN, SSO) or load an auth plugin; binding to another interface
-  without an auth plugin requires an explicit `--insecure-no-auth` flag.
+- `tjorch serve` — HTTP API, dispatcher (first in first out, `maxParallel`), automations, plugins.
+- `tjorch task …`, `tjorch automation …` — thin API client for humans and scripts.
+- UI (not built yet) — task list with "needs you" first, task detail with turn log, answer,
+  message, stop, resume, new task, automations.
+- **No login system.** The server binds to `127.0.0.1` and checks the `Host` header. Every request
+  needs the operator token, a random secret created in the data directory (`operator-token`, mode
+  600) that the CLI reads by itself. Operators who expose tjorch put their own authentication in
+  front. An agent's turn token can only end its own turn.
 
 ## Plugin API
 
-A plugin is an npm package exporting `register(api)`:
+A plugin is an ES module whose default export is `{ name, apiVersion: 1, register(api) }`, listed
+under `plugins` in `config.toml`. It depends on `@tjorch/plugin-api` only.
 
-- `api.agents.register(adapter)` — code adapters
-- `api.on(event, handler)` — committed events with durable cursor (notifications, exporters)
-- `api.hooks.turnStart(fn)` / `api.hooks.turnStop(fn)` — add env/dirs to a launch, observe an outcome
-- `api.commands` — the same task commands the CLI uses, scoped to the plugin's actor
-- `api.http.route(prefix, handler)` and `api.http.auth(fn)` — own routes, identity resolution
-- `api.ui.panel(...)` — later, only once a second implementation needs it
+- `api.onEvent(handler)` — every committed event, in order, from the plugin's own durable cursor;
+  at-least-once, so a failed handler sees the event again.
+- `api.tasks` — the same commands the CLI uses (`create`, `message`, `answer`, `resume`, `stop`,
+  `reopen`, `get`, `list`, `wait`), acting as `plugin:<name>`.
+- `api.config` — the plugin's `[plugin.<name>]` table. `api.log`.
 
-The plugin API is versioned on its own (semver). The core checks `apiVersion` at load.
+That covers notifications, chat bridges, exporters and producers of tasks (webhooks, forge events).
+Code adapters, HTTP routes, launch hooks and UI panels are added when a real plugin needs them.
+The plugin API has its own version; the server refuses a plugin built for another one.
 
 ## Packages
 
 ```
 packages/
-  core/        task model, state machine, store (SQLite), dispatcher, runner, generic adapter
-  server/      HTTP/SSE API, plugin loader, automation scheduler, static UI
-  cli/         the `tjorch` binary (serve + client commands)
-  plugin-api/  types + register contract (no runtime deps)
-  ui/          web app
+  core/        task model, state machine, SQLite store, dispatcher, runner, cron
+  server/      HTTP API, plugin loader, the serve() entry point
+  cli/         the `tjorch` binary
+  plugin-api/  the plugin contract (types only)
 ```
 
 ## Explicitly not in the core
 
-Telegram or any chat app, usage/billing dashboards, time tracking, provider account rotation and
-fallback chains, model reservations and inherited pins, AI pre-checks of decisions, decision
-policies, PR review workflows, terminal attach, offline UI, Git as a second task store, spaces.
-Each can be a plugin on the API above.
+Chat apps, usage and billing dashboards, time tracking, provider account rotation and fallback
+chains, model reservations and inherited pins, AI pre-checks of decisions, decision policies, PR
+review workflows, terminal attach, offline UI, Git as a second task store, spaces. Each can be a
+plugin on the API above.
