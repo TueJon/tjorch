@@ -44,8 +44,8 @@ describe("task lifecycle", () => {
 
   it("serves queued tasks first in, first out", () => {
     const { engine, create } = setup();
-    const a = create("a");
-    const b = create("b");
+    const a = create("a", { workspace: "/tmp/a" });
+    const b = create("b", { workspace: "/tmp/b" });
     expect(engine.claimNext()!.task.id).toBe(a.id);
     expect(engine.claimNext()!.task.id).toBe(b.id);
   });
@@ -74,13 +74,23 @@ describe("the stop hook", () => {
     expect(engine.claimNext()).toBeNull();
   });
 
-  it("keeps a disposition the agent committed before its process failed", () => {
+  it("hands a turn that failed after choosing `done` to the human, naming what the agent wanted", () => {
     const { engine, create } = setup();
     const task = create();
     const claim = engine.claimNext()!;
     engine.setDisposition(claim.turn.id, claim.token, { kind: "done", result: "ok" });
     engine.endTurn(claim.turn.id, { exit: "failed", diagnostic: "exit 1" });
-    expect(engine.getTask(task.id).state).toBe("done");
+    expect(engine.getTask(task.id).state).toBe("waiting");
+    expect(engine.activeWait(task.id)!.reason).toBe('the turn failed: exit 1 (the agent had chosen "done")');
+  });
+
+  it("lets the first disposition stand: a repeat is fine, a change is refused", () => {
+    const { engine, create } = setup();
+    create();
+    const c = engine.claimNext()!;
+    engine.setDisposition(c.turn.id, c.token, { kind: "done", result: "ok" });
+    engine.setDisposition(c.turn.id, c.token, { kind: "done", result: "ok" });
+    expect(() => engine.setDisposition(c.turn.id, c.token, { kind: "next", handover: "wait, more" })).toThrow(/cannot be changed/);
   });
 
   it("is idempotent", () => {
@@ -104,13 +114,14 @@ describe("the stop hook", () => {
 
   it("recovers turns left open by a restart", () => {
     const { engine, create } = setup();
-    const a = create("a");
-    const b = create("b");
+    const a = create("a", { workspace: "/tmp/a" });
+    const b = create("b", { workspace: "/tmp/b" });
     const ca = engine.claimNext()!;
     engine.claimNext();
     engine.setDisposition(ca.turn.id, ca.token, { kind: "done", result: "finished before the crash" });
     expect(engine.recover()).toBe(2);
-    expect(engine.getTask(a.id).state).toBe("done");
+    expect(engine.getTask(a.id).state).toBe("waiting");
+    expect(engine.activeWait(a.id)!.reason).toContain('the agent had chosen "done"');
     expect(engine.getTask(b.id).state).toBe("waiting");
     expect(engine.activeWait(b.id)!.reason).toContain("interrupted");
   });
@@ -126,6 +137,21 @@ describe("the stop hook", () => {
     expect(engine.claimNext()).toBeNull();
     expect(engine.getTask(task.id).state).toBe("waiting");
     expect(engine.activeWait(task.id)!.reason).toContain("turn budget");
+    engine.resume(task.id);
+    expect(engine.claimNext()).not.toBeNull(); // a human resume gives a fresh budget
+  });
+
+  it("runs only one agent per workspace at a time", () => {
+    const { engine, create } = setup();
+    create("a");
+    create("b");
+    const other = create("c", { workspace: "/tmp/other" });
+    const first = engine.claimNext()!;
+    expect(engine.claimNext()!.task.id).toBe(other.id);
+    expect(engine.claimNext()).toBeNull();
+    engine.setDisposition(first.turn.id, first.token, { kind: "done", result: "ok" });
+    engine.endTurn(first.turn.id, { exit: "ok" });
+    expect(engine.claimNext()).not.toBeNull();
   });
 });
 
@@ -177,7 +203,7 @@ describe("decisions and messages", () => {
     expect(engine.getTurn(c.turn.id).stopRequested).toBe(true);
     engine.endTurn(c.turn.id, { exit: "stopped" });
     expect(engine.getTask(task.id).state).toBe("waiting");
-    expect(engine.activeWait(task.id)!.kind).toBe("human");
+    expect(engine.activeWait(task.id)!.reason).toBe('the turn was stopped (the agent had chosen "next")');
   });
 
   it("reopens a finished task with new instructions", () => {
@@ -219,9 +245,8 @@ describe("waits and hierarchy", () => {
     engine.setDisposition(c.turn.id, c.token, { kind: "wait", reason: "children work", forChildren: true });
     engine.endTurn(c.turn.id, { exit: "ok" });
     finish(engine);
-    expect(engine.tick()).toBe(0);
+    expect(engine.getTask(parent.id).state).toBe("waiting");
     finish(engine);
-    expect(engine.tick()).toBe(1);
     expect(engine.getTask(parent.id).state).toBe("queued");
   });
 
@@ -232,9 +257,10 @@ describe("waits and hierarchy", () => {
     const ca = engine.claimNext()!;
     engine.setDisposition(ca.turn.id, ca.token, { kind: "wait", reason: "needs b", forTask: b.id });
     engine.endTurn(ca.turn.id, { exit: "ok" });
-    expect(() => engine.setDisposition(ca.turn.id, ca.token, { kind: "wait", reason: "x", forTask: a.id })).toThrow();
-    finish(engine);
-    expect(engine.tick()).toBe(1);
+    const cb = engine.claimNext()!;
+    expect(() => engine.setDisposition(cb.turn.id, cb.token, { kind: "wait", reason: "x", forTask: a.id })).toThrow(/itself waiting/);
+    engine.setDisposition(cb.turn.id, cb.token, { kind: "done", result: "ok" });
+    engine.endTurn(cb.turn.id, { exit: "ok" }); // settles a's wait in the same step
     expect(engine.getTask(a.id).state).toBe("queued");
   });
 

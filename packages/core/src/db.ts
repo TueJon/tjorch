@@ -18,6 +18,7 @@ const MIGRATIONS: string[] = [
     created_at text not null,
     updated_at text not null,
     queued_at text,
+    budget_from_seq integer not null default 0,
     revision integer not null default 1
   );
   create index tasks_state on tasks(state, queued_at);
@@ -37,6 +38,8 @@ const MIGRATIONS: string[] = [
     diagnostic text,
     reminder integer not null default 0,
     stop_requested integer not null default 0,
+    brief_through integer not null default 0,
+    pid integer,
     unique (task_id, seq)
   );
   create unique index turns_one_active on turns(task_id) where ended_at is null;

@@ -151,11 +151,18 @@ export class Engine {
   claimNext(): ClaimedTurn | null {
     return this.tx(() => {
       for (;;) {
-        const row = this.db.prepare("select id from tasks where state = 'queued' order by queued_at, id limit 1").get() as { id: number } | undefined;
+        // Oldest queued task whose workspace no other agent is working in right now.
+        const row = this.db
+          .prepare(
+            `select id, budget_from_seq from tasks t where state = 'queued'
+               and not exists (select 1 from tasks r where r.state = 'running' and r.workspace = t.workspace)
+             order by queued_at, id limit 1`,
+          )
+          .get() as { id: number; budget_from_seq: number } | undefined;
         if (!row) return null;
         const task = this.getTask(row.id);
         const used = (this.db.prepare("select count(*) n from turns where task_id = ?").get(task.id) as { n: number }).n;
-        if (used >= this.turnBudget) {
+        if (used - row.budget_from_seq >= this.turnBudget) {
           this.park(task.id, "human", { reason: `turn budget of ${this.turnBudget} used up` }, "tjorch");
           continue;
         }
@@ -165,8 +172,8 @@ export class Engine {
         const token = randomBytes(24).toString("base64url");
         const at = this.stamp();
         const res = this.db
-          .prepare("insert into turns (task_id, seq, agent, token_hash, session_ref, started_at, reminder) values (?, ?, ?, ?, ?, ?, ?)")
-          .run(task.id, used + 1, task.agent, hash(token), lastTurn?.sessionRef ?? null, at, reminder ? 1 : 0);
+          .prepare("insert into turns (task_id, seq, agent, token_hash, session_ref, started_at, reminder, brief_through) values (?, ?, ?, ?, ?, ?, ?, ?)")
+          .run(task.id, used + 1, task.agent, hash(token), lastTurn?.sessionRef ?? null, at, reminder ? 1 : 0, this.lastEventId());
         const turnId = Number(res.lastInsertRowid);
         this.setState(task.id, "running");
         this.emit(task.id, turnId, "tjorch", "turn.started", { seq: used + 1, reminder });
@@ -177,7 +184,8 @@ export class Engine {
 
   /**
    * Records what the agent wants to happen after this turn. Only the running turn may call it, with
-   * its token. The last call before the process exits counts. It takes effect in `endTurn`.
+   * its token. The first one counts: repeating it is fine, changing it is refused. It takes effect in
+   * `endTurn`, and only if the agent process then exits cleanly.
    */
   setDisposition(turnId: number, token: string, disposition: Disposition): void {
     this.tx(() => {
@@ -189,6 +197,13 @@ export class Engine {
       if (disposition.kind === "wait" && disposition.forTask !== undefined) {
         if (disposition.forTask === turn.taskId) throw new CommandError("invalid_input", "a task cannot wait for itself");
         this.getTask(disposition.forTask);
+      }
+      if (turn.disposition !== null) {
+        if (JSON.stringify(turn.disposition) === JSON.stringify(disposition)) return;
+        throw new CommandError("invalid_state", `this turn already ended with "${turn.disposition.kind}"; it cannot be changed`);
+      }
+      if (disposition.kind === "wait" && disposition.forTask !== undefined && this.waitsOn(disposition.forTask, turn.taskId)) {
+        throw new CommandError("invalid_input", `task ${disposition.forTask} is itself waiting for this task`);
       }
       this.db.prepare("update turns set disposition = ? where id = ?").run(JSON.stringify(disposition), turnId);
       this.emit(turn.taskId, turnId, "agent", "turn.disposition", { disposition });
@@ -213,18 +228,19 @@ export class Engine {
 
       const taskId = turn.taskId;
       const d = turn.disposition;
-      if (outcome.exit === "stopped") {
-        this.park(taskId, "human", { reason: "stopped" }, "tjorch");
-      } else if (d) {
+      if (outcome.exit === "ok" && d) {
         this.applyDisposition(taskId, d);
       } else if (outcome.exit === "ok" && !turn.reminder) {
-        // One follow-up turn that only asks for the missing disposition.
+        // One follow-up turn that only asks for the missing next action.
         this.setState(taskId, "queued");
       } else {
-        const why =
-          outcome.exit === "ok" ? "the agent ended twice without choosing a next action" : `the turn ${outcome.exit}${outcome.diagnostic ? ": " + outcome.diagnostic : ""}`;
-        this.park(taskId, "human", { reason: why }, "tjorch");
+        // Anything else is the human's call. What the agent wanted is kept on the turn and named here.
+        const what = outcome.exit === "ok" ? "the agent ended twice without choosing a next action" : `the turn ${outcome.exit === "failed" ? "failed" : "was " + outcome.exit}`;
+        const detail = outcome.diagnostic ? `: ${outcome.diagnostic}` : "";
+        const wanted = d ? ` (the agent had chosen "${d.kind}")` : "";
+        this.park(taskId, "human", { reason: what + detail + wanted }, "tjorch");
       }
+      this.settleWaits();
       return this.getTask(taskId);
     });
   }
@@ -238,7 +254,11 @@ export class Engine {
 
   /** Wakes waits whose condition is met. Safe to call often; the dispatcher calls it on every tick. */
   tick(): number {
-    return this.tx(() => {
+    return this.tx(() => this.settleWaits());
+  }
+
+  private settleWaits(): number {
+    {
       let woken = 0;
       const now = this.stamp();
       const waits = (this.db.prepare("select * from waits where closed_at is null and kind in ('time','task','children')").all() as Array<Record<string, unknown>>).map(rowToWait);
@@ -256,7 +276,7 @@ export class Engine {
         }
       }
       return woken;
-    });
+    }
   }
 
   // ---------------------------------------------------------------- queries
@@ -312,9 +332,10 @@ export class Engine {
   buildBrief(turnId: number): string {
     const turn = this.getTurn(turnId);
     const task = this.getTask(turn.taskId);
-    const prev = this.db.prepare("select started_at from turns where task_id = ? and seq = ?").get(task.id, turn.seq - 1) as { started_at: string } | undefined;
-    const since = prev?.started_at ?? "";
-    const news = this.events({ taskId: task.id, limit: 10_000 }).filter((e) => e.at >= since && (e.kind === "message" || e.kind === "decision.answered"));
+    const marks = this.db.prepare("select brief_through from turns where task_id = ? and seq in (?, ?) order by seq").all(task.id, turn.seq - 1, turn.seq) as Array<{ brief_through: number }>;
+    const through = marks.at(-1)!.brief_through;
+    const after = marks.length === 2 ? marks[0]!.brief_through : 0;
+    const news = this.events({ taskId: task.id, after, limit: 10_000 }).filter((e) => e.id <= through && e.kind === "message");
     const lastWait = this.db.prepare("select * from waits where task_id = ? order by id desc limit 1").get(task.id) as Record<string, unknown> | undefined;
     const parts: string[] = [`# Task ${task.id}: ${task.title}`, "", "## Goal", task.goal];
     if (task.handover) parts.push("", "## Handover from the previous turn", task.handover);
@@ -323,8 +344,12 @@ export class Engine {
       if (w.kind === "decision" && w.answer !== null) parts.push("", "## Decision", `Question: ${w.question}`, `Answer: ${w.answer}`);
       else if (w.closedAt !== null) parts.push("", "## You were waiting", `${w.reason} — that wait is over.`);
     }
-    const messages = news.filter((e) => e.kind === "message");
+    const messages = news;
     if (messages.length) parts.push("", "## New messages from the human", ...messages.map((e) => `- ${String(e.payload.text)}`));
+    const prevTurn = this.db.prepare("select * from turns where task_id = ? and seq = ?").get(task.id, turn.seq - 1) as Record<string, unknown> | undefined;
+    if (prevTurn && prevTurn.exit !== "ok") {
+      parts.push("", "## The previous turn did not end cleanly", `It ${prevTurn.exit === "failed" ? "failed" : "was " + String(prevTurn.exit)}${prevTurn.diagnostic ? ": " + String(prevTurn.diagnostic) : ""}. Check the state of the work before continuing.`);
+    }
     if (turn.reminder) {
       parts.push("", "## Your previous turn ended without a next action", "Do not redo the work. Choose the next action now with one of the commands below.");
     }
@@ -372,6 +397,10 @@ export class Engine {
 
   private wake(taskId: number, wait: Wait, actor: string, cause: string): void {
     this.db.prepare("update waits set closed_at = ? where id = ?").run(this.stamp(), wait.id);
+    if (actor !== "tjorch") {
+      // A human sending the task back to work gives it a fresh turn budget.
+      this.db.prepare("update tasks set budget_from_seq = (select count(*) from turns where task_id = ?) where id = ?").run(taskId, taskId);
+    }
     this.setState(taskId, "queued");
     this.emit(taskId, null, actor, "task.woken", { waitId: wait.id, cause });
   }
@@ -387,6 +416,33 @@ export class Engine {
          where id = ?`,
       )
       .run(state, at, state, at, extra.handover ?? null, "result" in extra ? 1 : 0, extra.result ?? null, taskId);
+  }
+
+  private lastEventId(): number {
+    return (this.db.prepare("select coalesce(max(id), 0) m from events").get() as { m: number }).m;
+  }
+
+  /** True when `taskId` (directly or through a chain of waits) waits for `target`. */
+  private waitsOn(taskId: number, target: number): boolean {
+    const seen = new Set<number>();
+    let current: number | null = taskId;
+    while (current !== null && !seen.has(current)) {
+      if (current === target) return true;
+      seen.add(current);
+      const next = this.db.prepare("select for_task from waits where task_id = ? and closed_at is null and kind = 'task'").get(current) as { for_task: number | null } | undefined;
+      current = next?.for_task ?? null;
+    }
+    return false;
+  }
+
+  /** Lets the runner record the agent's process id, for cleanup after a crash of the server. */
+  setPid(turnId: number, pid: number): void {
+    this.db.prepare("update turns set pid = ? where id = ? and ended_at is null").run(pid, turnId);
+  }
+
+  /** Process ids of turns that are still open — at startup these are leftovers to kill before `recover`. */
+  openTurnPids(): number[] {
+    return (this.db.prepare("select pid from turns where ended_at is null and pid is not null").all() as Array<{ pid: number }>).map((r) => r.pid);
   }
 
   private pending: TaskEvent[] = [];
@@ -436,12 +492,12 @@ export class Engine {
 
 /** The disposition protocol, appended to every brief. */
 export const PROTOCOL = `## How to end this turn
-End every turn with exactly one of these commands. A turn without one is incomplete.
-- \`tjorch next "<what you did and what comes next>"\` — you need another turn
-- \`tjorch ask "<question>" [--option "<a>" --option "<b>"]\` — you need a decision from the human
-- \`tjorch wait --until <ISO time> "<reason>"\` | \`--for-task <id> "<reason>"\` | \`--for-children "<reason>"\` — park until then
-- \`tjorch handback "<reason>"\` — you cannot continue; the human decides
-- \`tjorch done "<result>"\` — the goal is reached`;
+End every turn with exactly one of these commands, as the last thing you do. The first one counts and cannot be changed.
+- \`tjorch turn next "<what you did and what comes next>"\` — you need another turn
+- \`tjorch turn ask "<question>" [--option "<a>" --option "<b>"]\` — you need a decision from the human
+- \`tjorch turn wait --until <ISO time> "<reason>"\` | \`--for-task <id> "<reason>"\` | \`--for-children "<reason>"\` — park until then
+- \`tjorch turn handback "<reason>"\` — you cannot continue; the human decides
+- \`tjorch turn done "<result>"\` — the goal is reached`;
 
 function validateDisposition(d: Disposition): void {
   const need = (text: string, what: string) => {
