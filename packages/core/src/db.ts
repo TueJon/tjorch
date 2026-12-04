@@ -77,6 +77,23 @@ const MIGRATIONS: string[] = [
     at text not null,
     primary key (actor, request_id)
   );
+
+  create table automations (
+    id integer primary key autoincrement,
+    title text not null,
+    schedule text not null,
+    goal text not null,
+    agent text not null,
+    workspace text not null,
+    enabled integer not null default 1,
+    last_slot text,
+    created_at text not null
+  );
+
+  create table plugin_cursors (
+    plugin text primary key,
+    last_event_id integer not null
+  );
   `,
 ];
 

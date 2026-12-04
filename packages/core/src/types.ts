@@ -84,6 +84,23 @@ export interface NewTask {
   requestId?: string;
 }
 
+/** A schedule that creates ordinary tasks. Nothing about how they run is special. */
+export interface Automation {
+  id: number;
+  title: string;
+  /** Five-field cron expression in the server's local time. */
+  schedule: string;
+  goal: string;
+  agent: string;
+  workspace: string;
+  enabled: boolean;
+  /** The minute (ISO) this automation last created a task for. */
+  lastSlot: string | null;
+  createdAt: string;
+}
+
+export type NewAutomation = Pick<Automation, "schedule" | "goal" | "agent" | "workspace"> & { title?: string };
+
 /** Thrown for a command that is not valid in the task's current state. */
 export class CommandError extends Error {
   constructor(public readonly code: "not_found" | "invalid_state" | "invalid_input" | "forbidden", message: string) {

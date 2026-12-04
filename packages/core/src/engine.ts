@@ -1,7 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { cronMatches, parseCron } from "./cron.js";
 import {
   CommandError,
+  type Automation,
+  type NewAutomation,
   type Disposition,
   type NewTask,
   type Task,
@@ -277,6 +280,79 @@ export class Engine {
       }
       return woken;
     }
+  }
+
+  // ---------------------------------------------------------------- automations
+
+  createAutomation(input: NewAutomation): Automation {
+    try {
+      parseCron(input.schedule);
+    } catch (err) {
+      throw new CommandError("invalid_input", (err as Error).message);
+    }
+    if (!input.goal.trim()) throw new CommandError("invalid_input", "goal must not be empty");
+    const title = input.title?.trim() || input.goal.trim().split("\n")[0]!.slice(0, 80);
+    const res = this.db
+      .prepare("insert into automations (title, schedule, goal, agent, workspace, created_at) values (?, ?, ?, ?, ?, ?)")
+      .run(title, input.schedule.trim(), input.goal, input.agent, input.workspace, this.stamp());
+    return this.getAutomation(Number(res.lastInsertRowid));
+  }
+
+  getAutomation(id: number): Automation {
+    const row = this.db.prepare("select * from automations where id = ?").get(id) as Record<string, unknown> | undefined;
+    if (!row) throw new CommandError("not_found", `automation ${id} does not exist`);
+    return rowToAutomation(row);
+  }
+
+  listAutomations(): Automation[] {
+    return (this.db.prepare("select * from automations order by id").all() as Array<Record<string, unknown>>).map(rowToAutomation);
+  }
+
+  setAutomationEnabled(id: number, enabled: boolean): Automation {
+    this.getAutomation(id);
+    this.db.prepare("update automations set enabled = ? where id = ?").run(enabled ? 1 : 0, id);
+    return this.getAutomation(id);
+  }
+
+  removeAutomation(id: number): void {
+    this.getAutomation(id);
+    this.db.prepare("delete from automations where id = ?").run(id);
+  }
+
+  /** Creates a task from the automation right now, outside its schedule. */
+  runAutomation(id: number, actor = "local"): Task {
+    const a = this.getAutomation(id);
+    return this.createTask({ title: a.title, goal: a.goal, agent: a.agent, workspace: a.workspace, createdBy: `${actor} via automation ${a.id}` });
+  }
+
+  /**
+   * Creates one task for every enabled automation whose schedule matches the current minute.
+   * A minute is served once, also across restarts. Minutes the server was not running are skipped.
+   */
+  runDueAutomations(): Task[] {
+    const now = this.now();
+    const slot = now.toISOString().slice(0, 16);
+    return this.tx(() => {
+      const created: Task[] = [];
+      for (const a of this.listAutomations()) {
+        if (!a.enabled || a.lastSlot === slot || !cronMatches(a.schedule, now)) continue;
+        this.db.prepare("update automations set last_slot = ? where id = ?").run(slot, a.id);
+        created.push(this.createTask({ title: a.title, goal: a.goal, agent: a.agent, workspace: a.workspace, createdBy: `automation ${a.id}`, requestId: `automation:${a.id}:${slot}` }));
+      }
+      return created;
+    });
+  }
+
+  // ---------------------------------------------------------------- plugins
+
+  /** The last event a plugin has finished handling. */
+  pluginCursor(plugin: string): number {
+    const row = this.db.prepare("select last_event_id from plugin_cursors where plugin = ?").get(plugin) as { last_event_id: number } | undefined;
+    return row?.last_event_id ?? 0;
+  }
+
+  setPluginCursor(plugin: string, eventId: number): void {
+    this.db.prepare("insert into plugin_cursors (plugin, last_event_id) values (?, ?) on conflict (plugin) do update set last_event_id = excluded.last_event_id").run(plugin, eventId);
   }
 
   // ---------------------------------------------------------------- queries
@@ -573,6 +649,20 @@ function rowToWait(r: Record<string, unknown>): Wait {
     answer: (r.answer as string | null) ?? null,
     createdAt: r.created_at as string,
     closedAt: (r.closed_at as string | null) ?? null,
+  };
+}
+
+function rowToAutomation(r: Record<string, unknown>): Automation {
+  return {
+    id: r.id as number,
+    title: r.title as string,
+    schedule: r.schedule as string,
+    goal: r.goal as string,
+    agent: r.agent as string,
+    workspace: r.workspace as string,
+    enabled: r.enabled === 1,
+    lastSlot: (r.last_slot as string | null) ?? null,
+    createdAt: r.created_at as string,
   };
 }
 

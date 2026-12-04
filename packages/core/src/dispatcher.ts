@@ -34,6 +34,7 @@ export class Dispatcher {
   tick(): void {
     if (this.stopping) return;
     this.engine.tick();
+    this.engine.runDueAutomations();
     while (this.running.size < (this.options.maxParallel ?? 2)) {
       const claim = this.engine.claimNext();
       if (!claim) return;
