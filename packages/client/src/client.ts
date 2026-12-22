@@ -1,0 +1,153 @@
+import {
+  API_PREFIX,
+  type AnswersResponse,
+  type AutomationDetail,
+  type AutomationListResponse,
+  type AutomationRunResponse,
+  type CreateTaskRequest,
+  type DecisionListResponse,
+  type EventsResponse,
+  type MessageResponse,
+  type OutputResponse,
+  type SessionResponse,
+  type StatusResponse,
+  type TaskCommand,
+  type TaskDetail,
+  type TaskListResponse,
+  type UpdateAutomationRequest,
+  type WaitsResponse,
+  type WorkspacesResponse,
+} from "./api.js";
+import type { AnswerInput, DecisionInput, Disposition, Entry, ErrorCode, NewAutomation, TaskEvent, TaskState, Wait } from "./types.js";
+
+/** A request the server refused, with its explanation. */
+export class TjorchError extends Error {
+  constructor(message: string, readonly status: number, readonly code: ErrorCode | "unauthorized" | "unreachable" | "error") {
+    super(message);
+    this.name = "TjorchError";
+  }
+}
+
+export interface ClientOptions {
+  /** Base URL of the server, e.g. `http://127.0.0.1:4580`. */
+  url: string;
+  /** The operator token. Leave empty for a client that only uses the `turn` calls. */
+  token?: string;
+  /** Who acts; recorded with every change. */
+  actor?: string;
+  fetch?: typeof fetch;
+}
+
+/** Options of a single write. */
+export interface WriteOptions {
+  /** Reuse the key to repeat a request whose answer was lost; by default every call gets a new one. */
+  requestKey?: string;
+}
+
+/**
+ * A small client for the tjorch API v1, for Node and browsers. Every write sends a request key, so a
+ * call that is repeated after a lost connection has its effect once.
+ */
+export class TjorchClient {
+  constructor(private readonly options: ClientOptions) {}
+
+  status = () => this.get<StatusResponse>("/status");
+
+  listTasks = (filter: { state?: TaskState; parent?: number; automation?: number } = {}) => this.get<TaskListResponse>("/tasks", filter);
+  createTask = (task: CreateTaskRequest, o?: WriteOptions) => this.post<TaskDetail>("/tasks", task, o);
+  task = (id: number) => this.get<TaskDetail>(`/tasks/${id}`);
+  taskCommand = (id: number, command: TaskCommand, o?: WriteOptions) => this.post<TaskDetail>(`/tasks/${id}/${command.command}`, command, o);
+  message = (taskId: number, text: string, o?: WriteOptions) => this.post<MessageResponse>(`/tasks/${taskId}/messages`, { text }, o);
+  cancelMessage = (id: number, o?: WriteOptions) => this.write<MessageResponse>("DELETE", `/messages/${id}`, undefined, o);
+
+  decisions = () => this.get<DecisionListResponse>("/decisions");
+  answer = (answers: AnswerInput[], o?: WriteOptions) => this.post<AnswersResponse>("/decisions/answers", { answers }, o);
+  reviseDecision = (id: number, patch: Partial<DecisionInput>, o?: WriteOptions) => this.post<{ wait: Wait }>(`/decisions/${id}/revise`, patch, o);
+  waits = () => this.get<WaitsResponse>("/waits");
+
+  session = (id: number) => this.get<SessionResponse>(`/sessions/${id}`);
+  takeOver = (sessionId: number, when: "now" | "after_turn" = "after_turn", o?: WriteOptions) => this.post<TaskDetail>(`/sessions/${sessionId}/takeover`, { when }, o);
+  handBack = (sessionId: number, note: string, o?: WriteOptions) => this.post<TaskDetail>(`/sessions/${sessionId}/handback`, { note }, o);
+  /** Where the terminal of a session is served, and the subprotocols that authenticate the WebSocket. */
+  terminal(sessionId: number): { url: string; protocols: string[] } {
+    return { url: `${this.options.url.replace(/^http/, "ws")}${API_PREFIX}/sessions/${sessionId}/terminal`, protocols: ["tjorch-terminal", `token.${this.options.token ?? ""}`] };
+  }
+
+  workspaces = () => this.get<WorkspacesResponse>("/workspaces");
+
+  automations = () => this.get<AutomationListResponse>("/automations");
+  automation = (id: number) => this.get<AutomationDetail>(`/automations/${id}`);
+  createAutomation = (automation: NewAutomation, o?: WriteOptions) => this.post<AutomationDetail>("/automations", automation, o);
+  updateAutomation = (id: number, patch: UpdateAutomationRequest, o?: WriteOptions) => this.post<AutomationDetail>(`/automations/${id}/update`, patch, o);
+  setAutomationEnabled = (id: number, enabled: boolean, o?: WriteOptions) => this.post<AutomationDetail>(`/automations/${id}/${enabled ? "enable" : "disable"}`, {}, o);
+  runAutomation = (id: number, o?: WriteOptions) => this.post<AutomationRunResponse>(`/automations/${id}/run`, {}, o);
+  removeAutomation = (id: number, o?: WriteOptions) => this.post<{ ok: true }>(`/automations/${id}/remove`, {}, o);
+
+  events = (filter: { after?: number; task?: number; limit?: number } = {}) => this.get<EventsResponse>("/events", filter);
+  /** The event log as a stream, from `after` on. Ends when the connection does; call again with the last id. */
+  followEvents = (after = 0, signal?: AbortSignal) => this.stream<TaskEvent>(`/events?after=${after}`, signal);
+  output = (turnId: number, after = 0) => this.get<OutputResponse>(`/turns/${turnId}/output`, { after });
+  /** A turn's output as a stream: what is stored, then live entries until the turn ends. */
+  followOutput = (turnId: number, after = 0, signal?: AbortSignal) => this.stream<Entry>(`/turns/${turnId}/output?after=${after}`, signal);
+
+  /** What a running agent may do. `auth` is the turn id and the turn token from its environment. */
+  turn(auth: { turn: number; token: string }) {
+    return {
+      end: (disposition: Disposition, o?: WriteOptions) => this.post<{ ok: true }>("/turn/disposition", { ...auth, disposition }, o),
+      checkpoint: (handover: string, o?: WriteOptions) => this.post<{ ok: true }>("/turn/checkpoint", { ...auth, handover }, o),
+      createTask: (task: Partial<CreateTaskRequest>, o?: WriteOptions) => this.post<TaskDetail>("/turn/tasks", { ...auth, task }, o),
+    };
+  }
+
+  private headers(): Record<string, string> {
+    return { ...(this.options.token ? { authorization: `Bearer ${this.options.token}` } : {}), "x-tjorch-actor": this.options.actor ?? "local" };
+  }
+
+  private async request(method: string, path: string, init: { body?: unknown; headers?: Record<string, string>; signal?: AbortSignal } = {}): Promise<Response> {
+    let res: Response;
+    try {
+      res = await (this.options.fetch ?? fetch)(this.options.url + API_PREFIX + path, {
+        method,
+        headers: { ...this.headers(), ...(init.body === undefined ? {} : { "content-type": "application/json" }), ...init.headers },
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        signal: init.signal,
+      });
+    } catch (err) {
+      if ((err as Error).name === "AbortError") throw err;
+      throw new TjorchError(`cannot reach tjorch at ${this.options.url}`, 0, "unreachable");
+    }
+    if (res.ok) return res;
+    const data = (await res.json().catch(() => ({}))) as { error?: string; code?: ErrorCode };
+    throw new TjorchError(data.error ?? `request failed (${res.status})`, res.status, data.code ?? (res.status === 401 ? "unauthorized" : "error"));
+  }
+
+  private async get<T>(path: string, query: object = {}): Promise<T> {
+    const params = new URLSearchParams(Object.entries(query).flatMap(([k, v]) => (v === undefined || v === null ? [] : [[k, String(v)]])));
+    return (await (await this.request("GET", path + (params.size ? `?${params}` : ""))).json()) as T;
+  }
+
+  private post<T>(path: string, body: unknown, o?: WriteOptions): Promise<T> {
+    return this.write<T>("POST", path, body, o);
+  }
+
+  private async write<T>(method: string, path: string, body: unknown, o?: WriteOptions): Promise<T> {
+    return (await (await this.request(method, path, { body: body ?? {}, headers: { "idempotency-key": o?.requestKey ?? crypto.randomUUID() } })).json()) as T;
+  }
+
+  /** Reads a server-sent event stream as parsed `data` payloads. */
+  private async *stream<T>(path: string, signal?: AbortSignal): AsyncGenerator<T> {
+    const res = await this.request("GET", path, { headers: { accept: "text/event-stream" }, signal });
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      buffer += decoder.decode(chunk, { stream: true });
+      for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
+        const message = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (/^event: end$/m.test(message)) return;
+        const data = message.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("\n");
+        if (data) yield JSON.parse(data) as T;
+      }
+    }
+  }
+}

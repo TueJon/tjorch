@@ -98,9 +98,10 @@ export class Engine {
     this.resumeBelowTokens = options.resumeBelowTokens ?? 60_000;
   }
 
-  /** Called after each committed event. Listener errors never affect the command. */
-  onEvent(listener: (event: TaskEvent) => void): void {
+  /** Called after each committed event. Listener errors never affect the command. Returns the function that removes the listener. */
+  onEvent(listener: (event: TaskEvent) => void): () => void {
     this.listeners.push(listener);
+    return () => void (this.listeners = this.listeners.filter((l) => l !== listener));
   }
 
   // ---------------------------------------------------------------- commands (person / client)

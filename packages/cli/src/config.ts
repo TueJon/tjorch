@@ -2,13 +2,18 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
-import type { AgentConfig } from "@tjorch/core";
+import type { AgentConfig, Limits } from "@tjorch/core";
 
 export interface Config {
   port: number;
   host: string;
   maxParallel: number;
-  turnBudget: number;
+  limits: Limits;
+  turnBudget: number | null;
+  tokenBudget: number | null;
+  resumeWithinMinutes: number;
+  resumeBelowTokens: number;
+  directories: string[];
   defaultAgent: string;
   agents: Record<string, AgentConfig>;
   plugins: string[];
@@ -19,22 +24,35 @@ const DEFAULT_CONFIG = `# tjorch configuration
 
 port = 4580
 host = "127.0.0.1"
-maxParallel = 2        # turns running at the same time
-turnBudget = 50        # turns a task may use before it is handed back to you
+maxParallel = 2            # turns running at the same time
+turnBudget = 50            # turns a task may use, with the tasks created from it, before it comes to you; 0 = no limit
+tokenBudget = 0            # the same in tokens (input plus output); 0 = no limit
+resumeWithinMinutes = 30   # a turn continues the agent's session only this soon after the last one …
+resumeBelowTokens = 60000  # … and only while the session's context is smaller than this; otherwise it starts fresh
 defaultAgent = "claude"
-plugins = []           # npm packages or paths (relative to this directory) of tjorch plugins
+directories = []           # directories listed as workspaces; any existing directory works without being listed
+plugins = []               # npm packages or paths (relative to this directory) of tjorch plugins
 
-# An agent is a program. It receives the turn brief on stdin, or in place of {prompt}.
-# It ends its turn by running \`tjorch turn …\` (see the brief). Any CLI that can run
-# shell commands works.
+# Turns running at the same time per workspace and per agent account.
+# [limits]
+# perWorkspace = 1
+# [limits.accounts]
+# claude = 2
+
+# An agent is a program. "claude" and "codex" have adapters: tjorch resumes their sessions, reads their
+# output and lets you take a session over in a terminal. Any other CLI works with the generic adapter:
+# it gets the brief on stdin (or in place of {prompt}) and ends its turn by running \`tjorch turn …\`.
 
 [agents.claude]
+adapter = "claude"
 command = "claude"
-args = ["-p", "--dangerously-skip-permissions"]
+args = ["--dangerously-skip-permissions"]
 
 [agents.codex]
+adapter = "codex"
 command = "codex"
-args = ["exec", "--dangerously-bypass-approvals-and-sandbox", "-"]
+args = ["--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check"]
+terminalArgs = ["--dangerously-bypass-approvals-and-sandbox"]
 `;
 
 /** `$TJORCH_HOME`, or `~/.tjorch`. Holds the database, config, operator token and turn logs. */
@@ -54,11 +72,17 @@ export function loadConfig(dir = dataDir()): Config {
   for (const [name, agent] of Object.entries(agents)) {
     if (typeof agent.command !== "string" || !agent.command) throw new Error(`config.toml: agents.${name}.command is missing`);
   }
+  const limit = (value: number | null | undefined, fallback: number | null) => (value === undefined ? fallback : value === 0 ? null : value);
   return {
     port: raw.port ?? 4580,
     host: raw.host ?? "127.0.0.1",
     maxParallel: raw.maxParallel ?? 2,
-    turnBudget: raw.turnBudget ?? 50,
+    limits: raw.limits ?? {},
+    turnBudget: limit(raw.turnBudget, 50),
+    tokenBudget: limit(raw.tokenBudget, null),
+    resumeWithinMinutes: raw.resumeWithinMinutes ?? 30,
+    resumeBelowTokens: raw.resumeBelowTokens ?? 60_000,
+    directories: raw.directories ?? [],
     defaultAgent: raw.defaultAgent ?? Object.keys(agents)[0] ?? "claude",
     agents,
     plugins: raw.plugins ?? [],

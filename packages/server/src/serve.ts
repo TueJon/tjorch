@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
-import { join } from "node:path";
-import { Automations, Checks, Dispatcher, Engine, directoryProvider, openDb, type AgentConfig } from "@tjorch/core";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Automations, Checks, Dispatcher, Engine, OutputHub, directoryProvider, openDb, type AgentConfig, type Limits, type WorkspaceProvider } from "@tjorch/core";
 import { createApi } from "./api.js";
 import { loadPlugins, type PluginHost } from "./plugins.js";
 
@@ -11,12 +12,24 @@ export interface ServeOptions {
   agents: Record<string, AgentConfig>;
   port?: number;
   host?: string;
+  /** Turns running at the same time. Default 2. */
   maxParallel?: number;
-  turnBudget?: number;
+  /** Limits per agent account and per workspace. */
+  limits?: Limits;
+  /** Turns, and tokens, a task started by a person or an automation may use together with the tasks created from it. */
+  turnBudget?: number | null;
+  tokenBudget?: number | null;
+  /** A turn continues its session only this soon after the last one, and only below this context size. Defaults 30 and 60,000. */
+  resumeWithinMinutes?: number;
+  resumeBelowTokens?: number;
+  /** Directories offered as workspaces. Any existing directory can be used, listed or not. */
+  directories?: string[];
   /** Directory with the `tjorch` executable, put on every agent's PATH. */
   binDir?: string;
   tickMs?: number;
-  run?: { pollMs?: number; killGraceMs?: number };
+  run?: { killGraceMs?: number };
+  /** Seconds between polls of a check that names no interval. Default 30. */
+  checkIntervalSeconds?: number;
   /** Plugin modules: npm package names, or paths relative to the data directory. */
   plugins?: string[];
   /** Per-plugin configuration, keyed by plugin name. */
@@ -29,10 +42,14 @@ export interface ServeOptions {
 export interface Running {
   url: string;
   engine: Engine;
+  automations: Automations;
+  checks: Checks;
   operatorToken: string;
   plugins: PluginHost;
   close(): Promise<void>;
 }
+
+const VERSION = (JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../package.json"), "utf8")) as { version: string }).version;
 
 /** Reads the operator token of a data directory, creating it on first use (file mode 600). */
 export function operatorToken(dataDir: string): string {
@@ -66,17 +83,42 @@ function lockDataDir(dataDir: string): () => void {
   return () => rmSync(file, { force: true });
 }
 
-/** Starts tjorch: database, API and dispatcher in one process. */
+/**
+ * Starts tjorch: database, API and dispatcher in one process. The port is bound first, so clients
+ * get answers while leftovers of a previous process are cleaned up; no turn starts before that is done.
+ */
 export async function serve(options: ServeOptions): Promise<Running> {
   const host = options.host ?? "127.0.0.1";
+  const log = options.log ?? ((message: string) => process.stderr.write(message + "\n"));
   mkdirSync(options.dataDir, { recursive: true });
   const unlock = lockDataDir(options.dataDir);
   const db = openDb(join(options.dataDir, "tjorch.db"));
-  const engine = new Engine(db, { turnBudget: options.turnBudget });
+  const engine = new Engine(db, { turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   const token = operatorToken(options.dataDir);
+  const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
+  const automations = new Automations(engine);
+  const hub = new OutputHub();
+  const providers: WorkspaceProvider[] = [directoryProvider({ worktreeRoot: join(options.dataDir, "worktrees"), directories: options.directories })];
+  const pluginNames: string[] = [];
+  let dispatcher!: Dispatcher;
 
   const allowedHosts: string[] = [];
-  const api: Server = createApi({ engine, dataDir: options.dataDir, operatorToken: token, allowedHosts, agents: Object.keys(options.agents), defaultAgent: options.defaultAgent });
+  const api: Server = createApi({
+    engine,
+    automations,
+    checks,
+    hub,
+    dispatcher: () => dispatcher,
+    terminals: { end: async () => {} },
+    providers: () => providers,
+    plugins: () => pluginNames,
+    dataDir: options.dataDir,
+    operatorToken: token,
+    allowedHosts,
+    agents: options.agents,
+    defaultAgent: options.defaultAgent,
+    version: VERSION,
+  });
   await new Promise<void>((resolve, reject) => {
     api.once("error", reject);
     api.listen(options.port ?? 4580, host, resolve);
@@ -87,43 +129,41 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const url = `http://${host}:${port}`;
   writeFileSync(join(options.dataDir, "url"), url + "\n");
 
-  const checks = new Checks(engine);
-  const plugins = await loadPlugins({
-    engine,
-    checks,
-    specifiers: options.plugins ?? [],
-    baseDir: options.dataDir,
-    config: options.plugin ?? {},
-    log: options.log ?? ((message) => process.stderr.write(message + "\n")),
-    retryMs: options.pluginRetryMs,
-  });
-
-  const automations = new Automations(engine);
-  const dispatcher = new Dispatcher(engine, {
+  dispatcher = new Dispatcher(engine, {
     agents: options.agents,
+    providers,
     maxParallel: options.maxParallel,
+    limits: options.limits,
     dataDir: options.dataDir,
     url,
     binDir: options.binDir,
+    hub,
     tickMs: options.tickMs,
     killGraceMs: options.run?.killGraceMs,
-    providers: [directoryProvider({ worktreeRoot: join(options.dataDir, "worktrees") }), ...plugins.providers],
+    log,
     onTick: () => {
       checks.poll();
       automations.runDue();
     },
   });
+  const plugins = await loadPlugins({ engine, checks, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
+  providers.push(...plugins.providers);
+  pluginNames.push(...plugins.names);
   dispatcher.start();
 
   return {
     url,
     engine,
+    automations,
+    checks,
     operatorToken: token,
     plugins,
     async close() {
       await dispatcher.stop();
-      await plugins.idle();
+      // Plugins get a moment to catch up; a hanging one must not keep the server from stopping.
+      await Promise.race([plugins.idle(), new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
       plugins.close();
+      api.closeAllConnections();
       await new Promise<void>((resolve) => api.close(() => resolve()));
       db.close();
       unlock();

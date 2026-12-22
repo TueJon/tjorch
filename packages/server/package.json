@@ -15,6 +15,7 @@
     "prepack": "cp ../../LICENSE ../../NOTICE ."
   },
   "dependencies": {
+    "@tjorch/client": "workspace:*",
     "@tjorch/core": "workspace:*",
     "@tjorch/plugin-api": "workspace:*"
   },

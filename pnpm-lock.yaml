@@ -58,6 +58,9 @@ importers:
 
   packages/server:
     dependencies:
+      '@tjorch/client':
+        specifier: workspace:*
+        version: link:../client
       '@tjorch/core':
         specifier: workspace:*
         version: link:../core

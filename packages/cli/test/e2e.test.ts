@@ -75,7 +75,7 @@ async function start(withPlugin = false) {
     agents: { fake: { command: agent } },
     maxParallel: 3,
     tickMs: 25,
-    run: { pollMs: 25, killGraceMs: 200 },
+    run: { killGraceMs: 200 },
     plugins: withPlugin ? ["./recorder.mjs"] : [],
     plugin: { recorder: { file: join(home, "events.log") } },
     pluginRetryMs: 50,
@@ -110,7 +110,9 @@ describe("tjorch end to end", () => {
     await start();
     await tjorch("task", "new", "ASK then paint", "--agent", "fake");
     await until(() => state(1) === "waiting", "decision");
-    expect(await tjorch("task", "show", "1")).toContain("decision — Which colour? [red | blue]");
+    const shown = await tjorch("task", "show", "1");
+    expect(shown).toContain("Which colour?");
+    expect(shown).toContain("1) red  (recommended)");
     await tjorch("task", "answer", "1", "blue");
     await until(() => state(1) === "done", "task done");
     expect(server.engine.getTask(1).result).toBe("painted it blue");
@@ -169,11 +171,11 @@ describe("tjorch end to end", () => {
     await tjorch("task", "new", "SNOOP around", "--agent", "fake");
     await until(() => state(1) === "done", "task done");
     const log = await tjorch("task", "log", "1");
-    expect(log).toContain('"task list" is for the human');
+    expect(log).toContain('"task list" is for a person');
     expect(log).toContain("list exit: 1");
     expect(log).toContain("stop exit: 1");
     expect(server.engine.listTurns(1)[0]!.stopRequested).toBe(false);
-    const res = await fetch(server.url + "/api/turn/tasks", { method: "POST", body: JSON.stringify({ turn: 1, token: "guess", task: { goal: "x" } }) });
+    const res = await fetch(server.url + "/api/v1/turn/tasks", { method: "POST", headers: { "idempotency-key": "k" }, body: JSON.stringify({ turn: 1, token: "guess", task: { goal: "x" } }) });
     expect(res.status).toBe(403);
   });
 
@@ -186,7 +188,7 @@ describe("tjorch end to end", () => {
 
   it("refuses API calls without the operator token and turn commands outside a turn", async () => {
     await start();
-    const res = await fetch(server.url + "/api/tasks");
+    const res = await fetch(server.url + "/api/v1/tasks");
     expect(res.status).toBe(401);
     await expect(tjorch("turn", "done", "x")).rejects.toThrow(/only works inside a turn/);
   });

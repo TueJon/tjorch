@@ -27,23 +27,25 @@ function h(tag, props, ...children) {
   return el;
 }
 
+/** Calls the API v1. Every write carries a request key, so a repeated request has its effect once. */
 async function api(method, path, body) {
-  const res = await fetch(path, {
+  const headers = { authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) ?? ""}`, "content-type": "application/json" };
+  if (method !== "GET") headers["idempotency-key"] = crypto.randomUUID();
+  const res = await fetch(`/api/v1${path}`, {
     method,
-    headers: { authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) ?? ""}`, "content-type": "application/json" },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.status === 401) throw Object.assign(new Error("unauthorized"), { unauthorized: true });
-  if ((res.headers.get("content-type") ?? "").startsWith("text/plain")) return res.text();
   const data = await res.json();
   if (!res.ok) throw new Error(data.error ?? `request failed (${res.status})`);
   return data;
 }
 
-const NEEDS = { decision: "needs your decision", human: "needs you" };
+const NEEDS = { decision: "needs your decision", human: "needs you", takeover: "taken over" };
 function stateLabel(task, wait) {
   if (task.state !== "waiting" || !wait) return task.state;
-  return NEEDS[wait.kind] ?? { time: "waiting for a time", task: `waiting for task ${wait.forTask}`, children: "waiting for children" }[wait.kind];
+  return NEEDS[wait.kind] ?? { time: "waiting for a time", task: `waiting for task ${wait.forTask}`, children: "waiting for children", check: `waiting for ${wait.check?.name}` }[wait.kind];
 }
 function badge(task, wait) {
   const needs = task.state === "waiting" && wait && wait.kind in NEEDS;
@@ -61,11 +63,15 @@ const ago = (iso) => {
 
 let meta = null;
 async function getMeta() {
-  return (meta ??= await api("GET", "/api/meta"));
+  if (!meta) {
+    const status = await api("GET", "/status");
+    meta = { agents: status.agents.map((a) => a.name), defaultAgent: status.defaultAgent };
+  }
+  return meta;
 }
 
 async function tasksView() {
-  const { tasks } = await api("GET", "/api/tasks");
+  const { tasks } = await api("GET", "/tasks");
   const groups = [
     ["Needs you", tasks.filter((t) => t.state === "waiting" && t.wait && t.wait.kind in NEEDS)],
     ["Running", tasks.filter((t) => t.state === "running")],
@@ -87,14 +93,18 @@ async function tasksView() {
 }
 
 function taskRow(task, wait) {
-  const sub = task.state === "waiting" && wait ? (wait.question ?? wait.reason) : task.state === "done" ? task.result : ago(task.updatedAt);
+  const sub = task.state === "waiting" && wait ? (wait.decision?.question ?? wait.reason) : task.state === "done" ? task.result : ago(task.updatedAt);
   return h("a", { class: "row", href: `#/task/${task.id}` }, h("span", { class: "id" }, `#${task.id}`), h("span", { class: "title" }, task.title), h("span", { class: "sub" }, sub ?? ""), badge(task, wait));
 }
 
 async function taskView(id) {
-  const { task, wait, turns, children } = await api("GET", `/api/tasks/${id}`);
+  const { task, wait, turns, children, messages, session } = await api("GET", `/tasks/${id}`);
   const act = (path, body) => async () => {
-    await api("POST", `/api/tasks/${id}/${path}`, body ?? {});
+    await api("POST", `/tasks/${id}/${path}`, body ?? {});
+    render();
+  };
+  const sessionAct = (path, body) => async () => {
+    await api("POST", `/sessions/${session.id}/${path}`, body ?? {});
     render();
   };
   const textForm = (placeholder, label, send) => {
@@ -116,14 +126,31 @@ async function taskView(id) {
 
   let needs = null;
   if (task.state === "waiting" && wait?.kind === "decision") {
-    const answer = (value) => api("POST", `/api/tasks/${id}/answer`, { waitId: wait.id, answer: value });
+    const d = wait.decision;
+    // The answer names the revision that is on screen; if the decision changed meanwhile, the server says so.
+    const answer = async (given) => {
+      const { results } = await api("POST", "/decisions/answers", { answers: [{ decision: wait.id, revision: d.revision, ...given }] });
+      if (results[0].result === "changed") alert("The question changed while you were reading it. Please look again.");
+    };
     needs = h(
       "div",
       { class: "needs-box" },
       h("strong", null, "The agent needs a decision"),
-      h("div", { class: "text" }, wait.question),
-      wait.options && h("div", { class: "options" }, wait.options.map((o) => h("button", { onclick: async () => (await answer(o), render()) }, o))),
-      textForm(wait.options ? "Or answer in your own words" : "Your answer", "Answer", answer),
+      h("div", { class: "text" }, d.question),
+      d.done && h("div", { class: "text" }, `Done so far: ${d.done}`),
+      d.effect && h("div", { class: "text" }, `Your answer starts: ${d.effect}`),
+      d.risk && h("div", { class: "text" }, `Risk (${d.risk.level}): ${d.risk.text}`),
+      d.rule && h("div", { class: "text" }, `Proposed rule: ${d.rule}`),
+      d.options.length > 0 && h("div", { class: "options" }, d.options.map((o) => h("button", { class: o.recommended ? "primary" : "", onclick: async () => (await answer({ option: o.id }), render()) }, o.recommended ? `${o.label} (recommended)` : o.label))),
+      textForm(d.options.length ? "Or answer in your own words" : "Your answer", "Answer", (text) => answer({ text })),
+    );
+  } else if (task.state === "waiting" && wait?.kind === "takeover") {
+    needs = h(
+      "div",
+      { class: "needs-box" },
+      h("strong", null, wait.reason),
+      h("div", { class: "text" }, "Open the terminal with ", h("code", null, `tjorch session attach ${task.id}`), ". The agent continues only after you hand the session back."),
+      textForm("What did you do, and what comes next?", "Hand back", (note) => api("POST", `/sessions/${session.id}/handback`, { note })),
     );
   } else if (task.state === "waiting" && wait?.kind === "human") {
     needs = h(
@@ -131,10 +158,10 @@ async function taskView(id) {
       { class: "needs-box" },
       h("strong", null, "This task is waiting for you"),
       h("div", { class: "text" }, wait.reason),
-      textForm("Tell the agent what to do next", "Send and resume", (text) => api("POST", `/api/tasks/${id}/message`, { text })),
+      textForm("Tell the agent what to do next", "Send and resume", (text) => api("POST", `/tasks/${id}/messages`, { text })),
     );
   } else if (task.state === "waiting" && wait) {
-    needs = h("div", { class: "panel box" }, h("strong", null, stateLabel(task, wait)), h("div", { class: "text" }, wait.reason, wait.wakeAt ? ` (until ${new Date(wait.wakeAt).toLocaleString()})` : ""));
+    needs = h("div", { class: "panel box" }, h("strong", null, stateLabel(task, wait)), h("div", { class: "text" }, wait.reason), h("div", { class: "text" }, `Waits for ${wait.sentence}, since ${ago(wait.createdAt)}.`));
   }
 
   return h(
@@ -150,9 +177,15 @@ async function taskView(id) {
       task.state === "running" && h("button", { class: "danger", onclick: act("stop") }, "Stop turn"),
       task.state === "queued" && h("button", { onclick: act("stop") }, "Take out of the queue"),
       task.state === "waiting" && wait && !(wait.kind in NEEDS) && h("button", { onclick: act("resume") }, "Resume now"),
+      task.state !== "done" && session?.nativeId && wait?.kind !== "takeover" && h("button", { onclick: sessionAct("takeover", { when: task.state === "running" ? "after_turn" : "now" }) }, task.state === "running" ? "Take over after this turn" : "Take over"),
+      task.state !== "done" && h("button", { onclick: act("urgent", { urgent: !task.urgent }) }, task.urgent ? "Not urgent" : "Urgent"),
     ),
-    task.state !== "done" && !(task.state === "waiting" && wait?.kind === "human") && textForm("Send a message to the agent (delivered in its next turn)", "Send", (text) => api("POST", `/api/tasks/${id}/message`, { text })),
-    task.state === "done" && textForm("Continue this task with new instructions", "Reopen", (instructions) => api("POST", `/api/tasks/${id}/reopen`, { instructions })),
+    task.state !== "done" && !(task.state === "waiting" && wait?.kind === "human") && textForm("Send a message to the agent (delivered in its next turn)", "Send", (text) => api("POST", `/tasks/${id}/messages`, { text })),
+    task.state === "done" && textForm("Continue this task with new instructions", "Reopen", (instructions) => api("POST", `/tasks/${id}/reopen`, { instructions })),
+    messages.some((m) => m.state === "queued") && [
+      h("h2", null, "Messages not yet delivered"),
+      h("div", { class: "panel" }, messages.filter((m) => m.state === "queued").map((m) => h("div", { class: "row" }, h("span", { class: "title" }, m.text), h("button", { onclick: async () => (await api("DELETE", `/messages/${m.id}`), render()) }, "Cancel")))),
+    ],
     h("h2", null, "Goal"),
     h("div", { class: "panel box text" }, task.goal),
     task.handover && [h("h2", null, "Handover"), h("div", { class: "panel box text" }, task.handover)],
@@ -161,13 +194,23 @@ async function taskView(id) {
   );
 }
 
+/** One line of a turn's output. */
+function entryText(e) {
+  if (e.type === "text") return e.text;
+  if (e.type === "error") return `error: ${e.text}`;
+  if (e.type === "tool") return e.output === undefined ? `$ ${e.name} ${typeof e.input === "string" ? e.input : JSON.stringify(e.input ?? "")}` : `  ${e.ok === false ? "failed: " : ""}${e.output}`;
+  if (e.type === "patch") return e.files.map((f) => `~ ${f.change} ${f.path}`).join("\n");
+  return `tokens: ${e.usage.inputTokens} in (${e.usage.cachedTokens} cached), ${e.usage.outputTokens} out`;
+}
+
 const openTurns = new Set();
 function turnBlock(turn, latest) {
   const running = turn.endedAt === null;
   const pre = h("pre", { class: "log" }, "…");
   const load = async () => {
     const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
-    pre.textContent = (await api("GET", `/api/turns/${turn.id}/log`)) || "(no output)";
+    const { entries } = await api("GET", `/turns/${turn.id}/output`);
+    pre.textContent = entries.map(entryText).join("\n") || "(no output)";
     if (atBottom) pre.scrollTop = pre.scrollHeight;
   };
   const open = openTurns.has(turn.id) || (latest && running);
@@ -209,7 +252,7 @@ async function newTaskView() {
       onsubmit: async (e) => {
         e.preventDefault();
         try {
-          const { task } = await api("POST", "/api/tasks", { goal: goal.value, workspace: workspace.value, agent: agent.value, title: title.value || undefined });
+          const { task } = await api("POST", "/tasks", { goal: goal.value, workspace: workspace.value, agent: agent.value, title: title.value || undefined });
           localStorage.setItem("tjorch.workspace", workspace.value);
           location.hash = `#/task/${task.id}`;
         } catch (err) {
@@ -232,9 +275,9 @@ async function newTaskView() {
 }
 
 async function automationsView() {
-  const [{ automations }, { agents, defaultAgent }] = await Promise.all([api("GET", "/api/automations"), getMeta()]);
+  const [{ automations }, { agents, defaultAgent }] = await Promise.all([api("GET", "/automations"), getMeta()]);
   const act = (id, path) => async () => {
-    await api("POST", `/api/automations/${id}/${path}`, {});
+    await api("POST", `/automations/${id}/${path}`, {});
     render();
   };
   const goal = h("textarea", { required: true, placeholder: "What should the agent do each time?" });
@@ -274,7 +317,7 @@ async function automationsView() {
         onsubmit: async (e) => {
           e.preventDefault();
           try {
-            await api("POST", "/api/automations", { goal: goal.value, schedule: schedule.value, workspace: workspace.value, agent: agent.value });
+            await api("POST", "/automations", { goal: goal.value, schedule: schedule.value, workspace: workspace.value, agent: agent.value });
             render();
           } catch (err) {
             error.textContent = err.message;

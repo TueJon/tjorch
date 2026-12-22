@@ -1,0 +1,47 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { TjorchClient } from "@tjorch/client";
+import { dataDir } from "./config.js";
+
+/** A mistake in how the CLI was called; printed without a stack trace. */
+export class UsageError extends Error {}
+
+/** Where the server is: `$TJORCH_URL` (set for agents), else what the running server wrote down. */
+export function serverUrl(): string {
+  if (process.env.TJORCH_URL) return process.env.TJORCH_URL;
+  const file = join(dataDir(), "url");
+  if (!existsSync(file)) throw new UsageError("tjorch is not running. Start it with: tjorch serve");
+  return readFileSync(file, "utf8").trim();
+}
+
+/** Inside a turn the CLI acts as the agent: it may save checkpoints, create child tasks and end its turn, nothing else. */
+export const inTurn = () => (process.env.TJORCH_TURN && process.env.TJORCH_TOKEN ? { turn: Number(process.env.TJORCH_TURN), token: process.env.TJORCH_TOKEN } : null);
+
+/** The API client. An agent's CLI never sends the operator token: inside a turn only the turn token counts. */
+export function client(): TjorchClient {
+  const tokenFile = join(dataDir(), "operator-token");
+  const token = !inTurn() && existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : "";
+  return new TjorchClient({ url: serverUrl(), token, actor: process.env.TJORCH_ACTOR ?? process.env.USER ?? "local" });
+}
+
+export const out = (text: string) => void process.stdout.write(text + "\n");
+
+export const needId = (value: string | undefined, what = "a task id"): number => {
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0) throw new UsageError(`expected ${what}`);
+  return id;
+};
+
+export const needText = (value: string | undefined, what: string): string => {
+  if (!value?.trim()) throw new UsageError(`expected ${what}`);
+  return value;
+};
+
+/** An ISO time, or a time from now such as `+30m`, `+2h`, `+1d`. */
+export function parseTime(value: string): string {
+  const relative = /^\+(\d+)([smhd])$/.exec(value);
+  if (relative) return new Date(Date.now() + Number(relative[1]) * { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[relative[2] as "s" | "m" | "h" | "d"]).toISOString();
+  const time = Date.parse(value);
+  if (Number.isNaN(time)) throw new UsageError(`cannot read the time "${value}"; use ISO 8601 (2026-01-31T09:00:00Z) or a time from now (+30m, +2h, +1d)`);
+  return new Date(time).toISOString();
+}
