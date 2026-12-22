@@ -1,81 +1,206 @@
-import { join } from "node:path";
-import { Automations } from "./automations.js";
-import type { Engine } from "./engine.js";
-import { killLeftovers, runTurn, type AgentConfig, type RunContext } from "./runner.js";
+import { adapterOf, type AgentAdapter, type AgentConfig } from "./adapters/index.js";
+import { renderBrief } from "./brief.js";
+import type { ClaimedTurn, Engine, Lease } from "./engine.js";
+import { turnOutputFile, type OutputHub } from "./output.js";
+import { killLeftovers, runTurn, type RunningTurn } from "./runner.js";
+import type { Task } from "./types.js";
+import type { Argv, WorkspaceProvider } from "./workspace.js";
+
+export interface Limits {
+  /** Turns that may run at the same time per agent account. Accounts not named have no limit of their own. */
+  accounts?: Record<string, number>;
+  /** Turns that may run at the same time in one workspace (one lease key). Default 1. */
+  perWorkspace?: number;
+}
 
 export interface DispatcherOptions {
   agents: Record<string, AgentConfig>;
+  providers: WorkspaceProvider[];
   /** How many turns may run at the same time. Default 2. */
   maxParallel?: number;
-  /** Where turn logs are written: `<dataDir>/turns/<turnId>.log`. */
+  limits?: Limits;
+  /** Turn output is written to `<dataDir>/turns/<turnId>.jsonl`. */
   dataDir: string;
   url: string;
   binDir?: string;
   env?: Record<string, string>;
+  hub?: OutputHub;
   tickMs?: number;
-  run?: Pick<RunContext, "pollMs" | "killGraceMs">;
+  killGraceMs?: number;
+  /** Called on every tick before tasks are started: checks, automations. */
+  onTick?: () => void;
+  log?: (message: string) => void;
 }
 
-/** Starts queued tasks, first in first out, up to `maxParallel`, and wakes due waits. */
+interface Slot {
+  account: string;
+  lockKey: string | null;
+  run?: RunningTurn;
+  started: Promise<void>;
+}
+
+/**
+ * Starts queued tasks: urgent first, then first in, first out, within the limits. The limits are
+ * counted from the turns this process is actually running, never from the database.
+ */
 export class Dispatcher {
-  private running = new Set<Promise<void>>();
-  private busy = new Set<string>();
+  private slots = new Map<number, Slot>();
+  private releasing = new Set<number>();
   private timer: NodeJS.Timeout | undefined;
   private stopping = false;
+  private readonly providers: Map<string, WorkspaceProvider>;
 
-  constructor(private readonly engine: Engine, private readonly options: DispatcherOptions) {}
+  constructor(private readonly engine: Engine, private readonly options: DispatcherOptions) {
+    this.providers = new Map(options.providers.map((p) => [p.id, p]));
+    engine.onEvent((event) => {
+      if (event.taskId === null) return;
+      if (event.kind === "turn.stop_requested") this.slots.get(event.taskId)?.run?.interrupt("stopped", "stopped on request");
+      if (event.kind === "task.done") void this.release(event.taskId);
+    });
+  }
 
-  /** Cleans up after a previous process, then starts ticking. */
+  /** Cleans up after a previous process, then starts ticking. No turn starts before recovery is through. */
   start(): void {
-    killLeftovers(this.engine.leftoverProcesses());
-    this.engine.recover();
+    try {
+      const killed = killLeftovers(this.engine.leftoverProcesses());
+      const recovered = this.engine.recover();
+      if (killed || recovered) this.options.log?.(`recovered ${recovered} interrupted turns and ended ${killed} leftover processes`);
+    } catch (err) {
+      // A failed recovery must not keep the server down; the open turns are tried again at the next start.
+      this.options.log?.(`recovery failed: ${err instanceof Error ? err.message : err}`);
+    }
     this.timer = setInterval(() => this.tick(), this.options.tickMs ?? 1000);
     this.tick();
   }
 
   tick(): void {
     if (this.stopping) return;
-    this.engine.tick();
-    new Automations(this.engine).runDue();
-    for (const task of this.engine.queue()) {
-      if (this.running.size >= (this.options.maxParallel ?? 2)) return;
-      if (this.busy.has(task.workspace)) continue;
-      const agent = this.options.agents[task.agent];
-      if (!agent) {
-        this.engine.failStart(task.id, `no agent named "${task.agent}" is configured`);
-        continue;
+    try {
+      this.engine.tick();
+      this.options.onTick?.();
+      for (const task of this.engine.queue()) {
+        if (this.slots.size >= (this.options.maxParallel ?? 2)) return;
+        if (this.slots.has(task.id) || this.releasing.has(task.id)) continue;
+        // A task that cannot start goes to a person and leaves the queue; it never blocks the tasks behind it.
+        const config = this.options.agents[task.agent];
+        const adapter = config ? adapterOf(config) : null;
+        const provider = this.providers.get(task.provider);
+        if (!config || !adapter) this.engine.failStart(task.id, config ? `agent "${task.agent}" names an unknown adapter "${config.adapter}"` : `no agent named "${task.agent}" is configured`);
+        else if (!provider) this.engine.failStart(task.id, `no workspace provider named "${task.provider}" is available`);
+        else {
+          const account = config.account ?? task.agent;
+          const lease = this.engine.getLease(task.id);
+          if (this.count((s) => s.account === account) >= (this.options.limits?.accounts?.[account] ?? Infinity)) continue;
+          if (lease && this.workspaceFull(lease.lockKey)) continue;
+          // The slot is taken here, before anything asynchronous, so no other tick can start the task as well.
+          const slot: Slot = { account, lockKey: lease?.lockKey ?? null, started: Promise.resolve() };
+          this.slots.set(task.id, slot);
+          slot.started = this.begin(task, slot, config, adapter, provider);
+        }
       }
-      const claim = this.engine.claim(task.id, { adapter: "generic", cwd: task.workspace });
-      if (!claim) continue;
-      this.busy.add(task.workspace);
-      const run = runTurn(this.engine, claim, agent, {
-        url: this.options.url,
-        binDir: this.options.binDir,
-        env: this.options.env,
-        logFile: turnLogFile(this.options.dataDir, claim.turn.id),
-        ...this.options.run,
-      }).finally(() => {
-        this.running.delete(run);
-        this.busy.delete(task.workspace);
-        this.tick();
-      });
-      this.running.add(run);
+    } catch (err) {
+      this.options.log?.(`dispatcher tick failed: ${err instanceof Error ? err.message : err}`);
     }
   }
 
-  /** Stops claiming new work and asks every running turn to stop; resolves when all are gone. */
+  private count(match: (slot: Slot) => boolean): number {
+    return [...this.slots.values()].filter(match).length;
+  }
+
+  private workspaceFull(lockKey: string, self?: Slot): boolean {
+    return this.count((s) => s !== self && s.lockKey === lockKey) >= (this.options.limits?.perWorkspace ?? 1);
+  }
+
+  private async begin(task: Task, slot: Slot, config: AgentConfig, adapter: AgentAdapter, provider: WorkspaceProvider): Promise<void> {
+    let claim: ClaimedTurn | null = null;
+    try {
+      let lease = this.engine.getLease(task.id);
+      if (!lease) {
+        lease = await provider.acquire(task.workspace, task);
+        this.engine.setLease(task.id, lease);
+        // Only now is it known where the task runs. If that place is taken, it waits for a later tick.
+        if (this.workspaceFull(lease.lockKey, slot)) return void this.slots.delete(task.id);
+        slot.lockKey = lease.lockKey;
+      }
+      claim = this.engine.claim(task.id, { adapter: adapter.id, cwd: lease.cwd });
+      if (!claim) return void this.slots.delete(task.id);
+      const resume = claim.turn.mode === "resume" ? claim.session.nativeId : null;
+      const headless = adapter.headless(config, renderBrief(this.engine.briefData(claim.turn.id)), resume);
+      const argv = await provider.command(lease, { agent: adapter.id, command: config.command, args: headless.args, mode: "headless", taskId: task.id, sessionId: claim.session.id });
+      slot.run = runTurn(
+        this.engine,
+        claim,
+        { ...argv, env: { ...config.env, ...argv.env }, stdin: headless.stdin, parser: adapter.parser(claim.nativeTotals), timeoutMinutes: config.timeoutMinutes },
+        { url: this.options.url, binDir: this.options.binDir, env: this.options.env, hub: this.options.hub, killGraceMs: this.options.killGraceMs, outputFile: turnOutputFile(this.options.dataDir, claim.turn.id) },
+      );
+      void slot.run.done.finally(() => {
+        this.slots.delete(task.id); // the slot is freed whatever happened to the turn
+        this.tick();
+      });
+    } catch (err) {
+      this.slots.delete(task.id);
+      const message = err instanceof Error ? err.message : String(err);
+      try {
+        if (claim) this.engine.endTurn(claim.turn.id, { exit: "failed", diagnostic: `could not start: ${message}` });
+        else this.engine.failStart(task.id, message);
+      } catch (inner) {
+        this.options.log?.(`task ${task.id} could not be started or parked: ${inner instanceof Error ? inner.message : inner}`);
+      }
+    }
+  }
+
+  /** Gives the workspace of a finished task back to its provider. */
+  private async release(taskId: number): Promise<void> {
+    const lease = this.engine.getLease(taskId);
+    const provider = this.providers.get(this.engine.getTask(taskId).provider);
+    if (!lease || !provider || this.releasing.has(taskId)) return;
+    this.releasing.add(taskId);
+    try {
+      await provider.release(lease);
+      this.engine.setLease(taskId, null);
+    } catch (err) {
+      this.options.log?.(`workspace of task ${taskId} was not released: ${err instanceof Error ? err.message.trim() : err}`);
+    } finally {
+      this.releasing.delete(taskId);
+    }
+  }
+
+  /**
+   * The command line that opens a task's session in a terminal. It comes from the same adapter and
+   * the same provider as a turn, so a person works under the same rules as the agent.
+   */
+  async terminal(taskId: number): Promise<Argv & { sessionId: number }> {
+    const task = this.engine.getTask(taskId);
+    const session = this.engine.currentSession(taskId);
+    const config = this.options.agents[task.agent];
+    const adapter = config ? adapterOf(config) : null;
+    const provider = this.providers.get(task.provider);
+    const lease = this.engine.getLease(taskId);
+    if (!session?.nativeId || !config || !adapter?.terminal || !provider || !lease) throw new Error(`the session of task ${taskId} cannot be opened in a terminal`);
+    const argv = await provider.command(lease, { agent: adapter.id, command: config.command, args: adapter.terminal(config, session.nativeId), mode: "terminal", taskId, sessionId: session.id });
+    return { ...argv, env: { ...this.options.env, ...config.env, ...argv.env, TJORCH_URL: this.options.url, TJORCH_TASK: String(taskId) }, sessionId: session.id };
+  }
+
+  /** Whether the agent of a task has a CLI session a person could open. */
+  canTakeOver(task: Task): boolean {
+    const config = this.options.agents[task.agent];
+    return !!config && !!adapterOf(config)?.terminal;
+  }
+
+  /**
+   * Stops claiming new work and ends every running turn as interrupted by a restart, which lets the
+   * tasks continue by themselves at the next start. Resolves when all agent processes are gone.
+   */
   async stop(): Promise<void> {
     this.stopping = true;
     clearInterval(this.timer);
-    for (const task of this.engine.listTasks({ state: "running" })) this.engine.stop(task.id, "tjorch");
-    await Promise.all(this.running);
+    await Promise.all([...this.slots.values()].map((s) => s.started));
+    const runs = [...this.slots.values()].flatMap((s) => (s.run ? [s.run] : []));
+    for (const run of runs) run.interrupt("interrupted", "the server stopped during the turn", { kind: "restart" });
+    await Promise.all(runs.map((run) => run.done));
   }
 
   get activeTurns(): number {
-    return this.running.size;
+    return this.slots.size;
   }
-}
-
-export function turnLogFile(dataDir: string, turnId: number): string {
-  return join(dataDir, "turns", `${turnId}.log`);
 }

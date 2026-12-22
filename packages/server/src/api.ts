@@ -3,7 +3,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { Automations, CommandError, turnLogFile, type Disposition, type Engine } from "@tjorch/core";
+import { Automations, CommandError, readEntries, type Disposition, type Engine } from "@tjorch/core";
 
 export interface ApiOptions {
   engine: Engine;
@@ -80,10 +80,8 @@ export function createApi(options: ApiOptions): Server {
   route("GET", "/api/events", ({ query }) => ({ events: engine.events({ after: Number(query.get("after") ?? 0), limit: 500 }) }));
   route("GET", "/api/turns/:id/log", ({ params, res }) => {
     engine.getTurn(id(params));
-    const file = turnLogFile(options.dataDir, id(params));
     res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
-    if (!existsSync(file)) return void res.end("");
-    createReadStream(file).pipe(res);
+    res.end(readEntries(options.dataDir, id(params)).map((e) => (e.type === "text" || e.type === "error" ? e.text : JSON.stringify(e))).join("\n") + "\n");
     return undefined;
   });
 

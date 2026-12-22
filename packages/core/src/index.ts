@@ -4,6 +4,9 @@ export { Engine, canonicalDirectory, normalizeDecision, type BriefData, type Cla
 export { PROTOCOL, renderBrief, describeTurn } from "./brief.js";
 export { describeWait, waitKey, checkKey, canonical } from "./waits.js";
 export { Automations } from "./automations.js";
-export { runTurn, killLeftovers, processStart, type AgentConfig, type RunContext } from "./runner.js";
-export { Dispatcher, turnLogFile, type DispatcherOptions } from "./dispatcher.js";
+export { adapterOf, claudeAdapter, codexAdapter, genericAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
+export { runTurn, killLeftovers, processStart, type Launch, type RunContext, type RunningTurn } from "./runner.js";
+export { OutputHub, readEntries, turnOutputFile } from "./output.js";
+export { directoryProvider, type Argv, type CommandRequest, type DirectoryProviderOptions, type WorkspaceProvider } from "./workspace.js";
+export { Dispatcher, type DispatcherOptions, type Limits } from "./dispatcher.js";
 export { parseCron, cronMatches } from "./cron.js";

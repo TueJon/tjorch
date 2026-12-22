@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
-import { Dispatcher, Engine, openDb, type AgentConfig } from "@tjorch/core";
+import { Automations, Dispatcher, Engine, directoryProvider, openDb, type AgentConfig } from "@tjorch/core";
 import { createApi } from "./api.js";
 import { loadPlugins, type PluginHost } from "./plugins.js";
 
@@ -96,6 +96,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     retryMs: options.pluginRetryMs,
   });
 
+  const automations = new Automations(engine);
   const dispatcher = new Dispatcher(engine, {
     agents: options.agents,
     maxParallel: options.maxParallel,
@@ -103,7 +104,9 @@ export async function serve(options: ServeOptions): Promise<Running> {
     url,
     binDir: options.binDir,
     tickMs: options.tickMs,
-    run: options.run,
+    killGraceMs: options.run?.killGraceMs,
+    providers: [directoryProvider({ worktreeRoot: join(options.dataDir, "worktrees") })],
+    onTick: () => void automations.runDue(),
   });
   dispatcher.start();
 
