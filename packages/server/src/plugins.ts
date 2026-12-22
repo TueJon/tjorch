@@ -47,9 +47,12 @@ export async function loadPlugins(options: {
         create: (input) => engine.createTask({ ...input, createdBy: actor }),
         get: (id) => engine.getTask(id),
         list: (filter) => engine.listTasks(filter),
-        wait: (id) => engine.activeWait(id),
-        message: (id, text) => engine.message(id, text, actor),
-        answer: (id, waitId, answer) => engine.answer(id, waitId, answer, actor),
+        wait: (id) => {
+          const wait = engine.activeWait(id);
+          return wait && { id: wait.id, kind: wait.kind, reason: wait.reason, question: wait.decision?.question ?? null, options: wait.decision?.options.map((o) => o.label) ?? null };
+        },
+        message: (id, text) => (engine.message(id, text, actor), engine.getTask(id)),
+        answer: (id, waitId, answer) => (engine.answer([{ decision: waitId, revision: engine.findWait(waitId)?.decision?.revision ?? 0, text: answer }], actor), engine.getTask(id)),
         resume: (id) => engine.resume(id, actor),
         stop: (id) => engine.stop(id, actor),
         reopen: (id, instructions) => engine.reopen(id, instructions, actor),

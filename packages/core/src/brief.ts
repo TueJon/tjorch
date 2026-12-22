@@ -1,0 +1,101 @@
+import type { BriefData } from "./engine.js";
+import type { Task, Turn, Wait } from "./types.js";
+
+/**
+ * The core instructions: everything an agent has to know to work on a task. Kept below 2 KB; the
+ * details of each command come from `tjorch turn --help` and from the refusals of the server.
+ */
+export const PROTOCOL = `## How to end this turn
+Finish with exactly one \`tjorch turn\` command, then stop. The first one counts and cannot be changed.
+- \`tjorch turn done "<result>"\`: the goal is reached.
+- \`tjorch turn ask "<question>" --recommend "<option>" --option "<other option>" [--done "<what you did>"] [--effect "<what the answer starts>"] [--risk low|medium|high --risk-text "<what could go wrong>"]\`: a person must decide. Ask one question that can be answered without reading anything else. Without options the answer is free text.
+- \`tjorch turn wait "<reason>" --check <name> [--arg key=value] --until <time>\`: the server checks the condition and wakes you with the evidence. Also \`--until <time>\` alone, \`--for-task <id>\` or \`--for-children\`. Never poll by ending and starting turns.
+- \`tjorch turn handback "<reason>"\`: you cannot continue; a person takes the next move.
+- \`tjorch turn next "<notes>"\`: only when you need a new start with an empty context.
+
+While you work:
+- \`tjorch turn checkpoint "<state and next steps>"\` saves your notes and does not end the turn. Save one before long steps: a later turn may start without your memory.
+- \`tjorch task new "<goal>"\` creates a child task.
+
+Being blocked by another task or a check is a wait, never a question. Times are ISO 8601 or relative, such as \`+30m\`.`;
+
+const RESUMED = "## How to end this turn\nAs before: exactly one `tjorch turn` command (`tjorch turn --help` lists them), then stop.";
+
+/**
+ * The brief of a turn. A fresh agent gets the goal, the saved notes and the instructions. A resumed
+ * one already has them in its context and gets only what is new: why it runs and what changed.
+ */
+export function renderBrief(data: BriefData): string {
+  const { task, turn, previous } = data;
+  const fresh = turn.mode === "fresh";
+  const parts: string[] = [`# Task ${task.id}: ${task.title}`, `Turn ${turn.seq}. It is ${data.now}.`];
+  if (fresh) {
+    parts.push("", "## Goal", task.goal);
+    if (data.scope) parts.push("", "## What you may do without asking", data.scope, "Ask before anything beyond that.");
+  }
+
+  const why = reasons(data);
+  if (why.length) parts.push("", "## Why you are running", ...why);
+  if (data.messages.length) parts.push("", "## New messages", ...data.messages.map((m) => `- ${m.actor}, ${m.createdAt}: ${m.text}`));
+
+  parts.push("", "## State");
+  if (!fresh) parts.push("You continue your own session; your notes are as you left them.");
+  else if (task.handover) parts.push(previous ? "You start with an empty context. Notes saved by the turn before:" : "Notes:", task.handover);
+  else parts.push(previous ? "You start with an empty context and no notes were saved. Look at the workspace before you continue." : "Nothing has been done yet.");
+
+  parts.push("", fresh ? PROTOCOL : RESUMED);
+  return parts.join("\n");
+}
+
+function reasons(data: BriefData): string[] {
+  const { turn, previous } = data;
+  const lines: string[] = [];
+  if (previous && previous.exit !== "ok") {
+    const how = previous.exit === "failed" ? "failed" : `was ${previous.exit}`;
+    lines.push(`Your previous turn ${how}${previous.diagnostic ? `: ${previous.diagnostic}` : ""}. Check what it left behind before you continue.`);
+    if (previous.disposition) lines.push(`It had chosen "${previous.disposition.kind}", which did not take effect. Choose again when you are done.`);
+  }
+  if (turn.reminder) lines.push("Your previous turn ended without a next action. Do not redo the work. Choose the next action now.");
+  if (previous?.exit === "ok" && previous.disposition?.kind === "done") {
+    lines.push(`You reported done ("${previous.disposition.result}"), but a message arrived that you had not seen. Deal with it, then end the turn again.`);
+  }
+  for (const wait of data.waits) lines.push(...wakeReason(wait, data.awaited));
+  return lines;
+}
+
+function wakeReason(wait: Wait, awaited: Task[]): string[] {
+  const tasks = () => awaited.map((t) => `- Task ${t.id} "${t.title}" is ${t.state}${t.result ? `: ${t.result}` : ""}`);
+  switch (wait.closedCause) {
+    case "answered": {
+      const answer = wait.answer!;
+      const label = wait.decision!.options.find((o) => o.id === answer.option)?.label;
+      return [`${answer.by} answered your question.`, `Question: ${wait.decision!.question}`, `Answer: ${[label, answer.text].filter(Boolean).join(" — ")}`];
+    }
+    case "check":
+      return [`The check ${wait.check!.name} is true. You waited: ${wait.reason}`, `Evidence: ${JSON.stringify(wait.evidence?.evidence ?? null)}`];
+    case "deadline":
+      if (wait.kind === "check") {
+        return [
+          `The deadline of your wait passed and the check ${wait.check!.name} has not become true. That is not a success: look yourself, then decide. You waited: ${wait.reason}`,
+          `Last evidence: ${wait.evidence ? JSON.stringify(wait.evidence.error ?? wait.evidence.evidence) : "the check never ran"}`,
+        ];
+      }
+      return [`The deadline of your wait passed before the tasks were done. You waited: ${wait.reason}`, ...tasks()];
+    case "due":
+      if (wait.kind === "time") return [`The time you waited for has come. You waited: ${wait.reason}`];
+      return [`What you waited for is done. You waited: ${wait.reason}`, ...tasks()];
+    case "handback":
+      return [`A person took over your session in a terminal and handed it back with this note:`, wait.note ?? ""];
+    case "resumed":
+      return [`A person sent the task back to work. It had been waiting for ${wait.sentence}.`];
+    case "message":
+      return ["A person replied; see the messages below."];
+    default:
+      return [];
+  }
+}
+
+/** One line for lists: how a turn ended. */
+export function describeTurn(turn: Turn): string {
+  return `${turn.exit ?? "running"}${turn.disposition ? ` → ${turn.disposition.kind}` : ""}${turn.diagnostic ? ` (${turn.diagnostic})` : ""}`;
+}

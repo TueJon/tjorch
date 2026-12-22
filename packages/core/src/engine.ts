@@ -1,49 +1,107 @@
 import { createHash, randomBytes } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
-import type { DatabaseSync } from "node:sqlite";
-import { cronMatches, parseCron } from "./cron.js";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import { rowToEvent, rowToMessage, rowToSession, rowToTask, rowToTurn, rowToWait, type Row } from "./rows.js";
 import {
   CommandError,
-  type Automation,
-  type NewAutomation,
+  type Answer,
+  type AnswerInput,
+  type AnswerResult,
+  type CheckEvidence,
+  type CheckRef,
+  type Decision,
+  type DecisionInput,
   type Disposition,
+  type Failure,
+  type Message,
   type NewTask,
+  type Session,
   type Task,
   type TaskEvent,
   type Turn,
   type TurnExit,
+  type Usage,
   type Wait,
+  type WaitGroup,
   type WaitKind,
+  type WakeCause,
 } from "./types.js";
+import { checkKey, waitKey } from "./waits.js";
 
 export interface EngineOptions {
-  /** A task that has used this many turns is handed back to the human instead of running again. */
-  turnBudget?: number;
+  /** Turns a task without a parent may use, together with the tasks created from it. Default 50; null for no limit. */
+  turnBudget?: number | null;
+  /** The same in tokens (input plus output). Default: no limit. */
+  tokenBudget?: number | null;
+  /** A turn continues the agent's session only if the last turn ended less than this long ago. Default 30. */
+  resumeWithinMinutes?: number;
+  /** … and only if the session's context is smaller than this. Default 60,000. */
+  resumeBelowTokens?: number;
   /** Clock, injectable for tests. */
   now?: () => Date;
+}
+
+/** Where a turn runs; the dispatcher gets it from the workspace provider. */
+export interface Lease {
+  cwd: string;
+  /** Turns whose leases share a key count against the workspace limit together. */
+  lockKey: string;
+  /** Whatever the provider needs to release the lease again. */
+  data?: Record<string, unknown>;
 }
 
 export interface ClaimedTurn {
   task: Task;
   turn: Turn;
+  session: Session;
   /** Secret the agent presents to end this turn. Only returned here, stored hashed. */
   token: string;
+  /** What the adapter stored about the session after its last turn (e.g. a running token total). */
+  nativeTotals: unknown;
+}
+
+export interface TurnOutcome {
+  exit: TurnExit;
+  diagnostic?: string;
+  failure?: Failure;
+  usage?: Usage;
+  nativeTotals?: unknown;
+}
+
+/** Everything a brief is rendered from. Stored state only. */
+export interface BriefData {
+  task: Task;
+  turn: Turn;
+  previous: Turn | null;
+  /** Waits that ended since the last brief, oldest first. */
+  waits: Wait[];
+  /** State of the tasks those waits were about. */
+  awaited: Task[];
+  messages: Message[];
+  /** What an automation's task may do without asking. */
+  scope: string | null;
+  now: string;
 }
 
 const hash = (token: string) => createHash("sha256").update(token).digest("hex");
+const blank = (text: string | undefined | null): text is undefined | null | "" => !text?.trim();
 
 /**
  * The task state machine. Every change to a task goes through one of these commands, each in one
  * transaction, each leaving an event. Nothing outside this class writes task state.
  */
 export class Engine {
-  private readonly turnBudget: number;
   private readonly now: () => Date;
+  private readonly resumeWithinMs: number;
+  private readonly resumeBelowTokens: number;
   private listeners: Array<(event: TaskEvent) => void> = [];
+  /** Says whether a plugin provides a check; set by whoever owns the check registry. */
+  checkExists: (name: string) => boolean = () => false;
 
-  constructor(private readonly db: DatabaseSync, options: EngineOptions = {}) {
-    this.turnBudget = options.turnBudget ?? 50;
+  constructor(readonly db: DatabaseSync, private readonly options: EngineOptions = {}) {
     this.now = options.now ?? (() => new Date());
+    this.resumeWithinMs = (options.resumeWithinMinutes ?? 30) * 60_000;
+    this.resumeBelowTokens = options.resumeBelowTokens ?? 60_000;
   }
 
   /** Called after each committed event. Listener errors never affect the command. */
@@ -51,90 +109,148 @@ export class Engine {
     this.listeners.push(listener);
   }
 
-  // ---------------------------------------------------------------- commands (human / client)
+  // ---------------------------------------------------------------- commands (person / client)
 
-  createTask(input: NewTask): Task {
+  createTask(input: NewTask & { automationId?: number }): Task {
     const actor = input.createdBy ?? "local";
-    if (!input.goal.trim()) throw new CommandError("invalid_input", "goal must not be empty");
+    if (blank(input.goal)) throw new CommandError("invalid_input", "goal must not be empty");
+    if (blank(input.agent)) throw new CommandError("invalid_input", "agent must not be empty");
     return this.tx(() => {
-      if (input.requestId) {
-        const seen = this.db.prepare("select result from receipts where actor = ? and request_id = ?").get(actor, input.requestId) as
-          | { result: string }
-          | undefined;
-        if (seen) return this.getTask(Number(seen.result));
-      }
       if (input.parentId !== undefined) this.getTask(input.parentId);
-      // The canonical path, so two spellings of one directory cannot run two agents in it at once.
-      let workspace: string;
-      try {
-        workspace = realpathSync(input.workspace);
-        if (!statSync(workspace).isDirectory()) throw new Error("not a directory");
-      } catch {
-        throw new CommandError("invalid_input", `workspace "${input.workspace}" is not an existing directory`);
-      }
+      const provider = input.provider ?? "directory";
+      const workspace = provider === "directory" ? canonicalDirectory(input.workspace) : input.workspace;
+      if (blank(workspace)) throw new CommandError("invalid_input", "workspace must not be empty");
       const at = this.stamp();
       const title = input.title?.trim() || input.goal.trim().split("\n")[0]!.slice(0, 80);
-      const res = this.db
-        .prepare(
-          `insert into tasks (title, goal, workspace, agent, agent_options, parent_id, state, created_by, created_at, updated_at, queued_at)
-           values (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`,
-        )
-        .run(title, input.goal, workspace, input.agent, JSON.stringify(input.agentOptions ?? {}), input.parentId ?? null, actor, at, at, at);
-      const id = Number(res.lastInsertRowid);
-      if (input.requestId) {
-        this.db.prepare("insert into receipts (actor, request_id, result, at) values (?, ?, ?, ?)").run(actor, input.requestId, String(id), at);
+      // A default budget belongs to the task a person or automation started; tasks created from it count against it.
+      const root = input.parentId === undefined;
+      const turns = input.budget?.turns !== undefined ? input.budget.turns : root ? (this.options.turnBudget === undefined ? 50 : this.options.turnBudget) : null;
+      const tokens = input.budget?.tokens !== undefined ? input.budget.tokens : root ? (this.options.tokenBudget ?? null) : null;
+      for (const [name, value] of [["turns", turns], ["tokens", tokens]] as const) {
+        if (value !== null && (!Number.isInteger(value) || value <= 0)) throw new CommandError("invalid_input", `budget.${name} must be a positive whole number`);
       }
-      this.emit(id, null, actor, "task.created", { parentId: input.parentId ?? null });
+      const res = this.run(
+        `insert into tasks (title, goal, provider, workspace, workspace_options, agent, agent_options, parent_id, automation_id, state, urgent,
+           budget_turns, budget_tokens, created_by, created_at, updated_at, queued_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
+        title, input.goal, provider, workspace, JSON.stringify(input.workspaceOptions ?? {}), input.agent, JSON.stringify(input.agentOptions ?? {}),
+        input.parentId ?? null, input.automationId ?? null, input.urgent ? 1 : 0, turns, tokens, actor, at, at, at,
+      );
+      const id = Number(res.lastInsertRowid);
+      this.emit(id, null, actor, "task.created", { parentId: input.parentId ?? null, urgent: !!input.urgent });
       return this.getTask(id);
     });
   }
 
-  /** A note from a human. Delivered in the next turn's brief; resumes a task that waits for the human. */
-  message(taskId: number, text: string, actor = "local"): Task {
-    if (!text.trim()) throw new CommandError("invalid_input", "message must not be empty");
+  /**
+   * A note from a person. It is queued and goes into the brief of the task's next turn. It wakes a
+   * task that waits for a person, and it never answers a decision.
+   */
+  message(taskId: number, text: string, actor = "local"): Message {
+    if (blank(text)) throw new CommandError("invalid_input", "message must not be empty");
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (task.state === "done") throw new CommandError("invalid_state", "task is done; reopen it to continue");
-      this.emit(taskId, null, actor, "message", { text });
+      const message = this.queueMessage(taskId, text, actor);
       const wait = this.activeWait(taskId);
-      if (wait?.kind === "human") this.wake(taskId, wait, actor, "message");
-      return this.getTask(taskId);
+      if (wait?.kind === "human") this.wake(wait, actor, "message");
+      return message;
     });
   }
 
-  /** Answers the task's open decision. `waitId` must be the current one, so a late answer cannot hit a new question. */
-  answer(taskId: number, waitId: number, answer: string, actor = "local"): Task {
+  /** Takes a message back. Only possible while no turn has received it. */
+  cancelMessage(messageId: number, actor = "local"): Message {
     return this.tx(() => {
-      const wait = this.activeWait(taskId);
-      if (!wait || wait.kind !== "decision" || wait.id !== waitId) {
-        throw new CommandError("invalid_state", "this decision is no longer open");
-      }
-      if (!answer.trim()) throw new CommandError("invalid_input", "answer must not be empty");
-      this.db.prepare("update waits set answer = ? where id = ?").run(answer, wait.id);
-      this.emit(taskId, null, actor, "decision.answered", { waitId, answer });
-      this.wake(taskId, wait, actor, "answer");
-      return this.getTask(taskId);
+      const message = this.getMessage(messageId);
+      if (message.state === "cancelled") return message;
+      if (message.state === "delivered") throw new CommandError("invalid_state", `message ${messageId} was already delivered to turn ${message.turnId}`);
+      this.run("update messages set state = 'cancelled' where id = ?", messageId);
+      this.emit(message.taskId, null, actor, "message.cancelled", { messageId });
+      return this.getMessage(messageId);
     });
   }
 
-  /** Puts a waiting task back in the queue, whatever it was waiting for. */
+  /**
+   * Answers one or many decisions. Each item names the revision the person saw. Every item gets its
+   * own result; an item that cannot apply changes nothing and does not stop the others.
+   */
+  answer(items: AnswerInput[], actor = "local"): AnswerResult[] {
+    return this.tx(() => {
+      // Refuse a malformed batch as a whole, before anything is applied.
+      const waits = items.map((item) => {
+        const wait = this.findWait(Number(item.decision));
+        if (!wait?.decision) throw new CommandError("not_found", `decision ${item.decision} does not exist`);
+        if (blank(item.option) && blank(item.text)) throw new CommandError("invalid_input", `decision ${wait.id}: an answer needs an option or a text`);
+        if (!blank(item.option) && !wait.decision.options.some((o) => o.id === item.option)) {
+          throw new CommandError("invalid_input", `decision ${wait.id} has no option "${item.option}"; options: ${wait.decision.options.map((o) => o.id).join(", ") || "none, answer with a text"}`);
+        }
+        return wait;
+      });
+      return items.map((item, i): AnswerResult => {
+        const wait = this.findWait(waits[i]!.id)!; // read again: an earlier item of this batch may have answered it
+        const base = { decision: wait.id, current: wait.decision!, open: wait.closedAt === null };
+        if (wait.answer) return { ...base, result: "already_answered" };
+        if (wait.closedAt !== null || wait.decision!.revision !== Number(item.revision)) return { ...base, result: "changed" };
+        const answer: Answer = { option: blank(item.option) ? null : item.option, text: blank(item.text) ? null : item.text.trim(), by: actor, at: this.stamp() };
+        this.run("update waits set answer = ? where id = ?", JSON.stringify(answer), wait.id);
+        this.emit(wait.taskId, null, actor, "decision.answered", { waitId: wait.id, answer });
+        this.wake(wait, actor, "answered");
+        return { ...base, open: false, result: "answered" };
+      });
+    });
+  }
+
+  /** Changes an open decision. Answers given to the earlier revision come back as `changed`. */
+  reviseDecision(waitId: number, patch: Partial<DecisionInput>, actor = "local"): Wait {
+    return this.tx(() => {
+      const wait = this.findWait(waitId);
+      if (!wait?.decision) throw new CommandError("not_found", `decision ${waitId} does not exist`);
+      if (wait.closedAt !== null) throw new CommandError("invalid_state", `decision ${waitId} is no longer open`);
+      const current = wait.decision;
+      const decision = normalizeDecision(
+        {
+          question: patch.question ?? current.question,
+          done: patch.done ?? current.done ?? undefined,
+          effect: patch.effect ?? current.effect ?? undefined,
+          risk: patch.risk ?? current.risk ?? undefined,
+          options: patch.options ?? current.options,
+          rule: patch.rule ?? current.rule ?? undefined,
+          group: patch.group ?? current.group ?? undefined,
+        },
+        current.revision + 1,
+      );
+      this.run("update waits set decision = ?, reason = ? where id = ?", JSON.stringify(decision), decision.question, waitId);
+      this.emit(wait.taskId, null, actor, "decision.revised", { waitId, revision: decision.revision });
+      return this.findWait(waitId)!;
+    });
+  }
+
+  /** Sends a waiting task back to work. A decision must be answered and a take-over handed back instead. */
   resume(taskId: number, actor = "local"): Task {
     return this.tx(() => {
       const task = this.getTask(taskId);
       const wait = this.activeWait(taskId);
       if (task.state !== "waiting" || !wait) throw new CommandError("invalid_state", `task is ${task.state}, not waiting`);
-      this.wake(taskId, wait, actor, "resume");
+      if (wait.kind === "decision") throw new CommandError("invalid_state", "the task waits for a decision; answer it, or take the session over");
+      if (wait.kind === "takeover") throw new CommandError("invalid_state", "the session is taken over; hand it back to continue");
+      // Only a person sending a stopped task back to work refills the budget that stopped it.
+      const budgetOf = (this.one("select budget_of from waits where id = ?", wait.id) as { budget_of: number | null }).budget_of;
+      if (budgetOf !== null) {
+        const used = this.subtreeUsage(budgetOf);
+        this.run("update tasks set budget_turns_base = ?, budget_tokens_base = ? where id = ?", used.turns, used.tokens, budgetOf);
+      }
+      this.wake(wait, actor, "resumed");
       return this.getTask(taskId);
     });
   }
 
-  /** Asks the running turn to stop, or takes a queued task out of the queue. The human owns the next move. */
+  /** Asks the running turn to stop, or takes a queued task out of the queue. A person owns the next move. */
   stop(taskId: number, actor = "local"): Task {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (task.state === "running") {
-        this.db.prepare("update turns set stop_requested = 1 where task_id = ? and ended_at is null").run(taskId);
-        this.emit(taskId, this.activeTurn(taskId)?.id ?? null, actor, "turn.stop_requested", {});
+        this.run("update turns set stop_requested = 1 where task_id = ? and ended_at is null", taskId);
+        this.emit(taskId, this.activeTurn(taskId)?.id ?? null, actor, "turn.stop_requested", { cause: "stop" });
       } else if (task.state === "queued") {
         this.park(taskId, "human", { reason: "stopped by " + actor }, actor);
       } else {
@@ -149,49 +265,142 @@ export class Engine {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (task.state !== "done") throw new CommandError("invalid_state", `task is ${task.state}, not done`);
-      if (!instructions.trim()) throw new CommandError("invalid_input", "instructions must not be empty");
-      this.emit(taskId, null, actor, "message", { text: instructions });
-      this.refillBudget(taskId);
+      if (blank(instructions)) throw new CommandError("invalid_input", "instructions must not be empty");
+      this.queueMessage(taskId, instructions, actor);
       this.setState(taskId, "queued", { result: null });
       this.emit(taskId, null, actor, "task.reopened", {});
       return this.getTask(taskId);
     });
   }
 
+  /** Urgent tasks start before all others. */
+  setUrgent(taskId: number, urgent: boolean, actor = "local"): Task {
+    return this.tx(() => {
+      const task = this.getTask(taskId);
+      if (task.urgent === urgent) return task;
+      this.run("update tasks set urgent = ?, updated_at = ?, revision = revision + 1 where id = ?", urgent ? 1 : 0, this.stamp(), taskId);
+      this.emit(taskId, null, actor, "task.urgent", { urgent });
+      return this.getTask(taskId);
+    });
+  }
+
+  /**
+   * A person takes the agent's session. `now` stops the running turn; `after_turn` lets it end
+   * first. From then on no turn starts until `handBack`: whatever happens to the terminal or the
+   * connection, the agent does not continue.
+   */
+  takeOver(taskId: number, when: "now" | "after_turn", actor = "local"): Task {
+    return this.tx(() => {
+      const task = this.getTask(taskId);
+      const session = this.currentSession(taskId);
+      if (task.state === "done") throw new CommandError("invalid_state", "task is done; reopen it first");
+      if (!session?.nativeId) throw new CommandError("invalid_state", "this task has no agent session that could be taken over yet");
+      const wait = this.activeWait(taskId);
+      if (wait?.kind === "takeover") throw new CommandError("invalid_state", `the session is already taken over (${session.owner})`);
+      if (task.state === "running") {
+        this.run("update tasks set takeover = ? where id = ?", actor, taskId);
+        const turnId = this.activeTurn(taskId)?.id ?? null;
+        if (when === "now") {
+          this.run("update turns set stop_requested = 1 where id = ?", turnId);
+          this.emit(taskId, turnId, actor, "turn.stop_requested", { cause: "takeover" });
+        }
+        this.emit(taskId, turnId, actor, "session.takeover_requested", { sessionId: session.id, when });
+      } else {
+        if (wait) this.close(wait, "takeover");
+        this.beginTakeover(taskId, session, actor);
+      }
+      return this.getTask(taskId);
+    });
+  }
+
+  /** Ends a take-over. The note goes into the next brief, and the next turn continues the same session. */
+  handBack(taskId: number, note: string, actor = "local"): Task {
+    return this.tx(() => {
+      const wait = this.activeWait(taskId);
+      const session = this.currentSession(taskId);
+      if (wait?.kind !== "takeover" || !session) throw new CommandError("invalid_state", "this task's session is not taken over");
+      if (blank(note)) throw new CommandError("invalid_input", "hand back with a note that says what you did and what comes next");
+      if (session.terminal) throw new CommandError("invalid_state", "the terminal is still running; end it before handing back");
+      this.run("update waits set note = ? where id = ?", note.trim(), wait.id);
+      this.run("update sessions set owner = 'agent', resume_next = 1, last_used_at = ? where id = ?", this.stamp(), session.id);
+      this.emit(taskId, null, actor, "session.handed_back", { sessionId: session.id, note: note.trim() });
+      this.wake(wait, actor, "handback");
+      return this.getTask(taskId);
+    });
+  }
+
+  /**
+   * Runs a write once per actor and request key. A repeat returns what the first call returned and
+   * changes nothing, also when the first call's effect has long moved on.
+   */
+  once<T>(actor: string, requestKey: string, command: () => T): T {
+    return this.tx(() => {
+      const seen = this.one("select result from receipts where actor = ? and request_id = ?", actor, requestKey) as { result: string } | undefined;
+      if (seen) return JSON.parse(seen.result) as T;
+      const result = command();
+      this.run("insert into receipts (actor, request_id, result, at) values (?, ?, ?, ?)", actor, requestKey, JSON.stringify(result ?? null), this.stamp());
+      return result;
+    });
+  }
+
   // ---------------------------------------------------------------- commands (dispatcher / runner)
 
-  /** Takes the oldest queued task and opens a turn on it. Returns null when nothing is runnable. */
-  claimNext(): ClaimedTurn | null {
+  /** Queued tasks in the order they should start: urgent ones first, then first in, first out. */
+  queue(): Task[] {
+    return this.all("select * from tasks where state = 'queued' order by urgent desc, queued_at, id").map(rowToTask);
+  }
+
+  /**
+   * Opens a turn on a queued task: decides between a fresh context and resuming the session, hands
+   * the queued messages to the turn and takes the task out of the queue, all in one transaction.
+   * Returns null when the task is not queued any more or its budget is used up.
+   */
+  claim(taskId: number, start: { adapter: string; cwd: string }): ClaimedTurn | null {
     return this.tx(() => {
-      for (;;) {
-        // Oldest queued task whose workspace no other agent is working in right now.
-        const row = this.db
-          .prepare(
-            `select id, budget_from_seq from tasks t where state = 'queued'
-               and not exists (select 1 from tasks r where r.state = 'running' and r.workspace = t.workspace)
-             order by queued_at, id limit 1`,
-          )
-          .get() as { id: number; budget_from_seq: number } | undefined;
-        if (!row) return null;
-        const task = this.getTask(row.id);
-        const used = (this.db.prepare("select count(*) n from turns where task_id = ?").get(task.id) as { n: number }).n;
-        if (used - row.budget_from_seq >= this.turnBudget) {
-          this.park(task.id, "human", { reason: `turn budget of ${this.turnBudget} used up` }, "tjorch");
-          continue;
-        }
-        const last = this.db.prepare("select * from turns where task_id = ? order by seq desc limit 1").get(task.id) as Record<string, unknown> | undefined;
-        const lastTurn = last ? rowToTurn(last) : null;
-        const reminder = lastTurn !== null && lastTurn.exit === "ok" && lastTurn.disposition === null && !lastTurn.reminder;
-        const token = randomBytes(24).toString("base64url");
-        const at = this.stamp();
-        const res = this.db
-          .prepare("insert into turns (task_id, seq, agent, token_hash, started_at, reminder, brief_through) values (?, ?, ?, ?, ?, ?, ?)")
-          .run(task.id, used + 1, task.agent, hash(token), at, reminder ? 1 : 0, this.lastEventId());
-        const turnId = Number(res.lastInsertRowid);
-        this.setState(task.id, "running");
-        this.emit(task.id, turnId, "tjorch", "turn.started", { seq: used + 1, reminder });
-        return { task: this.getTask(task.id), turn: this.getTurn(turnId), token };
+      const task = this.getTask(taskId);
+      if (task.state !== "queued") return null;
+      const spent = this.spentBudget(taskId);
+      if (spent) {
+        this.park(taskId, "human", { reason: spent.text, budgetOf: spent.of }, "tjorch");
+        return null;
       }
+      const previous = this.lastTurn(taskId);
+      const reminder = previous !== null && previous.exit === "ok" && previous.disposition === null && !previous.reminder;
+      const at = this.stamp();
+
+      let session = this.currentSession(taskId);
+      const forced = session ? (this.one("select resume_next from sessions where id = ?", session.id) as { resume_next: number }).resume_next === 1 : false;
+      const warm = previous?.endedAt != null && this.now().getTime() - Date.parse(previous.endedAt) < this.resumeWithinMs;
+      const small = session?.contextTokens != null && session.contextTokens < this.resumeBelowTokens;
+      const resume = !!session?.nativeId && session.adapter === start.adapter && session.owner === "agent" && (forced || (warm && small));
+      if (session && resume) {
+        this.run("update sessions set resume_next = 0, last_used_at = ? where id = ?", at, session.id);
+      } else {
+        const res = this.run("insert into sessions (task_id, adapter, cwd, created_at, last_used_at) values (?, ?, ?, ?, ?)", taskId, start.adapter, start.cwd, at, at);
+        session = this.getSession(Number(res.lastInsertRowid));
+      }
+
+      const token = randomBytes(24).toString("base64url");
+      const seq = (previous?.seq ?? 0) + 1;
+      const briefWait = (this.one("select coalesce(max(id), 0) m from waits where task_id = ?", taskId) as { m: number }).m;
+      const res = this.run(
+        "insert into turns (task_id, seq, agent, session_id, mode, token_hash, started_at, reminder, brief_wait) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        taskId, seq, task.agent, session.id, resume ? "resume" : "fresh", hash(token), at, reminder ? 1 : 0, briefWait,
+      );
+      const turnId = Number(res.lastInsertRowid);
+      // Delivery and the turn are one transaction: a message is in exactly one brief, or still queued.
+      this.run("update messages set state = 'delivered', turn_id = ?, delivered_at = ? where task_id = ? and state = 'queued'", turnId, at, taskId);
+      this.setState(taskId, "running");
+      this.emit(taskId, turnId, "tjorch", "turn.started", { seq, reminder, mode: resume ? "resume" : "fresh", sessionId: session.id });
+      const totals = (this.one("select native_totals from sessions where id = ?", session.id) as { native_totals: string | null }).native_totals;
+      return { task: this.getTask(taskId), turn: this.getTurn(turnId), session: this.getSession(session.id), token, nativeTotals: resume && totals ? JSON.parse(totals) : null };
+    });
+  }
+
+  /** A queued task that cannot start (unknown agent, missing workspace) goes to a person and leaves the queue. */
+  failStart(taskId: number, diagnostic: string): void {
+    this.tx(() => {
+      if (this.getTask(taskId).state === "queued") this.park(taskId, "human", { reason: `could not start: ${diagnostic}` }, "tjorch");
     });
   }
 
@@ -200,76 +409,119 @@ export class Engine {
    * its token. The first one counts: repeating it is fine, changing it is refused. It takes effect in
    * `endTurn`, and only if the agent process then exits cleanly.
    */
-  setDisposition(turnId: number, token: string, disposition: Disposition): void {
+  setDisposition(turnId: number, token: string, input: Disposition): void {
     this.tx(() => {
       const turn = this.authorizeTurn(turnId, token);
-      validateDisposition(disposition);
-      if (disposition.kind === "wait" && disposition.forTask !== undefined) {
-        if (disposition.forTask === turn.taskId) throw new CommandError("invalid_input", "a task cannot wait for itself");
-        this.getTask(disposition.forTask);
-      }
+      const disposition = this.normalizeDisposition(turn.taskId, input);
       if (turn.disposition !== null) {
         if (JSON.stringify(turn.disposition) === JSON.stringify(disposition)) return;
         throw new CommandError("invalid_state", `this turn already ended with "${turn.disposition.kind}"; it cannot be changed`);
       }
-      if (disposition.kind === "wait" && disposition.forTask !== undefined && this.waitsFor(disposition.forTask, turn.taskId)) {
-        throw new CommandError("invalid_input", `task ${disposition.forTask} is itself waiting for this task`);
-      }
-      this.db.prepare("update turns set disposition = ? where id = ?").run(JSON.stringify(disposition), turnId);
+      this.run("update turns set disposition = ? where id = ?", JSON.stringify(disposition), turnId);
       this.emit(turn.taskId, turnId, "agent", "turn.disposition", { disposition });
     });
   }
 
+  /** Saves the agent's notes for whoever continues. Does not end the turn and may be repeated. */
+  checkpoint(turnId: number, token: string, handover: string): void {
+    this.tx(() => {
+      const turn = this.authorizeTurn(turnId, token);
+      if (blank(handover)) throw new CommandError("invalid_input", "a checkpoint needs the notes to save");
+      this.run("update tasks set handover = ?, updated_at = ?, revision = revision + 1 where id = ?", handover, this.stamp(), turn.taskId);
+      this.emit(turn.taskId, turnId, "agent", "turn.checkpoint", { handover });
+    });
+  }
+
   /** Creates a child of the task a running turn belongs to. The only way an agent creates tasks. */
-  createChildTask(turnId: number, token: string, input: Pick<NewTask, "goal" | "title" | "agent" | "workspace">): Task {
+  createChildTask(turnId: number, token: string, input: Partial<Pick<NewTask, "goal" | "title" | "agent" | "workspace" | "provider" | "workspaceOptions" | "urgent">>): Task {
     return this.tx(() => {
       const turn = this.authorizeTurn(turnId, token);
       const parent = this.getTask(turn.taskId);
       return this.createTask({
-        goal: input.goal,
+        goal: input.goal ?? "",
         title: input.title,
         agent: input.agent ?? parent.agent,
+        provider: input.provider ?? parent.provider,
         workspace: input.workspace ?? parent.workspace,
+        workspaceOptions: input.workspaceOptions ?? parent.workspaceOptions,
+        urgent: input.urgent ?? parent.urgent,
         parentId: parent.id,
+        automationId: parent.automationId ?? undefined,
         createdBy: `task ${parent.id}`,
       });
     });
   }
 
   /** Checks that `token` belongs to the turn and that the turn is still running. */
-  private authorizeTurn(turnId: number, token: string): Turn {
-    const stored = this.db.prepare("select token_hash from turns where id = ?").get(turnId) as { token_hash: string } | undefined;
+  authorizeTurn(turnId: number, token: string): Turn {
+    const stored = this.one("select token_hash from turns where id = ?", turnId) as { token_hash: string } | undefined;
     if (!stored || stored.token_hash !== hash(token)) throw new CommandError("forbidden", "wrong turn token");
     const turn = this.getTurn(turnId);
     if (turn.endedAt !== null) throw new CommandError("invalid_state", "this turn has already ended");
     return turn;
   }
 
+  /** Stores the id the agent CLI gave its conversation, as soon as it is known. */
+  noteSession(turnId: number, nativeId: string): void {
+    this.tx(() => {
+      const turn = this.getTurn(turnId);
+      if (turn.sessionId === null) return;
+      const session = this.getSession(turn.sessionId);
+      if (session.nativeId === nativeId) return;
+      this.run("update sessions set native_id = ? where id = ?", nativeId, session.id);
+      this.emit(turn.taskId, turnId, "tjorch", "session.started", { sessionId: session.id, nativeId });
+    });
+  }
+
   /**
    * The stop hook. Called exactly once when the agent process of a turn is gone. Applies the
    * disposition, or decides deterministically what happens without one.
    */
-  endTurn(turnId: number, outcome: { exit: TurnExit; diagnostic?: string }): Task {
+  endTurn(turnId: number, outcome: TurnOutcome): Task {
     return this.tx(() => {
       const turn = this.getTurn(turnId);
-      if (turn.endedAt !== null) return this.getTask(turn.taskId);
-      this.db.prepare("update turns set ended_at = ?, exit = ?, diagnostic = ? where id = ?").run(this.stamp(), outcome.exit, outcome.diagnostic ?? null, turnId);
-      this.emit(turn.taskId, turnId, "tjorch", "turn.ended", { exit: outcome.exit, diagnostic: outcome.diagnostic ?? null });
-
       const taskId = turn.taskId;
-      const d = turn.disposition;
-      // A stop the human asked for wins, even if the agent managed to exit cleanly first.
+      if (turn.endedAt !== null) return this.getTask(taskId);
+      const takeover = (this.one("select takeover from tasks where id = ?", taskId) as { takeover: string | null }).takeover;
+      // A stop a person asked for wins, even if the agent managed to exit cleanly first.
       const exit: TurnExit = turn.stopRequested ? "stopped" : outcome.exit;
-      if (exit !== outcome.exit) this.db.prepare("update turns set exit = ? where id = ?").run(exit, turnId);
-      if (exit === "ok" && d && this.wouldWaitInCircle(taskId, d)) {
+      const failure = exit === "ok" || exit === "stopped" ? null : (outcome.failure ?? { kind: "error" as const });
+      const usage = outcome.usage ?? { inputTokens: 0, cachedTokens: 0, outputTokens: 0, contextTokens: null };
+      const at = this.stamp();
+      this.run(
+        "update turns set ended_at = ?, exit = ?, diagnostic = ?, failure = ?, input_tokens = ?, cached_tokens = ?, output_tokens = ?, context_tokens = ? where id = ?",
+        at, exit, outcome.diagnostic ?? null, failure ? JSON.stringify(failure) : null, usage.inputTokens, usage.cachedTokens, usage.outputTokens, usage.contextTokens, turnId,
+      );
+      if (turn.sessionId !== null) {
+        this.run(
+          "update sessions set last_used_at = ?, context_tokens = coalesce(?, context_tokens), native_totals = coalesce(?, native_totals) where id = ?",
+          at, usage.contextTokens, outcome.nativeTotals === undefined ? null : JSON.stringify(outcome.nativeTotals), turn.sessionId,
+        );
+      }
+      this.emit(taskId, turnId, "tjorch", "turn.ended", { exit, diagnostic: outcome.diagnostic ?? null, failure, usage });
+      // A turn that did not end cleanly may not have read its brief: its messages are delivered again.
+      if (exit !== "ok") this.run("update messages set state = 'queued', turn_id = null, delivered_at = null where turn_id = ?", turnId);
+
+      const d = turn.disposition;
+      const session = turn.sessionId !== null ? this.getSession(turn.sessionId) : null;
+      if (takeover !== null && session) {
+        this.beginTakeover(taskId, session, takeover);
+      } else if (exit === "ok" && d && this.wouldWaitInCircle(taskId, d)) {
         this.park(taskId, "human", { reason: "the agent chose to wait for a task that is itself waiting for this one" }, "tjorch");
       } else if (exit === "ok" && d) {
         this.applyDisposition(taskId, d);
       } else if (exit === "ok" && !turn.reminder) {
         // One follow-up turn that only asks for the missing next action.
         this.setState(taskId, "queued");
+      } else if (failure && session && this.mayResumeAlone(turn, failure, session)) {
+        // Not the task's fault, and the agent's session knows what it was doing: continue once without a person.
+        this.run("update turns set auto_resumed = 1 where id = ?", turnId);
+        this.run("update sessions set resume_next = 1 where id = ?", session.id);
+        this.emit(taskId, turnId, "tjorch", "turn.auto_resume", { failure });
+        if (failure.kind === "quota") this.park(taskId, "time", { reason: `the agent's quota is used up; it resets at ${failure.resetAt}`, wakeAt: failure.resetAt }, "tjorch");
+        else this.setState(taskId, "queued");
       } else {
-        // Anything else is the human's call. What the agent wanted is kept on the turn and named here.
+        // Anything else is a person's call. What the agent wanted is kept on the turn and named here.
         const what = exit === "ok" ? "the agent ended twice without choosing a next action" : `the turn ${exit === "failed" ? "failed" : "was " + exit}`;
         const detail = outcome.diagnostic ? `: ${outcome.diagnostic}` : "";
         const wanted = d ? ` (the agent had chosen "${d.kind}")` : "";
@@ -282,8 +534,10 @@ export class Engine {
 
   /** Startup recovery: every turn still open belongs to a process that no longer exists. */
   recover(): number {
-    const open = this.db.prepare("select id from turns where ended_at is null").all() as Array<{ id: number }>;
-    for (const { id } of open) this.endTurn(id, { exit: "interrupted", diagnostic: "server restarted during the turn" });
+    // Rows are read first and closed one by one, so a crash in the middle repeats safely.
+    const open = this.all("select id from turns where ended_at is null") as Array<{ id: number }>;
+    for (const { id } of open) this.endTurn(id, { exit: "interrupted", failure: { kind: "restart" }, diagnostic: "the server stopped during the turn" });
+    this.run("update sessions set terminal_pid = null, terminal_pid_started = null where terminal_pid is not null");
     return open.length;
   }
 
@@ -292,86 +546,66 @@ export class Engine {
     return this.tx(() => this.settleWaits());
   }
 
-  private settleWaits(): number {
-    {
-      let woken = 0;
-      const now = this.stamp();
-      const waits = (this.db.prepare("select * from waits where closed_at is null and kind in ('time','task','children')").all() as Array<Record<string, unknown>>).map(rowToWait);
-      for (const wait of waits) {
-        let due = false;
-        if (wait.wakeAt !== null && wait.wakeAt <= now) due = true;
-        else if (wait.kind === "task" && wait.forTask !== null) due = this.getTask(wait.forTask).state === "done";
-        else if (wait.kind === "children") {
-          const open = (this.db.prepare("select count(*) n from tasks where parent_id = ? and state != 'done'").get(wait.taskId) as { n: number }).n;
-          due = open === 0;
-        }
-        if (due) {
-          this.wake(wait.taskId, wait, "tjorch", wait.kind);
-          woken++;
-        }
-      }
-      return woken;
+  /** Lets the runner record the agent's process, for cleanup after a crash of the server. */
+  setProcess(turnId: number, pid: number, startedAt: string | null): void {
+    this.run("update turns set pid = ?, pid_started = ? where id = ? and ended_at is null", pid, startedAt, turnId);
+  }
+
+  /** Records (or clears) the terminal process of a session. While one runs, the session cannot be handed back. */
+  setTerminal(sessionId: number, process: { pid: number; startedAt: string | null } | null): void {
+    this.run("update sessions set terminal_pid = ?, terminal_pid_started = ?, last_used_at = ? where id = ?", process?.pid ?? null, process?.startedAt ?? null, this.stamp(), sessionId);
+  }
+
+  /** Processes of open turns and terminals. At startup these are leftovers to end before `recover`. */
+  leftoverProcesses(): Array<{ pid: number; startedAt: string | null }> {
+    const rows = this.all(
+      `select pid, pid_started started from turns where ended_at is null and pid is not null
+       union all select terminal_pid, terminal_pid_started from sessions where terminal_pid is not null`,
+    ) as Array<{ pid: number; started: string | null }>;
+    return rows.map((r) => ({ pid: r.pid, startedAt: r.started }));
+  }
+
+  setLease(taskId: number, lease: Lease | null): void {
+    this.run("update tasks set lease = ? where id = ?", lease ? JSON.stringify(lease) : null, taskId);
+  }
+
+  getLease(taskId: number): Lease | null {
+    const row = this.one("select lease from tasks where id = ?", taskId) as { lease: string | null } | undefined;
+    return row?.lease ? (JSON.parse(row.lease) as Lease) : null;
+  }
+
+  // ---------------------------------------------------------------- checks
+
+  /** The conditions open check waits hang on, one entry per distinct check and arguments. */
+  openChecks(): Array<{ key: string; check: CheckRef; tasks: number[] }> {
+    const byKey = new Map<string, { key: string; check: CheckRef; tasks: number[] }>();
+    for (const wait of this.all("select * from waits where closed_at is null and kind = 'check'").map(rowToWait)) {
+      const key = checkKey(wait.check!);
+      const entry = byKey.get(key) ?? { key, check: wait.check!, tasks: [] };
+      entry.tasks.push(wait.taskId);
+      byKey.set(key, entry);
     }
-  }
-
-  // ---------------------------------------------------------------- automations
-
-  createAutomation(input: NewAutomation): Automation {
-    try {
-      parseCron(input.schedule);
-    } catch (err) {
-      throw new CommandError("invalid_input", (err as Error).message);
-    }
-    if (!input.goal.trim()) throw new CommandError("invalid_input", "goal must not be empty");
-    const title = input.title?.trim() || input.goal.trim().split("\n")[0]!.slice(0, 80);
-    const res = this.db
-      .prepare("insert into automations (title, schedule, goal, agent, workspace, created_at) values (?, ?, ?, ?, ?, ?)")
-      .run(title, input.schedule.trim(), input.goal, input.agent, input.workspace, this.stamp());
-    return this.getAutomation(Number(res.lastInsertRowid));
-  }
-
-  getAutomation(id: number): Automation {
-    const row = this.db.prepare("select * from automations where id = ?").get(id) as Record<string, unknown> | undefined;
-    if (!row) throw new CommandError("not_found", `automation ${id} does not exist`);
-    return rowToAutomation(row);
-  }
-
-  listAutomations(): Automation[] {
-    return (this.db.prepare("select * from automations order by id").all() as Array<Record<string, unknown>>).map(rowToAutomation);
-  }
-
-  setAutomationEnabled(id: number, enabled: boolean): Automation {
-    this.getAutomation(id);
-    this.db.prepare("update automations set enabled = ? where id = ?").run(enabled ? 1 : 0, id);
-    return this.getAutomation(id);
-  }
-
-  removeAutomation(id: number): void {
-    this.getAutomation(id);
-    this.db.prepare("delete from automations where id = ?").run(id);
-  }
-
-  /** Creates a task from the automation right now, outside its schedule. */
-  runAutomation(id: number, actor = "local"): Task {
-    const a = this.getAutomation(id);
-    return this.createTask({ title: a.title, goal: a.goal, agent: a.agent, workspace: a.workspace, createdBy: `${actor} via automation ${a.id}` });
+    return [...byKey.values()];
   }
 
   /**
-   * Creates one task for every enabled automation whose schedule matches the current minute.
-   * A minute is served once, also across restarts. Minutes the server was not running are skipped.
+   * Stores what a check reported on every wait that still hangs on it, and wakes those tasks when it
+   * is true. A wait that was closed while the check ran is left alone.
    */
-  runDueAutomations(): Task[] {
-    const now = this.now();
-    const slot = now.toISOString().slice(0, 16);
+  recordCheck(check: CheckRef, result: { done: boolean; evidence?: unknown; error?: string }): number {
     return this.tx(() => {
-      const created: Task[] = [];
-      for (const a of this.listAutomations()) {
-        if (!a.enabled || a.lastSlot === slot || !cronMatches(a.schedule, now)) continue;
-        this.db.prepare("update automations set last_slot = ? where id = ?").run(slot, a.id);
-        created.push(this.createTask({ title: a.title, goal: a.goal, agent: a.agent, workspace: a.workspace, createdBy: `automation ${a.id}`, requestId: `automation:${a.id}:${slot}` }));
+      let woken = 0;
+      const key = checkKey(check);
+      for (const wait of this.all("select * from waits where closed_at is null and kind = 'check' and check_name = ?", check.name).map(rowToWait)) {
+        if (checkKey(wait.check!) !== key) continue;
+        const evidence: CheckEvidence = { at: this.stamp(), polls: (wait.evidence?.polls ?? 0) + 1, done: result.done, evidence: result.evidence ?? null, error: result.error ?? null };
+        this.run("update waits set evidence = ? where id = ?", JSON.stringify(evidence), wait.id);
+        if (!result.done) continue;
+        this.emit(wait.taskId, null, "tjorch", "check.true", { waitId: wait.id, check: check.name });
+        this.wake(wait, "tjorch", "check");
+        woken++;
       }
-      return created;
+      return woken;
     });
   }
 
@@ -379,118 +613,215 @@ export class Engine {
 
   /** The last event a plugin has finished handling. */
   pluginCursor(plugin: string): number {
-    const row = this.db.prepare("select last_event_id from plugin_cursors where plugin = ?").get(plugin) as { last_event_id: number } | undefined;
+    const row = this.one("select last_event_id from plugin_cursors where plugin = ?", plugin) as { last_event_id: number } | undefined;
     return row?.last_event_id ?? 0;
   }
 
   setPluginCursor(plugin: string, eventId: number): void {
-    this.db.prepare("insert into plugin_cursors (plugin, last_event_id) values (?, ?) on conflict (plugin) do update set last_event_id = excluded.last_event_id").run(plugin, eventId);
+    this.run("insert into plugin_cursors (plugin, last_event_id) values (?, ?) on conflict (plugin) do update set last_event_id = excluded.last_event_id", plugin, eventId);
   }
 
   // ---------------------------------------------------------------- queries
 
   getTask(id: number): Task {
-    const row = this.db.prepare("select * from tasks where id = ?").get(id) as Record<string, unknown> | undefined;
+    const row = this.one("select * from tasks where id = ?", id);
     if (!row) throw new CommandError("not_found", `task ${id} does not exist`);
     return rowToTask(row);
   }
 
-  listTasks(filter: { state?: Task["state"]; parentId?: number } = {}): Task[] {
+  listTasks(filter: { state?: Task["state"]; parentId?: number; automationId?: number } = {}): Task[] {
     const where: string[] = [];
     const args: Array<string | number> = [];
     if (filter.state) (where.push("state = ?"), args.push(filter.state));
     if (filter.parentId !== undefined) (where.push("parent_id = ?"), args.push(filter.parentId));
-    const sql = `select * from tasks ${where.length ? "where " + where.join(" and ") : ""} order by id desc`;
-    return (this.db.prepare(sql).all(...args) as Array<Record<string, unknown>>).map(rowToTask);
+    if (filter.automationId !== undefined) (where.push("automation_id = ?"), args.push(filter.automationId));
+    return this.all(`select * from tasks ${where.length ? "where " + where.join(" and ") : ""} order by id desc`, ...args).map(rowToTask);
   }
 
   getTurn(id: number): Turn {
-    const row = this.db.prepare("select * from turns where id = ?").get(id) as Record<string, unknown> | undefined;
+    const row = this.one("select * from turns where id = ?", id);
     if (!row) throw new CommandError("not_found", `turn ${id} does not exist`);
     return rowToTurn(row);
   }
 
   listTurns(taskId: number): Turn[] {
-    return (this.db.prepare("select * from turns where task_id = ? order by seq").all(taskId) as Array<Record<string, unknown>>).map(rowToTurn);
+    return this.all("select * from turns where task_id = ? order by seq", taskId).map(rowToTurn);
   }
 
   activeTurn(taskId: number): Turn | null {
-    const row = this.db.prepare("select * from turns where task_id = ? and ended_at is null").get(taskId) as Record<string, unknown> | undefined;
+    const row = this.one("select * from turns where task_id = ? and ended_at is null", taskId);
     return row ? rowToTurn(row) : null;
   }
 
   activeWait(taskId: number): Wait | null {
-    const row = this.db.prepare("select * from waits where task_id = ? and closed_at is null").get(taskId) as Record<string, unknown> | undefined;
+    const row = this.one("select * from waits where task_id = ? and closed_at is null", taskId);
     return row ? rowToWait(row) : null;
   }
 
-  /** Events after `cursor`, oldest first. Plugins keep the last id they handled as their cursor. */
+  findWait(id: number): Wait | null {
+    const row = this.one("select * from waits where id = ?", id);
+    return row ? rowToWait(row) : null;
+  }
+
+  /** Decisions waiting for an answer, oldest first. Answered ones stay retrievable through `findWait`. */
+  openDecisions(): Wait[] {
+    return this.all("select * from waits where closed_at is null and kind = 'decision' order by id").map(rowToWait);
+  }
+
+  /** What tasks hang on right now: one entry per condition, with every task that waits for it. */
+  waitGroups(): WaitGroup[] {
+    const groups = new Map<string, WaitGroup>();
+    for (const wait of this.all("select * from waits where closed_at is null order by id").map(rowToWait)) {
+      const key = waitKey(wait);
+      const group = groups.get(key) ?? { key, sentence: wait.sentence, since: wait.createdAt, tasks: [] };
+      group.tasks.push(wait.taskId);
+      groups.set(key, group);
+    }
+    return [...groups.values()];
+  }
+
+  getMessage(id: number): Message {
+    const row = this.one("select * from messages where id = ?", id);
+    if (!row) throw new CommandError("not_found", `message ${id} does not exist`);
+    return rowToMessage(row);
+  }
+
+  listMessages(taskId: number): Message[] {
+    return this.all("select * from messages where task_id = ? order by id", taskId).map(rowToMessage);
+  }
+
+  getSession(id: number): Session {
+    const row = this.one("select * from sessions where id = ?", id);
+    if (!row) throw new CommandError("not_found", `session ${id} does not exist`);
+    return rowToSession(row);
+  }
+
+  /** The session the task's next turn would continue, if any. */
+  currentSession(taskId: number): Session | null {
+    const row = this.one("select * from sessions where task_id = ? order by id desc limit 1", taskId);
+    return row ? rowToSession(row) : null;
+  }
+
+  /** Turns and tokens used by a task and every task created from it. */
+  subtreeUsage(taskId: number): { turns: number; tokens: number } {
+    return this.one(
+      `with recursive tree(id) as (select ? union all select t.id from tasks t join tree on t.parent_id = tree.id)
+       select count(*) turns, coalesce(sum(input_tokens + output_tokens), 0) tokens from turns where task_id in (select id from tree)`,
+      taskId,
+    ) as { turns: number; tokens: number };
+  }
+
+  /** Events after `cursor`, oldest first. Clients and plugins keep the last id they handled as their cursor. */
   events(filter: { after?: number; taskId?: number; limit?: number } = {}): TaskEvent[] {
     const where = ["id > ?"];
     const args: number[] = [filter.after ?? 0];
     if (filter.taskId !== undefined) (where.push("task_id = ?"), args.push(filter.taskId));
-    const sql = `select * from events where ${where.join(" and ")} order by id limit ?`;
-    return (this.db.prepare(sql).all(...args, filter.limit ?? 500) as Array<Record<string, unknown>>).map(rowToEvent);
+    return this.all(`select * from events where ${where.join(" and ")} order by id limit ?`, ...args, filter.limit ?? 500).map(rowToEvent);
   }
 
-  /**
-   * The start hook: everything the agent needs for this turn, built from stored state only, so a task
-   * never depends on the agent remembering anything.
-   */
-  buildBrief(turnId: number): string {
+  /** What the brief of a turn is rendered from. */
+  briefData(turnId: number): BriefData {
     const turn = this.getTurn(turnId);
     const task = this.getTask(turn.taskId);
-    const through = (this.db.prepare("select brief_through from turns where id = ?").get(turn.id) as { brief_through: number }).brief_through;
-    // Messages since the last turn whose agent ran to a clean end; a turn that never got going delivered nothing.
-    const delivered = this.db.prepare("select max(brief_through) m from turns where task_id = ? and seq < ? and exit = 'ok'").get(task.id, turn.seq) as { m: number | null };
-    const after = delivered.m ?? 0;
-    const news = this.events({ taskId: task.id, after, limit: 10_000 }).filter((e) => e.id <= through && e.kind === "message");
-    const lastWait = this.db.prepare("select * from waits where task_id = ? order by id desc limit 1").get(task.id) as Record<string, unknown> | undefined;
-    const parts: string[] = [`# Task ${task.id}: ${task.title}`, "", "## Goal", task.goal];
-    if (task.handover) parts.push("", "## Handover from the previous turn", task.handover);
-    if (lastWait && turn.seq > 1) {
-      const w = rowToWait(lastWait);
-      if (w.kind === "decision" && w.answer !== null) parts.push("", "## Decision", `Question: ${w.question}`, `Answer: ${w.answer}`);
-      else if (w.closedAt !== null) parts.push("", "## You were waiting", `${w.reason} — that wait is over.`);
-      const awaited = w.kind === "children" ? this.listTasks({ parentId: task.id }) : w.kind === "task" && w.forTask !== null ? [this.getTask(w.forTask)] : [];
-      if (w.closedAt !== null && awaited.length) {
-        parts.push("", "## The tasks you waited for", ...awaited.reverse().map((t) => `- Task ${t.id} "${t.title}" is ${t.state}${t.result ? ": " + t.result : ""}`));
-      }
-    }
-    const messages = news;
-    if (messages.length) parts.push("", "## New messages from the human", ...messages.map((e) => `- ${String(e.payload.text)}`));
-    const prevTurn = this.db.prepare("select * from turns where task_id = ? and seq = ?").get(task.id, turn.seq - 1) as Record<string, unknown> | undefined;
-    if (prevTurn && prevTurn.exit !== "ok") {
-      parts.push("", "## The previous turn did not end cleanly", `It ${prevTurn.exit === "failed" ? "failed" : "was " + String(prevTurn.exit)}${prevTurn.diagnostic ? ": " + String(prevTurn.diagnostic) : ""}. Check the state of the work before continuing.`);
-    }
-    if (turn.reminder) {
-      parts.push("", "## Your previous turn ended without a next action", "Do not redo the work. Choose the next action now with one of the commands below.");
-    }
-    parts.push("", PROTOCOL);
-    return parts.join("\n");
+    const previousRow = this.one("select * from turns where task_id = ? and seq = ?", task.id, turn.seq - 1);
+    const briefed = (this.one("select coalesce(max(brief_wait), 0) m from turns where task_id = ? and seq < ?", task.id, turn.seq) as { m: number }).m;
+    const waits = this.all("select * from waits where task_id = ? and id > ? and closed_at is not null order by id", task.id, briefed).map(rowToWait);
+    const awaited = waits.flatMap((w) => (w.kind === "children" ? this.listTasks({ parentId: task.id }).reverse() : w.kind === "task" && w.forTask !== null ? [this.getTask(w.forTask)] : []));
+    const scope = task.automationId === null ? null : ((this.one("select scope from automations where id = ?", task.automationId) as { scope: string | null } | undefined)?.scope ?? null);
+    return {
+      task,
+      turn,
+      previous: previousRow ? rowToTurn(previousRow) : null,
+      waits,
+      awaited,
+      messages: this.all("select * from messages where turn_id = ? order by id", turnId).map(rowToMessage),
+      scope,
+      now: this.stamp(),
+    };
   }
 
   // ---------------------------------------------------------------- internals
+
+  private normalizeDisposition(taskId: number, d: Disposition): Disposition {
+    const need = (text: string | undefined, what: string) => {
+      if (blank(text)) throw new CommandError("invalid_input", `${what} must not be empty`);
+    };
+    switch (d?.kind) {
+      case "next":
+        need(d.handover, "handover");
+        return { kind: "next", handover: d.handover };
+      case "done":
+        need(d.result, "result");
+        return { kind: "done", result: d.result };
+      case "handback":
+        need(d.reason, "reason");
+        return { kind: "handback", reason: d.reason };
+      case "ask":
+        return { kind: "ask", decision: normalizeDecision(d.decision ?? ({} as DecisionInput), 1) };
+      case "wait": {
+        need(d.reason, "reason");
+        const targets = [d.forTask !== undefined, d.forChildren === true, d.check !== undefined].filter(Boolean).length;
+        if (targets > 1 || (targets === 0 && d.until === undefined)) throw new CommandError("invalid_input", "wait needs exactly one of: until, forTask, forChildren, check");
+        let until: string | undefined;
+        if (d.until !== undefined) {
+          const time = Date.parse(d.until);
+          if (Number.isNaN(time)) throw new CommandError("invalid_input", "until must be an ISO time");
+          if (time <= this.now().getTime()) throw new CommandError("invalid_input", `until (${d.until}) is in the past; it is now ${this.stamp()}`);
+          until = new Date(time).toISOString();
+        }
+        const wait: Disposition = { kind: "wait", reason: d.reason, ...(until ? { until } : {}) };
+        if (d.forTask !== undefined) {
+          if (d.forTask === taskId) throw new CommandError("invalid_input", "a task cannot wait for itself");
+          this.getTask(d.forTask);
+          if (this.waitsFor(d.forTask, taskId)) throw new CommandError("invalid_input", `task ${d.forTask} is itself waiting for this task`);
+          return { ...wait, forTask: d.forTask };
+        }
+        if (d.forChildren) {
+          const open = (this.one("select count(*) n from tasks where parent_id = ? and state != 'done'", taskId) as { n: number }).n;
+          if (open === 0) throw new CommandError("invalid_input", "this task has no unfinished child tasks to wait for");
+          return { ...wait, forChildren: true };
+        }
+        if (d.check !== undefined) {
+          if (blank(d.check.name) || !this.checkExists(d.check.name)) throw new CommandError("invalid_input", `no plugin provides a check named "${d.check.name}"`);
+          // A check may never become true. The deadline makes sure the task comes back.
+          if (until === undefined) throw new CommandError("invalid_input", "a wait on a check needs a deadline (until)");
+          return { ...wait, check: { name: d.check.name, args: d.check.args ?? {} } };
+        }
+        return wait;
+      }
+      default:
+        throw new CommandError("invalid_input", "unknown disposition");
+    }
+  }
 
   private applyDisposition(taskId: number, d: Disposition): void {
     switch (d.kind) {
       case "next":
         this.setState(taskId, "queued", { handover: d.handover });
         break;
-      case "done":
+      case "done": {
+        const unseen = (this.one("select count(*) n from messages where task_id = ? and state = 'queued'", taskId) as { n: number }).n;
+        if (unseen > 0) {
+          // A message that arrived during the turn was never read. It gets a turn instead of being lost.
+          this.setState(taskId, "queued");
+          this.emit(taskId, null, "tjorch", "task.done_deferred", { messages: unseen });
+          break;
+        }
         this.setState(taskId, "done", { result: d.result });
         this.emit(taskId, null, "agent", "task.done", {});
         break;
+      }
       case "ask":
-        this.park(taskId, "decision", { reason: d.question, question: d.question, options: d.options ?? null }, "agent");
+        this.park(taskId, "decision", { reason: d.decision.question, decision: d.decision as Decision }, "agent");
         break;
       case "handback":
         this.park(taskId, "human", { reason: d.reason }, "agent");
         break;
       case "wait":
-        if (d.forTask !== undefined) this.park(taskId, "task", { reason: d.reason, forTask: d.forTask, wakeAt: d.until ?? null }, "agent");
-        else if (d.forChildren) this.park(taskId, "children", { reason: d.reason, wakeAt: d.until ?? null }, "agent");
-        else this.park(taskId, "time", { reason: d.reason, wakeAt: d.until! }, "agent");
+        if (d.forTask !== undefined) this.park(taskId, "task", { reason: d.reason, forTask: d.forTask, wakeAt: d.until }, "agent");
+        else if (d.forChildren) this.park(taskId, "children", { reason: d.reason, wakeAt: d.until }, "agent");
+        else if (d.check) this.park(taskId, "check", { reason: d.reason, check: { name: d.check.name, args: d.check.args ?? {} }, wakeAt: d.until }, "agent");
+        else this.park(taskId, "time", { reason: d.reason, wakeAt: d.until }, "agent");
         break;
     }
   }
@@ -498,50 +829,136 @@ export class Engine {
   private park(
     taskId: number,
     kind: WaitKind,
-    w: { reason: string; wakeAt?: string | null; forTask?: number | null; question?: string | null; options?: string[] | null },
+    w: { reason: string; wakeAt?: string | null; forTask?: number; check?: CheckRef; decision?: Decision; budgetOf?: number },
     actor: string,
   ): void {
-    const res = this.db
-      .prepare("insert into waits (task_id, kind, reason, wake_at, for_task, question, options, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(taskId, kind, w.reason, w.wakeAt ?? null, w.forTask ?? null, w.question ?? null, w.options ? JSON.stringify(w.options) : null, this.stamp());
+    const decision = w.decision ? this.groupIfOverBudget(taskId, w.decision) : null;
+    const res = this.run(
+      "insert into waits (task_id, kind, reason, wake_at, for_task, check_name, check_args, decision, budget_of, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      taskId, kind, w.reason, w.wakeAt ?? null, w.forTask ?? null, w.check?.name ?? null, w.check ? JSON.stringify(w.check.args) : null,
+      decision ? JSON.stringify(decision) : null, w.budgetOf ?? null, this.stamp(),
+    );
+    const waitId = Number(res.lastInsertRowid);
     this.setState(taskId, "waiting");
-    this.emit(taskId, null, actor, "task.waiting", { waitId: Number(res.lastInsertRowid), kind, reason: w.reason });
+    this.emit(taskId, null, actor, "task.waiting", { waitId, kind, reason: w.reason });
+    if (decision) this.emit(taskId, null, actor, "decision.asked", { waitId, group: decision.group, risk: decision.risk?.level ?? null });
   }
 
-  private wake(taskId: number, wait: Wait, actor: string, cause: string): void {
-    this.db.prepare("update waits set closed_at = ? where id = ?").run(this.stamp(), wait.id);
-    if (actor !== "tjorch") this.refillBudget(taskId);
-    this.setState(taskId, "queued");
-    this.emit(taskId, null, actor, "task.woken", { waitId: wait.id, cause });
+  /**
+   * An automation that has used up its questions for the month still asks: nothing is answered or
+   * hidden. Its further questions share one group per day, so they reach the person as one.
+   */
+  private groupIfOverBudget(taskId: number, decision: Decision): Decision {
+    const task = this.getTask(taskId);
+    if (task.automationId === null || task.urgent) return decision;
+    const limit = (this.one("select questions_per_month from automations where id = ?", task.automationId) as { questions_per_month: number | null } | undefined)?.questions_per_month;
+    if (limit === null || limit === undefined) return decision;
+    const day = this.stamp().slice(0, 10);
+    const asked = (
+      this.one(
+        "select count(*) n from waits w join tasks t on t.id = w.task_id where t.automation_id = ? and w.decision is not null and substr(w.created_at, 1, 7) = ?",
+        task.automationId, day.slice(0, 7),
+      ) as { n: number }
+    ).n;
+    return asked < limit ? decision : { ...decision, group: `automation:${task.automationId}:${day}` };
+  }
+
+  private close(wait: Wait, cause: WakeCause): void {
+    this.run("update waits set closed_at = ?, closed_cause = ? where id = ? and closed_at is null", this.stamp(), cause, wait.id);
+  }
+
+  private wake(wait: Wait, actor: string, cause: WakeCause): void {
+    this.close(wait, cause);
+    this.setState(wait.taskId, "queued");
+    this.emit(wait.taskId, null, actor, "task.woken", { waitId: wait.id, cause });
+  }
+
+  private beginTakeover(taskId: number, session: Session, actor: string): void {
+    this.run("update tasks set takeover = null where id = ?", taskId);
+    this.run("update sessions set owner = ? where id = ?", `person:${actor}`, session.id);
+    this.park(taskId, "takeover", { reason: `session taken over by ${actor}` }, actor);
+    this.emit(taskId, null, actor, "session.taken_over", { sessionId: session.id });
+  }
+
+  /**
+   * Quota with a known reset, a server restart and a kill from outside are not the task's fault. The
+   * task continues by itself if its agent session can be resumed (a fresh agent would repeat work it
+   * knows nothing about) and if that has not already happened since the last clean turn.
+   */
+  private mayResumeAlone(turn: Turn, failure: Failure, session: Session): boolean {
+    if (turn.stopRequested || !session.nativeId) return false;
+    if (failure.kind === "quota" ? failure.resetAt === null || Number.isNaN(Date.parse(failure.resetAt)) : failure.kind !== "restart" && failure.kind !== "killed") return false;
+    const lastClean = (this.one("select coalesce(max(seq), 0) m from turns where task_id = ? and exit = 'ok'", turn.taskId) as { m: number }).m;
+    const already = (this.one("select count(*) n from turns where task_id = ? and seq > ? and auto_resumed = 1", turn.taskId, lastClean) as { n: number }).n;
+    return already === 0;
+  }
+
+  /** The first budget, of the task or of a task it was created from, that is used up. */
+  private spentBudget(taskId: number): { of: number; text: string } | null {
+    for (let id: number | null = taskId; id !== null; ) {
+      const row = this.one("select parent_id, budget_turns, budget_tokens, budget_turns_base, budget_tokens_base from tasks where id = ?", id) as {
+        parent_id: number | null;
+        budget_turns: number | null;
+        budget_tokens: number | null;
+        budget_turns_base: number;
+        budget_tokens_base: number;
+      };
+      if (row.budget_turns !== null || row.budget_tokens !== null) {
+        const used = this.subtreeUsage(id);
+        const whose = id === taskId ? "this task" : `task ${id}, which this task was created from,`;
+        if (row.budget_turns !== null && used.turns - row.budget_turns_base >= row.budget_turns) return { of: id, text: `the budget of ${row.budget_turns} turns of ${whose} is used up` };
+        if (row.budget_tokens !== null && used.tokens - row.budget_tokens_base >= row.budget_tokens) return { of: id, text: `the budget of ${row.budget_tokens} tokens of ${whose} is used up` };
+      }
+      id = row.parent_id;
+    }
+    return null;
+  }
+
+  private settleWaits(): number {
+    let woken = 0;
+    const now = this.stamp();
+    for (const wait of this.all("select * from waits where closed_at is null and kind in ('time','task','children','check')").map(rowToWait)) {
+      let cause: WakeCause | null = null;
+      if (wait.kind === "task" && wait.forTask !== null && this.getTask(wait.forTask).state === "done") cause = "due";
+      else if (wait.kind === "children" && (this.one("select count(*) n from tasks where parent_id = ? and state != 'done'", wait.taskId) as { n: number }).n === 0) cause = "due";
+      else if (wait.wakeAt !== null && wait.wakeAt <= now) cause = wait.kind === "time" ? "due" : "deadline";
+      if (cause) {
+        this.wake(wait, "tjorch", cause);
+        woken++;
+      }
+    }
+    return woken;
+  }
+
+  private queueMessage(taskId: number, text: string, actor: string): Message {
+    const res = this.run("insert into messages (task_id, actor, text, created_at) values (?, ?, ?, ?)", taskId, actor, text, this.stamp());
+    const id = Number(res.lastInsertRowid);
+    this.emit(taskId, null, actor, "message.queued", { messageId: id, text });
+    return this.getMessage(id);
+  }
+
+  private lastTurn(taskId: number): Turn | null {
+    const row = this.one("select * from turns where task_id = ? order by seq desc limit 1", taskId);
+    return row ? rowToTurn(row) : null;
   }
 
   private setState(taskId: number, state: Task["state"], extra: { handover?: string; result?: string | null } = {}): void {
     const at = this.stamp();
-    this.db
-      .prepare(
-        `update tasks set state = ?, updated_at = ?, revision = revision + 1,
-           queued_at = case when ? = 'queued' then ? else queued_at end,
-           handover = coalesce(?, handover),
-           result = case when ? then ? else result end
-         where id = ?`,
-      )
-      .run(state, at, state, at, extra.handover ?? null, "result" in extra ? 1 : 0, extra.result ?? null, taskId);
-  }
-
-  private lastEventId(): number {
-    return (this.db.prepare("select coalesce(max(id), 0) m from events").get() as { m: number }).m;
-  }
-
-  /** A human sending the task back to work gives it a fresh turn budget. */
-  private refillBudget(taskId: number): void {
-    this.db.prepare("update tasks set budget_from_seq = (select count(*) from turns where task_id = ?) where id = ?").run(taskId, taskId);
+    this.run(
+      `update tasks set state = ?, updated_at = ?, revision = revision + 1,
+         queued_at = case when ? = 'queued' then ? else queued_at end,
+         handover = coalesce(?, handover),
+         result = case when ? then ? else result end
+       where id = ?`,
+      state, at, state, at, extra.handover ?? null, "result" in extra ? 1 : 0, extra.result ?? null, taskId,
+    );
   }
 
   /** The tasks `taskId` is currently parked on: the target of a task wait, or its unfinished children. */
   private blockers(taskId: number): number[] {
     const wait = this.activeWait(taskId);
     if (wait?.kind === "task" && wait.forTask !== null) return [wait.forTask];
-    if (wait?.kind === "children") return (this.db.prepare("select id from tasks where parent_id = ? and state != 'done'").all(taskId) as Array<{ id: number }>).map((r) => r.id);
+    if (wait?.kind === "children") return (this.all("select id from tasks where parent_id = ? and state != 'done'", taskId) as Array<{ id: number }>).map((r) => r.id);
     return [];
   }
 
@@ -565,31 +982,19 @@ export class Engine {
     return targets.some((target) => this.waitsFor(target, taskId));
   }
 
-  /** Lets the runner record the agent's process, for cleanup after a crash of the server. */
-  setProcess(turnId: number, pid: number, startedAt: string | null): void {
-    this.db.prepare("update turns set pid = ?, pid_started = ? where id = ? and ended_at is null").run(pid, startedAt, turnId);
-  }
-
-  /** Processes of turns that are still open — at startup these are leftovers to kill before `recover`. */
-  openTurnProcesses(): Array<{ pid: number; startedAt: string | null }> {
-    return (this.db.prepare("select pid, pid_started from turns where ended_at is null and pid is not null").all() as Array<{ pid: number; pid_started: string | null }>).map((r) => ({
-      pid: r.pid,
-      startedAt: r.pid_started,
-    }));
-  }
-
   private pending: TaskEvent[] = [];
 
-  private emit(taskId: number, turnId: number | null, actor: string, kind: string, payload: Record<string, unknown>): void {
+  /** Writes an event in the current transaction. Also used by the automation scheduler, for events without a task. */
+  emit(taskId: number | null, turnId: number | null, actor: string, kind: string, payload: Record<string, unknown>): void {
     const at = this.stamp();
-    const res = this.db.prepare("insert into events (task_id, turn_id, actor, kind, payload, at) values (?, ?, ?, ?, ?, ?)").run(taskId, turnId, actor, kind, JSON.stringify(payload), at);
+    const res = this.run("insert into events (task_id, turn_id, actor, kind, payload, at) values (?, ?, ?, ?, ?, ?)", taskId, turnId, actor, kind, JSON.stringify(payload), at);
     this.pending.push({ id: Number(res.lastInsertRowid), taskId, turnId, actor, kind, payload, at });
   }
 
   private depth = 0;
 
   /** Runs `fn` in one transaction and delivers its events to listeners only after commit. */
-  private tx<T>(fn: () => T): T {
+  tx<T>(fn: () => T): T {
     if (this.depth > 0) return fn();
     this.depth++;
     this.db.exec("begin immediate");
@@ -618,118 +1023,54 @@ export class Engine {
     return result;
   }
 
-  private stamp(): string {
+  stamp(): string {
     return this.now().toISOString();
   }
-}
 
-/** The disposition protocol, appended to every brief. */
-export const PROTOCOL = `## How to end this turn
-End every turn with exactly one of these commands, as the last thing you do. The first one counts and cannot be changed.
-- \`tjorch turn next "<what you did and what comes next>"\` — you need another turn
-- \`tjorch turn ask "<question>" [--option "<a>" --option "<b>"]\` — you need a decision from the human
-- \`tjorch turn wait --until <ISO time> "<reason>"\` | \`--for-task <id> "<reason>"\` | \`--for-children "<reason>"\` — park until then
-- \`tjorch turn handback "<reason>"\` — you cannot continue; the human decides
-- \`tjorch turn done "<result>"\` — the goal is reached`;
+  private run(sql: string, ...args: SQLInputValue[]) {
+    return this.db.prepare(sql).run(...args);
+  }
 
-function validateDisposition(d: Disposition): void {
-  const need = (text: string, what: string) => {
-    if (!text?.trim()) throw new CommandError("invalid_input", `${what} must not be empty`);
-  };
-  switch (d.kind) {
-    case "next":
-      return need(d.handover, "handover");
-    case "done":
-      return need(d.result, "result");
-    case "handback":
-      return need(d.reason, "reason");
-    case "ask":
-      return need(d.question, "question");
-    case "wait": {
-      need(d.reason, "reason");
-      const targets = [d.until !== undefined && d.forTask === undefined && !d.forChildren, d.forTask !== undefined, d.forChildren === true].filter(Boolean).length;
-      if (targets !== 1) throw new CommandError("invalid_input", "wait needs exactly one of: until, forTask, forChildren");
-      if (d.until !== undefined && Number.isNaN(Date.parse(d.until))) throw new CommandError("invalid_input", "until must be an ISO time");
-      return;
-    }
-    default:
-      throw new CommandError("invalid_input", "unknown disposition");
+  private one(sql: string, ...args: SQLInputValue[]): Row | undefined {
+    return this.db.prepare(sql).get(...args) as Row | undefined;
+  }
+
+  private all(sql: string, ...args: SQLInputValue[]): Row[] {
+    return this.db.prepare(sql).all(...args) as Row[];
   }
 }
 
-function rowToTask(r: Record<string, unknown>): Task {
-  return {
-    id: r.id as number,
-    title: r.title as string,
-    goal: r.goal as string,
-    workspace: r.workspace as string,
-    agent: r.agent as string,
-    agentOptions: JSON.parse(r.agent_options as string),
-    parentId: (r.parent_id as number | null) ?? null,
-    state: r.state as Task["state"],
-    handover: (r.handover as string | null) ?? null,
-    result: (r.result as string | null) ?? null,
-    createdBy: r.created_by as string,
-    createdAt: r.created_at as string,
-    updatedAt: r.updated_at as string,
-    revision: r.revision as number,
-  };
+/** The canonical path, so two spellings of one directory cannot run two agents in it at once. */
+export function canonicalDirectory(path: string): string {
+  try {
+    const real = realpathSync(path);
+    if (!statSync(real).isDirectory()) throw new Error("not a directory");
+    return real;
+  } catch {
+    throw new CommandError("invalid_input", `workspace "${path}" is not an existing directory`);
+  }
 }
 
-function rowToTurn(r: Record<string, unknown>): Turn {
+/** Checks a decision an agent or plugin wrote and gives it its stored shape. */
+export function normalizeDecision(input: DecisionInput, revision: number): Decision {
+  if (blank(input?.question)) throw new CommandError("invalid_input", "question must not be empty");
+  const options = (input.options ?? []).map((option, i) => ({ id: blank(option.id) ? String(i + 1) : option.id.trim(), label: option.label?.trim() ?? "", recommended: option.recommended === true }));
+  if (options.some((o) => !o.label)) throw new CommandError("invalid_input", "every option needs a label");
+  if (new Set(options.map((o) => o.id)).size !== options.length) throw new CommandError("invalid_input", "option ids must differ");
+  if (options.length === 1) throw new CommandError("invalid_input", "a question with options needs at least two; leave them out for a free-text answer");
+  if (options.length && options.filter((o) => o.recommended).length !== 1) throw new CommandError("invalid_input", "mark exactly one option as recommended");
+  if (input.risk && (!["low", "medium", "high"].includes(input.risk.level) || blank(input.risk.text))) {
+    throw new CommandError("invalid_input", "risk needs a level (low, medium, high) and a text that says what could go wrong");
+  }
+  const text = (value: string | undefined | null) => (blank(value) ? null : value.trim());
   return {
-    id: r.id as number,
-    taskId: r.task_id as number,
-    seq: r.seq as number,
-    agent: r.agent as string,
-    startedAt: r.started_at as string,
-    endedAt: (r.ended_at as string | null) ?? null,
-    exit: (r.exit as TurnExit | null) ?? null,
-    disposition: r.disposition ? (JSON.parse(r.disposition as string) as Disposition) : null,
-    diagnostic: (r.diagnostic as string | null) ?? null,
-    reminder: r.reminder === 1,
-    stopRequested: r.stop_requested === 1,
-  };
-}
-
-function rowToWait(r: Record<string, unknown>): Wait {
-  return {
-    id: r.id as number,
-    taskId: r.task_id as number,
-    kind: r.kind as WaitKind,
-    reason: r.reason as string,
-    wakeAt: (r.wake_at as string | null) ?? null,
-    forTask: (r.for_task as number | null) ?? null,
-    question: (r.question as string | null) ?? null,
-    options: r.options ? (JSON.parse(r.options as string) as string[]) : null,
-    answer: (r.answer as string | null) ?? null,
-    createdAt: r.created_at as string,
-    closedAt: (r.closed_at as string | null) ?? null,
-  };
-}
-
-function rowToAutomation(r: Record<string, unknown>): Automation {
-  return {
-    id: r.id as number,
-    title: r.title as string,
-    schedule: r.schedule as string,
-    goal: r.goal as string,
-    agent: r.agent as string,
-    workspace: r.workspace as string,
-    enabled: r.enabled === 1,
-    lastSlot: (r.last_slot as string | null) ?? null,
-    createdAt: r.created_at as string,
-  };
-}
-
-function rowToEvent(r: Record<string, unknown>): TaskEvent {
-  return {
-    id: r.id as number,
-    taskId: r.task_id as number,
-    turnId: (r.turn_id as number | null) ?? null,
-    actor: r.actor as string,
-    kind: r.kind as string,
-    payload: JSON.parse(r.payload as string),
-    at: r.at as string,
+    question: input.question.trim(),
+    done: text(input.done),
+    effect: text(input.effect),
+    risk: input.risk ? { level: input.risk.level, text: input.risk.text.trim() } : null,
+    options,
+    rule: text(input.rule),
+    group: text(input.group),
+    revision,
   };
 }

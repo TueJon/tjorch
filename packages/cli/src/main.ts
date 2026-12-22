@@ -128,7 +128,7 @@ async function taskCommand(command: string, args: string[]): Promise<number> {
       out(`state:     ${describeState(task, wait)}`);
       out(`agent:     ${task.agent}   workspace: ${task.workspace}`);
       if (task.parentId) out(`parent:    task ${task.parentId}`);
-      if (wait) out(`waiting:   ${wait.kind === "decision" ? `decision — ${wait.question}${wait.options ? ` [${wait.options.join(" | ")}]` : ""}` : wait.reason}`);
+      if (wait) out(`waiting:   ${wait.kind === "decision" ? `decision — ${wait.decision?.question}${wait.decision?.options.length ? ` [${wait.decision.options.map((o) => o.label).join(" | ")}]` : ""}` : wait.reason}`);
       if (task.handover) out(`handover:  ${task.handover}`);
       if (task.result) out(`result:    ${task.result}`);
       out(`\ngoal:\n${task.goal}`);
@@ -216,14 +216,14 @@ async function automationCommand(command: string, args: string[]): Promise<numbe
 
 function describeState(task: Task, wait: Wait | null): string {
   if (task.state !== "waiting" || !wait) return task.state;
-  return { decision: "needs your decision", human: "needs you", time: "waiting (time)", task: `waiting (task ${wait.forTask})`, children: "waiting (children)" }[wait.kind];
+  return { decision: "needs your decision", human: "needs you", takeover: "taken over", time: "waiting (time)", task: `waiting (task ${wait.forTask})`, children: "waiting (children)", check: `waiting (${wait.check?.name})` }[wait.kind];
 }
 
 async function turnCommand(command: string, args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { option: { type: "string", multiple: true }, until: { type: "string" }, "for-task": { type: "string" }, "for-children": { type: "boolean" } },
+    options: { option: { type: "string", multiple: true }, recommend: { type: "string" }, until: { type: "string" }, "for-task": { type: "string" }, "for-children": { type: "boolean" } },
   });
   const scope = inTurn();
   if (!scope) throw new ApiError("`tjorch turn …` only works inside a turn started by tjorch");
@@ -234,7 +234,10 @@ async function turnCommand(command: string, args: string[]): Promise<number> {
       disposition = { kind: "next", handover: text };
       break;
     case "ask":
-      disposition = { kind: "ask", question: text, options: values.option?.length ? values.option : undefined };
+      disposition = {
+        kind: "ask",
+        decision: { question: text, options: [...(values.recommend ? [{ label: values.recommend, recommended: true }] : []), ...(values.option ?? []).map((label) => ({ label }))] },
+      };
       break;
     case "wait":
       disposition = {

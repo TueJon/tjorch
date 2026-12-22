@@ -1,0 +1,27 @@
+{
+  "name": "@tjorch/client",
+  "version": "1.0.0",
+  "description": "Types and a small HTTP client for the tjorch API v1. No dependencies.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "NOTICE",
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "prepack": "cp ../../LICENSE ../../NOTICE ."
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TueJon/tjorch.git",
+    "directory": "packages/client"
+  },
+  "homepage": "https://github.com/TueJon/tjorch#readme",
+  "author": "Jonas Tüchler",
+  "engines": {
+    "node": ">=24"
+  }
+}

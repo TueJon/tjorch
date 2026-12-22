@@ -20,6 +20,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@tjorch/client':
+        specifier: workspace:*
+        version: link:../client
       '@tjorch/core':
         specifier: workspace:*
         version: link:../core
@@ -30,9 +33,19 @@ importers:
         specifier: ^1.3.0
         version: 1.9.1
 
-  packages/core: {}
+  packages/client: {}
 
-  packages/plugin-api: {}
+  packages/core:
+    dependencies:
+      '@tjorch/client':
+        specifier: workspace:*
+        version: link:../client
+
+  packages/plugin-api:
+    dependencies:
+      '@tjorch/client':
+        specifier: workspace:*
+        version: link:../client
 
   packages/server:
     dependencies:

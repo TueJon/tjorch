@@ -1,0 +1,141 @@
+// Maps SQLite rows to the records in @tjorch/client. The only place that knows column names of results.
+import type { Answer, Automation, CheckEvidence, Decision, Disposition, Failure, Message, Session, Task, TaskEvent, Turn, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
+import { describeWait } from "./waits.js";
+
+export type Row = Record<string, unknown>;
+
+const json = <T>(value: unknown): T | null => (typeof value === "string" ? (JSON.parse(value) as T) : null);
+const text = (value: unknown): string | null => (value as string | null) ?? null;
+const num = (value: unknown): number | null => (value as number | null) ?? null;
+
+export function rowToTask(r: Row): Task {
+  return {
+    id: r.id as number,
+    title: r.title as string,
+    goal: r.goal as string,
+    provider: r.provider as string,
+    workspace: r.workspace as string,
+    workspaceOptions: json(r.workspace_options) ?? {},
+    agent: r.agent as string,
+    agentOptions: json(r.agent_options) ?? {},
+    parentId: num(r.parent_id),
+    automationId: num(r.automation_id),
+    state: r.state as Task["state"],
+    urgent: r.urgent === 1,
+    handover: text(r.handover),
+    result: text(r.result),
+    budget: { turns: num(r.budget_turns), tokens: num(r.budget_tokens) },
+    createdBy: r.created_by as string,
+    createdAt: r.created_at as string,
+    updatedAt: r.updated_at as string,
+    revision: r.revision as number,
+  };
+}
+
+export function rowToTurn(r: Row): Turn {
+  return {
+    id: r.id as number,
+    taskId: r.task_id as number,
+    seq: r.seq as number,
+    agent: r.agent as string,
+    sessionId: num(r.session_id),
+    mode: r.mode as Turn["mode"],
+    startedAt: r.started_at as string,
+    endedAt: text(r.ended_at),
+    exit: (r.exit as TurnExit | null) ?? null,
+    failure: json<Failure>(r.failure),
+    disposition: json<Disposition>(r.disposition),
+    diagnostic: text(r.diagnostic),
+    reminder: r.reminder === 1,
+    stopRequested: r.stop_requested === 1,
+    autoResumed: r.auto_resumed === 1,
+    usage: {
+      inputTokens: r.input_tokens as number,
+      cachedTokens: r.cached_tokens as number,
+      outputTokens: r.output_tokens as number,
+      contextTokens: num(r.context_tokens),
+    },
+  };
+}
+
+export function rowToWait(r: Row): Wait {
+  const wait: Omit<Wait, "sentence"> = {
+    id: r.id as number,
+    taskId: r.task_id as number,
+    kind: r.kind as WaitKind,
+    reason: r.reason as string,
+    wakeAt: text(r.wake_at),
+    forTask: num(r.for_task),
+    check: r.check_name ? { name: r.check_name as string, args: json(r.check_args) ?? {} } : null,
+    evidence: json<CheckEvidence>(r.evidence),
+    decision: json<Decision>(r.decision),
+    answer: json<Answer>(r.answer),
+    createdAt: r.created_at as string,
+    closedAt: text(r.closed_at),
+    closedCause: (r.closed_cause as WakeCause | null) ?? null,
+    note: text(r.note),
+  };
+  return { ...wait, sentence: describeWait(wait) };
+}
+
+export function rowToMessage(r: Row): Message {
+  return {
+    id: r.id as number,
+    taskId: r.task_id as number,
+    actor: r.actor as string,
+    text: r.text as string,
+    state: r.state as Message["state"],
+    turnId: num(r.turn_id),
+    createdAt: r.created_at as string,
+    deliveredAt: text(r.delivered_at),
+  };
+}
+
+export function rowToSession(r: Row): Session {
+  return {
+    id: r.id as number,
+    taskId: r.task_id as number,
+    adapter: r.adapter as string,
+    nativeId: text(r.native_id),
+    cwd: r.cwd as string,
+    owner: r.owner as string,
+    lastUsedAt: r.last_used_at as string,
+    contextTokens: num(r.context_tokens),
+    createdAt: r.created_at as string,
+    terminal: r.terminal_pid !== null && r.terminal_pid !== undefined,
+  };
+}
+
+export function rowToEvent(r: Row): TaskEvent {
+  return {
+    id: r.id as number,
+    taskId: num(r.task_id),
+    turnId: num(r.turn_id),
+    actor: r.actor as string,
+    kind: r.kind as string,
+    payload: json(r.payload) ?? {},
+    at: r.at as string,
+  };
+}
+
+export function rowToAutomation(r: Row): Automation {
+  return {
+    id: r.id as number,
+    title: r.title as string,
+    schedule: r.schedule as string,
+    timezone: text(r.timezone),
+    goal: r.goal as string,
+    agent: r.agent as string,
+    provider: r.provider as string,
+    workspace: r.workspace as string,
+    probe: json<string[]>(r.probe),
+    purpose: text(r.purpose),
+    scope: text(r.scope),
+    questionsPerMonth: num(r.questions_per_month),
+    enabled: r.enabled === 1,
+    error: json(r.error),
+    lastSlot: text(r.last_slot),
+    revision: r.revision as number,
+    createdAt: r.created_at as string,
+  };
+}

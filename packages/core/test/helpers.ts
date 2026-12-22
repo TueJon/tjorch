@@ -1,0 +1,34 @@
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Engine, openDb, type ClaimedTurn, type Disposition, type EngineOptions, type NewTask, type TurnOutcome } from "../src/index.js";
+
+/** An engine on an in-memory database with a clock that moves one second per reading. */
+export function setup(options: EngineOptions = {}) {
+  let t = Date.parse("2026-01-01T00:00:00Z");
+  const clock = { advance: (ms: number) => (t += ms), now: () => new Date(t) };
+  const engine = new Engine(openDb(":memory:"), { ...options, now: () => new Date((t += 1000)) });
+  engine.checkExists = (name) => name.startsWith("test:");
+  const root = mkdtempSync(join(tmpdir(), "tjorch-engine-"));
+  /** A real directory per name, because workspaces must exist. */
+  const ws = (name = "ws") => (mkdirSync(join(root, name), { recursive: true }), join(root, name));
+  const create = (goal = "do the thing", extra: Partial<NewTask> = {}) => engine.createTask({ goal, agent: "fake", ...extra, workspace: ws(extra.workspace ?? "ws") });
+  /** Opens a turn the way the dispatcher does; `native` gives the session an id, as a real adapter would. */
+  const claim = (taskId: number, native: string | null = "native-1"): ClaimedTurn => {
+    const claimed = engine.claim(taskId, { adapter: "fake", cwd: engine.getTask(taskId).workspace });
+    if (!claimed) throw new Error(`task ${taskId} could not be claimed`);
+    if (native !== null && claimed.turn.mode === "fresh") engine.noteSession(claimed.turn.id, `${native}-${claimed.session.id}`);
+    return claimed;
+  };
+  /** Runs one whole turn that ends cleanly with `disposition`. */
+  const turn = (taskId: number, disposition: Disposition | null, outcome: TurnOutcome = { exit: "ok" }) => {
+    const claimed = claim(taskId);
+    if (disposition) engine.setDisposition(claimed.turn.id, claimed.token, disposition);
+    engine.endTurn(claimed.turn.id, outcome);
+    return claimed;
+  };
+  const later = (ms: number) => new Date(clock.now().getTime() + ms).toISOString();
+  return { engine, create, clock, ws, root, claim, turn, later };
+}
+
+export const usage = (inputTokens: number, outputTokens = 0, contextTokens: number | null = inputTokens) => ({ inputTokens, cachedTokens: 0, outputTokens, contextTokens });

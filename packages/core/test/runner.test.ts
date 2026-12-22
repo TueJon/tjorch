@@ -9,7 +9,7 @@ function setup() {
   const engine = new Engine(openDb(":memory:"));
   const task = engine.createTask({ goal: "say hello", workspace: dir, agent: "sh" });
   const run = async (agent: AgentConfig, during?: () => void) => {
-    const claim = engine.claimNext()!;
+    const claim = engine.claim(task.id, { adapter: "generic", cwd: dir })!;
     const logFile = join(dir, `${claim.turn.id}.log`);
     const done = runTurn(engine, claim, agent, { url: "http://127.0.0.1:0", logFile, pollMs: 20, killGraceMs: 200 });
     during?.();

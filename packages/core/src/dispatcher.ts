@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { Automations } from "./automations.js";
 import type { Engine } from "./engine.js";
 import { killLeftovers, runTurn, type AgentConfig, type RunContext } from "./runner.js";
 
@@ -18,6 +19,7 @@ export interface DispatcherOptions {
 /** Starts queued tasks, first in first out, up to `maxParallel`, and wakes due waits. */
 export class Dispatcher {
   private running = new Set<Promise<void>>();
+  private busy = new Set<string>();
   private timer: NodeJS.Timeout | undefined;
   private stopping = false;
 
@@ -25,7 +27,7 @@ export class Dispatcher {
 
   /** Cleans up after a previous process, then starts ticking. */
   start(): void {
-    killLeftovers(this.engine.openTurnProcesses());
+    killLeftovers(this.engine.leftoverProcesses());
     this.engine.recover();
     this.timer = setInterval(() => this.tick(), this.options.tickMs ?? 1000);
     this.tick();
@@ -34,15 +36,18 @@ export class Dispatcher {
   tick(): void {
     if (this.stopping) return;
     this.engine.tick();
-    this.engine.runDueAutomations();
-    while (this.running.size < (this.options.maxParallel ?? 2)) {
-      const claim = this.engine.claimNext();
-      if (!claim) return;
-      const agent = this.options.agents[claim.task.agent];
+    new Automations(this.engine).runDue();
+    for (const task of this.engine.queue()) {
+      if (this.running.size >= (this.options.maxParallel ?? 2)) return;
+      if (this.busy.has(task.workspace)) continue;
+      const agent = this.options.agents[task.agent];
       if (!agent) {
-        this.engine.endTurn(claim.turn.id, { exit: "failed", diagnostic: `no agent named "${claim.task.agent}" is configured` });
+        this.engine.failStart(task.id, `no agent named "${task.agent}" is configured`);
         continue;
       }
+      const claim = this.engine.claim(task.id, { adapter: "generic", cwd: task.workspace });
+      if (!claim) continue;
+      this.busy.add(task.workspace);
       const run = runTurn(this.engine, claim, agent, {
         url: this.options.url,
         binDir: this.options.binDir,
@@ -51,6 +56,7 @@ export class Dispatcher {
         ...this.options.run,
       }).finally(() => {
         this.running.delete(run);
+        this.busy.delete(task.workspace);
         this.tick();
       });
       this.running.add(run);

@@ -59,7 +59,7 @@ export interface PluginTask {
 
 export interface PluginWait {
   id: number;
-  kind: "decision" | "time" | "task" | "children" | "human";
+  kind: "decision" | "time" | "task" | "children" | "check" | "human" | "takeover";
   reason: string;
   question: string | null;
   options: string[] | null;
@@ -72,7 +72,7 @@ export interface PluginWait {
  */
 export interface PluginEvent {
   id: number;
-  taskId: number;
+  taskId: number | null;
   turnId: number | null;
   actor: string;
   kind: string;

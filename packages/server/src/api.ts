@@ -3,7 +3,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { CommandError, turnLogFile, type Disposition, type Engine } from "@tjorch/core";
+import { Automations, CommandError, turnLogFile, type Disposition, type Engine } from "@tjorch/core";
 
 export interface ApiOptions {
   engine: Engine;
@@ -39,6 +39,7 @@ const same = (a: string, b: string) => {
  */
 export function createApi(options: ApiOptions): Server {
   const { engine } = options;
+  const automations = new Automations(engine);
   const routes: Array<{ method: string; pattern: RegExp; keys: string[]; handler: Handler; agent?: boolean }> = [];
   const route = (method: string, path: string, handler: Handler, agent = false) => {
     const keys: string[] = [];
@@ -66,8 +67,13 @@ export function createApi(options: ApiOptions): Server {
       events: engine.events({ taskId: task.id, limit: 2000 }),
     };
   });
-  route("POST", "/api/tasks/:id/message", ({ params, body, actor }) => ({ task: engine.message(id(params), String(body.text ?? ""), actor) }));
-  route("POST", "/api/tasks/:id/answer", ({ params, body, actor }) => ({ task: engine.answer(id(params), Number(body.waitId), String(body.answer ?? ""), actor) }));
+  route("POST", "/api/tasks/:id/message", ({ params, body, actor }) => (engine.message(id(params), String(body.text ?? ""), actor), { task: engine.getTask(id(params)) }));
+  route("POST", "/api/tasks/:id/answer", ({ params, body, actor }) => {
+    const wait = engine.findWait(Number(body.waitId));
+    const [result] = engine.answer([{ decision: Number(body.waitId), revision: wait?.decision?.revision ?? 0, text: String(body.answer ?? "") }], actor);
+    if (result?.result !== "answered") throw new CommandError("invalid_state", "this decision is no longer open");
+    return { task: engine.getTask(id(params)) };
+  });
   route("POST", "/api/tasks/:id/resume", ({ params, actor }) => ({ task: engine.resume(id(params), actor) }));
   route("POST", "/api/tasks/:id/stop", ({ params, actor }) => ({ task: engine.stop(id(params), actor) }));
   route("POST", "/api/tasks/:id/reopen", ({ params, body, actor }) => ({ task: engine.reopen(id(params), String(body.instructions ?? ""), actor) }));
@@ -81,12 +87,12 @@ export function createApi(options: ApiOptions): Server {
     return undefined;
   });
 
-  route("GET", "/api/automations", () => ({ automations: engine.listAutomations() }));
-  route("POST", "/api/automations", ({ body }) => ({ automation: engine.createAutomation(body) }));
-  route("POST", "/api/automations/:id/enable", ({ params }) => ({ automation: engine.setAutomationEnabled(id(params), true) }));
-  route("POST", "/api/automations/:id/disable", ({ params }) => ({ automation: engine.setAutomationEnabled(id(params), false) }));
-  route("POST", "/api/automations/:id/run", ({ params, actor }) => ({ task: engine.runAutomation(id(params), actor) }));
-  route("POST", "/api/automations/:id/remove", ({ params }) => (engine.removeAutomation(id(params)), { ok: true }));
+  route("GET", "/api/automations", () => ({ automations: automations.list() }));
+  route("POST", "/api/automations", ({ body }) => ({ automation: automations.create(body) }));
+  route("POST", "/api/automations/:id/enable", ({ params }) => ({ automation: automations.setEnabled(id(params), true) }));
+  route("POST", "/api/automations/:id/disable", ({ params }) => ({ automation: automations.setEnabled(id(params), false) }));
+  route("POST", "/api/automations/:id/run", ({ params, actor }) => ({ task: automations.run(id(params), actor) }));
+  route("POST", "/api/automations/:id/remove", ({ params }) => (automations.remove(id(params)), { ok: true }));
 
   // ---- agent routes: all a running turn may do is create a child task and choose its next action
   route("POST", "/api/turn/tasks", ({ body }) => ({ task: engine.createChildTask(Number(body.turn), String(body.token ?? ""), body.task ?? {}) }), true);
@@ -121,7 +127,7 @@ export function createApi(options: ApiOptions): Server {
       if (result !== undefined) send(res, 200, result);
     } catch (err) {
       if (err instanceof CommandError) {
-        const status = { not_found: 404, invalid_state: 409, invalid_input: 400, forbidden: 403 }[err.code];
+        const status = { not_found: 404, invalid_state: 409, invalid_input: 400, forbidden: 403, conflict: 409 }[err.code];
         return send(res, status, { error: err.message, code: err.code });
       }
       if (err instanceof SyntaxError) return send(res, 400, { error: "invalid JSON body" });

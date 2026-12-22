@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
-import { cronMatches, Engine, openDb, parseCron } from "../src/index.js";
+import { Automations, cronMatches, Engine, openDb, parseCron } from "../src/index.js";
 
 describe("cron", () => {
   const at = (iso: string) => new Date(iso); // local time
@@ -23,39 +23,40 @@ describe("cron", () => {
 describe("automations", () => {
   function setup() {
     let now = new Date("2026-03-02T08:00:05");
-    const engine = new Engine(openDb(":memory:"), { now: () => now });
-    return { engine, setNow: (iso: string) => (now = new Date(iso)) };
+    const tasks = new Engine(openDb(":memory:"), { now: () => now });
+    const engine = new Automations(tasks, () => now);
+    return { engine, tasks, setNow: (iso: string) => (now = new Date(iso)) };
   }
   const daily = { schedule: "0 8 * * *", goal: "Check the nightly build", agent: "fake", workspace: tmpdir() };
 
   it("creates one ordinary task per scheduled minute, however often it is checked", () => {
-    const { engine, setNow } = setup();
-    engine.createAutomation(daily);
-    expect(engine.runDueAutomations()).toHaveLength(1);
-    expect(engine.runDueAutomations()).toHaveLength(0);
+    const { engine, tasks: store, setNow } = setup();
+    engine.create(daily);
+    expect(engine.runDue()).toHaveLength(1);
+    expect(engine.runDue()).toHaveLength(0);
     setNow("2026-03-02T08:00:50");
-    expect(engine.runDueAutomations()).toHaveLength(0);
+    expect(engine.runDue()).toHaveLength(0);
     setNow("2026-03-02T09:00:00");
-    expect(engine.runDueAutomations()).toHaveLength(0);
+    expect(engine.runDue()).toHaveLength(0);
     setNow("2026-03-03T08:00:10");
-    expect(engine.runDueAutomations()).toHaveLength(1);
-    const tasks = engine.listTasks();
+    expect(engine.runDue()).toHaveLength(1);
+    const tasks = store.listTasks();
     expect(tasks).toHaveLength(2);
     expect(tasks[0]).toMatchObject({ state: "queued", goal: daily.goal, createdBy: "automation 1" });
   });
 
   it("does nothing while disabled, and can be run by hand", () => {
     const { engine } = setup();
-    const a = engine.createAutomation(daily);
-    engine.setAutomationEnabled(a.id, false);
-    expect(engine.runDueAutomations()).toHaveLength(0);
-    expect(engine.runAutomation(a.id).title).toBe("Check the nightly build");
-    engine.removeAutomation(a.id);
-    expect(engine.listAutomations()).toHaveLength(0);
+    const a = engine.create(daily);
+    engine.setEnabled(a.id, false);
+    expect(engine.runDue()).toHaveLength(0);
+    expect(engine.run(a.id).title).toBe("Check the nightly build");
+    engine.remove(a.id);
+    expect(engine.list()).toHaveLength(0);
   });
 
   it("rejects a schedule it cannot read", () => {
     const { engine } = setup();
-    expect(() => engine.createAutomation({ ...daily, schedule: "every day" })).toThrow(/5 fields/);
+    expect(() => engine.create({ ...daily, schedule: "every day" })).toThrow(/5 fields/);
   });
 });

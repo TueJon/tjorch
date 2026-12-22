@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createWriteStream, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { renderBrief } from "./brief.js";
 import type { ClaimedTurn, Engine } from "./engine.js";
 import type { TurnExit } from "./types.js";
 
@@ -40,7 +41,7 @@ export interface RunContext {
 export function runTurn(engine: Engine, claim: ClaimedTurn, agent: AgentConfig, ctx: RunContext): Promise<void> {
   return new Promise((resolve) => {
     const { task, turn, token } = claim;
-    const brief = engine.buildBrief(turn.id);
+    const brief = renderBrief(engine.briefData(turn.id));
     const promptAsArg = (agent.args ?? []).some((a) => a.includes("{prompt}"));
     const args = (agent.args ?? []).map((a) => a.replaceAll("{prompt}", brief));
 

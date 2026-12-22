@@ -22,7 +22,7 @@ case "$brief" in
   *"FORGET"*"ended without a next action"*) tjorch turn done "remembered on the second try" ;;
   *"FORGET"*) echo "(agent stops without saying what is next)" ;;
   *"Answer: blue"*) tjorch turn done "painted it blue" ;;
-  *"ASK"*) tjorch turn ask "Which colour?" --option red --option blue ;;
+  *"ASK"*) tjorch turn ask "Which colour?" --recommend red --option blue ;;
   *"children work"*) tjorch turn done "both children finished" ;;
   *"SNOOP"*) tjorch task list; echo "list exit: $?"; tjorch task stop 1; echo "stop exit: $?"; tjorch turn done "tried" ;;
   *"PARENT"*)

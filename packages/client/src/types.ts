@@ -1,0 +1,340 @@
+/**
+ * The records of tjorch, as the API returns them. The core, the server, the CLI and every client
+ * share these definitions; nothing here has behaviour.
+ */
+
+/** Where a task is in its life. `waiting` always has exactly one open Wait explaining why. */
+export type TaskState = "queued" | "running" | "waiting" | "done";
+
+/**
+ * Why a task is waiting and what ends the wait.
+ * - `decision`: a person answers the question.
+ * - `time`, `task`, `children`, `check`: a condition the server checks by itself.
+ * - `human`: a person owns the next move (hand-back, failure, used-up budget).
+ * - `takeover`: a person holds the agent's session in a terminal until they hand it back.
+ */
+export type WaitKind = "decision" | "time" | "task" | "children" | "check" | "human" | "takeover";
+
+/** How the agent process of a turn ended. Independent of what the agent decided. */
+export type TurnExit = "ok" | "failed" | "stopped" | "interrupted";
+
+/**
+ * Why a turn did not end cleanly, when the cause is known. `quota`, `restart` and `killed` are not
+ * the task's fault: the task resumes by itself, once. Everything else goes to a person.
+ */
+export type Failure =
+  | { kind: "quota"; resetAt: string | null }
+  | { kind: "restart" }
+  | { kind: "killed"; signal: string }
+  | { kind: "timeout" }
+  | { kind: "error" };
+
+export type RiskLevel = "low" | "medium" | "high";
+
+export interface DecisionOption {
+  id: string;
+  label: string;
+  recommended: boolean;
+}
+
+/** A question to a person, as structured data, so it can be answered cold and in a batch. */
+export interface Decision {
+  question: string;
+  /** What has been done so far. */
+  done: string | null;
+  /** What the answer sets in motion. */
+  effect: string | null;
+  risk: { level: RiskLevel; text: string } | null;
+  /** Empty for a free-text question; otherwise exactly one option is recommended. */
+  options: DecisionOption[];
+  /** A standing rule the asker proposes so the question need not come again. Stored and shown, never applied by the core. */
+  rule: string | null;
+  /** Decisions with the same key belong together and are presented as one. */
+  group: string | null;
+  /** Grows whenever the decision is changed; an answer names the revision it was given to. */
+  revision: number;
+}
+
+export interface DecisionInput {
+  question: string;
+  done?: string | null;
+  effect?: string | null;
+  risk?: { level: RiskLevel; text: string } | null;
+  options?: Array<{ id?: string; label: string; recommended?: boolean }>;
+  rule?: string | null;
+  group?: string | null;
+}
+
+export interface Answer {
+  /** Id of the chosen option, or null for a free-text answer. */
+  option: string | null;
+  text: string | null;
+  by: string;
+  at: string;
+}
+
+/** One answer in a batch. `revision` is the one the person saw. */
+export interface AnswerInput {
+  decision: number;
+  revision: number;
+  option?: string;
+  text?: string;
+}
+
+/** `changed`: the decision was revised or withdrawn after it was shown; nothing was applied. */
+export interface AnswerResult {
+  decision: number;
+  result: "answered" | "already_answered" | "changed";
+  /** The decision as it is now, so a client can show it again after `changed`. */
+  current: Decision;
+  open: boolean;
+}
+
+/** A condition provided by a plugin, e.g. `github:ci`. */
+export interface CheckRef {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+/** The explicit next action an agent chooses to end its turn. */
+export type Disposition =
+  | { kind: "next"; handover: string }
+  | { kind: "ask"; decision: DecisionInput }
+  | { kind: "wait"; reason: string; until?: string; forTask?: number; forChildren?: boolean; check?: { name: string; args?: Record<string, unknown> } }
+  | { kind: "handback"; reason: string }
+  | { kind: "done"; result: string };
+
+export interface Task {
+  id: number;
+  title: string;
+  goal: string;
+  /** Id of the workspace provider, `directory` unless a plugin provides another. */
+  provider: string;
+  /** What the provider calls the workspace; for `directory` the absolute path. */
+  workspace: string;
+  workspaceOptions: Record<string, unknown>;
+  agent: string;
+  agentOptions: Record<string, unknown>;
+  parentId: number | null;
+  automationId: number | null;
+  state: TaskState;
+  /** Urgent tasks start before all others. */
+  urgent: boolean;
+  /** The agent's own notes for whoever continues: saved by `checkpoint` and `next`. */
+  handover: string | null;
+  result: string | null;
+  /** Limits for this task and every task created from it; null means no limit. */
+  budget: { turns: number | null; tokens: number | null };
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  revision: number;
+}
+
+/** Tokens of one turn: the sum over its requests, never a running total. */
+export interface Usage {
+  /** All input tokens, cached ones included. */
+  inputTokens: number;
+  /** The part of `inputTokens` served from the provider's cache. */
+  cachedTokens: number;
+  outputTokens: number;
+  /** Size of the session's context after the turn, or null when the agent does not report it. */
+  contextTokens: number | null;
+}
+
+export interface Turn {
+  id: number;
+  taskId: number;
+  seq: number;
+  agent: string;
+  sessionId: number | null;
+  /** Whether the agent started with an empty context or continued its session. */
+  mode: "fresh" | "resume";
+  startedAt: string;
+  endedAt: string | null;
+  exit: TurnExit | null;
+  failure: Failure | null;
+  disposition: Disposition | null;
+  diagnostic: string | null;
+  /** True when this turn exists only because the previous one ended without a disposition. */
+  reminder: boolean;
+  stopRequested: boolean;
+  /** True when this failed turn was resumed without a person. */
+  autoResumed: boolean;
+  usage: Usage;
+}
+
+export interface Wait {
+  id: number;
+  taskId: number;
+  kind: WaitKind;
+  reason: string;
+  /** For `time` the moment it ends; for the others the deadline, if any. */
+  wakeAt: string | null;
+  forTask: number | null;
+  check: CheckRef | null;
+  /** What the server last learned about the condition. */
+  evidence: CheckEvidence | null;
+  decision: Decision | null;
+  answer: Answer | null;
+  createdAt: string;
+  closedAt: string | null;
+  /** How the wait ended. */
+  closedCause: WakeCause | null;
+  /** The note a person left when handing a session back. */
+  note: string | null;
+  /** One sentence: what the task hangs on. */
+  sentence: string;
+}
+
+export type WakeCause = "answered" | "due" | "deadline" | "check" | "resumed" | "message" | "takeover" | "handback";
+
+export interface CheckEvidence {
+  at: string;
+  polls: number;
+  done: boolean;
+  /** What the check reported; shape is the plugin's. */
+  evidence: unknown;
+  error: string | null;
+}
+
+/** What one or more tasks hang on. */
+export interface WaitGroup {
+  key: string;
+  sentence: string;
+  since: string;
+  tasks: number[];
+}
+
+export type MessageState = "queued" | "delivered" | "cancelled";
+
+export interface Message {
+  id: number;
+  taskId: number;
+  actor: string;
+  text: string;
+  state: MessageState;
+  /** The turn whose brief carried the message. */
+  turnId: number | null;
+  createdAt: string;
+  deliveredAt: string | null;
+}
+
+/** An agent's own conversation, which a turn can continue and a person can take over. */
+export interface Session {
+  id: number;
+  taskId: number;
+  adapter: string;
+  /** The id the agent CLI gave the conversation; null until it reports one. */
+  nativeId: string | null;
+  cwd: string;
+  /** `agent`, or `person:<name>` while taken over. */
+  owner: string;
+  lastUsedAt: string;
+  contextTokens: number | null;
+  createdAt: string;
+  /** True while a terminal process runs on this session. */
+  terminal: boolean;
+}
+
+export interface TaskEvent {
+  id: number;
+  /** Null for events that belong to no task (automations). */
+  taskId: number | null;
+  turnId: number | null;
+  actor: string;
+  kind: string;
+  payload: Record<string, unknown>;
+  at: string;
+}
+
+export interface NewTask {
+  goal: string;
+  workspace: string;
+  agent: string;
+  provider?: string;
+  workspaceOptions?: Record<string, unknown>;
+  title?: string;
+  agentOptions?: Record<string, unknown>;
+  parentId?: number;
+  urgent?: boolean;
+  budget?: { turns?: number | null; tokens?: number | null };
+  createdBy?: string;
+}
+
+/** One entry of a turn's output, parsed from what the agent CLI printed. */
+export type Entry = { seq: number; at: string } & (
+  | { type: "text"; text: string; stream?: "stderr" }
+  | { type: "tool"; name: string; input?: unknown; output?: string; ok?: boolean }
+  | { type: "patch"; files: Array<{ path: string; change: string }> }
+  | { type: "error"; text: string }
+  | { type: "usage"; usage: Usage }
+);
+
+export type AutomationOutcome = "quiet" | "finding" | "task" | "probe_error" | "skipped";
+
+/** A schedule that creates ordinary tasks, optionally only when a probe command finds something. */
+export interface Automation {
+  id: number;
+  title: string;
+  /** Five-field cron expression, read in `timezone` or the server's local time. */
+  schedule: string;
+  timezone: string | null;
+  goal: string;
+  agent: string;
+  provider: string;
+  workspace: string;
+  /** Program and arguments run first: exit 0 quiet, exit 10 finding, anything else an error. */
+  probe: string[] | null;
+  /** Why the automation exists. */
+  purpose: string | null;
+  /** What its tasks may do without asking. Goes into their brief. */
+  scope: string | null;
+  /** Questions a month it may put to a person one by one; beyond that they are grouped per day. */
+  questionsPerMonth: number | null;
+  enabled: boolean;
+  /** Set after two failed probes in a row; cleared by the next good one. */
+  error: { since: string; text: string } | null;
+  lastSlot: string | null;
+  revision: number;
+  createdAt: string;
+}
+
+export interface NewAutomation {
+  schedule: string;
+  goal: string;
+  agent: string;
+  workspace: string;
+  provider?: string;
+  timezone?: string | null;
+  title?: string;
+  probe?: string[] | null;
+  purpose?: string | null;
+  scope?: string | null;
+  questionsPerMonth?: number | null;
+}
+
+export interface AutomationRun {
+  id: number;
+  automationId: number;
+  /** The scheduled minute, or `manual:<time>`. */
+  slot: string;
+  at: string;
+  outcome: AutomationOutcome;
+  exitCode: number | null;
+  output: string | null;
+  taskId: number | null;
+  /** State and result of the task the run created. */
+  task: { state: TaskState; result: string | null } | null;
+  /** Turns and tokens of that task and the tasks created from it. */
+  cost: { turns: number; tokens: number };
+}
+
+export interface WorkspaceInfo {
+  provider: string;
+  ref: string;
+  title: string;
+  path: string | null;
+}
+
+export type ErrorCode = "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict";
