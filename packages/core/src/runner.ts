@@ -155,8 +155,10 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
   }
 
   child.on("error", (err) => finish("failed", `could not start "${launch.command}": ${err.message}`));
+  // The process is written down in the same breath it was created in, so that a server dying right
+  // after this line still leaves a record by which the next one finds and ends the agent.
+  if (child.pid !== undefined) engine.setProcess(turn.id, child.pid, processStart(child.pid));
   child.on("spawn", () => {
-    if (child.pid !== undefined) engine.setProcess(turn.id, child.pid, processStart(child.pid));
     if (launch.stdin !== null) child.stdin!.end(launch.stdin);
   });
   child.stdin?.on("error", () => {}); // the agent closed stdin early or died; its exit code tells the story

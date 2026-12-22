@@ -103,6 +103,7 @@ const MIGRATIONS: string[] = [
     note text
   );
   create unique index waits_one_active on waits(task_id) where closed_at is null;
+  create index waits_task on waits(task_id, id);
 
   create table messages (
     id integer primary key autoincrement,
@@ -115,6 +116,7 @@ const MIGRATIONS: string[] = [
     delivered_at text
   );
   create index messages_task on messages(task_id, id);
+  create index messages_turn on messages(turn_id);
 
   create table events (
     id integer primary key autoincrement,
@@ -130,6 +132,7 @@ const MIGRATIONS: string[] = [
   create table receipts (
     actor text not null,
     request_id text not null,
+    fingerprint text not null,
     result text not null,
     at text not null,
     primary key (actor, request_id)

@@ -78,6 +78,8 @@ export interface BriefData {
   /** State of the tasks those waits were about. */
   awaited: Task[];
   messages: Message[];
+  /** True when the previous turn's `done` or `handback` was set aside because a message had arrived unseen. */
+  superseded: boolean;
   /** What an automation's task may do without asking. */
   scope: string | null;
   now: string;
@@ -166,6 +168,13 @@ export class Engine {
       if (message.state === "delivered") throw new CommandError("invalid_state", `message ${messageId} was already delivered to turn ${message.turnId}`);
       this.run("update messages set state = 'cancelled' where id = ?", messageId);
       this.emit(message.taskId, null, actor, "message.cancelled", { messageId });
+      // If this message was the only reason the task left its wait for a person, the wait is back.
+      const last = this.one("select * from waits where task_id = ? order by id desc limit 1", message.taskId);
+      if (last?.closed_cause === "message" && this.getTask(message.taskId).state === "queued" && this.unseenMessages(message.taskId) === 0) {
+        this.run("update waits set closed_at = null, closed_cause = null where id = ?", last.id as number);
+        this.setState(message.taskId, "waiting");
+        this.emit(message.taskId, null, actor, "task.waiting", { waitId: last.id, kind: last.kind, reason: last.reason });
+      }
       return this.getMessage(messageId);
     });
   }
@@ -176,12 +185,14 @@ export class Engine {
    */
   answer(items: AnswerInput[], actor = "local"): AnswerResult[] {
     return this.tx(() => {
-      // Refuse a malformed batch as a whole, before anything is applied.
+      // Refuse a malformed batch as a whole, before anything is applied. An option is only looked up
+      // where the answer can still apply; for a revised decision the result is `changed`, not an error.
       const waits = items.map((item) => {
         const wait = this.findWait(Number(item.decision));
         if (!wait?.decision) throw new CommandError("not_found", `decision ${item.decision} does not exist`);
         if (blank(item.option) && blank(item.text)) throw new CommandError("invalid_input", `decision ${wait.id}: an answer needs an option or a text`);
-        if (!blank(item.option) && !wait.decision.options.some((o) => o.id === item.option)) {
+        const applies = wait.closedAt === null && wait.decision.revision === Number(item.revision);
+        if (applies && !blank(item.option) && !wait.decision.options.some((o) => o.id === item.option)) {
           throw new CommandError("invalid_input", `decision ${wait.id} has no option "${item.option}"; options: ${wait.decision.options.map((o) => o.id).join(", ") || "none, answer with a text"}`);
         }
         return wait;
@@ -331,14 +342,17 @@ export class Engine {
 
   /**
    * Runs a write once per actor and request key. A repeat returns what the first call returned and
-   * changes nothing, also when the first call's effect has long moved on.
+   * changes nothing, also when the first call's effect has long moved on. `request` describes what is
+   * asked for; the same key with another request is a mistake of the caller and is refused.
    */
-  once<T>(actor: string, requestKey: string, command: () => T): T {
+  once<T>(actor: string, requestKey: string, request: string, command: () => T): T {
+    const fingerprint = hash(request);
     return this.tx(() => {
-      const seen = this.one("select result from receipts where actor = ? and request_id = ?", actor, requestKey) as { result: string } | undefined;
+      const seen = this.one("select result, fingerprint from receipts where actor = ? and request_id = ?", actor, requestKey) as { result: string; fingerprint: string } | undefined;
+      if (seen && seen.fingerprint !== fingerprint) throw new CommandError("conflict", `request key "${requestKey}" was already used for another request`);
       if (seen) return JSON.parse(seen.result) as T;
       const result = command();
-      this.run("insert into receipts (actor, request_id, result, at) values (?, ?, ?, ?)", actor, requestKey, JSON.stringify(result ?? null), this.stamp());
+      this.run("insert into receipts (actor, request_id, fingerprint, result, at) values (?, ?, ?, ?, ?)", actor, requestKey, fingerprint, JSON.stringify(result ?? null), this.stamp());
       return result;
     });
   }
@@ -372,7 +386,9 @@ export class Engine {
       const forced = session ? (this.one("select resume_next from sessions where id = ?", session.id) as { resume_next: number }).resume_next === 1 : false;
       const warm = previous?.endedAt != null && this.now().getTime() - Date.parse(previous.endedAt) < this.resumeWithinMs;
       const small = session?.contextTokens != null && session.contextTokens < this.resumeBelowTokens;
-      const resume = !!session?.nativeId && session.adapter === start.adapter && session.owner === "agent" && (forced || (warm && small));
+      // `next` is the agent asking for an empty context; nothing overrides that.
+      const wantsFresh = previous?.exit === "ok" && previous.disposition?.kind === "next";
+      const resume = !!session?.nativeId && session.adapter === start.adapter && session.owner === "agent" && (forced || (!wantsFresh && warm && small));
       if (session && resume) {
         this.run("update sessions set resume_next = 0, last_used_at = ? where id = ?", at, session.id);
       } else {
@@ -508,6 +524,11 @@ export class Engine {
         this.beginTakeover(taskId, session, takeover);
       } else if (exit === "ok" && d && this.wouldWaitInCircle(taskId, d)) {
         this.park(taskId, "human", { reason: "the agent chose to wait for a task that is itself waiting for this one" }, "tjorch");
+      } else if (exit === "ok" && d && (d.kind === "done" || d.kind === "handback") && this.unseenMessages(taskId) > 0) {
+        // A message arrived during the turn and was never read. It may be the very thing the agent
+        // gave up for, or a change to what it calls done: it gets a turn instead of being lost.
+        this.setState(taskId, "queued");
+        this.emit(taskId, turnId, "tjorch", "turn.superseded", { disposition: d.kind, messages: this.unseenMessages(taskId) });
       } else if (exit === "ok" && d) {
         this.applyDisposition(taskId, d);
       } else if (exit === "ok" && !turn.reminder) {
@@ -577,27 +598,28 @@ export class Engine {
   // ---------------------------------------------------------------- checks
 
   /** The conditions open check waits hang on, one entry per distinct check and arguments. */
-  openChecks(): Array<{ key: string; check: CheckRef; tasks: number[] }> {
-    const byKey = new Map<string, { key: string; check: CheckRef; tasks: number[] }>();
+  openChecks(): Array<{ key: string; check: CheckRef; waits: number[] }> {
+    const byKey = new Map<string, { key: string; check: CheckRef; waits: number[] }>();
     for (const wait of this.all("select * from waits where closed_at is null and kind = 'check'").map(rowToWait)) {
       const key = checkKey(wait.check!);
-      const entry = byKey.get(key) ?? { key, check: wait.check!, tasks: [] };
-      entry.tasks.push(wait.taskId);
+      const entry = byKey.get(key) ?? { key, check: wait.check!, waits: [] };
+      entry.waits.push(wait.id);
       byKey.set(key, entry);
     }
     return [...byKey.values()];
   }
 
   /**
-   * Stores what a check reported on every wait that still hangs on it, and wakes those tasks when it
-   * is true. A wait that was closed while the check ran is left alone.
+   * Stores what a check reported on the waits the poll was started for, and wakes their tasks when it
+   * is true. A wait that was closed while the check ran is left alone, and so is one that was opened
+   * meanwhile: the result may be about a state that wait never asked about.
    */
-  recordCheck(check: CheckRef, result: { done: boolean; evidence?: unknown; error?: string }): number {
+  recordCheck(check: CheckRef, waits: number[], result: { done: boolean; evidence?: unknown; error?: string }): number {
     return this.tx(() => {
       let woken = 0;
-      const key = checkKey(check);
-      for (const wait of this.all("select * from waits where closed_at is null and kind = 'check' and check_name = ?", check.name).map(rowToWait)) {
-        if (checkKey(wait.check!) !== key) continue;
+      for (const id of waits) {
+        const wait = this.findWait(id);
+        if (!wait || wait.closedAt !== null) continue;
         const evidence: CheckEvidence = { at: this.stamp(), polls: (wait.evidence?.polls ?? 0) + 1, done: result.done, evidence: result.evidence ?? null, error: result.error ?? null };
         this.run("update waits set evidence = ? where id = ?", JSON.stringify(evidence), wait.id);
         if (!result.done) continue;
@@ -724,7 +746,8 @@ export class Engine {
     const turn = this.getTurn(turnId);
     const task = this.getTask(turn.taskId);
     const previousRow = this.one("select * from turns where task_id = ? and seq = ?", task.id, turn.seq - 1);
-    const briefed = (this.one("select coalesce(max(brief_wait), 0) m from turns where task_id = ? and seq < ?", task.id, turn.seq) as { m: number }).m;
+    // Like messages, a wake reason counts as delivered only once a turn that got it ended cleanly.
+    const briefed = (this.one("select coalesce(max(brief_wait), 0) m from turns where task_id = ? and seq < ? and exit = 'ok'", task.id, turn.seq) as { m: number }).m;
     const waits = this.all("select * from waits where task_id = ? and id > ? and closed_at is not null order by id", task.id, briefed).map(rowToWait);
     const awaited = waits.flatMap((w) => (w.kind === "children" ? this.listTasks({ parentId: task.id }).reverse() : w.kind === "task" && w.forTask !== null ? [this.getTask(w.forTask)] : []));
     const scope = task.automationId === null ? null : ((this.one("select scope from automations where id = ?", task.automationId) as { scope: string | null } | undefined)?.scope ?? null);
@@ -735,6 +758,7 @@ export class Engine {
       waits,
       awaited,
       messages: this.all("select * from messages where turn_id = ? order by id", turnId).map(rowToMessage),
+      superseded: !!previousRow && !!this.one("select 1 from events where turn_id = ? and kind = 'turn.superseded'", previousRow.id as number),
       scope,
       now: this.stamp(),
     };
@@ -799,18 +823,10 @@ export class Engine {
       case "next":
         this.setState(taskId, "queued", { handover: d.handover });
         break;
-      case "done": {
-        const unseen = (this.one("select count(*) n from messages where task_id = ? and state = 'queued'", taskId) as { n: number }).n;
-        if (unseen > 0) {
-          // A message that arrived during the turn was never read. It gets a turn instead of being lost.
-          this.setState(taskId, "queued");
-          this.emit(taskId, null, "tjorch", "task.done_deferred", { messages: unseen });
-          break;
-        }
+      case "done":
         this.setState(taskId, "done", { result: d.result });
         this.emit(taskId, null, "agent", "task.done", {});
         break;
-      }
       case "ask":
         this.park(taskId, "decision", { reason: d.decision.question, decision: d.decision as Decision }, "agent");
         break;
@@ -937,6 +953,10 @@ export class Engine {
     return this.getMessage(id);
   }
 
+  private unseenMessages(taskId: number): number {
+    return (this.one("select count(*) n from messages where task_id = ? and state = 'queued'", taskId) as { n: number }).n;
+  }
+
   private lastTurn(taskId: number): Turn | null {
     const row = this.one("select * from turns where task_id = ? order by seq desc limit 1", taskId);
     return row ? rowToTurn(row) : null;
@@ -991,23 +1011,27 @@ export class Engine {
     this.pending.push({ id: Number(res.lastInsertRowid), taskId, turnId, actor, kind, payload, at });
   }
 
-  private depth = 0;
+  private inTx = false;
 
   /** Runs `fn` in one transaction and delivers its events to listeners only after commit. */
   tx<T>(fn: () => T): T {
-    if (this.depth > 0) return fn();
-    this.depth++;
-    this.db.exec("begin immediate");
+    if (this.inTx) return fn();
+    this.db.exec("begin immediate"); // if this throws, nothing has changed, here or in the database
+    this.inTx = true;
     let result: T;
     try {
       result = fn();
       this.db.exec("commit");
     } catch (err) {
-      this.db.exec("rollback");
       this.pending = [];
+      try {
+        this.db.exec("rollback");
+      } catch {
+        // SQLite has already rolled back by itself (e.g. disk full); the first error is the one to report
+      }
       throw err;
     } finally {
-      this.depth--;
+      this.inTx = false;
     }
     const events = this.pending;
     this.pending = [];

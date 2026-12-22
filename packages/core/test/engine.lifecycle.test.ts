@@ -115,11 +115,11 @@ describe("task lifecycle", () => {
   it("runs a write once per actor and request key", () => {
     const { engine, create } = setup();
     const task = create();
-    const first = engine.once("jo", "k1", () => engine.message(task.id, "hello", "jo"));
-    const again = engine.once("jo", "k1", () => engine.message(task.id, "hello", "jo"));
+    const first = engine.once("jo", "k1", "m", () => engine.message(task.id, "hello", "jo"));
+    const again = engine.once("jo", "k1", "m", () => engine.message(task.id, "hello", "jo"));
     expect(again).toEqual(first);
     expect(engine.listMessages(task.id)).toHaveLength(1);
-    engine.once("other", "k1", () => engine.message(task.id, "hello", "other"));
+    engine.once("other", "k1", "m", () => engine.message(task.id, "hello", "other"));
     expect(engine.listMessages(task.id)).toHaveLength(2);
   });
 
@@ -129,7 +129,7 @@ describe("task lifecycle", () => {
     engine.onEvent((e) => seen.push(e.kind));
     const task = create();
     expect(seen).toEqual(["task.created"]);
-    expect(() => engine.once("jo", "k", () => (engine.message(task.id, "kept?"), engine.resume(task.id)))).toThrow(/not waiting/);
+    expect(() => engine.once("jo", "k", "m", () => (engine.message(task.id, "kept?"), engine.resume(task.id)))).toThrow(/not waiting/);
     expect(engine.listMessages(task.id)).toEqual([]);
     expect(seen).toEqual(["task.created"]);
   });

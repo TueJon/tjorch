@@ -27,8 +27,14 @@ export function setup(options: EngineOptions = {}) {
     engine.endTurn(claimed.turn.id, outcome);
     return claimed;
   };
+  /** One clean turn after which the task is queued again and may continue its session: a hand-back a person waves through. */
+  const again = (taskId: number, outcome: TurnOutcome = { exit: "ok" }) => {
+    const claimed = turn(taskId, { kind: "handback", reason: "check with a person" }, outcome);
+    engine.resume(taskId, "jo");
+    return claimed;
+  };
   const later = (ms: number) => new Date(clock.now().getTime() + ms).toISOString();
-  return { engine, create, clock, ws, root, claim, turn, later };
+  return { engine, create, clock, ws, root, claim, turn, again, later };
 }
 
 export const usage = (inputTokens: number, outputTokens = 0, contextTokens: number | null = inputTokens) => ({ inputTokens, cachedTokens: 0, outputTokens, contextTokens });

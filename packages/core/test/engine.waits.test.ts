@@ -185,9 +185,9 @@ describe("check waits", () => {
   it("keeps the task waiting and stores the evidence while the check is false", () => {
     const s = setup();
     const task = park(s);
-    expect(s.engine.openChecks()).toEqual([{ key: 'check:test:ci:{"pr":12}', check: { name: "test:ci", args: { pr: 12 } }, tasks: [task.id] }]);
-    expect(s.engine.recordCheck({ name: "test:ci", args: { pr: 12 } }, { done: false, evidence: { state: "pending" } })).toBe(0);
-    s.engine.recordCheck({ name: "test:ci", args: { pr: 12 } }, { done: false, error: "network down" });
+    expect(s.engine.openChecks()).toEqual([{ key: 'check:test:ci:{"pr":12}', check: { name: "test:ci", args: { pr: 12 } }, waits: [1] }]);
+    expect(s.engine.recordCheck({ name: "test:ci", args: { pr: 12 } }, s.engine.openChecks().find((c) => c.check.args.pr === 12)?.waits ?? [1], { done: false, evidence: { state: "pending" } })).toBe(0);
+    s.engine.recordCheck({ name: "test:ci", args: { pr: 12 } }, s.engine.openChecks().find((c) => c.check.args.pr === 12)?.waits ?? [1], { done: false, error: "network down" });
     expect(s.engine.getTask(task.id).state).toBe("waiting");
     expect(s.engine.activeWait(task.id)!.evidence).toMatchObject({ polls: 2, done: false, error: "network down" });
     expect(s.engine.listTurns(task.id)).toHaveLength(1); // no agent turn was spent on waiting
@@ -198,7 +198,7 @@ describe("check waits", () => {
     const [a, b] = [park(s, "a"), park(s, "b")];
     const other = s.create("other", { workspace: "o" });
     s.turn(other.id, { kind: "wait", reason: "CI of PR 13", check: { name: "test:ci", args: { pr: 13 } }, until: s.later(3_600_000) });
-    expect(s.engine.recordCheck({ name: "test:ci", args: { pr: 12 } }, { done: true, evidence: { conclusion: "success", sha: "abc" } })).toBe(2);
+    expect(s.engine.recordCheck({ name: "test:ci", args: { pr: 12 } }, s.engine.openChecks().find((c) => c.check.args.pr === 12)?.waits ?? [1], { done: true, evidence: { conclusion: "success", sha: "abc" } })).toBe(2);
     expect([a, b, other].map((t) => s.engine.getTask(t.id).state)).toEqual(["queued", "queued", "waiting"]);
     const brief = renderBrief(s.engine.briefData(s.claim(a.id).turn.id));
     expect(brief).toContain("The check test:ci is true. You waited: CI of PR 12");
@@ -208,7 +208,7 @@ describe("check waits", () => {
   it('wakes at the deadline saying "check again", never "succeeded"', () => {
     const s = setup();
     const task = park(s);
-    s.engine.recordCheck({ name: "test:ci", args: { pr: 12 } }, { done: false, evidence: { state: "pending" } });
+    s.engine.recordCheck({ name: "test:ci", args: { pr: 12 } }, s.engine.openChecks().find((c) => c.check.args.pr === 12)?.waits ?? [1], { done: false, evidence: { state: "pending" } });
     s.clock.advance(3_600_000);
     expect(s.engine.tick()).toBe(1);
     expect(s.engine.findWait(1)).toMatchObject({ closedCause: "deadline" });
@@ -222,7 +222,7 @@ describe("check waits", () => {
     const s = setup();
     const task = park(s);
     s.engine.resume(task.id, "jo");
-    expect(s.engine.recordCheck({ name: "test:ci", args: { pr: 12 } }, { done: true })).toBe(0);
+    expect(s.engine.recordCheck({ name: "test:ci", args: { pr: 12 } }, [1], { done: true })).toBe(0);
     expect(s.engine.findWait(1)).toMatchObject({ closedCause: "resumed", evidence: null });
   });
 });

@@ -56,8 +56,10 @@ function reasons(data: BriefData): string[] {
     if (previous.disposition) lines.push(`It had chosen "${previous.disposition.kind}", which did not take effect. Choose again when you are done.`);
   }
   if (turn.reminder) lines.push("Your previous turn ended without a next action. Do not redo the work. Choose the next action now.");
-  if (previous?.exit === "ok" && previous.disposition?.kind === "done") {
-    lines.push(`You reported done ("${previous.disposition.result}"), but a message arrived that you had not seen. Deal with it, then end the turn again.`);
+  const chosen = data.superseded ? previous?.disposition : null;
+  if (chosen?.kind === "done" || chosen?.kind === "handback") {
+    const what = chosen.kind === "done" ? `reported done ("${chosen.result}")` : `handed back ("${chosen.reason}")`;
+    lines.push(`You ${what}, but a message arrived that you had not seen. Deal with it, then end the turn again.`);
   }
   for (const wait of data.waits) lines.push(...wakeReason(wait, data.awaited));
   return lines;

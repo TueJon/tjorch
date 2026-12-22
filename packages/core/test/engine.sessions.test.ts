@@ -18,9 +18,9 @@ describe("sessions", () => {
   });
 
   it("starts fresh by default and resumes when the last turn is recent and the context small", () => {
-    const { engine, create, turn, claim } = setup();
+    const { engine, create, again, claim } = setup();
     const task = create();
-    const first = turn(task.id, next, { exit: "ok", usage: usage(20_000) });
+    const first = again(task.id, { exit: "ok", usage: usage(20_000) });
     expect(first.turn.mode).toBe("fresh");
     const second = claim(task.id);
     expect(second.turn.mode).toBe("resume");
@@ -28,9 +28,9 @@ describe("sessions", () => {
   });
 
   it("starts fresh after 30 minutes", () => {
-    const { engine, create, turn, claim, clock } = setup();
+    const { engine, create, again, claim, clock } = setup();
     const task = create();
-    const first = turn(task.id, next, { exit: "ok", usage: usage(20_000) });
+    const first = again(task.id, { exit: "ok", usage: usage(20_000) });
     clock.advance(31 * 60_000);
     const second = claim(task.id);
     expect(second.turn.mode).toBe("fresh");
@@ -38,19 +38,19 @@ describe("sessions", () => {
   });
 
   it("starts fresh at 60,000 tokens of context, and when the size is unknown", () => {
-    const { create, turn, claim } = setup();
+    const { create, again, claim } = setup();
     const big = create("big", { workspace: "a" });
-    turn(big.id, next, { exit: "ok", usage: usage(60_000) });
+    again(big.id, { exit: "ok", usage: usage(60_000) });
     expect(claim(big.id).turn.mode).toBe("fresh");
     const unknown = create("unknown", { workspace: "b" });
-    turn(unknown.id, next, { exit: "ok", usage: usage(500, 10, null) });
+    again(unknown.id, { exit: "ok", usage: usage(500, 10, null) });
     expect(claim(unknown.id).turn.mode).toBe("fresh");
   });
 
   it("takes both limits from the configuration", () => {
-    const { create, turn, claim, clock } = setup({ resumeWithinMinutes: 120, resumeBelowTokens: 200_000 });
+    const { create, again, claim, clock } = setup({ resumeWithinMinutes: 120, resumeBelowTokens: 200_000 });
     const task = create();
-    turn(task.id, next, { exit: "ok", usage: usage(150_000) });
+    again(task.id, { exit: "ok", usage: usage(150_000) });
     clock.advance(90 * 60_000);
     expect(claim(task.id).turn.mode).toBe("resume");
   });
@@ -59,24 +59,26 @@ describe("sessions", () => {
     const { engine, create, claim } = setup();
     const task = create();
     const c = claim(task.id, null);
-    engine.setDisposition(c.turn.id, c.token, next);
+    engine.setDisposition(c.turn.id, c.token, { kind: "handback", reason: "r" });
     engine.endTurn(c.turn.id, { exit: "ok", usage: usage(100) });
+    engine.resume(task.id);
     expect(claim(task.id, null).turn.mode).toBe("fresh");
     const other = create("other", { workspace: "o" });
     const o = claim(other.id);
-    engine.setDisposition(o.turn.id, o.token, next);
+    engine.setDisposition(o.turn.id, o.token, { kind: "handback", reason: "r" });
     engine.endTurn(o.turn.id, { exit: "ok", usage: usage(100) });
+    engine.resume(other.id);
     expect(engine.claim(other.id, { adapter: "another", cwd: other.workspace })!.turn.mode).toBe("fresh");
   });
 
   it("hands the adapter's stored totals to a resumed turn only", () => {
-    const { create, turn, claim, clock } = setup();
+    const { create, again, claim, clock } = setup();
     const task = create();
-    turn(task.id, next, { exit: "ok", usage: usage(1000), nativeTotals: { input: 1000 } });
+    again(task.id, { exit: "ok", usage: usage(1000), nativeTotals: { input: 1000 } });
     const resumed = claim(task.id);
     expect(resumed.nativeTotals).toEqual({ input: 1000 });
     const other = create("other", { workspace: "o" });
-    turn(other.id, next, { exit: "ok", usage: usage(1000), nativeTotals: { input: 1000 } });
+    again(other.id, { exit: "ok", usage: usage(1000), nativeTotals: { input: 1000 } });
     clock.advance(3_600_000);
     expect(claim(other.id).nativeTotals).toBeNull();
   });
