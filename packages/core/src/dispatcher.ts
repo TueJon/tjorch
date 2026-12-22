@@ -1,10 +1,10 @@
 import { adapterOf, type AgentAdapter, type AgentConfig } from "./adapters/index.js";
 import { renderBrief } from "./brief.js";
-import type { ClaimedTurn, Engine, Lease } from "./engine.js";
+import type { Argv, WorkspaceProvider } from "@tjorch/plugin-api";
+import type { ClaimedTurn, Engine } from "./engine.js";
 import { turnOutputFile, type OutputHub } from "./output.js";
 import { killLeftovers, runTurn, type RunningTurn } from "./runner.js";
 import type { Task } from "./types.js";
-import type { Argv, WorkspaceProvider } from "./workspace.js";
 
 export interface Limits {
   /** Turns that may run at the same time per agent account. Accounts not named have no limit of their own. */
@@ -77,7 +77,12 @@ export class Dispatcher {
     if (this.stopping) return;
     try {
       this.engine.tick();
-      this.options.onTick?.();
+      try {
+        this.options.onTick?.();
+      } catch (err) {
+        // Checks and automations are extras; a broken one must not keep tasks from starting.
+        this.options.log?.(`tick hook failed: ${err instanceof Error ? err.message : err}`);
+      }
       for (const task of this.engine.queue()) {
         if (this.slots.size >= (this.options.maxParallel ?? 2)) return;
         if (this.slots.has(task.id) || this.releasing.has(task.id)) continue;

@@ -2,5 +2,5 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "rootDir": "src", "outDir": "dist" },
   "include": ["src"],
-  "references": [{ "path": "../client" }]
+  "references": [{ "path": "../client" }, { "path": "../plugin-api" }]
 }

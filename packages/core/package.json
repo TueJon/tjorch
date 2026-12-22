@@ -25,6 +25,7 @@
   },
   "description": "tjorch task engine: state machine, SQLite store, dispatcher and agent runner.",
   "dependencies": {
-    "@tjorch/client": "workspace:*"
+    "@tjorch/client": "workspace:*",
+    "@tjorch/plugin-api": "workspace:*"
   }
 }

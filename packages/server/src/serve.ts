@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
-import { Automations, Dispatcher, Engine, directoryProvider, openDb, type AgentConfig } from "@tjorch/core";
+import { Automations, Checks, Dispatcher, Engine, directoryProvider, openDb, type AgentConfig } from "@tjorch/core";
 import { createApi } from "./api.js";
 import { loadPlugins, type PluginHost } from "./plugins.js";
 
@@ -87,8 +87,10 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const url = `http://${host}:${port}`;
   writeFileSync(join(options.dataDir, "url"), url + "\n");
 
+  const checks = new Checks(engine);
   const plugins = await loadPlugins({
     engine,
+    checks,
     specifiers: options.plugins ?? [],
     baseDir: options.dataDir,
     config: options.plugin ?? {},
@@ -105,8 +107,11 @@ export async function serve(options: ServeOptions): Promise<Running> {
     binDir: options.binDir,
     tickMs: options.tickMs,
     killGraceMs: options.run?.killGraceMs,
-    providers: [directoryProvider({ worktreeRoot: join(options.dataDir, "worktrees") })],
-    onTick: () => void automations.runDue(),
+    providers: [directoryProvider({ worktreeRoot: join(options.dataDir, "worktrees") }), ...plugins.providers],
+    onTick: () => {
+      checks.poll();
+      automations.runDue();
+    },
   });
   dispatcher.start();
 

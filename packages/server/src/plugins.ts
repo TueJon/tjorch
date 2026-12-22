@@ -1,10 +1,12 @@
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Engine } from "@tjorch/core";
-import { PLUGIN_API_VERSION, type PluginApi, type PluginEvent, type TjorchPlugin } from "@tjorch/plugin-api";
+import type { Checks, Engine } from "@tjorch/core";
+import { PLUGIN_API_VERSION, type PluginApi, type TaskEvent, type TjorchPlugin, type WorkspaceProvider } from "@tjorch/plugin-api";
 
 export interface PluginHost {
   names: string[];
+  /** Workspace providers the plugins registered. */
+  providers: WorkspaceProvider[];
   /** Resolves when every plugin has caught up with the events committed so far. */
   idle(): Promise<void>;
   close(): void;
@@ -16,6 +18,7 @@ export interface PluginHost {
  */
 export async function loadPlugins(options: {
   engine: Engine;
+  checks: Checks;
   specifiers: string[];
   baseDir: string;
   config: Record<string, Record<string, unknown>>;
@@ -28,6 +31,7 @@ export async function loadPlugins(options: {
   const retries = new Set<NodeJS.Timeout>();
   let closed = false;
   const names: string[] = [];
+  const providers: WorkspaceProvider[] = [];
 
   for (const specifier of options.specifiers) {
     const target = specifier.startsWith(".") || isAbsolute(specifier) ? pathToFileURL(resolve(options.baseDir, specifier)).href : specifier;
@@ -38,24 +42,34 @@ export async function loadPlugins(options: {
     names.push(plugin.name);
 
     const actor = `plugin:${plugin.name}`;
-    const handlers: Array<(event: PluginEvent) => void | Promise<void>> = [];
+    const handlers: Array<(event: TaskEvent) => void | Promise<void>> = [];
     const api: PluginApi = {
       onEvent: (handler) => void handlers.push(handler),
       config: options.config[plugin.name] ?? {},
       log: (message) => log(`[${plugin.name}] ${message}`),
+      once: (key, commands) => engine.once(actor, key, "plugin", commands),
+      checks: {
+        register: (name, check) => options.checks.register(`${plugin.name}:${name}`, check),
+        signal: (name) => options.checks.signal(`${plugin.name}:${name}`),
+      },
+      workspaces: {
+        register: (provider) => {
+          if (provider.id === "directory" || providers.some((p) => p.id === provider.id)) throw new Error(`a workspace provider named "${provider.id}" already exists`);
+          providers.push(provider);
+        },
+      },
       tasks: {
         create: (input) => engine.createTask({ ...input, createdBy: actor }),
         get: (id) => engine.getTask(id),
         list: (filter) => engine.listTasks(filter),
-        wait: (id) => {
-          const wait = engine.activeWait(id);
-          return wait && { id: wait.id, kind: wait.kind, reason: wait.reason, question: wait.decision?.question ?? null, options: wait.decision?.options.map((o) => o.label) ?? null };
-        },
-        message: (id, text) => (engine.message(id, text, actor), engine.getTask(id)),
-        answer: (id, waitId, answer) => (engine.answer([{ decision: waitId, revision: engine.findWait(waitId)?.decision?.revision ?? 0, text: answer }], actor), engine.getTask(id)),
+        wait: (id) => engine.activeWait(id),
+        message: (id, text) => engine.message(id, text, actor),
+        answer: (items) => engine.answer(items, actor),
+        reviseDecision: (waitId, patch) => engine.reviseDecision(waitId, patch, actor),
         resume: (id) => engine.resume(id, actor),
         stop: (id) => engine.stop(id, actor),
         reopen: (id, instructions) => engine.reopen(id, instructions, actor),
+        setUrgent: (id, urgent) => engine.setUrgent(id, urgent, actor),
       },
     };
     await plugin.register(api);
@@ -91,6 +105,7 @@ export async function loadPlugins(options: {
   pumpAll();
   return {
     names,
+    providers,
     idle: () => Promise.all(pumps.map((pump) => pump())).then(() => undefined),
     close: () => {
       closed = true;

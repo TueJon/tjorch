@@ -2,47 +2,10 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
-import { canonicalDirectory, type Lease } from "./engine.js";
-import type { Task, WorkspaceInfo } from "./types.js";
+import type { WorkspaceProvider } from "@tjorch/plugin-api";
+import { canonicalDirectory } from "./engine.js";
 
 const exec = promisify(execFile);
-
-/** What a provider is asked to start: the agent and its arguments, not a finished command line. */
-export interface CommandRequest {
-  /** Id of the agent's adapter: `claude`, `codex`, `generic`. */
-  agent: string;
-  /** The agent's program as configured. */
-  command: string;
-  args: string[];
-  /** A headless turn, or a terminal a person sits at. */
-  mode: "headless" | "terminal";
-  taskId: number;
-  sessionId: number;
-}
-
-export interface Argv {
-  command: string;
-  args: string[];
-  cwd: string;
-  /** Added to the environment of the process. */
-  env: Record<string, string>;
-}
-
-/**
- * Where tasks run. tjorch asks a provider for a place (`acquire`), for the command line that
- * starts an agent there (`command`), and gives the place back when the task is done (`release`).
- * `directory` is built in; plugins register others.
- */
-export interface WorkspaceProvider {
-  id: string;
-  /** The workspaces a person can choose from. */
-  list(actor: string): Promise<WorkspaceInfo[]>;
-  /** The place for this task. Called before each turn of a task that holds no lease, so it must be repeatable. */
-  acquire(ref: string, task: Task): Promise<Lease>;
-  /** Headless turns and terminals both go through here, so both get the same rules and environment. */
-  command(lease: Lease, request: CommandRequest): Promise<Argv>;
-  release(lease: Lease): Promise<void>;
-}
 
 export interface DirectoryProviderOptions {
   /** Directories offered by `list`. Any existing directory can be used, listed or not. */

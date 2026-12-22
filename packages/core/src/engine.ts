@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import type { Lease } from "@tjorch/plugin-api";
 import { rowToEvent, rowToMessage, rowToSession, rowToTask, rowToTurn, rowToWait, type Row } from "./rows.js";
 import {
   CommandError,
@@ -39,15 +40,6 @@ export interface EngineOptions {
   resumeBelowTokens?: number;
   /** Clock, injectable for tests. */
   now?: () => Date;
-}
-
-/** Where a turn runs; the dispatcher gets it from the workspace provider. */
-export interface Lease {
-  cwd: string;
-  /** Turns whose leases share a key count against the workspace limit together. */
-  lockKey: string;
-  /** Whatever the provider needs to release the lease again. */
-  data?: Record<string, unknown>;
 }
 
 export interface ClaimedTurn {

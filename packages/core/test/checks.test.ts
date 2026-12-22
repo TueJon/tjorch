@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import { Checks, renderBrief } from "../src/index.js";
+import { setup } from "./helpers.js";
+
+function harness() {
+  const s = setup();
+  let now = 0;
+  const c = new Checks(s.engine, { now: () => now, intervalSeconds: 30 });
+  const park = (name: string, args: Record<string, unknown>, check = "ci:run") => {
+    const task = s.create(name, { workspace: name });
+    s.turn(task.id, { kind: "wait", reason: `wait for ${check}`, check: { name: check, args }, until: s.later(3_600_000) });
+    return task;
+  };
+  return { ...s, checks: c, park, time: (ms: number) => (now += ms) };
+}
+
+describe("checks", () => {
+  it("lets a task wait only on a check some plugin provides", () => {
+    const { engine, checks, create, claim, later } = harness();
+    checks.register("ci:run", { poll: async () => ({ done: false }) });
+    const c = claim(create().id);
+    expect(() => engine.setDisposition(c.turn.id, c.token, { kind: "wait", reason: "r", check: { name: "ci:other" }, until: later(60_000) })).toThrow(/no plugin provides a check named "ci:other"/);
+    engine.setDisposition(c.turn.id, c.token, { kind: "wait", reason: "r", check: { name: "ci:run" }, until: later(60_000) });
+    expect(() => checks.register("ci:run", { poll: async () => ({ done: true }) })).toThrow(/already provided/);
+    expect(checks.names()).toEqual(["ci:run"]);
+  });
+
+  it("polls once per condition and interval, without starting an agent, and wakes on true with the evidence", async () => {
+    const { engine, checks, park, time, claim } = harness();
+    const calls: unknown[] = [];
+    let state = "pending";
+    checks.register("ci:run", { poll: async (args) => (calls.push(args), { done: state === "success", evidence: { state } }) });
+    const [a, b] = [park("a", { pr: 12 }), park("b", { pr: 12 })];
+    checks.poll();
+    checks.poll(); // while the first poll is still running
+    await checks.idle();
+    checks.poll(); // before the interval is over
+    await checks.idle();
+    expect(calls).toEqual([{ pr: 12 }]);
+    expect(engine.activeWait(a.id)!.evidence).toMatchObject({ polls: 1, done: false, evidence: { state: "pending" } });
+    state = "success";
+    time(30_000);
+    checks.poll();
+    await checks.idle();
+    expect(calls).toHaveLength(2);
+    expect([a, b].map((t) => engine.getTask(t.id).state)).toEqual(["queued", "queued"]);
+    expect(engine.listTurns(a.id)).toHaveLength(1);
+    expect(renderBrief(engine.briefData(claim(a.id).turn.id))).toContain('Evidence: {"state":"success"}');
+  });
+
+  it("polls at once when the plugin signals a change", async () => {
+    const { engine, checks, park } = harness();
+    let done = false;
+    checks.register("ci:run", { poll: async () => ({ done }), intervalSeconds: 3600 });
+    const task = park("a", { pr: 1 });
+    checks.poll();
+    await checks.idle();
+    done = true;
+    checks.poll();
+    await checks.idle();
+    expect(engine.getTask(task.id).state).toBe("waiting"); // the interval is an hour
+    checks.signal("ci:run");
+    await checks.idle();
+    expect(engine.getTask(task.id).state).toBe("queued");
+  });
+
+  it("stores a failing poll as evidence and keeps waiting", async () => {
+    const { engine, checks, park, time } = harness();
+    let fail = true;
+    checks.register("ci:run", {
+      poll: async () => {
+        if (fail) throw new Error("api.example.com timed out");
+        return { done: true };
+      },
+    });
+    const task = park("a", {});
+    checks.poll();
+    await checks.idle();
+    expect(engine.activeWait(task.id)).toMatchObject({ evidence: { error: "api.example.com timed out", done: false } });
+    expect(engine.activeWait(task.id)!.sentence).toContain("api.example.com timed out");
+    fail = false;
+    time(30_000);
+    checks.poll();
+    await checks.idle();
+    expect(engine.getTask(task.id).state).toBe("queued");
+  });
+
+  it("records a check whose plugin is gone and lets the deadline bring the task back", async () => {
+    const { engine, checks, park, clock } = harness();
+    checks.register("ci:run", { poll: async () => ({ done: false }) });
+    const task = park("a", {});
+    const restarted = new Checks(engine); // the server came back without the plugin
+    restarted.poll();
+    await restarted.idle();
+    expect(engine.activeWait(task.id)!.evidence!.error).toBe('no plugin provides the check "ci:run"');
+    clock.advance(3_600_000);
+    engine.tick();
+    expect(engine.findWait(1)!.closedCause).toBe("deadline");
+  });
+});

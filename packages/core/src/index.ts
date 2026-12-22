@@ -1,12 +1,14 @@
 export * from "./types.js";
 export { openDb } from "./db.js";
-export { Engine, canonicalDirectory, normalizeDecision, type BriefData, type ClaimedTurn, type EngineOptions, type Lease, type TurnOutcome } from "./engine.js";
+export { Engine, canonicalDirectory, normalizeDecision, type BriefData, type ClaimedTurn, type EngineOptions, type TurnOutcome } from "./engine.js";
 export { PROTOCOL, renderBrief, describeTurn } from "./brief.js";
 export { describeWait, waitKey, checkKey, canonical } from "./waits.js";
 export { Automations } from "./automations.js";
 export { adapterOf, claudeAdapter, codexAdapter, genericAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
 export { runTurn, killLeftovers, processStart, type Launch, type RunContext, type RunningTurn } from "./runner.js";
 export { OutputHub, readEntries, turnOutputFile } from "./output.js";
-export { directoryProvider, type Argv, type CommandRequest, type DirectoryProviderOptions, type WorkspaceProvider } from "./workspace.js";
+export { directoryProvider, type DirectoryProviderOptions } from "./workspace.js";
+export { Checks, type ChecksOptions } from "./checks.js";
+export type { Argv, CheckProvider, CommandRequest, Lease, WorkspaceProvider } from "@tjorch/plugin-api";
 export { Dispatcher, type DispatcherOptions, type Limits } from "./dispatcher.js";
 export { parseCron, cronMatches } from "./cron.js";

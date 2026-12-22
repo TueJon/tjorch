@@ -1,81 +1,124 @@
 /**
- * The tjorch plugin contract, version 1.
+ * The tjorch plugin contract, version 2.
  *
  * A plugin is an ES module whose default export is a `TjorchPlugin`. It is listed in `config.toml`
  * under `plugins` and runs inside the server process, so it is trusted code. Plugins import this
  * package only — never tjorch's internals — which is what keeps the core free to change.
  */
-export const PLUGIN_API_VERSION = 1;
+import type { AnswerInput, AnswerResult, DecisionInput, Message, NewTask, Task, TaskEvent, TaskState, Wait, WorkspaceInfo } from "@tjorch/client";
+
+export type * from "@tjorch/client";
+
+export const PLUGIN_API_VERSION = 2;
 
 export interface TjorchPlugin {
-  /** Unique name; also the key of the plugin's event cursor. */
+  /** Unique name; also the key of the plugin's event cursor and the prefix of its checks. */
   name: string;
   /** The contract version the plugin was written for. The server refuses a version it does not know. */
-  apiVersion: 1;
+  apiVersion: 2;
   register(api: PluginApi): void | Promise<void>;
 }
 
 export interface PluginApi {
   /**
-   * Receive every committed task event, in order, starting after the last one this plugin finished.
+   * Receive every committed event, in order, starting after the last one this plugin finished.
    * Delivery is at-least-once: if the handler throws, or the server stops, the same event comes
    * again later. Use `event.id` to make side effects idempotent.
    */
-  onEvent(handler: (event: PluginEvent) => void | Promise<void>): void;
+  onEvent(handler: (event: TaskEvent) => void | Promise<void>): void;
   /** The same task commands the CLI and UI use. They act as the plugin (`plugin:<name>`). */
   tasks: TaskCommands;
+  /**
+   * Runs task commands once per key, all or nothing. A repeat with the same key changes nothing and
+   * returns what the first run returned. Derive the key from the event (`created-for-${event.id}`),
+   * so an event that is delivered twice has its effect once.
+   */
+  once<T>(key: string, commands: () => T): T;
+  checks: {
+    /** Provides the condition `<plugin>:<name>` that tasks can wait on. */
+    register(name: string, check: CheckProvider): void;
+    /** Says that a condition may have changed (a webhook arrived): it is polled now instead of at its next interval. */
+    signal(name: string): void;
+  };
+  workspaces: {
+    /** Adds a place where tasks can run, next to the built-in `directory`. */
+    register(provider: WorkspaceProvider): void;
+  };
   /** This plugin's table from `config.toml` (`[plugin.<name>]`), or an empty object. */
   config: Record<string, unknown>;
   log(message: string): void;
 }
 
 export interface TaskCommands {
-  create(input: { goal: string; workspace: string; agent: string; title?: string; parentId?: number; requestId?: string }): PluginTask;
-  get(id: number): PluginTask;
-  list(filter?: { state?: PluginTask["state"]; parentId?: number }): PluginTask[];
-  /** The open wait of a task: why it is waiting, and the question if it needs a decision. */
-  wait(id: number): PluginWait | null;
-  message(id: number, text: string): PluginTask;
-  answer(id: number, waitId: number, answer: string): PluginTask;
-  resume(id: number): PluginTask;
-  stop(id: number): PluginTask;
-  reopen(id: number, instructions: string): PluginTask;
-}
-
-export interface PluginTask {
-  id: number;
-  title: string;
-  goal: string;
-  workspace: string;
-  agent: string;
-  parentId: number | null;
-  state: "queued" | "running" | "waiting" | "done";
-  handover: string | null;
-  result: string | null;
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface PluginWait {
-  id: number;
-  kind: "decision" | "time" | "task" | "children" | "check" | "human" | "takeover";
-  reason: string;
-  question: string | null;
-  options: string[] | null;
+  create(input: Omit<NewTask, "createdBy">): Task;
+  get(id: number): Task;
+  list(filter?: { state?: TaskState; parentId?: number }): Task[];
+  /** The open wait of a task: what it hangs on, and the decision if it needs one. */
+  wait(id: number): Wait | null;
+  message(id: number, text: string): Message;
+  /** Answers one or many decisions; each item gets its own result. */
+  answer(items: AnswerInput[]): AnswerResult[];
+  /** Changes an open decision, e.g. when what it was about has moved on. */
+  reviseDecision(waitId: number, patch: Partial<DecisionInput>): Wait;
+  resume(id: number): Task;
+  stop(id: number): Task;
+  reopen(id: number, instructions: string): Task;
+  setUrgent(id: number, urgent: boolean): Task;
 }
 
 /**
- * Event kinds in version 1: task.created, task.waiting, task.woken, task.done, task.reopened,
- * turn.started, turn.disposition, turn.stop_requested, turn.ended, message, decision.answered.
- * New kinds may be added in a minor release; ignore the ones you do not know.
+ * A condition the server checks so that no agent has to: CI finished, a pull request merged, a
+ * deploy went live. `poll` is called at an interval while at least one task waits on the check with
+ * these arguments, and at once after `signal`.
  */
-export interface PluginEvent {
-  id: number;
-  taskId: number | null;
-  turnId: number | null;
-  actor: string;
-  kind: string;
-  payload: Record<string, unknown>;
-  at: string;
+export interface CheckProvider {
+  /** `done: true` wakes the waiting tasks. `evidence` is stored and goes into their brief. Throwing counts as "not yet". */
+  poll(args: Record<string, unknown>): Promise<{ done: boolean; evidence?: unknown }>;
+  /** Seconds between polls. Default 30. */
+  intervalSeconds?: number;
+}
+
+/** Where a turn runs. */
+export interface Lease {
+  cwd: string;
+  /** Turns whose leases share a key count against the workspace limit together. */
+  lockKey: string;
+  /** Whatever the provider needs to release the lease again. */
+  data?: Record<string, unknown>;
+}
+
+/** What a provider is asked to start: the agent and its arguments, not a finished command line. */
+export interface CommandRequest {
+  /** Id of the agent's adapter: `claude`, `codex`, `generic`. */
+  agent: string;
+  /** The agent's program as configured. */
+  command: string;
+  args: string[];
+  /** A headless turn, or a terminal a person sits at. */
+  mode: "headless" | "terminal";
+  taskId: number;
+  sessionId: number;
+}
+
+export interface Argv {
+  command: string;
+  args: string[];
+  cwd: string;
+  /** Added to the environment of the process. */
+  env: Record<string, string>;
+}
+
+/**
+ * Where tasks run. tjorch asks a provider for a place (`acquire`), for the command line that
+ * starts an agent there (`command`), and gives the place back when the task is done (`release`).
+ */
+export interface WorkspaceProvider {
+  id: string;
+  /** The workspaces a person can choose from. */
+  list(actor: string): Promise<WorkspaceInfo[]>;
+  /** The place for this task. Called before a turn of a task that holds no lease, so it must be repeatable. */
+  acquire(ref: string, task: Task): Promise<Lease>;
+  /** Headless turns and terminals both go through here, so both get the same rules and environment. */
+  command(lease: Lease, request: CommandRequest): Promise<Argv>;
+  release(lease: Lease): Promise<void>;
 }

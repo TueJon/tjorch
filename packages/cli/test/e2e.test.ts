@@ -47,14 +47,14 @@ import { appendFileSync } from "node:fs";
 let failedOnce = false;
 export default {
   name: "recorder",
-  apiVersion: 1,
+  apiVersion: 2,
   register(api) {
     api.onEvent((event) => {
       if (event.kind === "task.done" && !failedOnce) { failedOnce = true; throw new Error("flaky network"); }
       appendFileSync(api.config.file, event.id + " " + event.kind + "\\n");
       if (event.kind === "task.waiting" && event.payload.kind === "decision") {
         const wait = api.tasks.wait(event.taskId);
-        api.tasks.answer(event.taskId, wait.id, "blue");
+        api.tasks.answer([{ decision: wait.id, revision: wait.decision.revision, text: "blue" }]);
       }
     });
   },
