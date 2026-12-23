@@ -1,241 +1,248 @@
-# Requirements and the tests that cover them
+# Requirements
 
-Every rule of the core has a test that fails without it. This list maps the rules to the tests, and
-says for each requirement that came out of running an earlier system whether it applies here.
+Before tjorch there was a private server that let coding agents work for a small team. It was read
+through for everything it had learned the hard way: 167 requirements, each with the incident or the
+code behind it. This page says what became of every one of them.
 
-Test files, all under `packages/`:
+Each answer begins with one word:
 
-| Short | File |
-|---|---|
-| life | `core/test/engine.lifecycle.test.ts` |
-| waits | `core/test/engine.waits.test.ts` |
-| sess | `core/test/engine.sessions.test.ts` |
-| betw | `core/test/engine.between.test.ts` |
-| run | `core/test/runner.test.ts` |
-| adapt | `core/test/adapters.test.ts` |
-| disp | `core/test/dispatcher.test.ts` |
-| chk | `core/test/checks.test.ts` |
-| auto | `core/test/automation.test.ts` |
-| api | `server/test/api.test.ts` |
-| term | `server/test/terminal.test.ts` |
-| dock | `plugin-agentdock/test/agentdock.test.ts` |
-| e2e | `cli/test/e2e.test.ts` |
-| slice | `cli/test/slice.test.ts` |
+- **Yes**: tjorch does this, and the named test fails without it. Where no test is named, it says why
+  it cannot be otherwise.
+- **Differently**: the problem is real, the rule here is another one.
+- **Plugin**: not the core's business. It says which plugin would own it, and what the core gives it.
+- **No**: tjorch does not have what the requirement is about, or does not do it; with the reason.
 
-## Rules of the first slice
+Tests are written as `file › title`. The files are `packages/*/test/<file>.test.ts`, without a leading
+`engine.`; a title may be shortened. `requirements.test.ts` checks that all 167 numbers are here and
+that every test named here exists.
 
-| Rule | Test |
-|---|---|
-| `checkpoint` saves the handover and does not end the turn | life › checkpoint (3 tests) |
-| A decision is structured data: question, done, effect, risk, options with one recommended, rule, group, revision | waits › stores the question as structured data; refuses options without exactly one recommended |
-| One command answers one or many, with a result per item: answered, already answered, changed | waits › answers many in one command; betw › answers the rest of a batch; api › answers many decisions in one call |
-| A plain message never answers a decision | waits › is never answered by a plain message or a resume |
-| Wait kind `check`: polled by the server, evidence stored, woken when true | chk › polls once per condition and interval; waits › wakes every task hanging on the check |
-| A plugin can signal a check | chk › polls at once when the plugin signals a change |
-| At the deadline: "check again", never "succeeded" | waits › wakes at the deadline saying "check again" |
-| Every wait says what it hangs on, since when, and which tasks hang on it | waits › says in one sentence what each wait hangs on |
-| Messages have an id and a delivery state | waits › have an id and a delivery state |
-| A message can be cancelled before delivery | waits › can be cancelled before delivery, not after; betw › puts a task back to waiting |
-| A message is never lost when a turn ends with done | waits › are never lost when a turn ends with done; betw › message crossed with its hand-back |
-| Sessions: adapter, native id, workspace, owner, last use, context size | sess › records adapter, native id, workspace, owner |
-| Fresh by default; resume under 30 minutes and 60,000 tokens; both configurable | sess › starts fresh by default and resumes; after 30 minutes; at 60,000 tokens; takes both limits from the configuration |
-| Budgets in turns and tokens, including tasks created from the task | sess › counts the turns and tokens of tasks created from the task |
-| Used up means the person decides | sess › hands a task to a person when its turns are used up; is refilled only by a person |
-| `urgent` | sess › starts urgent tasks first; disp › starts urgent tasks first |
-| Limits per agent account and per workspace | disp › limits parallel turns per agent account; runs one turn per workspace; allows more turns per workspace |
-| Quota with a reset time, server restart and stop from outside resume by themselves once | sess › failures that are not the task's fault (8 tests); run › tells a kill from outside from a stop and a timeout; fails the turn with the reset time |
-| Everything else goes to the person | sess › leave everything else to a person; life › hands a failed turn to a person |
-| Leftover agent processes are found by pid and start time and ended at start, before recovery | run › records the agent's process; disp › ends agents left by a crashed server; slice › server killed in the middle |
-| Workspace provider `directory`, optional git worktree per task | disp › give each task its own git worktree; refuses a worktree outside a git repository; does not take a directory for a task's worktree |
-| `packages/plugin-agentdock` using the `dock` command | dock (6 tests) |
-| Headless turns and terminals both go through `command` | disp › send headless turns through the provider's command; dock › runs a task in a dock through the real server |
-| Adapters: start, resume, entries (text, tool, patch, error, usage) | adapt › claude adapter; codex adapter |
-| Native session id stored at once | run › stores the native session id at once |
-| Honest usage per turn; Codex: the difference of the running total | adapt › stores the difference to the thread's last total; sess › records a turn without a usage report as unknown |
-| The generic adapter stays | adapt › generic adapter; e2e |
-| Terminal commands `claude --resume <id>`, `codex resume --no-daemon <id>` | adapt › opens the session for a person (2 tests) |
-| Take over after this turn, or now | sess › takes over after the turn; takes over now; term › stops the running turn on take-over now |
-| The terminal survives lost connections, with replay on reconnect | term › survives a lost connection and replays the screen |
-| One controlling client | term › has one controlling client |
-| Closing the window never lets the agent continue | term › never lets the agent continue; sess › lets nothing but a hand-back continue the agent |
-| Hand back with a note, which goes into the next brief | sess › hands back with a note; term › ends the terminal on hand-back |
-| Automation probe: exit 0 quiet, exit 10 finding, anything else an error after two in a row | auto › probes (4 tests) |
-| Purpose, scope that may run alone | auto › are edited on the revision; tell their tasks what they may do without asking |
-| Questions per month; a used-up budget groups into one per day; never answers or hides | auto › questions of an automation (2 tests) |
-| Run history with outcome and cost | auto › keep a history with outcome and cost |
-| API v1, request keys on every write | api › refuses every write without a request key; applies a repeated request once |
-| One event stream with a cursor | api › serves one event log with a cursor |
-| Output stream per turn | api › streams the output of a turn; run › shows a watcher an entry only once it can be read |
-| WebSocket for the terminal | term (all) |
-| Types in one package the client uses too | the server, the CLI and the tests compile against `@tjorch/client` |
-| CLI for all of it | e2e; slice |
-| The brief is a delta; core instructions at most 2 KB | sess › brief (4 tests); betw › briefs an answer again |
-| The slice end to end, with a fake agent, also with a killed server | slice (2 tests) |
+## Running an agent
 
-## The 73 requirements from the earlier server
-
-"n/a" means the thing the requirement guards does not exist in tjorch; the reason is given.
-
-### Process and runner
-| # | Requirement | Covered by, or why it does not apply |
+| # | Requirement | Answer |
 |---|---|---|
-| 1 | Own process group; stop kills the group | run › stops on request: SIGTERM to the whole process group |
-| 2 | SIGKILL to the group once more when the process closes | run › kills what the agent left running when the agent itself exits |
-| 3 | SIGTERM, then SIGKILL after a grace period | run › stops on request (the grace period is asserted) |
-| 4 | Brief on stdin, never in argv | run › passes the brief on stdin, never in the arguments. The generic adapter's `{prompt}` is the documented exception a configuration can choose |
-| 5 | A failed write to the child's stdin does not crash the server | run › survives an agent that dies without reading its stdin |
-| 6 | A spawn that throws is a failed turn | run › turns a spawn that throws into a failed turn |
-| 7 | `close` and `error` settle once | run › turns a program that cannot be started into a failed turn; life › settles a turn once |
-| 8 | Kept stderr is capped | Partly: tool output is shortened to 8,000 characters per entry (adapt); plain output lines are kept whole. Not tested |
-| 9 | Killed by a signal differs from operator stop and timeout | run › tells a kill from outside from a stop and a timeout |
-| 10 | Silence does not stop a turn | Holds by construction: the runner has no silence rule, only the configured timeout (run › timeout) |
-| 11 | No operator secrets in the agent's environment; identity replaced | run › passes … the turn identity in the environment (a stale `TJORCH_TOKEN` is replaced); e2e › gives an agent no operator rights. The operator token file is readable by the same OS user; README says so |
-| 12 | Turn token valid only while the turn runs, for a fixed list of commands | life › accepts a ending only from the running turn; api › lets a turn token do three things |
+| 1 | Stopping a turn ends its whole process group | **Yes** `runner › SIGTERM to the whole process group` |
+| 2 | What survives the agent's end is killed | **Yes**, also when it moved to a session of its own `runner › kills what the agent left running` `runner › ends a helper that moved to a session of its own` |
+| 3 | SIGTERM first, SIGKILL after a grace period | **Yes** `runner › then SIGKILL` |
+| 4 | The brief goes to stdin, never into the arguments | **Yes** `runner › passes the brief on stdin` |
+| 5 | An agent that dies before reading its stdin does not crash the server | **Yes** `runner › dies without reading its stdin` |
+| 6 | A spawn that throws is a failed turn, not an exception | **Yes** `runner › turns a spawn that throws` |
+| 7 | A turn is settled once, whatever the process reports | **Yes** `lifecycle › settles a turn once` |
+| 8 | Kept output is limited, but all output counts as a sign of life | **Yes**: an entry keeps 8,000 characters of a tool's output `adapters › parses text, tools, patches` `runner › does not end a turn that keeps printing` |
+| 9 | Killed from outside is not the same as stopped or timed out | **Yes** `runner › tells a kill from outside from a stop and a timeout` |
+| 10 | Silence alone does not stop a turn | **Differently**: see 74, which replaced this |
+| 11 | No secrets of the operator in the agent's environment | **Yes**, by a list of what may pass `robust › get only the environment they are meant to get`. The operator token is a file the same OS user can read; the README says so |
+| 12 | A turn's token works only while the turn runs, and only for its own task | **Yes** `lifecycle › only from the running turn with its token` `api › lets a turn token work on its own task and do nothing else` |
+| 74 | Silence warns after 15 minutes and ends the turn after 30 | **Yes** `runner › ends a turn that prints nothing for too long, and says so before` |
+| 75 | A stop that comes after the agent has finished does not fail the turn | **Differently**: whoever asked for the stop gets it, and what the agent had chosen is kept and named `lifecycle › even if the agent exits cleanly first` |
+| 76 | An adapter can end a turn at once on a line that means there is no hope | **No**: an adapter reports such a line as the cause when the CLI ends, which the CLIs do by themselves `adapters › reads a rejected rate limit` |
+| 77 | stdin is closed unless the brief goes through it | **Yes** `runner › only when the configuration asks for {prompt}` |
+| 78 | A scratch directory per turn, gone afterwards | **No**: a task that wants its own place gets a worktree `dispatcher › go when the task is done`; temporary files are the agent's and the system's business |
+| 79 | A failing listener never affects the turn | **Yes** `lifecycle › reports events only after commit` |
+| 80 | Nothing sized by a text goes into the arguments, for any adapter | **Yes** `runner › never in the arguments`; the `{prompt}` of the generic adapter is an exception the configuration has to choose |
+| 81 | Success needs exit 0 and an explicit completion | **Yes**: the ending the agent chooses `lifecycle › gives one reminder turn` `lifecycle › hands a failed turn to a person` |
+| 82 | Tokens include cached ones; no report is "unknown", never 0 | **Yes** `sessions › as unknown, not as zero` `adapters › does not guess the usage` |
+| 83 | A restarted server finds and ends what the last one left running | **Yes**, by a marker stored before the start `runner › leaves a marker` `dispatcher › ends agents left by a crashed server` |
+| 84 | Codex runs on its standard service tier unless somebody chose otherwise | **No**: the arguments of an agent are configuration |
+| 85 | A resumed session may silently be a new one | **Yes**: the id the CLI reports counts `sessions › is the one that is continued and taken over from then on` |
 
-### Start, settle, concurrency
-| # | Requirement | Covered by, or why it does not apply |
+## Starting turns
+
+| # | Requirement | Answer |
 |---|---|---|
-| 13 | One turn per task; reservation before the first await | life › never runs two turns of one task at once; disp (the slot is taken synchronously in `tick`) |
-| 14 | A task leaves the queue before the spawn | The claim sets `running` before the process starts; a crash in between is recovered (sess › recover open turns at startup) |
-| 15 | Slots counted from live turns; release also when settlement throws | disp › runs one turn per workspace … frees the slot; limits parallel turns |
-| 16 | Pause switch | n/a: there is no pause. Stopping the server ends turns as interrupted, and they continue at the next start |
-| 17 | A process exit is not a ending | life › hands a failed turn to a person; gives one reminder turn |
-| 18 | Dead process's turn closed before slower writes | Holds by construction: closing the turn and the task change are one transaction |
-| 19 | Consuming messages and opening the turn are one transaction | waits › have an id and a delivery state; api › accepts a message once |
-| 20 | A task that cannot start does not block the queue | disp › parks a task that cannot start and goes on |
-| 21 | One unreadable task must not stop the dispatcher | Partly: a tick that throws is caught and logged (not tested); tasks are rows with checked columns, not parsed files |
-| 22 | A failed budget write is not a free turn | Holds by construction: the budget check, the claim and the turn are one transaction |
+| 13 | One turn per task at a time | **Yes** `lifecycle › never runs two turns of one task at once` |
+| 14 | A task has left the queue before its agent starts | **Yes**: opening the turn does both in one transaction, and a crash after it is an open turn `sessions › recover open turns at startup` |
+| 15 | Free places are counted from live turns, and always come back | **Yes** `dispatcher › frees the slot when a turn is over` `runner › frees its place only then` |
+| 16 | A pause stops new turns and leaves running ones alone | **Yes** `accounts › lets nothing start, with a reason and an owner` |
+| 17 | The end of a process is not the end of the work | **Yes** `lifecycle › gives one reminder turn when the agent chose nothing` |
+| 18 | The turn is closed before anything slower is written | **Yes**: closing the turn and moving the task on are one transaction `runner › settles the turn when the database accepts it again` |
+| 19 | Messages are consumed in the transaction that opens the turn | **Yes** `waits › go into exactly one brief` |
+| 20 | A task that cannot start blocks no other | **Yes** `dispatcher › parks a task that cannot start` |
+| 21 | Nothing unreadable stops the dispatcher | **Yes** `dispatcher › is logged and keeps no task from starting` |
+| 22 | A failed write of a budget is not a free turn | **Yes**: the budget is computed from the stored turns, there is nothing to write `sessions › when its turns are used up` |
+| 86 | A stop during the start takes effect | **Yes** `dispatcher › whose turn was stopped while its command was being prepared` |
+| 87 | A turn number is never used twice | **Yes**: a unique index on task and number |
+| 88 | A full or refused account does not hold up others | **Yes** `accounts › other accounts go on` |
+| 89 | Work that goes on comes before new work | **Differently**: urgent first, then whoever has waited longest `sessions › starts urgent tasks first` |
+| 90 | All waiting messages reach the agent in one turn, in order | **Yes** `waits › have an id and a delivery state` |
+| 91 | Two messages keep the order they were accepted in | **Yes**: they are numbered in the transaction that accepts them |
+| 92 | Opening a turn and consuming its messages succeed or fail together | **Yes** `waits › are delivered again when the turn that got them did not end cleanly` |
+| 93 | A message never starts a turn while a question is open | **Yes** `decisions › are never answered by a plain message or a resume` |
+| 94 | A message to a task that does not exist is reported | **Yes**: it is refused at once, nothing is held |
+| 95 | A turn's token ends with the turn, whichever way it ends | **Yes** `lifecycle › only from the running turn with its token` |
+| 96 | A session that cannot be resumed is tried once more with an empty context | **No**: the failure goes to a person, who can restart the task in one step `accounts › begins again with an empty context and the notes` |
+| 97 | A session never continues under another agent, account or model | **Yes** `accounts › only on the account and with the model it began with` `sessions › with another adapter` |
+| 98 | Changing the provider after a failure starts one turn, not two | **No**: there is no automatic change of provider; see 41 |
+| 99 | A deployment knows how many turns it would interrupt | **Differently**: it need not wait. A planned stop hands every turn on to the next server `sessions › two deployments in one long turn are nobody's fault`. The status names the running turns |
+| 100 | A task that does not start says why | **Yes** `accounts › the task says what it waits for` `dispatcher › runs what does not get in each other's way` |
 
-### Restart and recovery
-| # | Requirement | Covered by, or why it does not apply |
+## Restarts
+
+| # | Requirement | Answer |
 |---|---|---|
-| 23 | Bind the port first, recover afterwards | `serve()` listens before `dispatcher.start()`; term › does not start before the server has cleaned up |
-| 24 | Signal handlers before recovery | `tjorch serve` installs them before `serve()`. Not tested |
-| 25 | A recovery failure does not exit the process | `Dispatcher.start` catches and logs it. Not tested |
-| 26 | No turn before recovery has finished | Recovery is synchronous and runs before the first tick; disp › ends agents left by a crashed server |
-| 27 | Recovery looks at open turn rows only | sess › recover open turns at startup |
-| 28 | Open rows read first, closed one by one | sess › recover open turns at startup (repeatable) |
-| 29 | Recovery is idempotent | sess › recover open turns at startup (second call does nothing) |
-| 30 | A task with an open decision is never resumed by recovery | Holds by construction: a decision exists only after its turn has ended |
-| 31 | On shutdown the continuation is stored before the turn is closed | One transaction; disp › ends turns as interrupted on shutdown |
-| 32 | An agent may have recorded a ending before it was killed | The ending does not take effect; the next brief names it (life › hands a failed turn to a person; brief text) |
-| 33 | An interrupted turn without a resumable session goes to the person | sess › go to a person without a session that can be resumed |
-| 34 | Repeated restart kills stop automatic resume | Stricter here: once per clean turn (sess › resume by themselves once) |
-| 35 | Shutdown waits at most 5 s for plugins | `serve().close`. Not tested |
-| 36 | Leftover agent processes are killed at startup | disp › ends agents left by a crashed server; slice › killed server |
+| 23 | The port is bound first, recovery comes after | **Yes** `terminal › does not start before the server has cleaned up` |
+| 24 | A stop during the start is an orderly one | **Yes**: the handlers are the first thing `tjorch serve` sets up. No test, because the moment cannot be hit reliably |
+| 25 | A failed recovery does not keep the server down | **Yes** `dispatcher › a failed recovery` |
+| 26 | No turn before recovery is through | **Yes** `dispatcher › before it recovers their turns` |
+| 27 | Recovery looks at open turns only | **Yes** `sessions › recover open turns at startup` |
+| 28 | A crash during recovery is harmless | **Yes**: each turn is closed in a transaction of its own, and the next start goes on with the rest |
+| 29 | Recovering twice does nothing twice | **Yes** `sessions › resumed once, repeatable` |
+| 30 | Recovery does not start a task that waits for an answer | **Yes**: its turn has ended, so there is nothing to recover |
+| 31 | An interrupted turn is never closed without what comes next | **Yes**: one transaction `dispatcher › ends turns as interrupted on shutdown` |
+| 32 | An agent may have chosen its ending just before it was killed | **Yes**: it does not take effect, and the next turn is told `lifecycle › names what the agent had chosen` |
+| 33 | An interrupted turn without a session goes to a person | **Yes** `sessions › go to a person without a session that can be resumed` |
+| 34 | A task whose turn keeps being killed stops resuming by itself | **Yes**, after one crash; planned stops do not count `sessions › resume by themselves once` |
+| 35 | Shutdown waits only so long for plugins | **Yes** `robust › that hang keep the server neither from working nor from stopping` |
+| 36 | Agents of a crashed server are ended at the start | **Yes** `dispatcher › ends agents left by a crashed server` `story › the same with the server killed in the middle` |
+| 101 | A turn that must not resume by itself is reported once somebody can hear it | **Yes**: the task waits for a person, and stays so until one acts |
+| 102 | An answer given while the server was down does not start two turns | **Yes**: answers go through the server, and a woken task is queued once `between › briefs an answer again` |
+| 103 | Shutdown does not end before its own kills are done | **Yes** `terminal › ends everything the CLI started` `dispatcher › ends turns as interrupted on shutdown` |
 
-### Loops and budgets
-| # | Requirement | Covered by, or why it does not apply |
+## Loops, budgets, retries
+
+| # | Requirement | Answer |
 |---|---|---|
-| 37 | No unbounded re-queueing | sess › hands a task to a person when its turns are used up |
-| 38 | The budget is refilled only by something the task cannot do itself | sess › is refilled only by a person sending the stopped task back to work |
-| 39 | Polling by ending and starting turns is not a wait | Check waits replace it (chk); the turn budget bounds what is left |
-| 40 | No automatic retry against a spent quota | sess › wait for the quota to reset; go to a person when the quota reset is unknown |
-| 41 | No move to another provider on an unproven failure | n/a: there is no provider fallback |
-| 42 | Failure counters cover all failed turns since the last success | sess › resume by themselves once; may resume alone again after a clean turn |
-| 43 | A recovery action starts now or not at all | n/a: recovery queues the task like any other; there are no timed recovery actions |
-| 44 | Retry timing from the stored end of the last turn | The quota wait is a stored time wait (sess › wait for the quota to reset) |
+| 37 | No task can keep itself busy without end | **Yes** `sessions › hands a task to a person when its turns are used up` |
+| 38 | A budget is refilled only by something the task cannot do itself | **Yes** `sessions › is refilled only by a person` |
+| 39 | Looking again and again by ending turns is not waiting | **Yes**: the server looks `checks › polls once per condition and interval, without starting an agent` |
+| 40 | No retry against a spent quota | **Yes** `sessions › wait for the quota to reset` `accounts › learn a spent quota from one turn` |
+| 41 | A failure moves work to another provider only when it is proven to be the provider's | **Plugin**: one that chooses accounts; the core never changes the agent by itself `accounts › names the account and its environment` |
+| 42 | Alternating kinds of failure do not reset each other's count | **Yes**: each kind counts since the last clean turn `sessions › may resume alone again after a clean turn` |
+| 43 | A recovery step happens now or not at all | **Differently**: a retry is a wait with a stored time that everybody sees `sessions › after 1, 5 and 15 minutes` |
+| 44 | A restart does not reset the time of a retry | **Yes**: the time is stored with the wait `sessions › wait for the quota to reset` |
 
-### Waits and decisions
-| # | Requirement | Covered by, or why it does not apply |
+## Waits
+
+| # | Requirement | Answer |
 |---|---|---|
-| 45 | A wait is refused while a decision is open, in the past, or on a task that cannot run | waits › refuses a wait in the past. A task has one open wait, so the other two cannot occur |
-| 46 | A wait on children is refused without unfinished children | waits › refuses a wait in the past, without a target, or with two |
-| 47 | A wait that closes a circle is refused; a missing task blocks | waits › refuses a wait that would close a circle; a missing task is refused |
-| 48 | A task with unfinished children cannot finish without a reason | n/a: children are independent tasks; an unfinished one shows up itself |
-| 49 | An automatic clear applies only to the wait that was observed | betw › applies a check result only to the waits the poll was started for; waits › leaves a wait alone that was closed |
-| 50 | An answer applies only to the version that was shown | waits › answers many in one command (changed); e2e › asks the human (the CLI requires the revision) |
-| 51 | Answering is idempotent | waits › answers many (already_answered) |
-| 52 | An answer resumes its task in the same transaction | waits › answers many … wakes each task in the same transaction |
-| 53 | Answered decisions stay retrievable with their question | waits › answers many (the answered decision is read back) |
-| 54 | "Blocked on another task" is a wait, never a question | The instructions say so (sess › keeps the core instructions below 2 KB); not enforced, the core does not read prose |
-| 55 | Every block has an owner and an end time | Partly: check waits need a deadline (waits); waits for a person or a decision have none by design |
+| 45 | No wait in the past, beside an open question, or on a task that cannot run | **Yes** `waits › refuses a wait in the past`; a task has one wait at a time, so the rest cannot occur |
+| 46 | No wait for children that do not exist or are finished | **Yes** `waits › without a target` |
+| 47 | No wait in a circle | **Yes** `waits › refuses a wait that would close a circle` |
+| 48 | A task with unfinished children is not finished without a reason | **No**: children are tasks of their own; an unfinished one shows up by itself |
+| 49 | An automatic end applies only to the wait that was looked at | **Yes** `between › applies a check result only to the waits the poll was started for` |
+| 54 | Being blocked by another task is a wait, not a question | **Yes**, by the instructions every agent gets `sessions › gives a fresh agent goal, notes and instructions`. The core does not judge prose |
+| 55 | Everything that waits has an owner and an end | **Yes** `waits › every wait has one` |
+| 127 | A wait outside the limits is refused with the reason, never changed | **Yes** `waits › refuses a wait in the past` |
+| 128 | A wait never ends early | **Yes** `waits › when the time has come, not before` |
+| 129 | A condition that came true wins over a deadline that passed | **Differently**: whichever is seen first. After a deadline the agent is told to look itself, with the last evidence `waits › never "succeeded"` |
+| 130 | One failing check does not stop the others | **Yes** `checks › stores a failing poll as evidence` `checks › gives up on a poll that never answers` |
+| 131 | A check that asks an outside service holds nothing up | **Yes** `checks › gives up on a poll that never answers` |
+| 132 | A wait for children ends also when one is stuck with a person | **Yes** `waits › one stuck child among many being enough` |
+| 133 | A wait for a task ends when that task is finished or gone | **Yes** `waits › ends when the task fails or is closed without a result` `waits › cannot begin for a task that was closed` |
+| 134 | A check wait is refused when it is already true or can never become true | **Differently**: a check nobody provides is refused; one that is already true wakes the task at the first look `checks › only on a check some plugin provides` |
+| 135 | Waiting for a check may take long and costs no budget | **Yes** `waits › keeps the task waiting and stores the evidence` |
+| 136 | A wait for a person ends by itself after a week, once | **Differently**: a question goes back to the agent `decisions › go back to the agent when nobody has answered in time`; where only a person can go on, the person is reminded `waits › the person is reminded, again and again` |
+| 137 | Only a person sends a task on that waits for a person | **Yes** `api › lets a turn token work on its own task and do nothing else` |
+| 138 | Ending a wait and queueing the task is one write | **Yes** `waits › leaves a wait alone that was closed while the check ran` |
+| 139 | Only a person, not a timer, refills what a task may use | **Yes** `sessions › is refilled by a person's reply and by reopening, too` |
 
-### Idempotency and automations
-| # | Requirement | Covered by, or why it does not apply |
+## Questions and answers
+
+| # | Requirement | Answer |
 |---|---|---|
-| 56 | Creating a task with a known request id returns the existing task | api › applies a repeated request once. There are no slugs |
-| 57 | A message with a known request id is accepted once, also after it left the queue | api › accepts a message once, also after it has left the queue |
-| 58 | A scheduled slot starts at most once, also across restarts | auto › create one ordinary task per scheduled minute. Two processes: one server per data directory (e2e) |
-| 59 | A fire while the previous run is live is skipped | auto › are skipped while the task of the previous run is still at work |
-| 60 | The time zone is validated and survives every edit | auto › refuse a schedule, time zone …; are edited on the revision … and keep what the edit does not name |
-| 61 | A webhook never puts request content into a prompt | n/a: no webhooks |
-| 62 | Automation edits carry the revision they were based on | auto › are edited on the revision the edit was based on |
+| 50 | An answer applies only to the version that was shown | **Yes** `decisions › come many in one call with a result each` |
+| 51 | Answering twice is harmless | **Yes** `decisions › come many in one call with a result each` |
+| 52 | The answer and the start of the task are one transaction | **Yes** `decisions › wake each task in the same transaction` |
+| 53 | Answered questions can be found again, with their question | **Yes** `lists › keep the history of answers` |
+| 111 | A text sent while a question is open is its answer | **Differently**: never. A message is a message, an answer names its question `decisions › are never answered by a plain message` |
+| 112 | An answer that was accepted cannot be cancelled | **Differently**: it can be taken back for a few seconds, before anything has started `decisions › the answers can be taken back` |
+| 113 | A question has a fixed shape | **Yes**: distinct options, exactly one recommended, a risk with a text `decisions › need exactly one recommended option`. No limits on lengths: a client shortens better than an agent guesses |
+| 114 | An option that needs more input cannot be chosen without it | **No**: an answer may add a text to the option it chooses; what must be known is a question of its own |
+| 115 | An answer can carry a note and "only after task X" | **Yes** for the note. For the other, the question can be put off until task X is finished `decisions › brings it back when a task is finished` |
+| 116 | What exactly was approved is stored with the answer | **Yes**: action, target and facts `rules › allows exactly what was asked` |
+| 117 | An answer never fails because no place is free | **Yes**: the task is queued and says so `decisions › wake each task in the same transaction` |
+| 118 | The result says what became of the answer | **Yes**: answered, already answered, changed `api › answers many decisions in one call with a result per item` |
+| 119 | A person whose answer came second is told | **Yes**: `already_answered` comes with the answer that counts `api › answers many decisions in one call with a result per item` |
+| 120 | Finishing a task withdraws its open question | **Yes** `lifecycle › ends a task without a result, whatever it was doing` |
+| 121 | Withdrawing a question starts nothing | **Yes** `sessions › withdraws its open decision` |
+| 122 | An agent cannot answer its own question | **Yes** `api › lets a turn token work on its own task and do nothing else` |
+| 123 | A question can name the condition under which it is valid | **Yes**: checked when the answer takes effect; a check that fails is not a broken condition `decisions › sends nothing: the question comes back as changed` `decisions › that cannot be checked is tried again` |
+| 124 | A question's age counts from when it was asked | **Yes**: the time it was asked is stored with it and never changes |
+| 125 | A refusal tells the agent what to do instead; a plugin can refuse a question | **Yes** for the first `lifecycle › are required before a turn may end in anything but done`. **No** for the second: what may be asked belongs into the agent's instructions, and a rule can answer |
+| 126 | A failing policy never blocks a question | **Yes** `rules › if it fails, the person is asked` |
 
-### Server and notifications
-| # | Requirement | Covered by, or why it does not apply |
+## Messages and requests
+
+| # | Requirement | Answer |
 |---|---|---|
-| 63 | Loopback bind; keep-alive above the proxy's | Default host `127.0.0.1`, `keepAliveTimeout` 120 s. Not tested |
-| 64 | A failed preflight does not stop the start | n/a: no preflight |
-| 65 | Foreign keys on per connection | life › enforces foreign keys |
-| 66 | No synchronous spawn or full parse in a timer or per event | One `ps` per started process; the tick reads open waits only. Not tested |
-| 67–71 | Notification claims, identity, backlog, truncation, Telegram | n/a: notifications are plugins. They get `decision.asked` once per decision and at-least-once delivery (e2e › feeds plugins every event in order) |
-| 72 | Classification never depends on prose | Holds by construction: state, wait kind and failure kind are data |
-| 73 | Status reports the built commit | Partly: `GET /status` reports the package version and the start time, not a commit |
+| 56 | Creating a task twice with one request key creates one task | **Yes** `api › applies a repeated request once` |
+| 57 | A message with a known request key is accepted once, also after it was delivered | **Yes** `api › accepts a message once, also after it has left the queue` |
+| 104 | A message to a finished task opens it again | **Differently**: it is refused and names `reopen`, so that nobody reopens by accident `lifecycle › reopens a done one with instructions` |
+| 105 | A message sent during a turn is read before the turn's wait begins | **Differently**: before a `done` or `stuck` takes effect `between › when a message crossed with its hand-back`; with a wait or a question it is in the next brief |
+| 106 | A request key used for something else is a conflict | **Yes** `between › refuses a request key that is used again` |
+| 107 | The receipt outlives what was requested | **Yes**, for a month `lists › forgets request keys after a month` |
+| 108 | A repeated message never answers a later question | **Yes**: no message answers a question |
+| 109 | A person's note wakes a waiting task | **Differently**: only one that waits for a person; `resume` wakes any other `waits › wake a task that waits for a person, and only that` |
+| 110 | A message from another task ends a wait | **Differently**: as 109. A task that must hear of another waits for it |
 
-## Further requirements (74 to 167) that concern the core
+## Tasks
 
-Requirements about notifications, settings files, Telegram, retention, deploy pauses and task
-metadata (153 to 158, 161 to 165, and those naming features tjorch does not have) are left out.
-
-| # | Requirement | Covered by, or why it does not apply |
+| # | Requirement | Answer |
 |---|---|---|
-| 74 | Silence warns, then stops the turn | Not built. Waiting no longer happens inside a turn; the turn timeout is the only limit. An open decision |
-| 75 | A stop after the completion line does not fail a completed turn | Different rule here, tested: a stop a person asked for wins (life › stops a running turn on request, even if the agent exits cleanly first) |
-| 77 | stdin closed unless a prompt is sent | The runner ignores stdin when the brief is in the arguments (run › {prompt}) |
-| 78 | Scratch and temp directory per turn | n/a: not built |
-| 79 | A throwing callback never affects the turn | life › rolls a failed command back … reports events only after commit (listener errors are swallowed) |
-| 80 | Nothing sized by task text in argv | run › passes the brief on stdin, never in the arguments |
-| 81 | Success is exit 0, a completion marker and no error event | The ending is the marker: life › gives one reminder turn; run › fails the turn … spent quota |
-| 82 | Input includes cache reads and writes; no report is unknown, never 0 | adapt › parses text, tools, patches, errors and usage; sess › records a turn without a usage report as unknown |
-| 83 | Process id and start time stored | run › records the agent's process |
-| 85 | A resume may silently have become a fresh session | The native id the CLI reports is stored each turn (`noteSession`). Not tested |
-| 86 | A stop during launch takes effect | disp › does not start an agent whose turn was stopped while its command was being prepared |
-| 87 | A turn number is never reused | Unique index on task and sequence; numbers come from the last turn |
-| 88 | A full account does not block other agents | disp › limits parallel turns per agent account and in total |
-| 89 | Follow-up messages start before new tasks | n/a: the queue is urgent first, then first in, first out |
-| 90 | All queued messages reach the agent in one turn, in order | waits › have an id and a delivery state; can be cancelled before delivery |
-| 92 | Starting a turn consumes its messages in the same transaction | waits › have an id and a delivery state |
-| 93 | A queued message never starts a turn while a decision is open | waits › is never answered by a plain message or a resume |
-| 95 | The turn token ends with the turn | life › accepts a ending only from the running turn |
-| 96 | A stale session is retried once as a fresh turn | n/a: a failed resume goes to a person, like any error |
-| 97 | No resume under another agent | sess › never resumes without a native id or with another adapter. A changed model is not tracked |
-| 100 | A queued task that does not start shows the reason | Partly: a task that cannot start says why (disp › parks a task that cannot start); one that waits for a free slot does not |
-| 101, 102 | Restart: interrupted turns and answers during downtime | sess › resume by themselves once; betw › briefs an answer again when the turn that got it did not end cleanly |
-| 103 | Shutdown waits for its own kill escalation | disp › stops a running turn when asked and ends turns as interrupted on shutdown (`stop` resolves when the processes are gone) |
-| 104 | A message to a finished task reopens it | Different rule, tested: it is refused and names `reopen` (life › takes a queued task out of the queue …) |
-| 105 | A message sent during a turn reaches the agent before its wait takes effect | Only for `done` and `handback` (betw). A `wait` or `ask` stands; the message is in the next brief |
-| 106 | A request key with other content is a conflict | betw › refuses a request key that is used again; api › applies a repeated request once |
-| 107 | The receipt of a message outlives the queue row | api › accepts a message once, also after it has left the queue |
-| 108 | A replayed message never consumes a later decision | Messages never answer decisions (waits) |
-| 109, 110 | A note or a message from another task wakes any wait | Different rule: only a wait for a person (waits › wake a task that waits for a person, and only that) |
-| 111 | Free text during an open decision is its answer | Different rule: never (waits › is never answered by a plain message) |
-| 112 | A queued answer cannot be cancelled | An answer is applied at once; there is nothing to cancel |
-| 113 | Shape of a question | Partly: two or more options, exactly one recommended, distinct ids and labels (waits). No length limits |
-| 117, 118 | An answer never fails for lack of capacity; distinct results | waits › answers many in one command |
-| 120, 121 | Finishing withdraws an open question; withdrawing needs a reason | n/a: a task with an open question is not running. A take-over withdraws it (sess › takes over a waiting task at once) |
-| 122 | The turn token cannot answer | api › lets a turn token do three things and nothing else |
-| 123 | A question may name conditions under which it stays valid | Not built. A plugin can revise a decision (waits › revises only an open decision) |
-| 127 | A wait outside the limits is refused with a reason, never shortened | waits › refuses a wait in the past, without a target, or with two |
-| 129 | Event checks before deadline checks | Partly: a true result that arrives before the deadline was acted on wins; the order within one tick is not fixed |
-| 130 | One failing check does not stop the others | chk › stores a failing poll as evidence and keeps waiting |
-| 131 | A check that asks an outside service runs apart from the rest | chk: polls are asynchronous and never part of a transaction |
-| 132 | Children wait counts children that are with the person as settled | Different rule: only `done` (waits › wakes a parent when its children are done) |
-| 133 | Task wait: refused on itself and on a chain that leads back | waits › refuses a wait in the past …; refuses a wait that would close a circle |
-| 134 | A check wait is refused when it can never become true | Only for a check nobody provides (chk › lets a task wait only on a check some plugin provides) |
-| 135 | Server-checked waits may be long and use no budget | waits › keeps the task waiting … (no turn is spent) |
-| 136, 137 | Wait for a person ends only by a person | sess › lets nothing but a hand-back continue the agent; waits › wake a task that waits for a person |
-| 138 | Ending a wait and queueing the task is one write | Holds by construction (`wake`); betw › applies a check result only to the waits the poll was started for |
-| 139 | What refills a budget | sess › is refilled only by a person sending the stopped task back to work |
-| 140 | Repeating `done` changes nothing | life › keeps the first ending: repeating is fine |
-| 143 | A task created by an agent is a child of its own task | life › makes a child of the calling turn's task |
-| 144 | Scope of the turn token | api › lets a turn token do three things and nothing else; e2e › gives an agent no operator rights |
-| 147, 148 | Slot windows and catching up | Simpler rule: a slot is the current minute; minutes the server was down are skipped (auto) |
-| 149 | "Run now" works on a disabled automation | auto › do nothing while disabled, can be run by hand |
-| 150 | A refused run is visible in the history | auto › are skipped while the task of the previous run is still at work |
-| 151 | An automation cannot be deleted while a run is live | Different rule: it can; its tasks go on without it (auto › do nothing while disabled …) |
-| 152 | Saving unchanged content succeeds | A repeated request returns its first answer (api › applies a repeated request once) |
-| 159 | A client that reconnects to the event stream gets what it missed | api › serves one event log with a cursor |
-| 160 | A plugin started late sees earlier events | e2e › feeds plugins every event in order, again after a failure |
-| 166 | Terminal: fixed argv, no shell, nothing from the client; needs a session and no live turn | term › is refused until the session is taken over; stops the running turn on take-over now. "Only the holder connects" is not enforced: there is one operator secret |
-| 167 | A lost connection neither ends the take-over nor lets the agent continue; it survives a restart | term › survives a lost connection; never lets the agent continue; sess › survives a restart of the server |
+| 72 | Nothing is classified by its prose | **Yes**: states, kinds and causes are data `api › reports what is configured` |
+| 140 | Repeating an ending changes nothing | **Yes** `lifecycle › keeps the first ending` |
+| 141 | Finishing by force stores the reason with it | **Yes** `lifecycle › tells who did it and why` |
+| 142 | Goal and model do not change under a running turn | **Yes**: a goal never changes, news come as messages; another agent or model begins with the next turn `accounts › the task keeps its model with its agent` |
+| 143 | A task created by an agent is a child of its own task, and works for the same person | **Yes** `lifecycle › makes a child of the calling turn's task` `people › decides whom a task works for` |
+| 144 | An agent can read and change its own task, and nothing else | **Yes** `e2e › gives an agent no operator rights` |
+| 145 | In doubt a task is shown, not hidden | **Yes**: nothing a task stores can hide it; the database checks the values `lifecycle › enforces foreign keys` |
+| 146 | Tasks of automations stay out of the default list, but not out of "needs you" | **Differently**: they are in the list like any other and can be left to a filter `lists › show people what is theirs` |
+
+## Automations
+
+| # | Requirement | Answer |
+|---|---|---|
+| 58 | A scheduled minute starts at most once, also across restarts | **Yes** `automation › create one ordinary task per scheduled minute` |
+| 59 | No run while the previous one is at work | **Yes** `automation › without a probe wait for each other's tasks`; a probe is not held up by an open task, only by its own `automation › are not silenced by the open task of another one` |
+| 60 | A time zone is checked, and survives every edit | **Yes** `automation › through daylight saving` `automation › keep what it does not name` |
+| 61 | Nothing from a webhook gets into a prompt | **Plugin**: one that receives webhooks. The core has none, and shows an agent the evidence of a check as data |
+| 62 | An edit names the revision it was based on | **Yes** `automation › on the revision the edit was based on` |
+| 147 | A run that is too late is skipped, and recorded | **Yes** `automation › are recorded as missed when it is too late` |
+| 148 | Runs that were missed are caught up for once | **Yes** `automation › are made up for once within the catch-up time` |
+| 149 | "Run now" works on a disabled automation | **Yes** `automation › do nothing while disabled, can be run by hand` |
+| 150 | A run that did not happen is in the history | **Yes** `automation › are recorded as missed when it is too late` |
+| 151 | An automation is not deleted while a run is at work | **Differently**: it can be removed at any time; its tasks go on without it |
+| 152 | Saving again after a lost answer succeeds | **Yes** `api › applies a repeated request once and answers it the same way` |
+
+## Server and settings
+
+| # | Requirement | Answer |
+|---|---|---|
+| 63 | Bound to this machine only; connections outlive the proxy's | **Yes**: `127.0.0.1` unless configured, 120 seconds. Other host names are refused `robust › under a configured public address, and under no other` |
+| 64 | A failed check of the surroundings does not stop the start | **Yes**: there is none. An agent that is missing shows on the task that needs it `runner › turns a program that cannot be started` |
+| 65 | The database enforces its references | **Yes** `lifecycle › enforces foreign keys` |
+| 66 | Nothing slow in a timer or per event | **Yes** `volume › a tick, the start of a turn` |
+| 73 | The status says which build is running | **Differently**: the version and the time of the start `api › reports what is configured`. A commit is what a package does not know |
+| 153 | Tidying up never removes a task that is still needed | **Yes**: no task is ever removed, only request keys and, if configured, old events `lists › events only when told to` |
+| 154 | A pause has an owner and a reason, and others cannot lift it by accident | **Yes** `accounts › with a reason and an owner` |
+| 155 | New turns can be stopped when the API does not answer | **Differently**: stop the server. Its turns go on with the next start `sessions › do not count a planned stop of the server` |
+| 156 | A malformed setting never makes the server guess | **Yes**, and stricter: it stops the start, with the name of the setting `config › stops the start when a setting is misspelt` |
+| 157 | A damaged settings file does not stop the start | **Differently**: see 156. There is one file, written by a person, and it is right or it is refused |
+| 158 | What names a removed agent stays readable and can be changed | **Yes** `dispatcher › parks a task that cannot start`; `assign` gives it another agent `accounts › begins again with an empty context and the notes` |
+| 159 | A client that reconnects gets the events it missed | **Yes** `api › as a stream that resumes` |
+| 160 | A plugin that starts late gets the events from before | **Yes** for one the server knows `e2e › feeds plugins every event in order`; a new one begins with what happens from then on `robust › not the whole past` |
+
+## Notifications
+
+The core sends nothing. A notification plugin owns this; it gets every event at least once and in order
+(`e2e › feeds plugins every event in order`), and an event it cannot handle does not hold up the later
+ones (`robust › that cannot handle one event`).
+
+| # | Requirement | Answer |
+|---|---|---|
+| 67 | Claim, send, confirm; a passing failure releases the claim | **Plugin**: it throws, and the same event comes again; `once` makes an effect happen once |
+| 68 | One question is one notification | **Plugin**: the core emits `decision.asked` once per question `decisions › are structured data` |
+| 69 | What was handled meanwhile is not sent; a backlog is one message | **Plugin**: it can ask for the state as it is now |
+| 70 | Texts are shortened before they are escaped | **Plugin** |
+| 71 | One consumer per bot, and what comes in is stored before it is confirmed | **Plugin**: request keys make a repeated answer harmless |
+| 161 | Buttons only where a press is heard; an option that needs input links to the app | **Plugin** |
+| 162 | A press counts only from the chat it was sent to | **Plugin**: the core gives it `as(person)` for people it has verified |
+| 163 | A rate limit pauses all sends | **Plugin** |
+| 164 | A send that can never succeed is not repeated | **Plugin**: after five tries the core sets the event aside and says so `robust › a person can see what was set aside` |
+| 165 | A question to somebody who cannot be reached raises an alarm | **Plugin**: every question names its person `decisions › addressed to the person the task works for` |
+
+## The terminal
+
+| # | Requirement | Answer |
+|---|---|---|
+| 166 | A fixed command, no shell, nothing from the client; only the holder, only with a session, never beside a turn | **Yes** `terminal › is refused until the session is taken over` `people › others watch, only the holder types and hands back` |
+| 167 | A lost connection ends nothing and lets no agent go on; the take-over survives a restart | **Yes** `terminal › survives a lost connection` `terminal › never lets the agent continue` `sessions › survives a restart of the server` |
