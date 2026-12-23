@@ -1,14 +1,13 @@
 import { createReadStream, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import type { Actor, Automation, InstructionsResponse, NewTask, PluginsResponse, SearchHit, Space, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
+import { API_PREFIX, type Actor, type Automation, type InstructionsResponse, type NewTask, type PluginsResponse, type SearchHit, type Space, type StatusResponse, type TaskDetail, type TaskResponse, type TaskState } from "@tjorch/client";
 import { accountsOf, adapterOf, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, readEntries, renderBrief, usageReport, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
 import { loginRoutes } from "./login.js";
 import type { Plugins } from "./plugins.js";
+import type { createUi } from "./ui.js";
 
 export interface ApiOptions {
   engine: Engine;
@@ -30,16 +29,10 @@ export interface ApiOptions {
   known: Agents;
   defaultAgent?: string;
   plugins: Plugins;
+  ui: ReturnType<typeof createUi>;
   version: string;
   log: (message: string) => void;
 }
-
-const UI_DIR = join(dirname(fileURLToPath(import.meta.url)), "../ui");
-const UI_FILES: Record<string, [file: string, type: string]> = {
-  "/": ["index.html", "text/html; charset=utf-8"],
-  "/app.js": ["app.js", "text/javascript; charset=utf-8"],
-  "/style.css": ["style.css", "text/css; charset=utf-8"],
-};
 
 /** Pictures a browser can show without running anything in them. Everything else is a download. */
 const INLINE = /^image\/(png|jpeg|gif|webp)$/;
@@ -177,13 +170,14 @@ export function createApi(options: ApiOptions): Server {
     lists.tasks(
       {
         states: text(r, "state")?.split(",") as TaskState[] | undefined,
-        // The children of a task are listed whomever they work for.
-        person: r.query.has("parent") && !r.query.has("person") ? undefined : person(r),
+        // The children of a task, and tasks that are named, are listed whomever they work for.
+        person: (r.query.has("parent") || r.query.has("ids")) && !r.query.has("person") ? undefined : person(r),
         spaces: seen(r),
         project: text(r, "project"),
         parent: number(r, "parent"),
         automation: number(r, "automation"),
         needsPerson: r.query.get("needs") === "person",
+        ids: text(r, "ids")?.split(",").map(Number),
         reference: r.query.has("kind") ? { kind: r.query.get("kind")!, id: r.query.get("ref") ?? "" } : undefined,
       },
       paging(r),
@@ -440,11 +434,8 @@ export function createApi(options: ApiOptions): Server {
     if (!options.allowed.host(req.headers.host)) return send(res, 403, { error: "host not allowed", code: "forbidden" });
     const url = URL.parse(req.url ?? "/", "http://local");
     if (!url) return send(res, 400, { error: "this is not an address", code: "invalid_input" });
-    // The UI itself is static and holds no data; everything it shows comes from the API.
-    const ui = req.method === "GET" ? UI_FILES[url.pathname] : undefined;
-    if (!ui) return void router.handle(req, res, url);
-    res.writeHead(200, { "content-type": ui[1], "cache-control": "no-cache", "content-security-policy": "default-src 'self'; img-src 'self' blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", "x-content-type-options": "nosniff", "referrer-policy": "same-origin" });
-    createReadStream(join(UI_DIR, ui[0])).on("error", () => res.end()).pipe(res);
+    if (req.method === "GET" && !url.pathname.startsWith(`${API_PREFIX}/`) && options.ui(req, res, url.pathname)) return;
+    void router.handle(req, res, url);
   });
   // Above the idle timeout of common reverse proxies, so the proxy never reuses a connection the server just closed.
   server.keepAliveTimeout = 120_000;

@@ -17,9 +17,11 @@ import {
   type InstructionsPart,
   type InstructionsResponse,
   type InstructionsSaved,
+  type InvitationResponse,
   type InviteResponse,
   type LoggedInResponse,
   type LoginResponse,
+  type LogoutResponse,
   type MessageResponse,
   type NewAttachment,
   type OutputResponse,
@@ -52,6 +54,7 @@ import type {
   EndTurn,
   Entry,
   ErrorCode,
+  Finding,
   InstructionsText,
   Message,
   NewAutomation,
@@ -118,6 +121,13 @@ export class TjorchClient {
 
   /** How people log in here, and who you are. */
   login = () => this.get<LoginResponse>("/login");
+  /** Logs this browser in: the answer sets its cookie. */
+  logIn = (person: string, password: string) => this.post<LoggedInResponse>("/login", { person, password });
+  /** Where to send the browser when a login service does it, and the path here it comes back to. */
+  loginStart = (returnTo = "/"): string => `${this.options.url}${API_PREFIX}/login/start?return=${encodeURIComponent(returnTo)}`;
+  /** Whom an invitation is for. With a password it is accepted, and this browser logged in. */
+  invitation = (token: string, accept?: { password: string; name?: string }) => this.post<InvitationResponse>("/login/invitation", { token, ...accept });
+  logOut = (everywhere = false) => this.post<LogoutResponse>("/logout", { everywhere });
   /** Changes your own password. */
   changePassword = (old: string, password: string) => this.post<LoggedInResponse>("/login/password", { old, new: password });
   people = () => this.get<PeopleResponse>("/people");
@@ -178,6 +188,7 @@ export class TjorchClient {
 
   automations = (query: PageQuery & { person?: string; space?: string } = {}) => this.get<Page<AutomationSummary>>("/automations", query);
   automationRuns = (id: number, query: PageQuery = {}) => this.get<Page<AutomationRun>>(`/automations/${id}/runs`, query);
+  automationFindings = (id: number, query: PageQuery = {}) => this.get<Page<Finding>>(`/automations/${id}/findings`, query);
   automation = (id: number) => this.get<AutomationDetail>(`/automations/${id}`);
   createAutomation = (automation: NewAutomation, o?: WriteOptions) => this.post<AutomationDetail>("/automations", automation, o);
   updateAutomation = (id: number, patch: UpdateAutomationRequest, o?: WriteOptions) => this.post<AutomationDetail>(`/automations/${id}/update`, patch, o);
@@ -191,8 +202,12 @@ export class TjorchClient {
   removeAutomation = (id: number, o?: WriteOptions) => this.post<{ ok: true }>(`/automations/${id}/remove`, {}, o);
 
   events = (filter: { after?: number; task?: number; limit?: number } = {}) => this.get<EventsResponse>("/events", filter);
-  /** The event log as a stream, after `after` or from now on. Ends when the connection does; call again with the last id. */
-  followEvents = (after?: number, signal?: AbortSignal) => this.stream<TaskEvent>(`/events${after === undefined ? "" : `?after=${after}`}`, signal);
+  /**
+   * The event log as a stream, after `after` or from now on. Ends when the connection does; call again with the last id.
+   * `alive` is called whenever something arrives, when the connection is there and every 25 seconds at the latest: a
+   * connection that breaks without a word is one that stays silent for longer.
+   */
+  followEvents = (after?: number, signal?: AbortSignal, alive?: () => void) => this.stream<TaskEvent>(`/events${after === undefined ? "" : `?after=${after}`}`, signal, alive);
   output = (turnId: number, after = 0) => this.get<OutputResponse>(`/turns/${turnId}/output`, { after });
   /** A turn's output as a stream: what is stored, then live entries until the turn ends. */
   followOutput = (turnId: number, after = 0, signal?: AbortSignal) => this.stream<Entry>(`/turns/${turnId}/output?after=${after}`, signal);
@@ -256,19 +271,28 @@ export class TjorchClient {
   }
 
   /** Reads a server-sent event stream as parsed `data` payloads. */
-  private async *stream<T>(path: string, signal?: AbortSignal): AsyncGenerator<T> {
+  private async *stream<T>(path: string, signal?: AbortSignal, alive?: () => void): AsyncGenerator<T> {
     const res = await this.request("GET", path, { headers: { accept: "text/event-stream" }, signal });
     const decoder = new TextDecoder();
     let buffer = "";
-    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-      buffer += decoder.decode(chunk, { stream: true });
-      for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
-        const message = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        if (/^event: end$/m.test(message)) return;
-        const data = message.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("\n");
-        if (data) yield JSON.parse(data) as T;
+    // Not `for await` over the body, which Safari cannot do.
+    const reader = res.body!.getReader();
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        alive?.();
+        buffer += decoder.decode(value, { stream: true });
+        for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
+          const message = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          if (/^event: end$/m.test(message)) return;
+          const data = message.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("\n");
+          if (data) yield JSON.parse(data) as T;
+        }
       }
+    } finally {
+      void reader.cancel().catch(() => {});
     }
   }
 }

@@ -402,6 +402,20 @@ describe("the server", () => {
     await expect(start({ dataDir })).rejects.toThrow("operator-token is empty or too short to be safe");
   });
 
+  it("is used by a client in a browser for coming in and going out", async () => {
+    const { url, operator } = await start();
+    const browser = new Browser(url);
+    const kim = new TjorchClient({ url, fetch: ((path: string, init: RequestInit) => browser.fetch(path, { method: init.method, headers: { ...(init.headers as Record<string, string>) }, body: init.body === undefined ? undefined : JSON.parse(init.body as string) })) as typeof fetch });
+    const token = secretOf((await operator.invite("kim", { name: "Kim" })).link);
+    expect(await kim.invitation(token)).toEqual({ person: "kim", name: "Kim", you: null });
+    expect((await kim.invitation(token, { password: PASSWORD })).you).toMatchObject({ id: "kim" });
+    await kim.logOut();
+    expect((await kim.login()).you).toBeNull();
+    await expect(kim.logIn("kim", "something else")).rejects.toThrow();
+    expect((await kim.logIn("kim", PASSWORD)).you).toMatchObject({ id: "kim" });
+    expect(kim.loginStart("/#/task/3")).toBe(`${url}${API_PREFIX}/login/start?return=%2F%23%2Ftask%2F3`);
+  });
+
   it("tells browsers to keep no answers, and to run and send nothing but its own", async () => {
     const { url } = await start();
     const answer = await fetch(`${url}${API_PREFIX}/login`);

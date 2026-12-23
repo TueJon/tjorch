@@ -161,7 +161,7 @@ export interface PauseResponse {
  *
  * | Route | Returns | Filters |
  * |---|---|---|
- * | GET /tasks | TaskSummary | state (comma-separated; default: unfinished ones), person, project, parent, automation, needs=person, kind and ref |
+ * | GET /tasks | TaskSummary | state (comma-separated; default: unfinished ones), person, project, parent, automation, needs=person, kind and ref, ids |
  * | GET /tasks/:id/turns, /messages, /waits | Turn, Message, Wait | |
  * | GET /decisions | DecisionSummary | state: open (default), snoozed, answered, withdrawn; person, project, q |
  * | GET /automations, /automations/:id/runs | AutomationSummary, AutomationRun | person |
@@ -183,6 +183,8 @@ export interface TaskQuery extends PageQuery {
   parent?: number;
   automation?: number;
   needs?: "person";
+  /** These tasks, separated by commas, in whatever state and whomever they work for: to look again at what is known. */
+  ids?: string;
   /** Kind and id of a reference. */
   kind?: string;
   ref?: string;

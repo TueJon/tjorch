@@ -58,6 +58,16 @@ describe("lists", () => {
     expect(all).toBe(8);
   });
 
+  it("give the tasks that are named, in whatever state and whomever they work for, but none of a space one is not in", async () => {
+    const { api, engine, create, done, home } = await start();
+    const [mine, over, theirs] = [create("mine"), create("over"), create("theirs", { person: "kim" })];
+    done(over.id);
+    engine.spaces.create({ title: "closed", dock: home, members: ["kim"] }, person("kim"));
+    const hidden = engine.createTask({ goal: "hidden", agent: "a", writes: [], space: "closed" }, person("kim"));
+    expect((await api.tasks({ ids: [mine.id, over.id, theirs.id, hidden.id, 999].join() })).items.map((t) => [t.id, t.state])).toEqual([[theirs.id, "queued"], [over.id, "done"], [mine.id, "queued"]]);
+    await expect(api.tasks({ ids: "1,x" })).rejects.toThrow(/ids must be numbers/);
+  });
+
   it("return finished tasks only when asked, the last finished first", async () => {
     const { api, engine, create, done } = await start();
     const [a, b, c, d] = ["a", "b", "c", "d"].map((goal) => create(goal));

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Accounts, Agents, Automations, Checkouts, Checks, Dispatcher, Engine, Inquiries, OutputHub, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type Docks } from "@tjorch/core";
@@ -15,6 +15,7 @@ import { Authentication } from "./identity.js";
 import { People } from "./people.js";
 import { Plugins } from "./plugins.js";
 import { serveTerminals, Terminals } from "./terminal.js";
+import { createUi } from "./ui.js";
 
 export interface ServeOptions {
   dataDir: string;
@@ -46,6 +47,8 @@ export interface ServeOptions {
   personWaitHours?: number;
   /** Directories in the place of docks. For tests; a server always uses agentdock. */
   docks?: Docks & { first: string };
+  /** Directory with the built files of another web UI than the one that comes along; relative to the data directory. */
+  ui?: string;
   /** Directory with the `tjorch` executable, put on every agent's PATH. */
   binDir?: string;
   /** Names of further environment variables of the server that agents and terminals get; `NAME_*` for all with that beginning. */
@@ -136,6 +139,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   await ownDocks?.check();
   const docks: Docks = options.docks ?? ownDocks!;
   const host = options.host ?? "127.0.0.1";
+  const ui = createUi(options.ui && resolve(options.dataDir, options.ui));
   const log = options.log ?? ((message: string) => process.stderr.write(message + "\n"));
   const secrets = protect(options.dataDir, Object.values(options.agents).some((agent) => agent.user));
   const unlock = lockDataDir(options.dataDir);
@@ -178,6 +182,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     terminals,
     agentdock: AGENTDOCK_VERSION,
     plugins,
+    ui,
     dataDir: options.dataDir,
     authentication,
     allowed,
