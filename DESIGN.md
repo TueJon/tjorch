@@ -272,6 +272,8 @@ in a tenth of that. Totals kept beside the turns would be a second truth to keep
   unlike a pause: after the stop everything begins as usual.
 - **Copies.** The database is one file, and its schema only changes forward. So it is copied once a day, in a process
   of its own, and always before the schema changes; if that copy cannot be made, nothing is changed.
+- **What tasks leave behind**, output, attachments and events, is kept unless the configuration says for how long. The
+  records of tasks, questions and results always stay.
 - **Memory** is limited by the operating system: a service file for all, a systemd scope around an agent for one turn.
 
 [docs/operation.md](docs/operation.md) has the commands.

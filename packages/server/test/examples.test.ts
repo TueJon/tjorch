@@ -83,7 +83,7 @@ describe("the plugin of a company", () => {
   const settings = (url: string) => ({ larkfield: { url, token: "s3cret", chat: `${url}/chat`, proxySecret: "p" } });
 
   it("provides a check, passes questions and answers on, follows tasks up and starts automations", async () => {
-    const news = { alerts: [{ id: "a1", site: "shop", text: "slow" }], released: [], replies: [] as unknown[] };
+    const news = { alerts: [{ id: "a1", site: "shop", text: "slow" }], released: [], replies: [] as unknown[], messages: [] as unknown[], cancelled: [] as unknown[] };
     const { url, posted } = await web({ "/releases/2.4": { live: true, error: null }, "/news": news });
     const { api, engine, task } = await start({ plugin: settings(url) });
     // What the news say is about something that is there before the plugin starts.
@@ -107,15 +107,34 @@ describe("the plugin of a company", () => {
     await until(() => follows().length, "the task that follows");
     expect(follows()).toMatchObject([{ person: "jo", createdBy: { kind: "service", id: "larkfield" } }]);
 
+    const waits = () => task({ kind: "wait", notes: "n", reason: "later", until: new Date(Date.now() + 3_600_000).toISOString() });
+    const [woken, noted, cancelled] = [waits(), waits(), waits()];
+    const below = engine.createTask({ goal: "part", agent: "a", writes: [], parentId: cancelled }, jo).id;
+    news.messages.push({ id: "m1", person: "jo", task: woken, text: "now", urgent: true }, { id: "m2", person: "jo", task: noted, text: "by the way", urgent: false });
+    news.cancelled.push({ person: "jo", task: cancelled, reason: "not needed" });
     const listens = await api.createAutomation({ goal: "look at the alert", event: "larkfield:alert", writes: [] });
     await api.removePlugin("larkfield");
     await api.addPlugin(company); // looks at the news when it starts
     await until(() => engine.listTasks().some((t) => t.automationId === listens.automation.id), "the task for the alert");
     expect((await api.agents()).agents.map((a) => a.name)).toContain("larkfield");
+    expect([woken, noted, cancelled, below].map((id) => engine.getTask(id).state)).toEqual(["queued", "waiting", "closed", "closed"]);
+    expect(engine.getTask(below).closed).toMatchObject({ by: jo, reason: "not needed" });
+  });
+
+  it("gives a task whose turn failed to its own agent, once", async () => {
+    const { url } = await web({ "/news": { alerts: [], released: [], replies: [], messages: [], cancelled: [] } });
+    const fails = { command: "false" }; // the operator's own settings for an agent come before those of a plugin
+    const { api, engine } = await start({ plugin: settings(url), agents: { a: fails, larkfield: fails }, maxParallel: 1 });
+    await api.addPlugin(company);
+    const { task } = await api.createTask({ goal: "g", agent: "a", writes: [] });
+    await until(() => engine.listTurns(task.id).length === 2 && engine.getTask(task.id).state === "waiting", "the second agent");
+    await server!.plugins.idle();
+    expect(engine.listTurns(task.id).map((t) => t.agent)).toEqual(["a", "larkfield"]);
+    expect(engine.getTask(task.id)).toMatchObject({ state: "waiting", agent: "larkfield" });
   });
 
   it("chooses the account, and says who comes through the company's proxy", async () => {
-    const { url: site } = await web({ "/news": { alerts: [], released: [], replies: [] } });
+    const { url: site } = await web({ "/news": { alerts: [], released: [], replies: [], messages: [], cancelled: [] } });
     const accounts = { main: { env: { LOGIN: "1" } }, workshop: { env: { LOGIN: "2" } } };
     const { api, engine, url } = await start({ plugin: settings(site), login: "larkfield", accounts, maxParallel: 2, agents: { a: { command: "true", accounts: ["main", "workshop"] } } });
     expect((await api.addPlugin(company)).plugins).toMatchObject([{ running: true, note: null }]);
@@ -152,5 +171,8 @@ describe("docs/plugins.md", () => {
     const parts = [...api.matchAll(/^  (\w+)[(<:]/gm)].map(([, name]) => name!);
     expect(parts).toContain("checks");
     expect(parts.filter((name) => !text.includes(`api.${name}`))).toEqual([]);
+    const commands = [...contract.matchAll(/export interface (?:Task|Person)Commands[^{]*\{([\s\S]*?)\n\}/g)].flatMap(([, body]) => [...body!.matchAll(/^  (\w+)\(/gm)].map(([, name]) => name!));
+    expect(commands).toEqual(expect.arrayContaining(["create", "answer"]));
+    expect(commands.filter((name) => !text.includes(`\`${name}\``))).toEqual([]);
   });
 });

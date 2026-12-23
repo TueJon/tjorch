@@ -38,7 +38,7 @@ data directory of a server somebody uses. End only processes you have started.
 
 1. Every turn ends with exactly one explicit ending; nothing else decides what comes next.
 2. No guessing: a failure is recorded and handed to a person, unless it is provably not the task's fault.
-3. Waiting costs no agent, and every wait ends.
+3. Waiting costs no agent, and every wait ends. One broken task, record, account or plugin stops no other.
 4. Only a person decides. Agents and programs answer no question.
 5. One way to do each thing. No compatibility layers, no dead code, no option nobody asked for.
 6. The core knows no company, no host and no chat app. That is what plugins are for.

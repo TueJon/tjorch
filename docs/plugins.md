@@ -133,7 +133,9 @@ tries it is set aside, and `plugin.failed` says so. So throw when something did 
 | `task.done`, `task.closed` | it is over; the result is in `api.tasks.get(event.taskId)` | for `closed` `cause`, `reason` |
 | `wait.overdue` | somebody has not answered for a week | `person`, `since` |
 | `automation.error` | an automation fails | `title`, `text` |
-| `account.held` | the quota of an account is used up | `account`, `until` |
+| `turn.ended` | a turn is over; how, says `exit`: `ok`, `failed`, `stopped`, … | `exit`, `diagnostic`, `failure`, `usage` |
+| `account.held`, `account.released` | no turn starts on an account, or they do again. With `trouble` it needs a person: its login or bill was refused, or its provider is down. Without, its quota is used up | `account`; for `held` `until`, `trouble` |
+| `record.mended` | something stored could not be read and was emptied | `table`, `id`, `column`, `was` |
 | `plugin.off` | a plugin was switched off | `plugin`, `reason` |
 | `server.disk_low`, `server.backup_failed` | see [operation.md](operation.md) | |
 
@@ -151,8 +153,16 @@ api.onEvent((event) => {
 });
 ```
 
-`api.tasks` creates, reads, messages, stops, reopens and closes tasks, changes open questions, and links tasks to things
-outside of TJorch. What it does is recorded as done by the plugin, a service. A service cannot answer questions.
+What `api.tasks` does is recorded as done by the plugin, a service. A service cannot answer questions.
+
+| Command | |
+|---|---|
+| `create`, `get`, `list`, `wait`, `decision` | make a task, look at tasks, at what one waits for, at a question |
+| `message` | tell the agent something |
+| `assign`, `restart` | give a task to another agent; let it begin anew with its notes |
+| `resume`, `stop`, `reopen`, `close`, `setUrgent` | as `tjorch task` does |
+| `reviseDecision` | change an open question because what it is about has moved on |
+| `link`, `updateReference` | say what outside of TJorch a task is about, and what has become of that |
 
 `api.once(key, …)` makes sure that commands happen once, all or none of them, however often the event comes. Take the key
 from the event. Only TJorch's own commands belong inside; it cannot take back what you have sent somewhere else, and it
@@ -160,15 +170,42 @@ does not wait for anything asynchronous.
 
 Watch out for circles: this handler would answer its own tasks for ever if they had the project it looks for.
 
+TJorch itself never gives a task to another agent. A plugin may, after a turn that failed:
+
+```ts
+api.onEvent((event) => {
+  if (event.kind !== "turn.ended" || event.payload.exit !== "failed") return;
+  const { id, agent } = api.tasks.get(event.taskId!);
+  // Not if TJorch goes on by itself, a person was faster, or this agent has failed, too.
+  if (api.tasks.wait(id)?.kind !== "person" || agent === "larkfield") return;
+  api.once(`other-agent-${event.id}`, () => {
+    api.tasks.assign(id, { agent: "larkfield" });
+    api.tasks.restart(id);
+  });
+});
+```
+
+The new agent starts with an empty context and the saved notes, and in this order there is one new turn and not two. A plugin
+can restart a task that waits for a person only if its turn has failed; what a person has stopped, only a person starts again.
+
 ### Acting for a person
 
 ```ts
 // The chat service has verified who wrote. Only then may a plugin act as a person.
 for (const { person, decision, revision, text } of news.replies) api.as(person).answer([{ decision, revision, text }]);
+for (const { id, person, task, text, urgent } of news.messages) api.once(`message-${id}`, () => api.as(person).message(task, text, { wake: urgent }));
+for (const { person, task, reason } of news.cancelled) if (!api.tasks.get(task).finishedAt) api.as(person).close(task, reason, "close");
 ```
 
-`api.as(person)` has the commands of `api.tasks` and `answer`, sees what that person sees, and what it does counts as
-done by them. Never take the name from a text that somebody could have written. Pass on the `revision` that was shown,
+`api.as(person)` has the commands of `api.tasks`, `answer`, and `releaseAccount` for an account that works again. It sees
+what that person sees, and what it does counts as done by them.
+
+- A message of a person ends what the task waits for, unless that is a question. With `wake: false` it is a note that is
+  read with the next turn. What a plugin writes in its own name never wakes a task.
+- Closing a task that has created others is refused until somebody says what becomes of the unfinished ones: `"close"` or
+  `"keep"`. A rejection, `answer([{ decision, revision, reject: true, children: "close" }])`, asks the same.
+
+ Never take the name from a text that somebody could have written. Pass on the `revision` that was shown,
 or an answer could land on a question that has changed since.
 
 ### Automations: what starts work
