@@ -781,7 +781,8 @@ export class Engine extends Records {
   }
 
   private storeFacts(turn: Turn, { nativeId, usage, contextTokens = usage?.contextTokens }: Pick<TurnOutcome, "nativeId" | "usage" | "contextTokens">): void {
-    if (nativeId && turn.sessionId !== null && this.getSession(turn.sessionId).nativeId !== nativeId) {
+    // It comes from what a program printed and goes into the arguments of the next one.
+    if (nativeId && !nativeId.startsWith("-") && turn.sessionId !== null && this.getSession(turn.sessionId).nativeId !== nativeId) {
       this.run("update sessions set native_id = ? where id = ?", nativeId, turn.sessionId);
       this.emit(turn.taskId, turn.id, TJORCH, "session.started", { sessionId: turn.sessionId, nativeId });
     }
