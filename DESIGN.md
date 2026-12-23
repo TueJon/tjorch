@@ -351,6 +351,8 @@ packages/
   agentdock/         a pinned copy of agentdock, and how docks are found and agents started in them
 contrib/             a service file for systemd
 examples/
+  first-plugin/      the smallest one, with its test
+  company-plugin/    one that uses every part of the contract; docs/plugins.md is written along it
   oidc-login/        a login at any OpenID Connect provider, as a plugin
 ```
 
