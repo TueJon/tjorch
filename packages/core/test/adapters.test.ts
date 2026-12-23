@@ -203,6 +203,13 @@ describe("codex adapter", () => {
     expect(failure("The model `gpt-0` does not exist")).toBeUndefined();
   });
 
+  it("knows that nobody is logged in, which Codex says on stderr and without an event", () => {
+    const parser = codexAdapter.parser({ resume: null, env: {} });
+    const text = "Error: Not logged in. Run `codex login` or set CODEX_API_KEY.";
+    expect(parser.line(text, "stderr")).toEqual([{ type: "error", text }]);
+    expect(parser.failure).toEqual({ kind: "account" });
+  });
+
   it("counts no failure when Codex reconnected and finished", () => {
     const parser = codexAdapter.parser({ resume: null, env: {} });
     feed(parser, [{ type: "error", message: "stream disconnected before completion" }, { type: "turn.completed", usage: { input_tokens: 5, output_tokens: 1 } }]);
