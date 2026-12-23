@@ -65,7 +65,9 @@ export interface ServeOptions {
   publicUrls?: string[];
   /** Below this much free space on the disk of the data directory no turn starts. Default 0: nobody looks. */
   minFreeGb?: number;
-  /** How many daily copies of the database are kept in `<dataDir>/backups`. Default 0: none are made. */
+  /** The database, attachments and copies together. At 80 percent there is a warning, at 95 no new files are taken. Default 0: no limit. */
+  maxStorageGb?: number;
+  /** How many daily copies of the database are kept in `<dataDir>/backups`, beside one of each of the four weeks before. Default 0: none are made. */
   keepBackups?: number;
   tickMs?: number;
   run?: { killGraceMs?: number };
@@ -164,7 +166,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const log = options.log ?? ((message: string) => process.stderr.write(message + "\n"));
   const secrets = protect(options.dataDir, Object.values(options.agents).some((agent) => agent.user));
   const unlock = lockDataDir(options.dataDir);
-  const backups = new Backups({ dataDir: options.dataDir, keep: options.keepBackups ?? 0, minFreeGb: options.minFreeGb ?? 0, log });
+  const backups = new Backups({ dataDir: options.dataDir, keep: options.keepBackups ?? 0, minFreeGb: options.minFreeGb ?? 0, maxBytes: options.maxStorageGb ? (options.maxStorageGb * 1e9) / 4 : Infinity, log });
   let db: DatabaseSync;
   try {
     db = openDb(join(options.dataDir, "tjorch.db"), backups.beforeMigration);
