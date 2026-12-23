@@ -24,7 +24,8 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch backup <file>                           a copy of the database, also while the server runs
   tjorch --version                               the version of this command; \`tjorch status\` says that of the running server
   tjorch open                                    print the link to the web UI
-  tjorch status                                  agents, accounts, checks, plugins
+  tjorch status                                  agents, accounts, checks, plugins, and what about the server gets tight
+  tjorch storage                                 what is stored, by space and task, how fast it grows, and what would make room
   tjorch agents [<name>]                         which agents are installed, logged in and usable, and how to add others;
                                                  with a name: the models it can be told to use
   tjorch usage [--by day|project|space|task|automation|agent|model] [--from <day>] [--to <day>] [--space <id>] [--limit <n>]

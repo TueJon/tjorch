@@ -112,6 +112,32 @@ describe("tjorch check, before there is a server", () => {
   });
 });
 
+describe("tjorch storage", () => {
+  it("says what is stored, for whom and what would make room", async () => {
+    const { home, tjorch, start } = installation('maxStorageGb = 0.001\n[agents.a]\ncommand = "true"');
+    await start();
+    writeFileSync(join(home, "big.bin"), Buffer.alloc(900_000));
+    expect((await tjorch("pause", "to look at it")).code).toBe(0);
+    expect((await tjorch("task", "new", "Look at this", "--read-only")).code).toBe(0);
+    expect((await tjorch("task", "attach", "1", "big.bin")).code).toBe(0);
+    const { code, text } = await tjorch("storage");
+    expect(code).toBe(0);
+    const size = String.raw`\d+(\.\d)? [kMGT]B`;
+    for (const line of [`stored:       ${size} of 1\\.0 MB \\(maxStorageGb in config\\.toml\\)`, `database:     ${size}, of which ${size} are free for new rows and do not count`, "attachments:  900 kB", `copies:       ${size}`, `disk:         ${size} of ${size} are free`, `runner here:  0 kB of output and ${size} of worktrees, which do not count`, "space +database +attachments +output +worktrees", `jo +${size} +900 kB +0 kB +0 kB`, `1 Look at this +jo +${size} +900 kB +0 kB +0 kB`]) expect(text).toMatch(new RegExp(`^${line}$`, "m"));
+    expect(text).not.toMatch(/growth|would free/);
+  });
+
+  it("is what `tjorch status` tells to look at when it gets tight", async () => {
+    const { home, tjorch, start } = installation('maxStorageGb = 0.0001\n[agents.a]\ncommand = "true"');
+    await start();
+    writeFileSync(join(home, "small.txt"), "a line");
+    expect(await tjorch("status")).toMatchObject({ code: 0, text: expect.stringMatching(/^WARNING since .+: The storage of this server is nearly full \(0\.0 of 0\.0001 GB\), so it takes no new files\. An operator can make room or raise maxStorageGb\.$/m) });
+    expect((await tjorch("pause", "to look at it")).code).toBe(0);
+    expect((await tjorch("task", "new", "Look at this", "--read-only")).code).toBe(0);
+    expect(await tjorch("task", "attach", "1", "small.txt")).toMatchObject({ code: 1, text: expect.stringContaining("takes no new files") });
+  });
+});
+
 describe("tjorch --version", () => {
   it("says what this command was built from", async () => {
     expect(await installation("").tjorch("--version")).toEqual({ code: 0, text: expect.stringMatching(/^tjorch \d+\.\d+\.\d+(\+[0-9a-f]{7,}(-dirty)?)?$/) });
