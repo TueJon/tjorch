@@ -319,7 +319,12 @@ function turnBlock(turn, latest) {
   const pre = h("pre", { class: "log" }, "…");
   const load = async () => {
     const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
-    const { entries } = await api("GET", `/turns/${turn.id}/output`);
+    const entries = [];
+    for (let more = true; more; ) {
+      const part = await api("GET", `/turns/${turn.id}/output?after=${entries.at(-1)?.seq ?? 0}`);
+      entries.push(...part.entries);
+      more = part.more;
+    }
     pre.textContent = entries.map(entryText).join("\n") || "(no output)";
     if (atBottom) pre.scrollTop = pre.scrollHeight;
   };

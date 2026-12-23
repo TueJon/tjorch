@@ -399,11 +399,13 @@ export interface EventsResponse {
 }
 
 /**
- * GET /turns/:id/output?after= → the turn's entries after `after`.
+ * GET /turns/:id/output?after= → the turn's entries after `after`. A list ends early where it gets long (4 MB).
  * With `Accept: text/event-stream`: the stored entries, then live ones, then `event: end`.
  */
 export interface OutputResponse {
   entries: Entry[];
+  /** The list ended early: ask again after its last entry. */
+  more: boolean;
   running: boolean;
 }
 

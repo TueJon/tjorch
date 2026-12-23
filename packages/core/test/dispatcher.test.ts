@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { directoryDocks, spaceAt } from "./docks.js";
-import { Accounts, Checkouts, Dispatcher, Engine, MARKER, endMarked, openDb, readEntries, renderBrief, type AgentConfig, type DispatcherOptions, type Ended, type Task, type Docks } from "../src/index.js";
-import { jo } from "./helpers.js";
+import { Accounts, Checkouts, CommandError, Dispatcher, Engine, MARKER, endMarked, openDb, renderBrief, type AgentConfig, type DispatcherOptions, type Ended, type Task, type Docks } from "../src/index.js";
+import { jo, readEntries } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(check: () => boolean, what: string, ms = 5000) {

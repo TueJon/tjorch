@@ -2,8 +2,8 @@ import { createReadStream, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AccountResponse, Actor, Automation, Body, HealthResponse, InstructionsResponse, NewAttachment, PluginsResponse, SearchHit, Space, StatusResponse, StopResponse, TaskCommand, TaskDetail, TaskEvent, TaskResponse, TaskState } from "@tjorch/client";
-import { accountsOf, checkAgent, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, readEntries, renderBrief, turnOutputFile, usageReport, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
+import type { AccountResponse, Actor, Automation, Body, HealthResponse, InstructionsResponse, NewAttachment, OutputResponse, PluginsResponse, SearchHit, Space, StatusResponse, StopResponse, TaskCommand, TaskDetail, TaskEvent, TaskResponse, TaskState } from "@tjorch/client";
+import { accountsOf, checkAgent, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, renderBrief, turnOutputFile, usageReport, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { Backups } from "./backups.js";
 import type { Gate } from "./gate.js";
 import type { AllowedHosts } from "./hosts.js";
@@ -50,6 +50,20 @@ const UI_FILES: Record<string, [file: string, type: string]> = {
 /** Events are read a few at a time, and an answer with a list of them ends at this many bytes; the cursor says where to go on. */
 const EVENTS_AT_ONCE = 5;
 const MAX_ANSWER = 4_000_000;
+
+/** The entries of a turn after `after`, as many as fit into one answer. */
+async function listOutput(output: OutputReader, after: number, running: boolean): Promise<OutputResponse> {
+  const entries: Entry[] = [];
+  let size = 0;
+  for (;;) {
+    const some = await output.next(entries.at(-1)?.seq ?? after);
+    if (!some.length) return { entries, more: false, running };
+    for (const entry of some) {
+      entries.push(entry);
+      if ((size += JSON.stringify(entry).length) >= MAX_ANSWER) return { entries, more: true, running };
+    }
+  }
+}
 
 const STATES = ["queued", "running", "waiting", "done", "closed"] as const satisfies TaskState[];
 const KINDS = ["task", "decision", "automation"] as const satisfies Array<SearchHit["kind"]>;
@@ -413,8 +427,8 @@ export function createApi(options: ApiOptions): Server {
   route("GET", "/turns/:id/output", (r) => {
     const turn = engine.getTurn(id(r));
     const after = cursor(r) ?? 0;
-    if (!wantsStream(r.req)) return { entries: readEntries(options.dataDir, turn.id, after), running: turn.endedAt === null };
     const output = new OutputReader(turnOutputFile(options.dataDir, turn.id));
+    if (!wantsStream(r.req)) return listOutput(output, after, turn.endedAt === null);
     const position = { after };
     let over = false;
     /** Entries that were not written down because the disk is full. Everything else is in the file before anybody hears of it. */

@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { Agent, request } from "node:http";
 import { tmpdir } from "node:os";
@@ -280,6 +280,22 @@ describe("API v1", () => {
     expect(entries.map((e) => ("text" in e ? e.text : e.type))).toEqual(["working", "finished"]);
     expect(await api.output(1, 1)).toMatchObject({ running: false, entries: [{ seq: 2, text: "finished" }] });
     void server;
+  });
+
+  it("lists a long output in parts, which make up the whole", async () => {
+    const { api, server, create, directory, home } = await start({ maxParallel: 0 });
+    const { turn } = server.engine.claim((await create()).id, { adapter: "generic", account: "slow", cwd: directory })!;
+    mkdirSync(join(home, "turns"), { recursive: true });
+    writeFileSync(join(home, "turns", `${turn.id}.jsonl`), Array.from({ length: 30 }, (_, i) => `${JSON.stringify({ seq: i + 1, at: "2026-01-01T00:00:00Z", type: "text", text: "x".repeat(300_000), stream: "stdout" })}\n`).join(""));
+    const seen: number[] = [];
+    let parts = 0;
+    for (let more = true; more; parts++) {
+      const part = await api.output(turn.id, seen.at(-1));
+      expect(part.entries.length).toBeLessThan(16);
+      seen.push(...part.entries.map((e) => e.seq));
+      more = part.more;
+    }
+    expect([parts, seen]).toEqual([3, Array.from({ length: 30 }, (_, i) => i + 1)]);
   });
 
   it("lets a turn token work on its own task and do nothing else", async () => {

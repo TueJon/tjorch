@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { person } from "@tjorch/core";
 import { TjorchClient, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
-import { readEntries } from "@tjorch/core";
+import { readEntries } from "../../core/test/helpers.js";
 import { EventEmitter } from "node:events";
 import WS from "ws";
 import { directoryDocks } from "../../core/test/docks.js";
