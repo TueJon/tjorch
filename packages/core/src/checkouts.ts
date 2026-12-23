@@ -19,7 +19,6 @@ export function canonicalDirectory(path: string): string {
   }
 }
 
-
 /** As git sees it: a file that points to the repository, or a directory with a HEAD. Sandboxes leave empty `.git` directories behind. */
 function isCheckout(dir: string): boolean {
   const git = join(dir, ".git");

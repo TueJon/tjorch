@@ -131,6 +131,11 @@ example an API key, name it: `passEnv = ["ANTHROPIC_API_KEY"]`.
 `turnBudget` and `tokenBudget` limit what a task may use together with the tasks created from it. A spent
 budget is a question to you; it never ends a task. `tjorch pause "<reason>"` lets no new turn start.
 
+`tjorch usage` shows the turns and tokens of the last 30 days; `--by project`, `task`, `automation`, `agent`,
+`model` or `space` tells them apart, `--by day,project` for each day. `tjorch quotas` shows how much of each
+account's quota is used, when it starts anew and when that was measured. The numbers come from the agents
+themselves, with each turn; tjorch does not ask the provider.
+
 ## Spaces and docks
 
 A task lives in a **space**. The space says in which dock every task starts, which other docks it may

@@ -13,7 +13,6 @@ import { TjorchClient } from "@tjorch/client";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
 
-
 const jo = person("jo");
 let servers: Running[] = [];
 afterEach(async () => {

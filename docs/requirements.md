@@ -43,7 +43,7 @@ that every test named here exists.
 | 79 | A failing listener never affects the turn | **Yes** `lifecycle › reports events only after commit` |
 | 80 | Nothing sized by a text goes into the arguments, for any adapter | **Yes** `runner › never in the arguments`; the `{prompt}` of the generic adapter is an exception the configuration has to choose |
 | 81 | Success needs exit 0 and an explicit completion | **Yes**: the ending the agent chooses `lifecycle › gives one reminder turn` `lifecycle › hands a failed turn to a person` |
-| 82 | Tokens include cached ones; no report is "unknown", never 0 | **Yes** `sessions › as unknown, not as zero` `adapters › does not guess the usage` |
+| 82 | Tokens include cached ones and are those of the turn, not a running total; no report is "unknown", never 0 | **Yes** `sessions › as unknown, not as zero` `adapters › does not guess the usage` `adapters › adds up the results of a turn` `usage › with the turns that said nothing` |
 | 83 | A restarted server finds and ends what the last one left running | **Yes**, by a marker stored before the start `runner › leaves a marker` `dispatcher › ends agents left by a crashed server`. If that is not certain, the turn stays open `dispatcher › is no reason to start beside an agent that may still be there` |
 | 84 | Codex runs on its standard service tier unless somebody chose otherwise | **No**: the arguments of an agent are configuration |
 | 85 | A resumed session may silently be a new one | **Yes**: the id the CLI reports counts `sessions › is the one that is continued and taken over from then on` |

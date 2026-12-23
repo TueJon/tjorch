@@ -10,7 +10,6 @@ import WS from "ws";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, Terminals, type Running } from "../src/index.js";
 
-
 const jo = person("jo");
 let server: Running | undefined;
 let sockets: WebSocket[] = [];

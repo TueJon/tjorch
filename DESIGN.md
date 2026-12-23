@@ -210,6 +210,10 @@ A **budget** in turns and tokens covers a task and all tasks created from it. Wh
 middle of a turn, that is one question on the task that owns the budget, however many tasks hang on it. Only a
 person refills it. A result that is already there is never refused.
 
+**Usage** is added up when somebody asks: turns and tokens by day, project, space, task, automation, agent or model.
+An index that holds every number needed answers this for 500,000 turns in a third of a second, and for a month
+in a tenth of that. Totals kept beside the turns would be a second truth to keep right.
+
 ## Agents and adapters
 
 An agent is configuration: an adapter, a program, arguments, a model, an account, and the OS `user` it runs as.
@@ -221,11 +225,12 @@ user cannot read its files ([docs/separate-user.md](docs/separate-user.md)).
 |---|---|---|---|---|---|
 | headless | `claude -p --output-format stream-json …` | `codex exec --json … -` | `opencode run --standalone --format json …` | a conversation: JSON-RPC over stdin and stdout | the configured arguments |
 | resume | `… --resume <id>` | `codex exec resume --json … <id> -` | `… --session <id>` | `session/resume` or `session/load`, if the agent has it | none |
-| tokens | the result, or the requests of a turn that was cut off | the difference of the thread's running total | the sum of the requests | if the agent says them | unknown |
+| tokens | the results, and the requests of a turn that was cut off | the difference of the thread's running total | the sum of the requests | unknown | unknown |
 | context, quota | the last request; the rate limit events | Codex's session file | the last request; only that a quota is used up | `usage_update`; unknown | unknown |
 | terminal | `claude --resume <id>` | `codex resume --no-daemon <id>` | `opencode --standalone --session <id>` | if the configuration says how | none |
 
-Tokens that were not reported are stored as unknown, not as zero.
+Tokens are stored per turn, never as a running total of a session, so they can be added up. Those that were not
+reported are unknown, not zero: a turn without them is counted as such in every sum.
 
 Most agents get one text and end by themselves. One that speaks the **Agent Client Protocol** is talked to: its
 parser also writes, and says when the conversation is over. Then the runner closes stdin and ends an agent that
@@ -260,10 +265,10 @@ shown once, and a new one ends the old. An event has a key, and the same key sta
 (at most 16 KB) goes into the brief as data, marked as sent from outside. Events run one after the other and
 none is left out.
 
-On a schedule each minute is served once, also
-across restarts and when clocks change: which runs are due is stored together with how far the clock has been
-read. A run missed while the server was down is made up for within `catchUpMinutes` and recorded as missed
-after that, so that nobody takes silence for "all is well". One that was cut off happens once more.
+On a schedule each minute is served once, also across restarts and when clocks change: which runs are due is
+stored together with how far the clock has been read. A run missed while the server was down is made up for
+within `catchUpMinutes` and recorded as missed after that, so that nobody takes silence for "all is well". One
+that was cut off happens once more.
 
 A **probe** is a program that runs first and prints one JSON line per finding, `{key, title, body}`. tjorch
 keeps the memory: one task per key; nothing new while that task is at work and for `remindAfterHours` after

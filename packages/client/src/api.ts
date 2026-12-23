@@ -10,6 +10,7 @@
  *   404 (not_found) or 409 (invalid_state, conflict).
  */
 import type {
+  AccountQuotas,
   AccountState,
   Actor,
   AgentState,
@@ -48,6 +49,7 @@ import type {
   TextLimits,
   TaskSummary,
   Turn,
+  UsageReport,
   Wait,
 } from "./types.js";
 
@@ -75,6 +77,17 @@ export interface StatusResponse {
   /** Conditions a task can wait on, as `<plugin>:<name>`. */
   checks: string[];
   plugins: string[];
+}
+
+/**
+ * GET /usage?from=&to=&by=&space=&limit=: tokens and turns, of the spaces you are a member of; services see all.
+ * `from` and `to` are days like 2026-01-31, both included; without them it is the last 30. `by` is day (the default),
+ * project, space, task, automation, agent or model, or day and one of the others: `by=day,project`. At most `limit` rows (200, at most 1000).
+ */
+export type UsageResponse = UsageReport;
+/** GET /quotas */
+export interface QuotasResponse {
+  accounts: AccountQuotas[];
 }
 
 /** GET /login, open to everybody */
@@ -318,7 +331,6 @@ export interface TakeOverRequest {
 export interface HandBackRequest {
   note: string;
 }
-
 
 /** GET /automations/:id; POST /automations; POST /automations/:id/enable | disable | update | duplicate | secret */
 export interface AutomationDetail {

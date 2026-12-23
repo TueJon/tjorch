@@ -46,6 +46,31 @@ describe("tjorch instructions", () => {
   });
 });
 
+describe("tjorch usage and tjorch quotas", () => {
+  it("are short tables", async () => {
+    expect(await tjorch("usage")).toMatch(/^from \S+ to \S+, days in UTC\nno turns\n$/);
+    const { engine } = server;
+    const today = new Date().toISOString().slice(0, 10);
+    for (const [project, inputTokens] of [["web", 1000], [undefined, null]] as const) {
+      const task = engine.createTask({ goal: "g", project, agent: "a", writes: [] }, person("jo"));
+      const { turn } = engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
+      engine.endTurn(turn.id, { exit: "failed", usage: inputTokens === null ? null : { inputTokens, cachedTokens: 900, outputTokens: 34, contextTokens: null } });
+    }
+    expect((await tjorch("usage", "--by", "day,project")).split("\n").slice(1)).toEqual([
+      "day         project  turns  tokens  input  cached  output",
+      `${today}  web          1   1,034  1,000     900      34`,
+      `${today}  (none)       1       0      0       0       0`,
+      "total                    2   1,034  1,000     900      34",
+      "1 of the turns reported no tokens; they are not in the numbers",
+      "",
+    ]);
+    expect(await tjorch("usage", "--by", "week")).toContain("by must be day, one of project");
+    expect(await tjorch("quotas")).toMatch(/^account  window  used     starts anew  measured\na                unknown\n/);
+    engine.run("insert into quotas values ('a', '5h', 0.42, '2999-01-01T00:00:00.000Z', '2026-01-01T10:30:00.000Z'), ('a', '7d', 0.9, '2026-01-02T00:00:00.000Z', '2026-01-01T10:30:00.000Z')");
+    expect((await tjorch("quotas")).split("\n").slice(1, 3)).toEqual(["a        5h      42 %     2999-01-01 00:00  2026-01-01 10:30", "a        7d      expired  2026-01-02 00:00  2026-01-01 10:30"]);
+  });
+});
+
 describe("what is typed", () => {
   it("is never dropped in silence", async () => {
     expect(await tjorch("task", "new", "fix", "the", "bug")).toContain('do not know what to do with "the"');

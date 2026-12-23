@@ -1,18 +1,21 @@
 // What an app needs all the time stays fast after a year of work: 5,000 finished and 100 open tasks,
-// 280,000 turns and half a million events.
+// 500,000 turns and a million events.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { TjorchClient, type EndTurn } from "@tjorch/client";
+import { TjorchClient, type EndTurn, type UsageBy } from "@tjorch/client";
 import { person } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
 
 const DONE = 5000;
 const OPEN = 100;
-const TURNS = 280_000;
+const TURNS = 500_000;
 const LIMIT_MS = 50;
+/** Usage is asked for now and then, by one person: that of a month, and that of the year, which reads every turn. */
+const MONTH_LIMIT_MS = 200;
+const YEAR_LIMIT_MS = 1500;
 
 const jo = person("jo");
 let server: Running;
@@ -41,7 +44,7 @@ beforeAll(async () => {
     engine.run(
       `with recursive n(i) as (select 2 union all select i + 1 from n where i <= ?)
        insert into turns (task_id, seq, agent, account, token_hash, marker, started_at, ended_at, exit, input_tokens, output_tokens)
-       select t.id, n.i, 'a', 'a', 'h', 'm', t.created_at, t.created_at, 'ok', 9000, 100 from tasks t join n on n.i <= ?`,
+       select t.id, n.i, 'a', 'a', 'h', 'm', strftime('%Y-%m-%dT%H:%M:%fZ', t.created_at, '-' || (t.id * 1440 * 360 / ${DONE + OPEN} + n.i * 10) || ' minutes'), t.created_at, 'ok', 9000, 100 from tasks t join n on n.i <= ?`,
       perTask, perTask,
     );
     engine.run("insert into events (task_id, turn_id, actor, kind, payload, at) select task_id, id, 'tjorch:', 'turn.started', '{}', started_at from turns union all select task_id, id, 'tjorch:', 'turn.ended', '{}', ended_at from turns");
@@ -89,6 +92,7 @@ describe("after a year", () => {
       "turns of a task": () => api.turns(open.id),
       "latest events": () => api.events({ after: server.engine.lastEventId() - 100 }),
       status: () => api.status(),
+      quotas: () => api.quotas(),
     };
     const times: Record<string, number> = {};
     for (const [name, call] of Object.entries(calls)) times[name] = Math.round((await measure(call)) * 10) / 10;
@@ -96,6 +100,15 @@ describe("after a year", () => {
     expect(server.engine.one("select count(*) n from turns")!.n).toBeGreaterThanOrEqual(TURNS);
     expect(Object.entries(times).filter(([, ms]) => ms >= LIMIT_MS)).toEqual([]);
   });
+
+  it(`the usage of a month is added up within ${MONTH_LIMIT_MS} ms and that of the year within ${YEAR_LIMIT_MS} ms`, async () => {
+    const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
+    const times: Record<string, number[]> = {};
+    for (const by of [["day"], ["model"], ["day", "project"], ["day", "task"]] as UsageBy[][]) times[by.join()] = [Math.round(await measure(() => api.usage({ by }))), Math.round(await measure(() => api.usage({ by, from: day(366) })))];
+    if (process.env.TJORCH_SHOW_TIMES) console.log(times);
+    expect((await api.usage({ from: day(366) })).total.turns).toBe(server.engine.one("select count(*) n from turns")!.n);
+    expect(Object.entries(times).filter(([, [month, year]]) => month! >= MONTH_LIMIT_MS || year! >= YEAR_LIMIT_MS)).toEqual([]);
+  }, 60_000);
 
   it("a tick, the start of a turn, its brief and a question of an automation do not slow down either", async () => {
     const { engine } = server;

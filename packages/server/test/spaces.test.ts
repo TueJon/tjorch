@@ -47,13 +47,14 @@ describe("spaces", () => {
     const { automation } = await kim.createAutomation({ space: "team", goal: "secret", schedule: "0 0 1 1 *", writes: [] });
 
     const get = async (who: string, path: string) => (await fetch(`${url}${API_PREFIX}${path}`, { headers: { "x-login": who } })).status;
-    const addresses = [`/tasks/${task.id}`, `/tasks/${task.id}/turns`, `/tasks/${task.id}/messages`, `/turns/${claim.turn.id}/output`, "/decisions/1", `/automations/${automation.id}`, `/attachments/${attachment.id}`, `/events?task=${task.id}`, "/tasks?space=team", "/spaces/team", "/instructions?space=team", `/instructions?task=${task.id}`, "/instructions/space/versions?space=team"];
+    const addresses = [`/tasks/${task.id}`, `/tasks/${task.id}/turns`, `/tasks/${task.id}/messages`, `/turns/${claim.turn.id}/output`, "/decisions/1", `/automations/${automation.id}`, `/attachments/${attachment.id}`, `/events?task=${task.id}`, "/tasks?space=team", "/usage?space=team", "/spaces/team", "/instructions?space=team", `/instructions?task=${task.id}`, "/instructions/space/versions?space=team"];
     for (const path of addresses) expect([path, await get("jo", path), await get("lee", path)]).toEqual([path, 200, 404]);
 
     const all = { person: "*" };
     const lists = (api: TjorchClient) => [api.tasks(all), api.decisions(all), api.automations(all), api.waits(all), api.search("secret", all), api.references()];
     for (const list of lists(as("jo"))) expect((await list).items.length).toBeGreaterThan(0);
     for (const list of lists(as("lee"))) expect((await list).items).toEqual([]);
+    expect([(await as("jo").usage()).total.turns, (await as("lee").usage({ by: ["task"] })).total.turns]).toEqual([1, 0]);
     const post = (path: string, body: object) => fetch(`${url}${API_PREFIX}${path}`, { method: "POST", headers: { "x-login": "lee", "idempotency-key": path }, body: JSON.stringify(body) }).then((r) => r.status);
     expect(await post(`/tasks/${task.id}/close`, {})).toBe(404);
     expect(await post("/decisions/answer", { answers: [{ decision: 1, revision: 1, text: "yes" }] })).toBe(404);

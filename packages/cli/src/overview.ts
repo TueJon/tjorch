@@ -2,9 +2,10 @@ import { parseArgs } from "node:util";
 import type { Actor } from "@tjorch/client";
 import { stringify } from "smol-toml";
 import { describeActor } from "@tjorch/core";
+import { quotasCommand, usageCommand } from "./usage.js";
 import { AGENT_ONLY, client, inTurn, needText, out, UsageError } from "./context.js";
 
-export const OVERVIEW = ["agents", "waits", "docks", "status", "events", "pause", "unpause", "search", "references"];
+export const OVERVIEW = ["agents", "waits", "docks", "status", "usage", "quotas", "events", "pause", "unpause", "search", "references"];
 
 /** Commands of one word: what is going on, all in all. */
 export async function overviewCommand(command: string, args: string[]): Promise<number> {
@@ -34,6 +35,10 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       out(`plugins:   ${s.plugins.join(", ") || "(none)"}`);
       return 0;
     }
+    case "usage":
+      return usageCommand(args);
+    case "quotas":
+      return quotasCommand(args);
     case "agents": {
       if (args[0]) {
         const { models } = await api.agentModels(args[0]);

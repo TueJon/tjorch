@@ -1,0 +1,81 @@
+// What turns have used, added up by day and by what they were for.
+import { describe, expect, it } from "vitest";
+import { Accounts, Automations, usageReport, type UsageQuery } from "../src/index.js";
+import { jo, kim, setup, usage } from "./helpers.js";
+
+function start() {
+  const s = setup();
+  const { engine, create, turn, clock } = s;
+  const automation = new Automations(engine).create({ goal: "look", title: "Morning look", agent: "fake", schedule: "0 7 * * *", writes: [] }, jo);
+  const [web, plain, hers] = [create("web", { project: "web", writes: [] }), create("plain", { automationId: automation.id, writes: [] } as object), engine.createTask({ goal: "hers", agent: "other", model: "big", writes: [] }, kim)];
+  const next = { kind: "fresh" } as const;
+  turn(web.id, next, { exit: "ok", usage: { inputTokens: 100, cachedTokens: 80, outputTokens: 10, contextTokens: 110 } });
+  turn(plain.id, next, { exit: "ok", usage: usage(50, 5) });
+  turn(plain.id, next, { exit: "ok" }); // an agent that reports nothing
+  clock.advance(86_400_000);
+  turn(web.id, next, { exit: "failed", usage: usage(1000, 1) });
+  const claim = engine.claim(hers.id, { adapter: "fake", account: "acc", model: "big", cwd: "/" })!;
+  engine.noteProgress(claim.turn.id, { nativeId: null, usage: usage(7) }); // it still runs
+  const report = (query: UsageQuery = {}) => usageReport(engine, query);
+  const short = (query: UsageQuery) => report(query).rows.map((r) => [...(r.day ? [r.day] : []), ...(r.key === undefined ? [] : [r.key]), r.turns, r.totalTokens]);
+  return { ...s, automation, web, plain, hers, report, short };
+}
+
+describe("usage", () => {
+  it("is added up by day, with what is cached, and with the turns that said nothing", () => {
+    expect(start().report()).toEqual({
+      from: "2025-12-04",
+      to: "2026-01-02",
+      by: ["day"],
+      rows: [
+        { day: "2026-01-02", turns: 2, unknownTurns: 0, totalTokens: 1008, inputTokens: 1007, cachedTokens: 0, outputTokens: 1 },
+        { day: "2026-01-01", turns: 3, unknownTurns: 1, totalTokens: 165, inputTokens: 150, cachedTokens: 80, outputTokens: 15 },
+      ],
+      total: { turns: 5, unknownTurns: 1, totalTokens: 1173, inputTokens: 1157, cachedTokens: 80, outputTokens: 16 },
+      rowsLeftOut: 0,
+    });
+  });
+
+  it("can be told apart by anything a turn or its task has, the biggest first, and by day as well", () => {
+    const { short, report, web, plain, hers, automation } = start();
+    expect(short({ by: ["project"] })).toEqual([["web", 2, 1111], [null, 3, 62]]);
+    expect(short({ by: ["task"] })).toEqual([[web.id, 2, 1111], [plain.id, 2, 55], [hers.id, 1, 7]]);
+    expect(short({ by: ["agent"] })).toEqual([["fake", 4, 1166], ["other", 1, 7]]);
+    expect(short({ by: ["model"] })).toEqual([[null, 4, 1166], ["big", 1, 7]]);
+    expect(short({ by: ["project", "day"] })).toEqual([["2026-01-02", "web", 1, 1001], ["2026-01-02", null, 1, 7], ["2026-01-01", "web", 1, 110], ["2026-01-01", null, 2, 55]]);
+    expect(report({ by: ["automation"] }).rows.map((r) => [r.key, r.title])).toEqual([[null, null], [automation.id, "Morning look"]]);
+    expect(report({ by: ["space"] }).rows.map((r) => r.title)).toEqual(["ws", "kim"]);
+  });
+
+  it("covers the days that are named and the spaces that are seen, and says what it leaves out", () => {
+    const { short, report, hers } = start();
+    expect(short({ from: "2026-01-01", to: "2026-01-01" })).toEqual([["2026-01-01", 3, 165]]);
+    expect(short({ by: ["task"], spaces: [hers.space] })).toEqual([[hers.id, 1, 7]]);
+    expect(report({ spaces: [] })).toMatchObject({ rows: [], total: { turns: 0, totalTokens: 0 }, rowsLeftOut: 0 });
+    expect(report({ by: ["task"], limit: 1 })).toMatchObject({ rows: [{ turns: 2 }], total: { turns: 5, totalTokens: 1173 }, rowsLeftOut: 2 });
+  });
+
+  it("refuses what it does not understand", () => {
+    const { report } = start();
+    for (const by of [["week"], ["project", "agent"], [""], ["toString"]]) expect(() => report({ by }), by.join()).toThrow(/by must be day, one of project/);
+    for (const from of ["2026-02-30", "yesterday", "2026-01-01T00:00:00Z"]) expect(() => report({ from }), from).toThrow(/is not a day/);
+    expect(() => report({ from: "2026-01-02", to: "2026-01-01" })).toThrow(/is after/);
+  });
+});
+
+describe("quotas", () => {
+  it("say of every window what is used, or that nobody knows any more", () => {
+    const { engine, clock } = setup();
+    const accounts = new Accounts(engine, { main: { reserve: 0.2, env: { TOKEN: "secret" } } });
+    const at = (hours: number) => new Date(Date.parse("2026-01-01T00:00:00Z") + hours * 3_600_000).toISOString();
+    accounts.noteQuotas("main", [{ window: "5h", used: 0.5, resetAt: at(5), seenAt: at(0) }, { window: "7d", used: 0.3, resetAt: at(100), seenAt: at(0) }]);
+    accounts.noteQuotas("old", [{ window: "quota", used: 1, resetAt: null, seenAt: at(0) }]);
+    clock.advance(6 * 3_600_000);
+    const quotas = accounts.quotas([{ name: "a", account: "main" }, { name: "b", account: "main" }, { name: "c", account: "c" }]);
+    expect(quotas).toEqual([
+      { account: "c", agents: ["c"], reserve: 0, state: "unknown", windows: [] },
+      { account: "main", agents: ["a", "b"], reserve: 0.2, state: "current", windows: [{ window: "7d", state: "current", used: 0.3, resetAt: at(100), measuredAt: at(0) }, { window: "5h", state: "expired", used: null, resetAt: at(5), measuredAt: at(0) }] },
+      { account: "old", agents: [], reserve: 0, state: "expired", windows: [{ window: "quota", state: "expired", used: null, resetAt: null, measuredAt: at(0) }] },
+    ]);
+  });
+});

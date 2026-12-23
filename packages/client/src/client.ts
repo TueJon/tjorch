@@ -27,6 +27,7 @@ import {
   type PauseResponse,
   type PeopleResponse,
   type PluginsResponse,
+  type QuotasResponse,
   type ReferenceResponse,
   type RemovedPersonResponse,
   type ReviseDecisionRequest,
@@ -39,6 +40,7 @@ import {
   type TaskResponse,
   type TurnAuth,
   type UpdateAutomationRequest,
+  type UsageResponse,
 } from "./api.js";
 import type {
   AnswerInput,
@@ -63,6 +65,7 @@ import type {
   TaskEvent,
   TaskSummary,
   Turn,
+  UsageBy,
   Wait,
   WaitGroup,
 } from "./types.js";
@@ -107,6 +110,11 @@ export class TjorchClient {
   agentModels = (agent: string) => this.get<AgentModelsResponse>("/agents/models", { agent });
   pause = (reason: string, o?: WriteOptions) => this.post<PauseResponse>("/pause", { reason }, o);
   unpause = (of?: string, o?: WriteOptions) => this.post<PauseResponse>("/unpause", { of }, o);
+
+  /** Tokens and turns by day, by something else, or both. Days are `2026-01-31`. */
+  usage = (query: { from?: string; to?: string; by?: UsageBy[]; space?: string; limit?: number } = {}) => this.get<UsageResponse>("/usage", { ...query, by: query.by?.join(",") });
+  /** What is known about the quota of every account. */
+  quotas = () => this.get<QuotasResponse>("/quotas");
 
   /** How people log in here, and who you are. */
   login = () => this.get<LoginResponse>("/login");

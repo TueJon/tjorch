@@ -21,6 +21,9 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch status                                  agents, accounts, checks, plugins
   tjorch agents [<name>]                         which agents are installed, logged in and usable, and how to add others;
                                                  with a name: the models it can be told to use
+  tjorch usage [--by day|project|space|task|automation|agent|model] [--from <day>] [--to <day>] [--space <id>] [--limit <n>]
+                                                 tokens and turns; --by day,project combines a day with one other. Default: the last 30 days, by day
+  tjorch quotas                                  what is used of each account's quota, when it starts anew, when that was measured
   tjorch person list | invite <id> [--name <name>] [--operator] | remove <id> | password
                                                  who may log in; the invitation is a link with which they set a password
   tjorch plugin list | add <folder|package> | check [<id>|<folder>] | remove <id>

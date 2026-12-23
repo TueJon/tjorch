@@ -499,6 +499,46 @@ export interface Usage {
   contextTokens: number | null;
 }
 
+/** What some turns have used together. */
+export interface UsageSum {
+  turns: number;
+  /** Turns whose agent reported no tokens. They are in none of the numbers below. */
+  unknownTurns: number;
+  /** Input and output. */
+  totalTokens: number;
+  /** All input tokens, cached ones included. */
+  inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+}
+
+/** What turns can be grouped by. A task counts by itself, without the tasks created from it. */
+export type UsageBy = "day" | "project" | "space" | "task" | "automation" | "agent" | "model";
+
+export interface UsageRow extends UsageSum {
+  /** With `day`: the day, in UTC, on which the turns began. */
+  day?: string;
+  /**
+   * With anything but `day`: the name or id of what is counted. Null for turns that have none: a task without a project
+   * or not of an automation, a turn with the model its agent takes when nobody names one.
+   */
+  key?: string | number | null;
+  /** What people call it, for a space, a task or an automation. */
+  title?: string | null;
+}
+
+export interface UsageReport {
+  /** Days, both included. */
+  from: string;
+  to: string;
+  by: UsageBy[];
+  /** The latest day first, then what has used the most. */
+  rows: UsageRow[];
+  /** Of all rows, also those that were left out. */
+  total: UsageSum;
+  rowsLeftOut: number;
+}
+
 export interface Turn {
   id: number;
   taskId: number;
@@ -852,6 +892,29 @@ export interface AccountState {
   quotas: Quota[];
 }
 
+/** What is known about the quota of an account. The numbers come from the turns that ran on it; nobody else is asked. */
+export interface AccountQuotas {
+  account: string;
+  /** The configured agents that run on it. */
+  agents: string[];
+  /** The share that is kept for people. */
+  reserve: number;
+  /** `unknown`: no turn has said anything yet. `expired`: what is known is over in every window. */
+  state: "current" | "expired" | "unknown";
+  windows: QuotaWindow[];
+}
+
+export interface QuotaWindow {
+  window: string;
+  /** `expired`: the window has started anew since it was measured, or did not say when it does and was measured more than half an hour ago. */
+  state: "current" | "expired";
+  /** The share that was used, from 0 to 1; by now it can be more. Null once the number is over. */
+  used: number | null;
+  /** When the window starts anew, or did. */
+  resetAt: string | null;
+  measuredAt: string;
+}
+
 /** One window of an account's quota, such as five hours or a week: the share that is used, and when it starts anew. */
 export interface Quota {
   window: string;
@@ -867,6 +930,5 @@ export interface Pause {
   by: Actor;
   at: string;
 }
-
 
 export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict";

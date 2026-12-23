@@ -505,6 +505,10 @@ export const MIGRATIONS: string[] = [
     allowed_at text not null
   );
   `,
+  // What turns have used, by time. It holds all that `usage.ts` adds up, so the turns themselves are not read.
+  `
+  create index turns_usage on turns(started_at, task_id, agent, model, input_tokens, cached_tokens, output_tokens);
+  `,
 ];
 
 /** Opens (and migrates) a tjorch database. Use ":memory:" in tests. */
