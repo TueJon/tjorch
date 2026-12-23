@@ -1,4 +1,4 @@
-import { NO_USAGE, plain, type AgentAdapter } from "./types.js";
+import { plain, type AgentAdapter } from "./types.js";
 
 /**
  * Any CLI that can run a shell command. The brief goes to stdin, or replaces `{prompt}` in an
@@ -14,5 +14,5 @@ export const genericAdapter: AgentAdapter = {
     // A function as replacement: the brief goes in as it is, also where it contains "$&" or "$1".
     return { args: args.map((a) => a.replaceAll("{prompt}", () => brief)), stdin: inArgs ? null : brief };
   },
-  parser: () => ({ nativeId: null, line: plain, finish: () => ({ usage: NO_USAGE }) }),
+  parser: () => ({ nativeId: null, line: plain, finish: () => ({ usage: null }) }),
 };

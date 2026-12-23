@@ -35,6 +35,7 @@ describe("decisions", () => {
     expect(set({ question: "q", options: [{ label: "a", recommended: true }, { label: "b", recommended: true }] })).toThrow(/exactly one/);
     expect(set({ question: "q", options: [{ label: "a", recommended: true }] })).toThrow(/at least two/);
     expect(set({ question: "q", risk: { level: "huge", text: "x" } })).toThrow(/risk needs a level/);
+    expect(set({ question: "q", options: [{ label: "Yes", recommended: true }, { label: "yes" }] })).toThrow(/must differ/);
     expect(set({ question: " " })).toThrow(/question must not be empty/);
     set({ question: "free text is fine" })();
   });

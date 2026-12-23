@@ -46,8 +46,6 @@ export interface AgentAdapter {
   terminal?(config: AgentConfig, nativeId: string): string[];
 }
 
-export const NO_USAGE: Usage = { inputTokens: 0, cachedTokens: 0, outputTokens: 0, contextTokens: null };
-
 /** Parses a line of JSON output; null for anything that is not a JSON object. */
 export function jsonLine(text: string): Record<string, any> | null {
   if (!text.startsWith("{")) return null;

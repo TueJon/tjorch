@@ -506,16 +506,16 @@ export class Engine {
       // A stop a person asked for wins, even if the agent managed to exit cleanly first.
       const exit: TurnExit = turn.stopRequested ? "stopped" : outcome.exit;
       const failure = exit === "ok" || exit === "stopped" ? null : (outcome.failure ?? { kind: "error" as const });
-      const usage = outcome.usage ?? { inputTokens: 0, cachedTokens: 0, outputTokens: 0, contextTokens: null };
+      const usage = outcome.usage ?? null; // no report is "unknown", never zero
       const at = this.stamp();
       this.run(
         "update turns set ended_at = ?, exit = ?, diagnostic = ?, failure = ?, input_tokens = ?, cached_tokens = ?, output_tokens = ?, context_tokens = ? where id = ?",
-        at, exit, outcome.diagnostic ?? null, failure ? JSON.stringify(failure) : null, usage.inputTokens, usage.cachedTokens, usage.outputTokens, usage.contextTokens, turnId,
+        at, exit, outcome.diagnostic ?? null, failure ? JSON.stringify(failure) : null, usage?.inputTokens ?? null, usage?.cachedTokens ?? null, usage?.outputTokens ?? null, usage?.contextTokens ?? null, turnId,
       );
       if (turn.sessionId !== null) {
         this.run(
           "update sessions set last_used_at = ?, context_tokens = coalesce(?, context_tokens), native_totals = coalesce(?, native_totals) where id = ?",
-          at, usage.contextTokens, outcome.nativeTotals === undefined ? null : JSON.stringify(outcome.nativeTotals), turn.sessionId,
+          at, usage?.contextTokens ?? null, outcome.nativeTotals === undefined ? null : JSON.stringify(outcome.nativeTotals), turn.sessionId,
         );
       }
       this.emit(taskId, turnId, "tjorch", "turn.ended", { exit, diagnostic: outcome.diagnostic ?? null, failure, usage });
@@ -743,7 +743,7 @@ export class Engine {
   subtreeUsage(taskId: number): { turns: number; tokens: number } {
     return this.one(
       `with recursive tree(id) as (select ? union all select t.id from tasks t join tree on t.parent_id = tree.id)
-       select count(*) turns, coalesce(sum(input_tokens + output_tokens), 0) tokens from turns where task_id in (select id from tree)`,
+       select count(*) turns, coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0) tokens from turns where task_id in (select id from tree)`,
       taskId,
     ) as { turns: number; tokens: number };
   }
@@ -1095,7 +1095,7 @@ export function normalizeDecision(input: DecisionInput, revision: number): Decis
   if (blank(input?.question)) throw new CommandError("invalid_input", "question must not be empty");
   const options = (input.options ?? []).map((option, i) => ({ id: blank(option.id) ? String(i + 1) : option.id.trim(), label: option.label?.trim() ?? "", recommended: option.recommended === true }));
   if (options.some((o) => !o.label)) throw new CommandError("invalid_input", "every option needs a label");
-  if (new Set(options.map((o) => o.id)).size !== options.length) throw new CommandError("invalid_input", "option ids must differ");
+  if (new Set(options.map((o) => o.id)).size !== options.length || new Set(options.map((o) => o.label.toLowerCase())).size !== options.length) throw new CommandError("invalid_input", "options must differ in id and label");
   if (options.length === 1) throw new CommandError("invalid_input", "a question with options needs at least two; leave them out for a free-text answer");
   if (options.length && options.filter((o) => o.recommended).length !== 1) throw new CommandError("invalid_input", "mark exactly one option as recommended");
   if (input.risk && (!["low", "medium", "high"].includes(input.risk.level) || blank(input.risk.text))) {

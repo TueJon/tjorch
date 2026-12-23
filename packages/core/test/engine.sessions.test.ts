@@ -166,6 +166,17 @@ describe("budgets", () => {
     expect(claim(task.id).turn.seq).toBe(2);
   });
 
+  it("records a turn without a usage report as unknown, not as zero", () => {
+    const { engine, create, turn } = setup();
+    const task = create();
+    const unknown = turn(task.id, { kind: "handback", reason: "r" });
+    expect(engine.getTurn(unknown.turn.id).usage).toBeNull();
+    engine.resume(task.id);
+    const known = turn(task.id, { kind: "handback", reason: "r" }, { exit: "ok", usage: usage(0, 0) });
+    expect(engine.getTurn(known.turn.id).usage).toEqual({ inputTokens: 0, cachedTokens: 0, outputTokens: 0, contextTokens: 0 });
+    expect(engine.subtreeUsage(task.id)).toEqual({ turns: 2, tokens: 0 });
+  });
+
   it("has no limit when none is set", () => {
     const { create, turn, engine } = setup({ turnBudget: null });
     const task = create();
@@ -352,6 +363,18 @@ describe("take over and hand back", () => {
     expect(c.turn.mode).toBe("resume");
     expect(c.session.id).toBe(first.session.id);
     expect(renderBrief(engine.briefData(c.turn.id))).toContain("handed it back with this note:\nI fixed the merge conflict by hand; run the tests again");
+  });
+
+  it("survives a restart of the server: the task stays with the person, and the old terminal is forgotten", () => {
+    const { engine, create, again } = setup();
+    const task = create();
+    again(task.id);
+    engine.takeOver(task.id, "now", "jo");
+    engine.setTerminal(engine.currentSession(task.id)!.id, { pid: 4242, startedAt: "x" });
+    expect(engine.recover()).toBe(0);
+    expect(engine.activeWait(task.id)!.kind).toBe("takeover");
+    expect(engine.currentSession(task.id)).toMatchObject({ owner: "person:jo", terminal: false });
+    expect(engine.handBack(task.id, "after the restart", "jo").state).toBe("queued");
   });
 
   it("refuses the hand-back while the terminal still runs", () => {

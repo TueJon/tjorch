@@ -13,7 +13,7 @@ function describeState(task: Task, wait: Wait | null): string {
 }
 
 const describeTurn = (t: Turn) =>
-  `${String(t.seq).padStart(3)}  ${t.mode.padEnd(6)}  ${t.exit ?? "running"}${t.disposition ? " → " + t.disposition.kind : ""}${t.autoResumed ? " (resumed by itself)" : ""}${t.diagnostic ? "  (" + t.diagnostic + ")" : ""}  ${t.usage.inputTokens + t.usage.outputTokens} tokens`;
+  `${String(t.seq).padStart(3)}  ${t.mode.padEnd(6)}  ${t.exit ?? "running"}${t.disposition ? " → " + t.disposition.kind : ""}${t.autoResumed ? " (resumed by itself)" : ""}${t.diagnostic ? "  (" + t.diagnostic + ")" : ""}  ${t.usage ? `${t.usage.inputTokens + t.usage.outputTokens} tokens` : "tokens unknown"}`;
 
 /** One entry of a turn's output as text. */
 export function entryText(e: Entry): string {

@@ -161,7 +161,8 @@ export interface Turn {
   stopRequested: boolean;
   /** True when this failed turn was resumed without a person. */
   autoResumed: boolean;
-  usage: Usage;
+  /** Null when the agent reported none: unknown, which is not the same as nothing. Budgets can only count what is known. */
+  usage: Usage | null;
 }
 
 export interface Wait {

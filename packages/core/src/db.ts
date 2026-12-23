@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
  * by tjorch 0.1, or while this version was being built, and have another shape; they are refused,
  * not converted.
  */
-const BASE_VERSION = 20;
+const BASE_VERSION = 30;
 
 /** Schema versions, applied in order. Never edit a published entry; append a new one. */
 const MIGRATIONS: string[] = [
@@ -75,9 +75,9 @@ const MIGRATIONS: string[] = [
     stop_requested integer not null default 0,
     auto_resumed integer not null default 0,
     brief_wait integer not null default 0,
-    input_tokens integer not null default 0,
-    cached_tokens integer not null default 0,
-    output_tokens integer not null default 0,
+    input_tokens integer,
+    cached_tokens integer,
+    output_tokens integer,
     context_tokens integer,
     pid integer,
     pid_started text,

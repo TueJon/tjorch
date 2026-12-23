@@ -49,12 +49,7 @@ export function rowToTurn(r: Row): Turn {
     reminder: r.reminder === 1,
     stopRequested: r.stop_requested === 1,
     autoResumed: r.auto_resumed === 1,
-    usage: {
-      inputTokens: r.input_tokens as number,
-      cachedTokens: r.cached_tokens as number,
-      outputTokens: r.output_tokens as number,
-      contextTokens: num(r.context_tokens),
-    },
+    usage: r.input_tokens === null ? null : { inputTokens: r.input_tokens as number, cachedTokens: (r.cached_tokens as number | null) ?? 0, outputTokens: (r.output_tokens as number | null) ?? 0, contextTokens: num(r.context_tokens) },
   };
 }
 
