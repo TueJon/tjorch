@@ -84,9 +84,9 @@ function reasons(data: BriefData): string[] {
   }
   if (turn.reminder) lines.push("Your previous turn ended without a next action. Do not redo the work. Choose the next action now.");
   const chosen = data.superseded ? previous?.ending : null;
-  if (chosen?.kind === "done" || chosen?.kind === "stuck") {
-    const what = chosen.kind === "done" ? `reported done ("${chosen.result.split("\n")[0]}")` : `handed back ("${chosen.reason}")`;
-    lines.push(`You ${what}, but a message arrived that you had not seen. Deal with it, then end the turn again.`);
+  if (chosen && chosen.kind !== "fresh") {
+    const what = { done: () => `reported done ("${(chosen as { result: string }).result.split("\n")[0]}")`, stuck: () => `handed back ("${(chosen as { reason: string }).reason}")`, wait: () => `chose to wait ("${(chosen as { reason: string }).reason}")`, ask: () => `asked "${(chosen as { decision: { title: string } }).decision.title}"` }[chosen.kind]();
+    lines.push(`You ${what}, but a message arrived that you had not seen, so that did not take effect. Deal with it, then end the turn again. If there is none below, it was taken back.`);
   }
   for (const wait of data.waits) lines.push(...wakeReason(wait, data.awaited));
   return lines;
@@ -123,6 +123,7 @@ function wakeReason(wait: BriefData["waits"][number], awaited: Task[]): string[]
     case "restart":
       return [`A person restarted the task with an empty context. It had been waiting for ${wait.sentence}.`];
     case "message":
+      if (wait.kind !== "person") return [`A person wrote to you while you waited; see the messages below. If there is none, it was taken back. ${waited}`, "What you waited for has not come. If you still need it, wait for it again."];
       return ["Somebody replied; see the messages below. If there is none, it was taken back."];
     default:
       return [];

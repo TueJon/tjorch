@@ -170,12 +170,12 @@ that every test named here exists.
 | 56 | Creating a task twice with one request key creates one task | **Yes** `api › applies a repeated request once` |
 | 57 | A message with a known request key is accepted once, also after it was delivered | **Yes** `api › accepts a message once, also after it has left the queue` |
 | 104 | A message to a finished task opens it again | **Differently**: it is refused and names `reopen`, so that nobody reopens by accident `lifecycle › reopens a done one with instructions` |
-| 105 | A message sent during a turn is read before the turn's wait begins | **Differently**: before a `done` or `stuck` takes effect `between › when a message crossed with its hand-back`; with a wait or a question it is in the next brief |
+| 105 | A message sent during a turn is read before the turn's wait begins | **Yes**; before a wait or a question only that of a person `between › when a message crossed with its hand-back` `waits › that cross with a wait or a question come first` |
 | 106 | A request key used for something else is a conflict | **Yes** `between › refuses a request key that is used again` |
 | 107 | The receipt outlives what was requested | **Yes**, for a month `lists › forgets request keys after a month` |
 | 108 | A repeated message never answers a later question | **Yes**: no message answers a question |
-| 109 | A person's note wakes a waiting task | **Differently**: only one that waits for a person, and only if it was sent after that wait began; `resume` wakes any other `waits › wake a task that waits for a person, and only that` `waits › do not wake a task that was stopped or has failed after they were said` |
-| 110 | A message from another task ends a wait | **Differently**: as 109. A task that must hear of another waits for it |
+| 109 | A person's note wakes a waiting task | **Yes**, if it was sent after the wait began; not with `--no-wake`, and never past an open question `waits › of a person end whatever the task waits for` `waits › do not wake a task that was stopped or has failed after they were said` |
+| 110 | A message from another task ends a wait | **No**: only a person's does, see 109. A task that must hear of another waits for it |
 
 ## Tasks
 

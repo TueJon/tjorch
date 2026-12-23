@@ -223,7 +223,7 @@ async function taskView(id) {
       !task.finishedAt && session?.nativeId && wait?.kind !== "takeover" && h("button", { onclick: sessionAct("takeover", { when: task.state === "running" ? "after_turn" : "now" }) }, task.state === "running" ? "Take over after this turn" : "Take over"),
       !task.finishedAt && h("button", { onclick: act("urgent", { urgent: !task.urgent }) }, task.urgent ? "Not urgent" : "Urgent"),
     ),
-    !task.finishedAt && !(task.state === "waiting" && wait?.kind === "person") && textForm("Send a message to the agent (delivered in its next turn)", "Send", (text) => api("POST", `/tasks/${id}/messages`, { text })),
+    !task.finishedAt && !(task.state === "waiting" && wait?.kind === "person") && textForm(decision ? "Send a message to the agent. It is no answer: it is read once the question is answered" : "Send a message to the agent", "Send", (text) => api("POST", `/tasks/${id}/messages`, { text })),
     task.finishedAt && textForm("Continue this task with new instructions", "Reopen", (instructions) => api("POST", `/tasks/${id}/reopen`, { instructions })),
     messages.some((m) => m.state === "queued") && [
       h("h2", null, "Messages not yet delivered"),

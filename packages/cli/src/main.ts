@@ -43,7 +43,8 @@ const HELP = `tjorch — run coding agents on tasks
                                                  your unfinished tasks; done and closed ones only by --state; --all: everybody's
   tjorch task show <id>
   tjorch task log <id> [--turn <seq>] [--follow]  output of the latest (or given) turn
-  tjorch task message <id> "<text>"              goes into the next brief; resumes a task waiting for you
+  tjorch task message <id> "<text>" [--no-wake]  goes into the next brief and ends what the task waits for, except a question;
+                                                 --no-wake: only a note, it goes on waiting
   tjorch task attach <id> <file>                 give the agent a file
   tjorch task link <id> <kind> <ref> [--url <url>] [--title <text>] [--state <text>]   what it is about, e.g. pull_request acme/web#12
   tjorch task unsend <message id>                take a message back before a turn got it

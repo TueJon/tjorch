@@ -19,6 +19,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       project: { type: "string" },
       urgent: { type: "boolean" },
       off: { type: "boolean" },
+      "no-wake": { type: "boolean" },
       turns: { type: "string" },
       tokens: { type: "string" },
       state: { type: "string" },
@@ -34,7 +35,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       list: [0, "state", "space", "project", "all", "limit"],
       show: [1],
       log: [1, "turn", "follow"],
-      message: [2],
+      message: [2, "no-wake"],
       attach: [2],
       link: [3, "url", "title", "state"],
       unsend: [1],
@@ -111,8 +112,8 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       return 0;
     }
     case "message": {
-      const { message } = await api.message(needId(first), needText(second, "a message"));
-      out(`message ${message.id} queued; it goes into the next turn's brief (take it back with: tjorch task unsend ${message.id})`);
+      const { message, effect } = await api.message(needId(first), needText(second, "a message"), { wake: !values["no-wake"] });
+      out(`message ${message.id}: ${effect}${message.state === "queued" ? ` (take it back with: tjorch task unsend ${message.id})` : ""}`);
       return 0;
     }
     case "attach": {

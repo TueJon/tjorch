@@ -205,7 +205,11 @@ export function createApi(options: ApiOptions): Server {
   route("GET", "/tasks/:id/turns", (r) => lists.turns(id(r), paging(r)));
   route("GET", "/tasks/:id/messages", (r) => lists.messages(id(r), paging(r)));
   route("GET", "/tasks/:id/waits", (r) => lists.waits(id(r), paging(r)));
-  route("POST", "/tasks/:id/messages", (r) => ({ message: engine.message(id(r), String(r.body.text ?? ""), r.by, r.body.holdSeconds, r.body.attachments) }));
+  route("POST", "/tasks/:id/messages", (r) => {
+    const { holdSeconds, attachments, wake } = r.body;
+    const message = engine.message(id(r), String(r.body.text ?? ""), r.by, { holdSeconds, attachments, wake });
+    return { message, effect: engine.whenRead(message) };
+  });
   route("DELETE", "/messages/:id", (r) => ({ message: engine.cancelMessage(id(r), r.by) }));
   route("POST", "/tasks/:id/attachments", (r) => ({ attachment: attachments.add(id(r), readFile(r.body), r.by) }), { maxBody: 35_000_000 });
   route("GET", "/attachments/:id", (r) => {

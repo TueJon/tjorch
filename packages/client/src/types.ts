@@ -621,6 +621,8 @@ export interface Message {
   from: Actor;
   text: string;
   state: MessageState;
+  /** False for a note: it is read with the next turn, but starts none. */
+  wake: boolean;
   /** Until then it is held back, so that it can be taken back before it has any effect. */
   effectiveAt: string;
   /** The turn whose brief carried the message. */

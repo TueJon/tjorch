@@ -125,7 +125,7 @@ describe("who decides", () => {
     expect(() => engine.restart(task.id, ci)).toThrow(/only a person/);
     engine.message(task.id, "the build is red", ci);
     expect(engine.getTask(task.id).state).toBe("waiting"); // it will be read, but it is no go-ahead
-    const mine = engine.message(task.id, "you have access now", jo, 60);
+    const mine = engine.message(task.id, "you have access now", jo, { holdSeconds: 60 });
     expect(() => engine.cancelMessage(mine.id, kim)).toThrow(/from jo, who alone/);
     engine.message(task.id, "you have access now", jo);
     expect(engine.getTask(task.id).state).toBe("queued");

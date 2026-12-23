@@ -32,6 +32,7 @@ import {
   type ReferenceResponse,
   type RemovedPersonResponse,
   type ReviseDecisionRequest,
+  type SentMessageResponse,
   type SessionResponse,
   type StatusResponse,
   type TakeBackResponse,
@@ -153,7 +154,7 @@ export class TjorchClient {
   messages = (taskId: number, query: PageQuery = {}) => this.get<Page<Message>>(`/tasks/${taskId}/messages`, query);
   waitHistory = (taskId: number, query: PageQuery = {}) => this.get<Page<Wait>>(`/tasks/${taskId}/waits`, query);
   taskCommand = (id: number, command: TaskCommand, o?: WriteOptions) => this.post<TaskResponse>(`/tasks/${id}/${command.command}`, command, o);
-  message = (taskId: number, text: string, o?: WriteOptions & HoldOptions & { attachments?: number[] }) => this.post<MessageResponse>(`/tasks/${taskId}/messages`, { text, holdSeconds: o?.holdSeconds, attachments: o?.attachments }, o);
+  message = (taskId: number, text: string, o?: WriteOptions & HoldOptions & { attachments?: number[]; wake?: boolean }) => this.post<SentMessageResponse>(`/tasks/${taskId}/messages`, { text, holdSeconds: o?.holdSeconds, attachments: o?.attachments, wake: o?.wake }, o);
   cancelMessage = (id: number, o?: WriteOptions) => this.write<MessageResponse>("DELETE", `/messages/${id}`, undefined, o);
 
   attach = (taskId: number, file: NewAttachment, o?: WriteOptions) => this.post<AttachmentResponse>(`/tasks/${taskId}/attachments`, file, o);

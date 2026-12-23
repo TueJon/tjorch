@@ -135,7 +135,8 @@ export interface TaskCommands {
   /** What a task hangs on right now. An event may be older than that; it carries what it was about. */
   wait(id: number): Wait | null;
   decision(id: number): Decision;
-  message(id: number, text: string): Message;
+  /** What a person writes also ends what the task waits for, unless that is a question or `wake` is false. What a plugin writes itself is read with the next turn. */
+  message(id: number, text: string, options?: { wake?: boolean }): Message;
   /** Changes an open decision, e.g. when what it was about has moved on. */
   reviseDecision(id: number, patch: Partial<DecisionInput> & { person?: string }): Decision;
   resume(id: number): Task;

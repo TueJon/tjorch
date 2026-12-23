@@ -84,7 +84,7 @@ export class Findings {
     if (!gone) return;
     const taskId = row.task_id as number | null;
     engine.emit(taskId, null, TJORCH, "finding.gone", { automationId: row.automation_id, key: row.key });
-    if (taskId !== null && !finished(engine.getTask(taskId))) engine.message(taskId, `The probe no longer reports "${row.title}" (${row.key}). Check whether anything is left to do.`, TJORCH, 0);
+    if (taskId !== null && !finished(engine.getTask(taskId))) engine.message(taskId, `The probe no longer reports "${row.title}" (${row.key}). Check whether anything is left to do.`, TJORCH, { holdSeconds: 0 });
   }
 
   handOver(finding: Finding, taskId: number): void {

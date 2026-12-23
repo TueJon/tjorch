@@ -294,9 +294,16 @@ export interface ReferenceResponse {
   reference: Reference;
 }
 
-/** POST /tasks/:id/messages { text, holdSeconds?, attachments? } → { message }; DELETE /messages/:id → { message } */
+/**
+ * POST /tasks/:id/messages { text, holdSeconds?, attachments?, wake? } → { message, effect }; DELETE /messages/:id → { message }.
+ * What a person writes also ends what the task waits for, unless that is a question or a take-over, or `wake` is false.
+ */
 export interface MessageResponse {
   message: Message;
+}
+export interface SentMessageResponse extends MessageResponse {
+  /** One sentence for whoever wrote it: when the agent reads the message. */
+  effect: string;
 }
 
 /** GET /decisions/:id, with its evidence */

@@ -121,6 +121,7 @@ export function rowToMessage(r: Row): Message {
     from: actorOf(r.actor as string),
     text: r.text as string,
     state: r.state as Message["state"],
+    wake: r.wake === 1,
     effectiveAt: r.effective_at as string,
     turnId: num(r.turn_id),
     createdAt: r.created_at as string,

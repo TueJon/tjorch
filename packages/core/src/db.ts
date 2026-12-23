@@ -516,11 +516,13 @@ export const MIGRATIONS: string[] = [
   ) without rowid;
   `,
 
-  // Accounts that do not work.
+  // Accounts that do not work, and notes.
   `
   alter table accounts add column trouble text; -- why it is held, if not for its quota: {text, since}
   alter table accounts add column failures integer not null default 0; -- in a row, at the provider
   alter table accounts add column failed_at text;
+
+  alter table messages add column wake integer not null default 1; -- 0: a note that starts no turn
   `,
 ];
 

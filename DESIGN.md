@@ -57,8 +57,8 @@ ends nothing; **fresh** is the ending that keeps nothing but them. `ask`, `wait`
 turn that has saved no notes, because the next turn often starts an hour later without this one's memory.
 
 The first ending stands: repeating it is harmless, changing it is refused. It takes effect when the agent's
-process has exited cleanly. A `done` or `stuck` is set aside when a message arrived that the agent never saw:
-the task gets another turn with the message.
+process has exited cleanly. A `done` or `stuck` is set aside when a message arrived that the agent never saw, a
+`wait` or `ask` when a person sent it: the task gets another turn with the message.
 
 | What happened instead | Result |
 |---|---|
@@ -96,6 +96,9 @@ and everything is tried again.
 | `check` | the check is true |
 | `person` | a person sends a message or resumes the task |
 | `takeover` | the person hands the session back |
+
+A message of a person ends any of them except `decision` and `takeover`, or it could lie unread for a day; the
+brief says that what was waited for has not come. `--no-wake` makes it a note, which is read with the next turn.
 
 Every wait has a deadline (24 hours, or a week where a person has to act, unless given). When it passes, the
 agent is woken and told that nothing has come true, with the last evidence. Where only a person can go on, the
@@ -138,8 +141,8 @@ answer names the revision that was shown, so it never lands on a question that h
 - **One answer at a time.** Taking an answer back begins a new revision. What a second window sends late, an
   answer or a take-back, is about the old one and changes nothing.
 
-A plain message never answers a question. Where a task waits for a person without a question, a message or
-`resume` of a person ends that; what programs write is read in the next turn.
+A plain message never answers a question; whoever sends one is told that the task goes on waiting for the answer.
+What programs write is no go-ahead: it is read in the next turn.
 
 ## Sessions and the brief
 
@@ -355,8 +358,8 @@ examples/
 
 - **Locks last until the task is finished, not only while a turn runs.** That costs parallel work in one
   checkout. Worktrees give it back.
-- **A message wakes only a task that waits for a person.** Any other goes on waiting and reads it in its next
-  turn; `resume` wakes it now.
+- **A person's message costs a turn at once.** It could be read whenever the task goes on, but then a correction
+  would lie there for a day behind a check. Whoever only wants to leave a note says so.
 - **A take-over withdraws an open question and wins over the ending of the turn it follows.** After the
   hand-back the agent chooses again, knowing the note.
 - **Trust questions of the agent CLIs are not answered by tjorch.** That would mean writing into their

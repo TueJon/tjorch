@@ -85,7 +85,7 @@ export interface BriefData {
   messages: Message[];
   /** Files the agent has not been told of: all of them for a fresh one, otherwise those of the new messages. */
   files: Array<{ id: number; messageId: number | null; name: string; path: string }>;
-  /** True when the previous turn's `done` or `stuck` was set aside because a message had arrived unseen. */
+  /** True when the previous turn's ending was set aside because a message had arrived unseen. */
   superseded: boolean;
   /** What an automation's task may do without asking. */
   scope: string | null;
@@ -232,15 +232,16 @@ export class Engine extends Records {
   }
 
   /**
-   * A note to the agent. It goes into the brief of the task's next turn. Once its hold is over it
-   * wakes a task that waits for a person; it never answers a decision.
+   * A message to the agent. It goes into the brief of the task's next turn. Once its hold is over, that of a person
+   * ends whatever the task waits for, or it could lie unread for a day; but it never answers a decision and never
+   * takes a session back. With `wake: false` it is only a note and starts no turn.
    */
-  message(taskId: number, text: string, by: Actor, holdSeconds = this.holdSeconds, attachments: number[] = []): Message {
+  message(taskId: number, text: string, by: Actor, { holdSeconds = this.holdSeconds, attachments = [], wake = true }: { holdSeconds?: number; attachments?: number[]; wake?: boolean } = {}): Message {
     if (blank(text)) throw new CommandError("invalid_input", "message must not be empty");
     if (!(holdSeconds >= 0 && holdSeconds <= this.holdLimitSeconds)) throw new CommandError("invalid_input", `holdSeconds must be between 0 and ${this.holdLimitSeconds}`);
     return this.tx(() => {
       if (finished(this.getTask(taskId))) throw new CommandError("invalid_state", `task ${taskId} is finished; reopen it to continue`);
-      const message = this.queueMessage(taskId, text, by, holdSeconds);
+      const message = this.queueMessage(taskId, text, by, holdSeconds, wake);
       for (const id of attachments) {
         const { taskId: owner, messageId } = this.attachments.get(id);
         if (owner !== taskId || messageId !== null) throw new CommandError("invalid_input", `attachment ${id} belongs to ${owner !== taskId ? `task ${owner}` : `message ${messageId}`}`);
@@ -249,6 +250,19 @@ export class Engine extends Records {
       this.settleMessages();
       return this.getMessage(message.id);
     });
+  }
+
+  /** When the agent reads a message, for whoever wrote it. */
+  whenRead({ taskId, state, effectiveAt, wake, from }: Message): string {
+    if (state !== "queued") return "it has been read";
+    const wait = this.activeWait(taskId);
+    const task = this.getTask(taskId);
+    if (wait?.kind === "decision") return `the task waits for an answer to "${wait.reason}" (decision ${wait.decisionId}). The message is no answer; the agent reads it once somebody has answered`;
+    if (wait?.kind === "takeover") return "the agent reads it once the session has been handed back";
+    if (task.state === "running") return `the agent reads it in the turn after the one that runs${wake ? ", which follows at once" : ""}`;
+    if (!wait) return "the agent reads it in the next turn";
+    if (wake && from.kind === "person") return `the task waited for ${wait.sentence}; the message ends that at ${effectiveAt}`;
+    return `the task goes on waiting for ${wait.sentence}; the agent reads it after that`;
   }
 
   /** Takes a message back. Only possible while no turn has received it. */
@@ -750,13 +764,17 @@ export class Engine extends Records {
     if (pending?.kind === "stop") return this.park(taskId, { kind: "person", reason: pending.reason }, TJORCH);
     if (exit === "ok" && ending) {
       if (this.wouldWaitInCircle(taskId, ending)) return this.park(taskId, { kind: "person", reason: "the agent chose to wait for a task that is itself waiting for this one" }, TJORCH);
-      const unseen = this.one("select count(*) n from messages where task_id = ? and state = 'queued'", taskId)!.n as number;
-      if ((ending.kind === "done" || ending.kind === "stuck") && unseen > 0) {
-        // A message arrived during the turn and was never read. It may be the very thing the agent
-        // gave up for, or a change to what it calls done: it gets a turn instead of being lost.
+      // Whoever ends its work hears everybody first; whoever goes on later anyway only a person.
+      const from = ending.kind === "done" || ending.kind === "stuck" ? "%" : "person:%";
+      const unseen = this.one("select count(*) n, max(effective_at) at from messages where task_id = ? and state = 'queued' and wake = 1 and actor like ?", taskId, from)!;
+      if (ending.kind !== "fresh" && (unseen.n as number) > 0) {
+        // A message arrived during the turn and was never read. It may be the very thing the agent asks for or
+        // waits for, or a change to what it calls done: it gets a turn instead of being lost or read a day later.
         this.run("update turns set superseded = 1 where id = ?", turn.id);
-        this.setState(taskId, "queued");
-        return this.emit(taskId, turn.id, TJORCH, "turn.superseded", { ending: ending.kind, messages: unseen });
+        this.emit(taskId, turn.id, TJORCH, "turn.superseded", { ending: ending.kind, messages: unseen.n });
+        // It can still be taken back for some seconds, and is not delivered before.
+        if ((unseen.at as string) > this.stamp()) return this.park(taskId, { kind: "time", reason: "a message arrives", until: unseen.at as string }, TJORCH);
+        return this.setState(taskId, "queued");
       }
       return this.applyEnding(taskId, JSON.parse(this.row("turns", turn.id).ending as string) as Ending);
     }
@@ -1199,14 +1217,15 @@ export class Engine extends Records {
   }
 
   /**
-   * Messages of people whose hold is over wake the task if it waits for a person. What programs say is read in the
-   * next turn; it is not the go-ahead that was waited for. Neither is what was said before the wait began: a
-   * message that a stopped or failed turn had got is queued again, and would start the task anew by itself.
+   * Messages of people whose hold is over end what the task waits for, except a question and a take-over. What
+   * programs say is read in the next turn; it is not the go-ahead that was waited for. Neither is what was said
+   * before the wait began: a message that a stopped or failed turn had got is queued again, and would start the task
+   * anew by itself.
    */
   private settleMessages(): void {
     const due = this.all(
-      `select m.id message, w.id wait, w.task_id task from messages m join waits w on w.task_id = m.task_id and w.closed_at is null and w.kind = 'person'
-       where m.state = 'queued' and m.effective_at <= ? and m.created_at >= w.created_at and m.actor like 'person:%' order by m.id`,
+      `select m.id message, w.id wait, w.task_id task from messages m join waits w on w.task_id = m.task_id and w.closed_at is null and w.kind not in ('decision', 'takeover')
+       where m.state = 'queued' and m.wake = 1 and m.effective_at <= ? and m.created_at >= w.created_at and m.actor like 'person:%' order by m.id`,
       this.stamp(),
     );
     for (const row of due) {
@@ -1273,12 +1292,12 @@ export class Engine extends Records {
     return `task ${target.id} needs a person: ${own.reason}`;
   }
 
-  private queueMessage(taskId: number, text: string, by: Actor, holdSeconds: number): Message {
+  private queueMessage(taskId: number, text: string, by: Actor, holdSeconds: number, wake = true): Message {
     const at = this.now();
     const effectiveAt = new Date(at.getTime() + holdSeconds * 1000).toISOString();
-    const res = this.run("insert into messages (task_id, actor, text, created_at, effective_at) values (?, ?, ?, ?, ?)", taskId, `${by.kind}:${by.id}`, text, at.toISOString(), effectiveAt);
+    const res = this.run("insert into messages (task_id, actor, text, created_at, effective_at, wake) values (?, ?, ?, ?, ?, ?)", taskId, `${by.kind}:${by.id}`, text, at.toISOString(), effectiveAt, wake ? 1 : 0);
     const id = Number(res.lastInsertRowid);
-    this.emit(taskId, null, by, "message.queued", { messageId: id, text });
+    this.emit(taskId, null, by, "message.queued", { messageId: id, text, wake });
     return this.getMessage(id);
   }
 

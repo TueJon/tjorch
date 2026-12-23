@@ -18,7 +18,7 @@ const commands = (engine: Engine, by: Actor): PersonCommands => {
     list: (filter) => engine.listTasks(filter).filter((t) => engine.spaces.sees(by, t.space)),
     wait: (id) => engine.activeWait(task(id)),
     decision: (id) => engine.getDecision(decision(id)),
-    message: (id, text) => engine.message(task(id), text, by),
+    message: (id, text, options) => engine.message(task(id), text, by, options),
     answer: (items, options) => (items.forEach((item) => decision(item.decision)), engine.decisions.answer(items, by, options?.holdSeconds)),
     releaseAccount: (account) => engine.holds.release(account, by),
     reviseDecision: (id, patch) => engine.decisions.revise(decision(id), patch, by),
