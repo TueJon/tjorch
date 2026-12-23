@@ -30,3 +30,28 @@ jobs:
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm test
+
+  # What somebody does who has just cloned this: no cache, nothing in the home directory, the pnpm of their choice.
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pnpm: ["10.26", "11", "12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: |
+          export HOME="$(mktemp -d)"
+          npx --yes pnpm@${{ matrix.pnpm }} install --frozen-lockfile
+          npx --yes pnpm@${{ matrix.pnpm }} build
+          packages/cli/bin/tjorch --help
+      - name: The terminal has its native part
+        working-directory: packages/server
+        run: node -e 'require("node-pty").spawn("echo", ["it runs"], {}).onData((text) => console.log(text))' | grep "it runs"

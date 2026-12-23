@@ -6,7 +6,7 @@ change, open an issue and say what you want to do. Much does not belong into the
 
 ## Set up
 
-You need Node.js 24, pnpm 10, Python 3.9 or newer, git and a C++ compiler, on Linux.
+You need Node.js 24, pnpm 10.26 or newer, Python 3.9 or newer, git and a C++ compiler, on Linux.
 
 ```sh
 pnpm install
@@ -16,6 +16,7 @@ pnpm test         # half a minute; needs no agent CLI, no login and no network
 pnpm load-test    # a busy server over the database of a year; if you touched what runs all the time
 ```
 
+The tests of the web UI use a Chromium on the PATH, or the one `TJORCH_TEST_BROWSER` names, and are left out without one.
 One file: `pnpm vitest run packages/core/test/dispatcher.test.ts`. Run your own server beside another one with a
 `TJORCH_HOME` and a `port` of its own.
 

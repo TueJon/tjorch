@@ -1,6 +1,7 @@
 packages:
   - "packages/*"
 
-# node-pty compiles its native part on install (the terminal of a taken-over session needs a PTY).
-onlyBuiltDependencies:
-  - node-pty
+# What may run a script on install. pnpm refuses an install that leaves one undecided.
+allowBuilds:
+  node-pty: true # compiles its native part: the terminal of a taken-over session needs a PTY
+  esbuild: false # only the tests use it, and it works without
