@@ -174,7 +174,7 @@ The rules that always hold, and what holds them:
 | An end counts once | The server closes a run once, in the transaction that stores the record's number. |
 | Nothing is concluded from silence | No timer on the server ends a turn. |
 | No decision compares the clocks of two machines | Ages cross the line, not times. The server subtracts them from its own clock. |
-| Every wait ends | After 10 minutes people see that the runner is gone, once, not on each task. A person can declare its turns lost. |
+| Every wait ends | After 10 minutes people see that the runner is gone, once, not on each task; for a laptop see section 13. A person can declare its turns lost. |
 
 **When the server connects them again**, always in this order: the runner sends its records and then `current`. The server
 looks at each turn that is open in its database. If the runner knows it, the record has said how it stands. If not, the
@@ -251,18 +251,22 @@ the agent can read, and stop what runs. What the runner's own `config.toml` keep
 every order:
 
 - which programs run as agents, with which arguments, environment and accounts;
-- as which OS user, never the runner's own if one is set and `checkUser` agrees;
+- as which OS user: the runner's own, or the one that is set there;
 - in which docks and below which directories (`directories`) an agent starts, and makes worktrees;
 - how many at once, how much quota is reserved, and that no credits are spent;
-- whether there are `terminals` and `probes` at all;
+- whether there are `terminals` and `probes` at all; both are on unless its settings say otherwise;
 - that no worktree is removed with something in it that is nowhere else.
 
 The list of directories stops mistakes and says where an agent *starts*. It is no wall: an agent with a shell goes where its
-user may. The walls are the OS user, or a container or virtual machine around the runner. A machine that belongs to a server
-on the internet should use one. Limits by space are kept by the server, and so are none against it.
+user may, and only another OS user, a container or a virtual machine changes that. Limits by space are kept by the server,
+and so are none against it.
 
-This also means: **whoever can log in at the server has a shell at the office.** That holds today, but today the server is
-on `127.0.0.1`. A password alone is little for that ([login.md](../login.md)).
+Whoever can log in at the server can therefore use the agents, and with them the machine. **The login of people** at a
+server on the internet belongs to a login service with a second factor, through a plugin for OpenID Connect; the core gets
+no second factor of its own. If `login` names a plugin, no password is taken any more, which holds today: there is exactly
+one way to log in. The way back in, when the service is gone or set up wrongly, is on the host: the operator token always
+works (`tjorch open`), and `login = "password"` with a restart and `tjorch person invite` brings passwords back. Terminals
+and probes work over the internet as they do on one machine; only operators set probes, as today.
 
 **What becomes better.** The operator token is not on the agents' machine any more. An agent that runs as the runner's user
 can read the runner's key and lie about turns of this machine, but it cannot answer questions or act as a person.
@@ -296,7 +300,8 @@ terminals. **Never leaves:** logins, environments, arguments, turn tokens, trans
 
 Right in the data model now, because it cannot be repaired later:
 
-- a table `runners`: id, name, public key, pairing, highest `rev`, last `Machine` record, last seen;
+- a table `runners`: id, name, public key (none for one that was only ever built in), pairing, highest `rev`, last `Machine`
+  record, last seen;
 - `spaces.runner_id`: docks are directories of one machine, so a space belongs to one runner, and its tasks and automations
   with it;
 - `turns.runner_id`, `sessions.runner_id`: a session is continued only where it lies;
@@ -304,10 +309,9 @@ Right in the data model now, because it cannot be repaired later:
   one only;
 - random names for runs and tasks.
 
-Not built: a second runner at the same time (it is refused with a sentence), a runner beside the built-in one, choice of a
-machine by load, moving a running task, failover, labels, one account counted over several machines. Nothing in the protocol
-stands in the way. Failover will not come by itself: a turn cannot be given to another machine as long as nobody knows that
-the first has stopped.
+Several runners are allowed from the start, one for each space; section 14 has the reasons. Not built: choice of a machine
+by load, moving a running task, failover, labels, one account counted over several machines. Failover will not come by
+itself: a turn cannot be given to another machine as long as nobody knows that the first has stopped.
 
 ## 8. Building it
 
@@ -318,23 +322,29 @@ lines, without what is only moved.
 |---|---|---|---|---|---|
 | 1 | Writes stored as given and looked at apart; locks without a look at the disk; `key` of tasks | 9 | 350 | 200 | 250 |
 | 2 | `packages/runner`: move what starts programs there (about 2,300 lines), no change in what it does; a test refuses `child_process` and `node-pty` in `core` | 25 | 100 | 50 | 50 |
-| 3 | The runner's database, the protocol, the channel in memory, comparing after a connect; turns and worktrees go through it. The simulator of faults comes with this step, not after it | 14 | 1,500 | 700 | 900 |
+| 3 | The runner's database, the protocol, the channel in memory, comparing after a connect; turns and worktrees go through it; places per runner. The simulator of faults comes with this step, not after it | 14 | 1,550 | 700 | 950 |
 | 4 | The agents' listener, kept ends, tokens out of the server | 9 | 450 | 200 | 350 |
-| 5 | Terminals, probes, output, agents, quotas, docks, `git:commit` through the runner; `agents.register`, `AccountChoice.env` and plugins from docks go | 18 | 800 | 650 | 500 |
-| 6 | WebSocket, pairing, keys, `tjorch runner`, settings of server and machine told apart | 12 | 900 | 100 | 600 |
-| 7 | What people see: offline, late, lost, replaced; web interface and CLI | 10 | 500 | 50 | 350 |
-| 8 | Guides, service file, moving an installation | 8 | 300 | 50 | 100 |
+| 5 | Terminals, probes, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go | 18 | 900 | 650 | 550 |
+| 6 | WebSocket, pairing, keys, several connections, `tjorch runner`, settings of server and machine told apart | 13 | 1,000 | 100 | 700 |
+| 7 | What people see: offline, away, late, lost; the runner of a space; web interface and CLI | 11 | 650 | 50 | 450 |
+| 8 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs | 14 | 900 | 50 | 550 |
+| 9 | Changing the layout (section 11): export, import, moving a space to another runner | 8 | 450 | 0 | 450 |
+| 10 | The other guides, SECURITY.md, the tests on a Mac | 8 | 250 | 50 | 50 |
+
+Steps 1, 2 and 4 are as before the layouts were added. 3, 5, 6 and 7 have grown by 450 lines, 8 and 9 are new, and what was
+step 8 is now part of 9 and 10. Together: about 6,600 new lines, 2,050 that go, and 4,350 lines of tests, against 4,900,
+2,000 and 3,100 before.
 
 Until step 6 there is only the built-in runner, and it is the only way. After step 5 the single machine has gone the whole
-distance, and the socket is one more channel.
+distance, and the socket is one more channel. Layout 2 can be used by hand after step 7.
 
 **Settings.** There is one `config.toml` per machine. `runner = false` on the server means: none built in. `[agents]`,
 `[accounts]`, `defaultAgent`, `dock`, `maxParallel`, `passEnv` belong to the machine with the agents and are refused where
 there is no runner, and the other way round.
 
-**Moving an installation.** Copy `tjorch.db`, attachments and plugins to the server, and pair the old machine there as the
-replacement of its built-in runner. Its `runner.db` is not empty, so worktrees and sessions go on. Step 3 takes the table
-`worktrees` over from `tjorch.db` once.
+**An installation of today** becomes layout 1 by itself: step 3 takes the table `worktrees` over from `tjorch.db` into
+`runner.db`, once. From there it changes its layout like any other (section 11). Nothing is taken over from other programs
+of this kind.
 
 **Fault tests.** All of them compare with the rules in section 3 after every step, not with an expected course.
 
@@ -346,6 +356,9 @@ replacement of its built-in runner. Its `runner.db` is not empty, so worktrees a
   their checkout when they begin and end. Two at a time in one checkout, or one turn twice, is a failure.
 - *Real socket* (step 6): a small proxy that delays, cuts in the middle of a frame, and holds a connection open without
   delivering.
+- *Layouts* (steps 8 and 9): each of the changes in section 11 there and back, with tasks that wait, that have questions,
+  and that hold work nobody pushed; a kill between export and import. Setup in a container without a terminal, only by
+  `--json`.
 - *Versions, keys*: another protocol number, a cloned and a set-back `runner.db`, a used and an expired code, a revoked key.
 
 **Risks.** Step 3 is large and touches the heart; it cannot be split without having two ways for a while. What was one
@@ -408,3 +421,196 @@ What an opponent found in the first draft, and what became of it. The text above
 10. **"What if the lost machine is not lost?"** Then two agents may work on one task for a while, on two machines or on a
     branch at the remote. No protocol prevents that; only not declaring it lost does. So a person decides, and the dialog
     says it.
+
+## 11. Where the runner lives
+
+There are three layouts, and one more that follows from them. They are one program with the same settings; what differs is
+where `tjorch serve` runs and where a runner does.
+
+| | Layout | For whom |
+|---|---|---|
+| 1 | All on one machine, a laptop too. The default: no question, no pairing | One person who works at this machine |
+| 2 | Server on a host, runner on a laptop or workstation | The repositories and logins stay at home, and questions reach everybody everywhere |
+| 3 | Server on a host with the runner built in | The host has the repositories and logins, and nothing depends on a laptop |
+| 4 | Server on a host with several runners, the built-in one can be among them | Spaces that belong to different machines |
+
+What works when a machine is off or cannot be reached:
+
+| | Read and answer questions | Schedules, webhooks, plugins | Running turns | New turns |
+|---|---|---|---|---|
+| 1: the machine is off | no | no; missed runs are made up for within `catchUpMinutes` | interrupted, continue by themselves | no |
+| 2: the runner's machine is off | **yes** | **yes**; what they start waits | interrupted or asleep, continue | wait for the machine |
+| 2: the host is off | no | no | **go on**, their ends are kept | no |
+| 3: the host is off | no | no | interrupted, continue | no |
+| 3: your laptop is off | **yes** | **yes** | **go on** | **yes** |
+| 4: one runner is off | **yes** | **yes** | those of the other runners go on | in the spaces of the other runners |
+
+**Agents run as the user of the runner**, in every layout, and can reach whatever that user can; in layout 1 and 3 that
+includes the operator token and the database. `--agents-user <name>` gives them one of their own
+([separate-user.md](../separate-user.md)).
+
+**A schedule with a probe** needs the runner. If it is away, the run stays due and is made up for within `catchUpMinutes`.
+After that it is recorded as missed because the machine was away, which is no failure of the automation and is not reported
+as one.
+
+### Changing the layout
+
+Two operations are enough, and each works in both directions.
+
+- **The server moves** (1 to 2, 1 to 3, and back). `tjorch server export <file>` waits for the running turns, stops, and
+  writes one file: a copy of the database, attachments, plugins with their data, and the server's settings. It leaves
+  `runner.db`, output, worktrees, docks and logins where they are. The old data directory is marked, and `tjorch serve`
+  refuses it as *moved*: two servers that both know the same tasks would both give orders. `tjorch server import <file>`
+  puts it in place on the other machine. If something fails, `tjorch server export --undo` takes the mark away, as long as
+  no runner has been paired with the new server.
+- **A space moves to another runner** (1 to 3, 2 to 3 and back). `tjorch space update <id> --runner <name>`; before that,
+  both runners are connected. The command first says what would not come along, and changes nothing without `--yes`: docks
+  of the space the other runner does not have (then it is refused), worktrees with work that is not pushed, checkouts that
+  do not exist there. Tasks, notes, questions, messages and automations stay. Sessions do not go along: every task begins
+  with an empty context and its notes, and the brief says that it is on another machine, on which branch it was, and what
+  was not pushed. A running turn ends first.
+
+The runner is known by the identity in its `runner.db`, whether it is built in or not. So the way back needs no pairing:
+when a server is imported on the machine that has the runner, `tjorch serve` finds its `runner.db`, sees that the database
+knows this runner, and uses it as the built-in one. Worktrees, sessions and output are where they were.
+
+| From, to | What is done | What stays behind |
+|---|---|---|
+| 1 to 2 | export on the laptop, import on the host, pair the laptop | nothing |
+| 2 to 1 | export on the host, import on the laptop | nothing |
+| 1 to 3 | as 1 to 2, then move the spaces to the host's runner and revoke the laptop | sessions, and work that is not pushed |
+| 3 to 1, 3 to 2 | pair the laptop, move the spaces to it, then as 2 to 1, or stop there | the same |
+
+## 12. Setting it up
+
+**`tjorch serve` in a fresh install is layout 1.** It asks nothing, as today.
+
+**On a host** `tjorch setup --url https://tjorch.example.com` asks one question: *"Do agents also work on this machine?
+[y/N]"*. It writes `config.toml`, installs the service if `--service` says so, starts, waits until `/health` is ready, and
+prints what comes next. Without agents on it, the host needs neither Python nor a login of an agent CLI. TLS is the work of
+the proxy in front, as today.
+
+**On the machine with the agents** `tjorch runner pair <url> <code>` shows the server's address, its operator, and which
+agents, docks and users it will be able to use, and asks one question: *"Let this server start agents here? [y/N]"*. If the
+data directory there has tasks of its own, it refuses and names `tjorch server export`.
+
+**The server shows the finished command**, at the end of `tjorch setup`, in the web interface as long as it has no runner,
+and with `tjorch runner invite`: address and code are in it, a button makes a new code, and beside it stands until when it
+is good. When the runner has connected, the page goes on by itself.
+
+**Without questions.** Each question has a flag. Without a terminal nothing is ever asked: what is missing is refused and
+named.
+
+| Command | Decides | Exit code |
+|---|---|---|
+| `tjorch setup [--url <address>] [--agents here\|elsewhere] [--agents-user <name>]  [--service] [--json]` | layout 1, 2, 3 | 0 it runs, 1 it failed, 2 a decision is missing |
+| `tjorch runner invite [--name <name>] [--json]` | | the same |
+| `tjorch runner pair <url> <code> [--name <name>] [--service] [--yes] [--json]` | the runner | the same |
+| `tjorch check [--json]` | nothing; says whether all of it works, from address and login to a runner that is connected | the same |
+
+`--json` prints one object and nothing else, with the same shape everywhere:
+
+```json
+{ "ok": false,
+  "layout": "server",
+  "done": ["wrote /home/jo/.tjorch/config.toml"],
+  "missing": [{ "flag": "--agents", "values": ["here", "elsewhere"], "question": "Do agents also work on this machine?" }],
+  "problems": [{ "about": "agent claude", "text": "not logged in", "fix": "claude", "needsPerson": true }],
+  "next": [{ "on": "the machine with the agents", "run": "tjorch runner pair https://tjorch.example.com 7Q4M-…", "until": "2027-01-04T10:12:00Z" }] }
+```
+
+`needsPerson` marks what an agent must not or cannot do: log in to a provider, set the first password. Every command can be
+repeated: what is already so stays and is not in `done`. None of them works inside a turn of TJorch, like `tjorch serve`
+today: an agent that works for TJorch does not rebuild it. An agent somebody has started by hand may.
+
+**The CLI at the runner.** Today the CLI acts with the operator token beside the database. In layout 2 there is none on the
+laptop, on purpose. `tjorch login <url>` gets a token of its own for the person, confirmed in the browser and listed there
+to be ended. Pairing does not do that by itself, because an agent of the same OS user can use that token as well. `tjorch
+task new` in a repository sends which runner this directory belongs to, and is refused if the space works on another
+machine, instead of writing at the same path there.
+
+**One page, `docs/setup.md`**, for people and for agents. It is written with the step that builds the commands, and a test
+runs its commands as they stand. It has this table, then for each layout the commands and what they print, then changing the
+layout, then what may go wrong by the texts of `problems`:
+
+| If | then | Commands |
+|---|---|---|
+| you work alone at one machine and answer there | 1 | `tjorch serve` |
+| you want to answer from everywhere, and the repositories are on your laptop or a machine at home | 2 | host: `tjorch setup --url <address> --agents elsewhere --service` · laptop: `tjorch runner pair <address> <code> --service` |
+| you have a host that is always on and may hold repositories and logins | 3 | host: `tjorch setup --url <address> --agents here --service` |
+| spaces belong to different machines | 4 | 2 or 3, then on each further machine: `tjorch runner pair <address> <code> --name <name> --service` |
+| you do not know | 1 | it can be changed later without losing a task |
+
+## 13. A laptop as the runner
+
+**Lid closed or asleep during a turn.** Agent and runner stop in the same moment and go on in the same moment. The time
+between counts neither as silence nor as running time, which holds today. The agent's connection to its provider is gone.
+Most CLIs try again; if one gives up, that is trouble at the provider, and the turn is continued after 1, 5 and 15 minutes.
+The server sees the runner go and says "away since 18:02". It concludes nothing.
+
+**Waking up, another network.** The runner notices that its clock has jumped, or that nobody has answered for 45 seconds,
+drops the socket and connects again at once. It does not matter from which network, as the connection goes outwards and the
+key says who it is. In a network that first wants a login on a web page, TLS fails and it tries every 30 seconds.
+
+**Away is normal.** A runner on a machine with a battery says so. When it goes, there is no entry above the tasks and no
+event for a chat app; only what waits for it says so. A turn that is still open after 24 hours becomes an entry all the
+same, because every wait ends.
+
+**Sleep by itself.** While a turn runs and the machine has mains power, the runner keeps it from falling asleep for lack of
+input (`systemd-inhibit --what=idle`, `caffeinate -i`). It does not fight a closed lid, and nothing is held on battery.
+
+**Battery.** On battery everything goes on. Below 20 percent no turn starts, in the same way and with the same kind of
+reason as with a nearly full disk; running turns go on.
+
+**Somebody works there too.** A person has the same checkouts open. Spaces of a laptop should therefore give their tasks
+worktrees; `docs/setup.md` says so at layout 1 and 2.
+
+**As a service.** `--service` writes and starts it, `tjorch service status|remove` shows and removes it. It is always a
+service of the user, never of the system, and has the `PATH` of the shell it was installed from, because services read no
+profile.
+
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| Service | systemd user unit, from the example in `contrib` | LaunchAgent in `~/Library/LaunchAgents`, `KeepAlive` | none |
+| Runs without a login | after `loginctl enable-linger`, which `setup` names and does not do | no; a LaunchDaemon would not reach logins in the keychain | no |
+| Mind | | background programs are not let into Desktop, Documents and Downloads without a question: checkouts lie elsewhere | |
+| State | supported | supported once the tests run there | WSL 2 only |
+
+**macOS** is code nobody tests today. Before it is called supported, the tests have to run on a Mac. The first thing to be
+shown is that the marker is found in the environment of *every* process an agent starts: all of section 3 rests on it, and
+macOS hides the environment of some of its own programs. If that fails there, those processes have to be found by group and
+parent, and the limits of that go into the guide.
+
+**Windows** itself is not supported: there is no search for markers, no `sudo`, no process group and no POSIX shell. In WSL
+2 the runner is a Linux program, if repositories, docks and agent logins lie inside of it and systemd is switched on there.
+Windows ends WSL when nothing of the user is open in it, also with a service running, so it counts as a machine that is
+often away. It is not tested. Using the web interface from Windows needs nothing of that.
+
+## 14. Several runners from the start?
+
+The first draft refused a second runner. The change of layout speaks against that: whoever moves spaces from one machine to
+another needs both at once. Refusing it would need a second way to replace a runner in one go.
+
+What has to be right, for "built-in and external" and for several alike, because the built-in one is only a runner with
+another channel:
+
+- a space names exactly one runner, and everything with a path in it is read with that name: docks, checkouts, locks,
+  worktrees;
+- places are counted per runner, and a full or absent runner is passed over in the queue instead of ending the look at it;
+- agents, accounts, quotas and held logins are listed per runner; `claude` on two machines is two entries;
+- comparing after a connect, versions, pairing and revoking concern one runner and stop none of the others;
+- a new person's own space gets the default runner, which is the first one until an operator says otherwise;
+- in lists and at each task the machine is named as soon as there are two, and not before.
+
+| | New lines | Tests |
+|---|---|---|
+| Refuse a second one | 20 | 20 |
+| and replace a runner in one go, which changing the layout then needs | 250 | 150 |
+| **Allow several**: places per runner, choice in the space, lists per runner, the default | 450 | 300 |
+
+So allowing it is not cheaper: about 180 lines and 130 lines of tests more, as an estimate. It saves the special way of
+replacing, and a second change of the same places later. **Recommendation: allow it from the start, one runner per space.**
+Most of it is in steps 3 and 5, where every place is touched anyway.
+
+It stays unbuilt, and should: choosing a machine by load, one space on two machines, a task that wanders by itself when a
+runner is away. Each of them needs to know that the first machine has stopped, and that is what nobody can know.
