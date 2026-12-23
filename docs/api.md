@@ -79,6 +79,43 @@ What the fields mean, and what every route returns, stands in
 }
 ```
 
+### POST /push/settings
+
+```
+{
+  waiting?: true or false
+  finished?: true or false
+  content?: true or false
+}
+```
+
+### POST /push/subscribe
+
+```
+{
+  endpoint: text
+  label: name
+  replaces?: text
+  keys: { p256dh: text; auth: text }
+}
+```
+
+### POST /push/remove
+
+```
+{
+  device: whole number
+}
+```
+
+### POST /push/test
+
+```
+{
+  device: whole number
+}
+```
+
 ### POST /plugins/add
 
 ```

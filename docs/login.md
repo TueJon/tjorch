@@ -118,4 +118,5 @@ else, so use what the provider promises that for, such as `sub`, and not a mail 
 | `POST /people/name` | `{name}`: how you are called yourself; not with a login service, which says it |
 | `GET /login/start?return=/…` | sends the browser to the login service |
 | `POST /logout` | `{everywhere?}`; the answer may name an address to go on to |
+| `GET /push`, `POST /push/…` | the devices you are [told on](push.md), which end with their login |
 | `GET /people`, `POST /people/invite`, `POST /people/remove` | the last two only for operators; `remove` answers with the tasks and automations it `stopped` |

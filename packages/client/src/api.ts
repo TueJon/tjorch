@@ -38,6 +38,8 @@ import type {
   Page,
   Pause,
   Person,
+  PushDevice,
+  PushSettings,
   PluginState,
   Reference,
   Session,
@@ -138,6 +140,23 @@ export interface InviteResponse {
   person: Person;
   /** Secret; it lets whoever has it set the password. Shown once. */
   link: string;
+}
+
+/**
+ * GET /push, POST /push/settings { waiting?, finished?, content? } and POST /push/remove { device }: always about yourself.
+ * POST /push/test { device } sends one message at once and answers when the push service has taken it.
+ */
+export interface PushResponse {
+  /** The public https address of the server. Null if config.toml names none, and then there is no push. */
+  address: string | null;
+  /** What a browser subscribes with (`applicationServerKey`). */
+  key: string | null;
+  settings: PushSettings;
+  devices: PushDevice[];
+}
+/** POST /push/subscribe with what `PushManager.subscribe` gave the browser */
+export interface PushSubscribedResponse {
+  device: number;
 }
 
 /**

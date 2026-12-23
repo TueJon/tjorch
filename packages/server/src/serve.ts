@@ -17,6 +17,7 @@ import { Authentication } from "./identity.js";
 import { People } from "./people.js";
 import { PluginHttp } from "./plugin-http.js";
 import { PLUGIN_DATA, Plugins } from "./plugins.js";
+import { Push, type PushOptions } from "./push/push.js";
 import { serveTerminals, Terminals } from "./terminal.js";
 import { createUi } from "./ui.js";
 
@@ -52,6 +53,8 @@ export interface ServeOptions {
   personWaitHours?: number;
   /** Directories in the place of docks. For tests; a server always uses agentdock. */
   docks?: Docks & { first: string };
+  /** What takes the messages for the phones of people. For tests; a server always sends to the push services on the internet. */
+  sendPush?: PushOptions["post"];
   /** Directory with the built files of another web UI than the one that comes along; relative to the data directory. */
   ui?: string;
   /** Directory with the `tjorch` executable, put on every agent's PATH. */
@@ -95,6 +98,7 @@ export interface Running {
   close(): Promise<void>;
 }
 
+const PUSH_KEY = "push-key";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const VERSION = (JSON.parse(readFileSync(join(HERE, "../package.json"), "utf8")) as { version: string }).version;
 /** `pnpm build` writes the commit beside the compiled files. */
@@ -125,9 +129,9 @@ function protect(dataDir: string, otherUsers: boolean): string[] {
   chmodSync(join(dataDir, "turns"), 0o700);
   mkdirSync(join(dataDir, PLUGIN_DATA), { recursive: true });
   chmodSync(join(dataDir, PLUGIN_DATA), 0o700);
-  const files = ["operator-token", "config.toml", "tjorch.db", "server.lock"].map((name) => join(dataDir, name));
+  const files = ["operator-token", PUSH_KEY, "config.toml", "tjorch.db", "server.lock"].map((name) => join(dataDir, name));
   // SQLite creates what is missing by the umask, and gives the files beside a database its mode. So both databases are there, and closed to others, before they are opened.
-  for (const database of files.slice(2)) closeSync(openSync(database, "a", 0o600));
+  for (const database of files.slice(-2)) closeSync(openSync(database, "a", 0o600));
   for (const file of files) if (existsSync(file)) chmodSync(file, 0o600);
   return [...files, join(dataDir, "turns"), join(dataDir, "backups"), join(dataDir, PLUGIN_DATA)];
 }
@@ -192,6 +196,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const checkouts = new Checkouts(engine, join(options.dataDir, "worktrees"));
   const pluginHttp = new PluginHttp({ engine, authentication, allowed, log, answerTimeoutMs: options.pluginAnswerMs });
   const plugins = new Plugins({ engine, checks, automations, accounts, authentication, http: pluginHttp, publicUrl: allowed.public, agents, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
+  const push = new Push({ engine, keyFile: join(options.dataDir, PUSH_KEY), address: allowed.secure, log, post: options.sendPush });
   let dispatcher!: Dispatcher;
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
 
@@ -212,6 +217,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     agentdock: AGENTDOCK_VERSION,
     plugins,
     pluginHttp,
+    push,
     ui,
     dataDir: options.dataDir,
     authentication,
@@ -256,8 +262,10 @@ export async function serve(options: ServeOptions): Promise<Running> {
     onTick: () => {
       gate.look();
       backups.daily(engine);
+      push.tick();
       if (Date.now() - prunedAt > 3_600_000) {
         prunedAt = Date.now();
+        push.sweep();
         engine.prune(options.keepEventsDays ?? null);
         const failed = (err: Error) => log(`not everything that is over could be removed: ${err.message}`);
         dispatcher.tidy().catch(failed);
@@ -298,7 +306,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     stopRequested: gate.stopNow,
     async close() {
       gate.close();
-      await backups.close();
+      await Promise.all([backups.close(), push.close()]);
       await Promise.all([dispatcher.stop(), inquiries.close()]);
       await terminals.closeAll();
       // Probes are ended like agents; checks and plugins get a moment to finish. A hanging one must not keep the server from stopping.

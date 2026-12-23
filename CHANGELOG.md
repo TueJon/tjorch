@@ -15,6 +15,8 @@ What is there:
 - Spaces with members, docks, instructions with their history, automations with schedules, events, webhooks and probes.
 - A command line, an HTTP API with a client for TypeScript, a small web UI, a terminal to take a session over.
 - People with passwords or a login of your own.
+- Push to the devices of a person when a question waits for them or a task of theirs is done, without the content if they want it
+  so ([docs/push.md](docs/push.md)). It needs a public https address; the web UI that comes along does not offer it yet.
 - Plugins: checks, events, automations, agents, accounts, logins, pages and webhooks, each with a directory of its own. What one brings
   in from outside names the spaces that may know it.
 - What goes wrong stays where it belongs: an account whose login, bill or quota is refused holds its tasks and needs one word

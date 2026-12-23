@@ -107,6 +107,41 @@ export interface LoginInfo {
   you: Identity | null;
 }
 
+/** What somebody wants to be told on their devices. Everything is on until they say otherwise. */
+export interface PushSettings {
+  /** A question for them, or a task of theirs that does not go on without a person. */
+  waiting: boolean;
+  /** A task they have created is done. */
+  finished: boolean;
+  /** Whether a message has the title of the question or task and the name of its space; otherwise only that there is something. */
+  content: boolean;
+}
+
+/** A browser of yours that is told. */
+export interface PushDevice {
+  id: number;
+  label: string;
+  createdAt: string;
+  /** When a push service last took a message for it. */
+  sentAt: string | null;
+  /** Why the last message did not get through. */
+  problem: string | null;
+}
+
+/** What the service worker of a web UI gets, encrypted for that browser alone. The words are up to the web UI. */
+export interface PushMessage {
+  /** `question` and `stuck`: a task waits for the person, with a question or because it cannot go on. `done`: a task of theirs is. */
+  kind: "question" | "stuck" | "done" | "test";
+  task?: number;
+  /** With a question. */
+  decision?: number;
+  /** Of the question or the task. Left out with the name of the space if the person wants no content. */
+  title?: string;
+  space?: string;
+  /** It does not wait any more: what was shown can go. */
+  gone?: true;
+}
+
 /**
  * Where a task is in its life. `waiting` always has exactly one open Wait explaining why. `done` has
  * a result; `closed` ended without one, because a person closed the task or rejected what it asked.
