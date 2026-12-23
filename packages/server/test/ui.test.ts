@@ -13,8 +13,9 @@ const jo = person("jo");
 let server: Running;
 let page: Browser;
 let api: TjorchClient;
+let home: string;
 beforeEach(async () => {
-  const home = mkdtempSync(join(tmpdir(), "tjorch-ui-"));
+  home = mkdtempSync(join(tmpdir(), "tjorch-ui-"));
   server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, maxParallel: 0, docks: directoryDocks({ first: home }), agents: { a: { command: "true" } }, log: () => {} });
   api = new TjorchClient({ url: server.url, token: server.operatorToken });
   page = await browse();
@@ -90,12 +91,25 @@ describe.skipIf(!chromium && !process.env.CI)("the web UI", () => {
     await vi.waitFor(async () => expect(await said()).toMatch(/closed/), { timeout: 5000 });
   }, 60_000);
 
+  it("tells an operator what about the server gets tight, and what takes the room", async () => {
+    server.engine.createTask({ goal: "A large task", writes: [] }, jo);
+    await server.close();
+    server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, maxParallel: 0, docks: directoryDocks({ first: home }), agents: { a: { command: "true" } }, maxStorageGb: 0.0001, log: () => {} });
+    await page.open(`${server.url}/#token=${server.operatorToken}`);
+    await sees("so it takes no new files");
+    await page.run("[...document.querySelectorAll('.needs-box a')].find((a) => a.textContent === 'What takes the room').click()");
+    await there(".stored");
+    const text = await page.run<string>("document.getElementById('app').innerText");
+    expect(text).toMatch(/Attachments\s+0 kB/);
+    expect(text).toMatch(/#1 A large task\s+database \d+ kB\s+\d+ kB/);
+  }, 60_000);
+
   it("shows all automations and names every field, and fits on a small telephone", async () => {
     ask(`${"x".repeat(80)}?`);
     for (let i = 1; i <= 120; i++) server.automations.create({ goal: `automation ${i} that looks after something`, writes: [] }, jo);
     await page.size(360, 740);
     const width = () => page.run("document.documentElement.scrollWidth");
-    for (const [route, selector] of [["#/", ".row"], ["#/task/1", ".needs-box"], ["#/new", "textarea"], ["#/instructions", "textarea"], ["#/password", "form"], ["#/automations", ".row"]] as const) {
+    for (const [route, selector] of [["#/", ".row"], ["#/task/1", ".needs-box"], ["#/new", "textarea"], ["#/instructions", "textarea"], ["#/password", "form"], ["#/storage", ".stored"], ["#/automations", ".row"]] as const) {
       await go(route, selector);
       await page.run("document.querySelectorAll('details').forEach((d) => (d.open = true))");
       expect([route, await width()]).toEqual([route, 360]);

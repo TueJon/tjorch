@@ -39,6 +39,7 @@ import {
   type SentMessageResponse,
   type SessionResponse,
   type StatusResponse,
+  type StorageResponse,
   type TakeBackResponse,
   type TaskDetail,
   type TaskQuery,
@@ -106,6 +107,7 @@ export interface HoldOptions {
 
 /** What a request carries besides its path. */
 interface Asked {
+  /** Sent as JSON, a file as it is. */
   body?: unknown;
   headers?: Record<string, string>;
   signal?: AbortSignal;
@@ -132,6 +134,8 @@ export class TjorchClient {
   stop = (minutes: number) => this.post<StopResponse>("/stop", { minutes });
   unpause = (of?: string, o?: WriteOptions) => this.post<PauseResponse>("/unpause", { of }, o);
 
+  /** What is stored, for whom, and what would make room. Only for operators. */
+  storage = () => this.get<StorageResponse>("/storage");
   /** Tokens and turns by day, by something else, or both. Days are `2026-01-31`. */
   usage = (query: { from?: string; to?: string; by?: UsageBy[]; space?: string; limit?: number } = {}) => this.get<UsageResponse>("/usage", { ...query, by: query.by?.join(",") });
   /** What is known about the quota of every account. */
@@ -194,7 +198,9 @@ export class TjorchClient {
   message = (taskId: number, text: string, o?: WriteOptions & HoldOptions & { attachments?: number[]; wake?: boolean }) => this.post<SentMessageResponse>(`/tasks/${taskId}/messages`, { text, holdSeconds: o?.holdSeconds, attachments: o?.attachments, wake: o?.wake }, o);
   cancelMessage = (id: number, o?: WriteOptions) => this.write<MessageResponse>("DELETE", `/messages/${id}`, undefined, o);
 
-  attach = (taskId: number, file: NewAttachment, o?: WriteOptions) => this.post<AttachmentResponse>(`/tasks/${taskId}/attachments`, file, o);
+  attach = (taskId: number, file: NewAttachment, o?: WriteOptions) => this.send(`/tasks/${taskId}/attachments`, file, o);
+  /** Sends a file for a task that does not exist yet; `createTask` names it in `attachments`. */
+  upload = (file: NewAttachment, o?: WriteOptions) => this.send("/attachments", file, o);
   attachment = async (id: number): Promise<Blob> => (await this.request("GET", `/attachments/${id}`)).blob();
   references = (query: PageQuery & { space?: string; kind?: string; state?: string; finished?: boolean } = {}) => this.get<Page<ReferenceGroup>>("/references", query);
   updateReference = (reference: ReferenceInput, o?: WriteOptions) => this.post<ReferenceResponse>("/references", reference, o);
@@ -252,15 +258,20 @@ export class TjorchClient {
 
   /** What a running agent may do. `turn` and `token` are in its environment. */
   turn({ turn, token }: TurnAuth) {
-    const post = <T>(path: string, body: unknown, o?: WriteOptions) => this.write<T>("POST", `/turn/${path}`, body, o, { authorization: `Turn ${turn}.${token}` });
+    const headers = { authorization: `Turn ${turn}.${token}` };
+    const post = <T>(path: string, body: unknown, o?: WriteOptions) => this.write<T>("POST", `/turn/${path}`, body, o, headers);
     return {
       end: (ending: EndTurn, o?: WriteOptions) => post<{ ok: true }>("end", { ending }, o),
       checkpoint: (notes: string, o?: WriteOptions) => post<{ ok: true }>("checkpoint", { notes }, o),
       tell: (task: number, text: string, o?: WriteOptions) => post<SentMessageResponse>("tell", { task, text }, o),
       createTask: (task: ChildTask, o?: WriteOptions) => post<TaskResponse>("tasks", { task }, o),
       link: (reference: ReferenceInput, o?: WriteOptions) => post<ReferenceResponse>("references", { reference }, o),
-      fetch: (id: number) => post<AttachmentResponse & { data: string }>("attachments/fetch", { id }),
-      attach: (file: NewAttachment, o?: WriteOptions) => post<AttachmentResponse>("attachments", file, o),
+      /** A file of the task, and what it is called. */
+      fetch: async (id: number): Promise<{ name: string; data: ReadableStream<Uint8Array> }> => {
+        const res = await this.request("GET", `/turn/attachments/${id}`, { headers });
+        return { name: decodeURIComponent(/filename\*=UTF-8''(.+)$/.exec(res.headers.get("content-disposition") ?? "")![1]!), data: res.body! };
+      },
+      attach: (file: NewAttachment, o?: WriteOptions) => this.send("/turn/attachments", file, o, headers),
     };
   }
 
@@ -286,8 +297,8 @@ export class TjorchClient {
     try {
       res = await (this.options.fetch ?? fetch)(this.base + path, {
         method,
-        headers: { ...this.headers(), ...(init.body === undefined ? {} : { "content-type": "application/json" }), ...init.headers },
-        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        headers: { ...this.headers(), ...(init.body === undefined || init.body instanceof Blob ? {} : { "content-type": "application/json" }), ...init.headers },
+        body: init.body === undefined || init.body instanceof Blob ? init.body : JSON.stringify(init.body),
         signal: init.signal,
       });
     } catch (err) {
@@ -320,6 +331,10 @@ export class TjorchClient {
 
   private async write<T>(method: string, path: string, body: unknown, o?: WriteOptions, headers?: Record<string, string>): Promise<T> {
     return (await (await this.request(method, path, { body: body ?? {}, headers: { ...headers, "idempotency-key": o?.requestKey ?? crypto.randomUUID() } })).json()) as T;
+  }
+
+  private send(path: string, { name, mediaType, data }: NewAttachment, o?: WriteOptions, headers?: Record<string, string>): Promise<AttachmentResponse> {
+    return this.write("POST", `${path}?name=${encodeURIComponent(name)}`, data, o, { ...headers, "content-type": mediaType || "application/octet-stream" });
   }
 
   /** The messages of a stream, over as many connections as it takes. Only the first one has to succeed. */

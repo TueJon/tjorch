@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { person } from "@tjorch/core";
-import { API_PREFIX, BODIES, TjorchClient, TjorchError, type Entry, type TaskEvent } from "@tjorch/client";
+import { API_PREFIX, BODIES, FILE, TjorchClient, TjorchError, type Entry, type TaskEvent } from "@tjorch/client";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
 
@@ -143,7 +143,7 @@ describe("API v1", () => {
     /** Something that fits a schema, as far as its shape goes. */
     const right = (says: string): unknown => (/^\[/.test(says) ? [] : /^\{/.test(says) ? {} : /^"/.test(says) ? says.split('"')[1] : /number/.test(says) ? 1 : /^true/.test(says) ? true : "x");
     const stay = ["POST /stop", "POST /logout", "POST /plugins/add"];
-    for (const [route, schema] of Object.entries(BODIES).filter(([name]) => !name.startsWith("POST /turn/") && !stay.includes(name))) {
+    for (const [route, schema] of Object.entries(BODIES).filter(([name, schema]) => schema !== FILE && !name.startsWith("POST /turn/") && !stay.includes(name))) {
       const [method, path] = route.split(" ") as [string, string];
       const fields = Object.entries((schema as { fields: Record<string, { says: string; optional?: true }> }).fields);
       const body = { ...Object.fromEntries(fields.filter(([, f]) => !f.optional).map(([name, f]) => [name, right(f.says)])), ...(path.startsWith("/decisions/answers") ? { answers: [{ decision: 1, revision: 1 }] } : {}) };
@@ -333,14 +333,14 @@ describe("API v1", () => {
     await agent.checkpoint("half done");
     const { reference } = await agent.link({ kind: "pull_request", id: "acme/web#12", url: "https://example.com/12", state: "open" });
     expect(reference).toMatchObject({ id: "acme/web#12", state: "open" });
-    const { attachment } = await agent.attach({ name: "../../shot.png", mediaType: "image/png", data: Buffer.from("png").toString("base64") });
+    const { attachment } = await agent.attach({ name: "../../shot.png", mediaType: "image/png", data: new Blob(["png"]) });
     expect(attachment).toMatchObject({ taskId: task.id, name: "shot.png", by: { kind: "agent", id: String(task.id) } });
     await expect(agent.createTask({ goal: "part", runId: 7 } as never)).rejects.toMatchObject({ status: 400 }); // nor does it say what it is part of
     const child = await agent.createTask({ goal: "part" });
     expect(child.task).toMatchObject({ parentId: task.id, automationId: null });
     await expect(agent.createTask({ goal: "part", agent: "nope" })).rejects.toThrow(/no agent named "nope"/);
     const wrong = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token: "guess" });
-    for (const attempt of [wrong.checkpoint("x"), wrong.end({ kind: "done", result: "x" }), wrong.createTask({ goal: "x" }), wrong.link({ kind: "k", id: "i" }), wrong.attach({ name: "a", data: "eA==" })]) await expect(attempt).rejects.toMatchObject({ status: 403 });
+    for (const attempt of [wrong.checkpoint("x"), wrong.end({ kind: "done", result: "x" }), wrong.createTask({ goal: "x" }), wrong.link({ kind: "k", id: "i" }), wrong.attach({ name: "a", data: new Blob(["x"]) })]) await expect(attempt).rejects.toMatchObject({ status: 403 });
     const other = await api.createTask({ goal: "elsewhere", writes: [] });
     expect(await agent.tell(other.task.id, "the interface is there")).toMatchObject({ message: { from: { kind: "agent", id: String(task.id) } }, effect: "the agent reads it in the next turn" });
     await expect(api.taskCommand(task.id, { command: "close" })).rejects.toMatchObject({ code: "unfinished_children", status: 409 });

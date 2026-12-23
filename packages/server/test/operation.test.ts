@@ -1,11 +1,12 @@
 // Running a server for months: what a watchdog sees, a full disk, a planned stop, and the way back after an update.
+import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TjorchClient } from "@tjorch/client";
-import { copyDbAside, copyDbFile, MIGRATIONS, person } from "@tjorch/core";
+import { copyDbFile, MIGRATIONS, packDbAside, person } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
 import { checkSetup, serve, type Running, type ServeOptions } from "../src/index.js";
 
@@ -22,6 +23,8 @@ afterEach(async () => {
   server = undefined;
 });
 
+/** Unpacks a copy, as docs/operation.md says. */
+const unpack = (copy: string, target: string) => execFileSync("sh", ["-c", 'gunzip -c "$1" > "$2"', "sh", copy, target]);
 const folder = () => mkdtempSync(join(tmpdir(), "tjorch-operation-"));
 async function until(check: () => unknown, what: string) {
   for (const end = Date.now() + 10_000; !(await check()); ) {
@@ -53,7 +56,7 @@ describe("GET /health", () => {
     const { url, api } = await start();
     const { status, body } = await health(url);
     expect(status).toBe(200);
-    expect(body).toEqual({ ready: true, reason: null, build: (await api.status()).build, tickAgeSeconds: 0 });
+    expect(body).toEqual({ ready: true, reason: null, build: (await api.status()).build, tickAgeSeconds: 0, memory: { usedMb: expect.any(Number), limitMb: expect.toSatisfy((limit) => limit === null || limit > 0) } });
   });
 
   it("says 503 and why while the disk has too little room for turns or takes nothing, and /alive says 200 all the same", async () => {
@@ -190,9 +193,9 @@ describe("a planned stop", () => {
 describe("copies of the database", () => {
   it("are whole, however much is written meanwhile, and closed to others", async () => {
     const { engine, home } = await start();
-    const target = join(home, "copy.db");
+    const packed = join(home, "copy.db.gz");
     let copied = false;
-    const copying = copyDbAside(join(home, "tjorch.db"), target, new AbortController().signal).finally(() => (copied = true));
+    const copying = packDbAside(join(home, "tjorch.db"), packed, new AbortController().signal).finally(() => (copied = true));
     // Two rows that only exist together, written again and again.
     for (let i = 0; !copied; i++) {
       engine.tx(() => {
@@ -202,24 +205,29 @@ describe("copies of the database", () => {
       if (i % 20 === 0) await new Promise((r) => setImmediate(r));
     }
     await copying;
+    expect(statSync(packed).mode & 0o777).toBe(0o600);
+    const target = join(home, "copy.db");
+    unpack(packed, target);
     const copy = new DatabaseSync(target, { readOnly: true });
     const count = (letter: string) => copy.prepare("select count(*) n from meta where key glob ?").get(`${letter}[0-9]*`)!.n;
     expect(count("a")).toBe(count("b"));
     expect(copy.prepare("pragma integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
     copy.close();
-    expect(statSync(target).mode & 0o777).toBe(0o600);
+    expect(readdirSync(home).filter((name) => name.startsWith("copy"))).toEqual(["copy.db", "copy.db.gz"]);
   });
 
-  it("are made once a day, and only the latest are kept", async () => {
+  it("are made once a day; the latest are kept, and of the four weeks before the first of each", async () => {
     const home = folder();
     const backups = join(home, "backups");
     mkdirSync(backups);
-    for (const day of ["2026-01-01", "2026-01-02", "2026-01-03"]) writeFileSync(join(backups, `daily-${day}.db`), "");
-    writeFileSync(join(backups, "daily-2026-01-04.db.part"), ""); // of a server that was killed
+    const daily = (day: string) => `daily-${day}.db.gz`;
+    // Six weeks of January and February 2026, which has a Monday on the 5th. The server was off from the 19th to the 21st.
+    for (let day = 0; day < 42; day++) if (day < 18 || day > 20) writeFileSync(join(backups, daily(new Date(Date.UTC(2026, 0, 1 + day)).toISOString().slice(0, 10))), "");
+    writeFileSync(join(backups, "daily-2026-02-12.db.gz.part"), ""); // of a server that was killed
     const { api } = await start({ dataDir: home, keepBackups: 2 });
-    const today = `daily-${new Date().toISOString().slice(0, 10)}.db`;
-    await until(() => readdirSync(backups).length === 2, "today's copy");
-    expect(readdirSync(backups).sort()).toEqual(["daily-2026-01-03.db", today]);
+    const today = daily(new Date().toISOString().slice(0, 10));
+    await until(() => readdirSync(backups).length === 6, "today's copy");
+    expect(readdirSync(backups).sort()).toEqual([...["2026-01-22", "2026-01-26", "2026-02-02", "2026-02-09", "2026-02-11"].map(daily), today]);
     expect((await api.status()).lastBackup).toBe(statSync(join(backups, today)).mtime.toISOString());
     expect(statSync(backups).mode & 0o077).toBe(0);
     await server!.close();
@@ -235,8 +243,9 @@ describe("copies of the database", () => {
     expect((await api.status()).lastBackup).toBeNull();
     const task = create();
     await until(async () => (await api.status()).lastBackup, "the first copy");
-    const [name] = readdirSync(join(home, "backups")).filter((file) => file.endsWith(".db"));
-    const copy = new DatabaseSync(join(home, "backups", name!), { readOnly: true });
+    const [name] = readdirSync(join(home, "backups")).filter((file) => file.endsWith(".db.gz"));
+    unpack(join(home, "backups", name!), join(home, "copy.db"));
+    const copy = new DatabaseSync(join(home, "copy.db"), { readOnly: true });
     expect(copy.prepare("select id from tasks").all()).toEqual([{ id: task }]);
     copy.close();
   });
@@ -249,12 +258,31 @@ describe("copies of the database", () => {
     expect(logs.filter((l) => l.includes("today's copy of the database could not be made"))).toHaveLength(1);
   });
 
+  it("take a quarter of what the server may store at most: the oldest go first, the latest never", async () => {
+    const home = folder();
+    const backups = join(home, "backups");
+    mkdirSync(backups);
+    const days = ["2026-01-05", "2026-01-06", "2026-01-07"].map((day) => join(backups, `daily-${day}.db.gz`));
+    const before = join(backups, "before-schema-2.db.gz");
+    for (const [i, file] of [before, ...days].entries()) (writeFileSync(file, Buffer.alloc(100_000)), utimesSync(file, i + 1, i + 1));
+    const { api } = await start({ dataDir: home, keepBackups: 7, maxStorageGb: 0.001 }); // 250 kB for the copies
+    await until(async () => Date.parse((await api.status()).lastBackup ?? "") > 10_000, "today's copy");
+    const today = join(backups, `daily-${new Date().toISOString().slice(0, 10)}.db.gz`);
+    await until(() => readdirSync(backups).length === 3, "room");
+    expect(readdirSync(backups).sort()).toEqual([before, days[2]!, today].map((file) => basename(file)));
+    await server!.close();
+    rmSync(today);
+    await start({ dataDir: home, keepBackups: 7, maxStorageGb: 0.000001 });
+    await until(() => existsSync(today) && !existsSync(days[2]!), "less room");
+    expect(existsSync(today)).toBe(true);
+  });
+
   it("bring a server back to what it was, as docs/operation.md says", async () => {
     const { engine, home, create } = await start();
     const kept = create();
     await until(() => engine.getTask(kept).state === "running", "the turn");
-    const copy = join(folder(), "copy.db");
-    copyDbFile(join(home, "tjorch.db"), copy);
+    const copy = join(home, "backups", "daily-2026-01-31.db.gz");
+    await packDbAside(join(home, "tjorch.db"), copy, new AbortController().signal);
     const lost = create();
     // A server that crashed leaves its log of writes, which must not get into the restored database.
     const wal = join(folder(), "wal");
@@ -263,7 +291,7 @@ describe("copies of the database", () => {
     copyFileSync(wal, join(home, "tjorch.db-wal"));
 
     for (const name of ["tjorch.db", "tjorch.db-wal", "tjorch.db-shm"]) rmSync(join(home, name), { force: true });
-    copyFileSync(copy, join(home, "tjorch.db"));
+    unpack(copy, join(home, "tjorch.db"));
 
     writeFileSync(join(home, "go"), "");
     const again = await start({ dataDir: home });
@@ -358,13 +386,14 @@ describe("an update that changes the schema", () => {
       db.close();
     }
   };
-  const copy = `before-schema-${MIGRATIONS.length}.db`;
+  const copy = `before-schema-${MIGRATIONS.length}.db.gz`;
 
   it("leaves a copy from before", async () => {
     const home = old();
     const { logs } = await start({ dataDir: home });
     expect(schema(join(home, "tjorch.db"))).toBe(MIGRATIONS.length);
-    expect(schema(join(home, "backups", copy))).toBe(1);
+    unpack(join(home, "backups", copy), join(home, "before.db"));
+    expect(schema(join(home, "before.db"))).toBe(1);
     expect(logs[0]).toContain(join(home, "backups", copy));
     await server!.close();
     rmSync(join(home, "backups", copy));

@@ -35,6 +35,7 @@ it("a database of the first version goes through every migration with all that i
   insert(old, "turns", { task_id: 3, seq: 1, agent: "a", account: "a", token_hash: "h", marker: "123@agent", started_at: at, ended_at: at, exit: "ok" });
   insert(old, "waits", { task_id: 3, kind: "time", reason: "later", until: decision.until, created_at: at });
   for (const created_at of ["2025-12-31T00:00:00.000Z", at]) insert(old, "messages", { task_id: 3, actor: "person:jo", text: "go on", created_at, effective_at: at });
+  insert(old, "attachments", { task_id: 3, message_id: 1, name: "shot.png", media_type: "image/png", size: 5, actor: "person:jo", created_at: at });
   insert(old, "rules", { title: "Merging", person: "jo", class: "merge", targets: ["x"], conditions: {}, created_at: at });
   insert(old, "rule_uses", { rule_id: 1, decision_id: 1, task_id: 1, at });
   insert(old, "refs", { kind: "pull_request", ref_id: "acme/web#1", title: "Login", state: "open", updated_at: at });
@@ -54,6 +55,7 @@ it("a database of the first version goes through every migration with all that i
     expect.objectContaining({ ...own, checkout: "/src/the shop", path: "task-3/2-the shop" }),
   ]);
   expect(engine.one("select after_message from waits where task_id = 3")).toEqual({ after_message: 1 }); // the second one was said during the wait
+  expect(engine.all("select * from attachments")).toEqual([{ id: 1, task_id: 3, message_id: 1, name: "shot.png", media_type: "image/png", size: 5, hash: null, gone: 0, actor: "person:jo", created_at: at }]);
   for (const id of [1, 2]) expect(engine.references.of(id)).toMatchObject([{ kind: "pull_request", id: "acme/web#1", title: "Login", state: "open" }]);
   expect(engine.references.link(1, { kind: "pull_request", id: "acme/web#1", state: "merged" }, jo)).toMatchObject({ title: "Login" });
   expect(engine.references.of(2)).toMatchObject([{ state: "merged" }]); // one record for all tasks of the space

@@ -28,6 +28,13 @@ What is there:
 - Turns and probes that end with everything they started, whose output is limited, and whose time stands still while the
   machine sleeps.
 - Every write of the API is checked against one schema, from which the types of the client and [docs/api.md](docs/api.md) follow.
-- Copies of the database, a health address, a planned stop, limits for disk and memory, and for how long files are kept.
+- Copies of the database, compressed, one a day and four weekly ones; a health address, a planned stop, and limits for
+  how long files are kept.
+- A limit for everything the server stores (`maxStorageGb`), a warning on every way there is long before it or the disk
+  is full, and `tjorch storage` and a page that say what takes the room and what would make some.
+- Attachments go to the disk as they arrive and are stored once if they are equal, so the server needs little memory
+  however large they are. An example for Docker Compose with a hard limit of 1 GB; a warning before it is reached, and a
+  word about it when the server was ended by it.
+- Numbers for Prometheus (`/metrics`), with a token of their own.
 
 What is missing or untested: a release, macOS (there is code for it, but nobody runs the tests there), Windows.

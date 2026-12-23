@@ -1,18 +1,22 @@
-import { createReadStream, readFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import { API_PREFIX, type AccountResponse, type Actor, type Automation, type Body, type HealthResponse, type InstructionsResponse, type NewAttachment, type OutputResponse, type PluginsResponse, type SearchHit, type Space, type StatusResponse, type StopResponse, type TaskCommand, type TaskDetail, type TaskEvent, type TaskResponse, type TaskState } from "@tjorch/client";
+import { createReadStream } from "node:fs";
+import { createServer, type Server, type ServerResponse } from "node:http";
+import { pipeline } from "node:stream";
+import { API_PREFIX, type AccountResponse, type Actor, type Attachment, type Automation, type Body, type HealthResponse, type InstructionsResponse, type OutputResponse, type PluginsResponse, type SearchHit, type Space, type StatusResponse, type StopResponse, type TaskCommand, type TaskDetail, type TaskEvent, type TaskResponse, type TaskState } from "@tjorch/client";
 import { accountsOf, CommandError, MAX_EVENT, pageLimit, protocol, renderBrief, usageReport, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type PageRequest } from "@tjorch/core";
 import { checkAgent, opensTerminal, turnOutputFile, type AgentConfig, type Agents, type Checkouts, type OutputHub } from "@tjorch/runner";
 import type { Backups } from "./backups.js";
 import type { Gate } from "./gate.js";
 import type { AllowedHosts } from "./hosts.js";
 import { Router, send, type Request } from "./http.js";
-import type { Authentication } from "./identity.js";
+import { sameSecret, type Authentication } from "./identity.js";
 import { loginRoutes } from "./login.js";
 import type { PluginHttp } from "./plugin-http.js";
 import type { Plugins } from "./plugins.js";
 import type { Push } from "./push/push.js";
 import { pushRoutes } from "./push/routes.js";
+import type { Memory } from "./memory.js";
+import { metrics } from "./metrics.js";
+import type { Storage } from "./storage.js";
 import type { createUi } from "./ui.js";
 import { LogStream, OutputReader, wantsStream } from "./stream.js";
 
@@ -41,6 +45,10 @@ export interface ApiOptions {
   ui: ReturnType<typeof createUi>;
   gate: Gate;
   backups: Backups;
+  storage: Storage;
+  memory: Memory;
+  /** Opens /metrics to whoever has it. Without it there is no such address. */
+  metricsToken?: string;
   version: string;
   build: string;
   log: (message: string) => void;
@@ -78,7 +86,7 @@ export function createApi(options: ApiOptions): Server {
   const { engine, automations } = options;
   const { decisions, references, attachments, lists, spaces } = engine;
   const startedAt = new Date().toISOString();
-  const router = new Router(engine, options.authentication, options.allowed);
+  const router = new Router(engine, options.authentication, options.allowed, () => options.storage.full);
 
   const id = (r: Request) => Number(r.params.id);
   /** Adds a route. Whatever its path names by a number has to be in a space the caller sees; one place looks, so that no route can forget it. */
@@ -140,7 +148,7 @@ export function createApi(options: ApiOptions): Server {
   const running = (account: string) => options.dispatcher().running(account);
   /** The configured agents and those of plugins, each with the accounts it runs on. */
   const agentAccounts = () => Object.entries(options.agents).map(([name, config]) => ({ name, accounts: accountsOf(name, config) }));
-  route("GET", "/status", ({ by }): StatusResponse => ({
+  route("GET", "/status", ({ by, identity }): StatusResponse => ({
     you: by,
     version: options.version,
     build: options.build,
@@ -149,6 +157,7 @@ export function createApi(options: ApiOptions): Server {
     activeTurns: options.dispatcher().activeTurns,
     pause: engine.getPause(),
     blocked: options.gate.reason,
+    warnings: identity?.operator ? [...options.storage.warnings, ...options.memory.warnings] : [],
     agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", model: config.model ?? null, accounts: accountsOf(name, config), takeOver: opensTerminal(config) })),
     accounts: options.accounts.list(running, agentAccounts().flatMap((a) => a.accounts)),
     defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
@@ -171,6 +180,7 @@ export function createApi(options: ApiOptions): Server {
   // Receipts are for the database; what these do is done to files and to the running server. Each can be repeated without harm.
   const plugins = async (): Promise<PluginsResponse> => ({ plugins: options.plugins.list(), offered: await options.plugins.offered() });
   const operator = { external: true, operator: true };
+  route("GET", "/storage", ({ by }) => options.storage.report(by), operator);
   route("GET", "/plugins", plugins, operator);
   route("POST", "/plugins/add", async (r) => (await options.plugins.add(r.body.source, r.by), plugins()), operator);
   route("POST", "/plugins/remove", async (r) => (await options.plugins.remove(r.body.id, r.body.data === true, r.by), plugins()), operator);
@@ -243,14 +253,12 @@ export function createApi(options: ApiOptions): Server {
       paging(r),
     ),
   );
-  route("POST", "/tasks", ({ body, by, looked }) => {
-    const { attachments: files, ...wanted } = body;
-    if (JSON.stringify(wanted).length > 1_000_000) throw new CommandError("invalid_input", "the task is larger than 1000 kB without its attachments");
+  route("POST", "/tasks", ({ body: { attachments: files = [], ...wanted }, by, looked }) => {
     const task = engine.createTask(wanted, by, looked);
-    for (const file of files ?? []) attachments.add(task.id, readFile(file), by);
+    attachments.give(files, task.id, by);
     checkAgent(options.agents, task.agent, task.model); // which one it is follows from the space; a refusal takes the task back
     return answer(task.id);
-  }, { maxBody: 35_000_000, look: (r) => engine.directoriesOf(r.body, r.by) });
+  }, { look: (r) => engine.directoriesOf(r.body, r.by) });
   route("GET", "/tasks/:id", (r) => detail(r.by, id(r)));
   route("GET", "/tasks/:id/turns", (r) => lists.turns(id(r), paging(r)));
   route("GET", "/tasks/:id/messages", (r) => lists.messages(id(r), paging(r)));
@@ -261,19 +269,20 @@ export function createApi(options: ApiOptions): Server {
     return { message, effect: engine.whenRead(message) };
   });
   route("DELETE", "/messages/:id", (r) => ({ message: engine.cancelMessage(id(r), r.by) }));
-  route("POST", "/tasks/:id/attachments", (r) => ({ attachment: attachments.add(id(r), readFile(r.body), r.by) }), { maxBody: 35_000_000 });
-  route("GET", "/attachments/:id", (r) => {
-    const attachment = attachments.get(id(r));
+  route("POST", "/attachments", (r) => ({ attachment: attachments.add(null, r.file!, r.by) }));
+  route("POST", "/tasks/:id/attachments", (r) => ({ attachment: attachments.add(id(r), r.file!, r.by) }));
+  const sendFile = (res: ServerResponse, attachment: Attachment): void => {
     if (!attachments.exists(attachment)) throw new CommandError("not_found", `the file of attachment ${attachment.id} is gone`);
-    r.res.writeHead(200, {
+    res.writeHead(200, {
       "content-type": INLINE.test(attachment.mediaType) ? attachment.mediaType : "application/octet-stream",
       "content-disposition": `${INLINE.test(attachment.mediaType) ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(attachment.name)}`,
+      "content-length": attachment.size,
       "content-security-policy": "sandbox",
       "x-content-type-options": "nosniff",
     });
-    createReadStream(attachments.path(attachment)).on("error", () => r.res.destroy()).pipe(r.res);
-    return undefined;
-  });
+    pipeline(createReadStream(attachments.path(attachment)), res, () => {}); // a reader who leaves, or an error, ends both
+  };
+  route("GET", "/attachments/:id", (r) => sendFile(r.res, attachments.get(id(r))));
   route("POST", "/tasks/:id/references", (r) => ({ reference: references.link(id(r), r.body, r.by) }));
   route("DELETE", "/tasks/:id/references", (r) => (references.unlink(id(r), r.body.kind, r.body.id, r.by), answer(id(r))));
   /** A command on a task, which answers with the task as it is then. */
@@ -466,7 +475,7 @@ export function createApi(options: ApiOptions): Server {
 
   // ---- what a running agent may do, on its own task except for `tell`
   // The router has checked the turn before it read the body; the commands check it again, because it may have ended since.
-  const turn = <P extends string>(path: P, run: (r: Request<Body<`POST /turn/${P}`>>) => unknown, more: { maxBody?: number; look?: (r: Request<Body<`POST /turn/${P}`>>) => string[] } = {}) => route("POST", `/turn/${path}`, run, { agent: true, ...more });
+  const turn = <P extends string>(path: P, run: (r: Request<Body<`POST /turn/${P}`>>) => unknown, more: { look?: (r: Request<Body<`POST /turn/${P}`>>) => string[] } = {}) => route("POST", `/turn/${path}`, run, { agent: true, ...more });
   const own = ({ turn: { id, token } }: Request) => {
     const { taskId } = engine.authorizeTurn(id, token);
     return { taskId, by: { kind: "agent" as const, id: String(taskId) } };
@@ -487,13 +496,13 @@ export function createApi(options: ApiOptions): Server {
     return answer(engine.createChildTask(r.turn.id, r.turn.token, r.body.task, r.looked).id);
   }, { look: (r) => (r.body.task.writes ? engine.directoriesOf({ space: engine.getTask(own(r).taskId).space, ...r.body.task }, own(r).by) : []) });
   turn("references", (r) => ({ reference: references.link(own(r).taskId, r.body.reference, own(r).by) }));
-  turn("attachments", (r) => ({ attachment: attachments.add(own(r).taskId, readFile(r.body), own(r).by) }), { maxBody: 35_000_000 });
+  turn("attachments", (r) => ({ attachment: attachments.add(own(r).taskId, r.file!, own(r).by) }));
   // For an agent that runs as another user and cannot read the server's files.
-  turn("attachments/fetch", (r) => {
-    const attachment = attachments.get(r.body.id);
+  router.add("GET", "/turn/attachments/:id", (r) => {
+    const attachment = attachments.get(id(r));
     if (attachment.taskId !== own(r).taskId) throw new CommandError("forbidden", `attachment ${attachment.id} belongs to another task`);
-    return { attachment, data: readFileSync(attachments.path(attachment)).toString("base64") };
-  });
+    return sendFile(r.res, attachment);
+  }, { agent: true });
 
   const server = createServer((req, res) => {
     // A page on another site can make its own name point here; the Host it sends gives it away.
@@ -510,6 +519,11 @@ export function createApi(options: ApiOptions): Server {
       const health = healthOf(options);
       return send(res, health.ready || url.pathname === "/alive" ? 200 : 503, health);
     }
+    if (req.method === "GET" && url.pathname === "/metrics" && options.metricsToken) {
+      const [, token = ""] = /^Bearer (.+)$/.exec(req.headers.authorization ?? "") ?? [];
+      if (!sameSecret(token, options.metricsToken)) return send(res, 401, { error: "present the metricsToken of config.toml as `Authorization: Bearer <token>`", code: "unauthorized" });
+      return void res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" }).end(metrics({ ...options, activeTurns: options.dispatcher().activeTurns, ready: healthOf(options).ready }));
+    }
     if (req.method === "GET" && !url.pathname.startsWith(`${API_PREFIX}/`) && options.ui(req, res, url.pathname)) return;
     void router.handle(req, res, url);
   });
@@ -519,13 +533,10 @@ export function createApi(options: ApiOptions): Server {
 }
 
 /** Whether turns can be started and their results be stored. Everybody may read it, so it names no path. */
-function healthOf({ dispatcher, gate, build }: ApiOptions): HealthResponse {
+function healthOf({ dispatcher, gate, memory, build }: ApiOptions): HealthResponse {
   const { tickedAt } = dispatcher();
   const tickAgeSeconds = tickedAt === null ? null : Math.round((Date.now() - tickedAt) / 1000);
   const late = tickAgeSeconds === null ? "the server is starting" : tickAgeSeconds >= 60 ? `the tasks could not be looked through for ${tickAgeSeconds} seconds; the log says why` : null;
   const reason = gate.trouble ?? late;
-  return { ready: reason === null, reason, build, tickAgeSeconds };
+  return { ready: reason === null, reason, build, tickAgeSeconds, memory: memory.use };
 }
-
-/** The file in a request, which has its content as base64. */
-const readFile = ({ data, ...file }: NewAttachment) => ({ ...file, data: Buffer.from(data, "base64") });

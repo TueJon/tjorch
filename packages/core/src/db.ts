@@ -637,6 +637,52 @@ export const MIGRATIONS: string[] = [
   create index push_notes_task on push_notes(task_id) where state in ('queued', 'sent');
   create index push_notes_due on push_notes(device) where state in ('queued', 'clearing');
   `,
+
+  // Equal attachments are one file, and one can be sent before its task.
+  `
+  create table attachments_with_hash (
+    id integer primary key autoincrement,
+    task_id integer references tasks(id), -- null while it waits for the task it is for
+    message_id integer references messages(id),
+    name text not null,
+    media_type text not null,
+    size integer not null,
+    hash text, -- SHA-256 of the content; null for those from before
+    gone integer not null default 0, -- the file was removed; that there was one can still be read
+    actor text not null,
+    created_at text not null
+  );
+  insert into attachments_with_hash (id, task_id, message_id, name, media_type, size, actor, created_at) select id, task_id, message_id, name, media_type, size, actor, created_at from attachments;
+  drop table attachments;
+  alter table attachments_with_hash rename to attachments;
+  create index attachments_task on attachments(task_id, id);
+  create index attachments_hash on attachments(hash) where gone = 0;
+  create index attachments_waiting on attachments(created_at) where task_id is null;
+  `,
+
+  // How much was stored on each day, to say how fast it grows.
+  "create table storage_days (day text primary key, bytes integer not null) without rowid",
+
+  // Operators are told about the server itself, which is no matter of a task.
+  `
+  create table push_notes_of_any (
+    id integer primary key,
+    device integer not null references push_devices(id) on delete cascade,
+    kind text not null,
+    about integer not null,
+    round integer not null,
+    task_id integer references tasks(id),
+    state text not null,
+    tries integer not null default 0,
+    at text not null,
+    unique (device, kind, about, round)
+  );
+  insert into push_notes_of_any select id, device, kind, about, round, task_id, state, tries, at from push_notes;
+  drop table push_notes;
+  alter table push_notes_of_any rename to push_notes;
+  create index push_notes_task on push_notes(task_id) where state in ('queued', 'sent');
+  create index push_notes_due on push_notes(device) where state in ('queued', 'clearing');
+  `,
 ];
 
 /** Why this version cannot work with a database, null if it can. */
@@ -648,8 +694,8 @@ export function whyUnreadable(db: DatabaseSync): string | null {
   return null;
 }
 
-/** Opens (and migrates) a tjorch database. Use ":memory:" in tests. `beforeMigration` gets one that is about to change, with the numbers of its new schema and of the one it has, 0 for an empty one; what it throws keeps it as it is. */
-export function openDb(path: string, beforeMigration?: (db: DatabaseSync, schema: number, found: number) => void): DatabaseSync {
+/** Opens (and migrates) a tjorch database. Use ":memory:" in tests. `beforeMigration` is called when one is about to change, with the numbers of its new schema and of the one it has, 0 for an empty one; what it throws keeps it as it is. */
+export function openDb(path: string, beforeMigration?: (schema: number, found: number) => void): DatabaseSync {
   const db = new DatabaseSync(path, { timeout: 5000 });
   const problem = whyUnreadable(db);
   if (problem) {
@@ -660,7 +706,7 @@ export function openDb(path: string, beforeMigration?: (db: DatabaseSync, schema
   db.exec("pragma journal_mode = WAL; pragma foreign_keys = ON");
   const found = Number(db.prepare("pragma user_version").get()!.user_version);
   if (found < MIGRATIONS.length) {
-    beforeMigration?.(db, MIGRATIONS.length, found);
+    beforeMigration?.(MIGRATIONS.length, found);
     db.exec("begin immediate");
     try {
       const putBack = found === 1 ? takeOutUnreadable(db) : () => {};

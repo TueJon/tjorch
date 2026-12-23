@@ -2,14 +2,16 @@ import { TjorchError, type TaskEvent } from "@tjorch/client";
 import { stringify } from "smol-toml";
 import { describeActor } from "@tjorch/core";
 import { describeLock } from "./print.js";
+import { storageCommand } from "./storage.js";
 import { quotasCommand, usageCommand } from "./usage.js";
 import { AGENT_ONLY, client, inTurn, needCount, needId, needText, out, readOptions, standing, UsageError } from "./context.js";
 
-export const OVERVIEW = ["agents", "waits", "locks", "worktrees", "docks", "status", "usage", "quotas", "events", "release", "pause", "unpause", "search", "references"];
+export const OVERVIEW = ["agents", "waits", "locks", "worktrees", "docks", "status", "storage", "usage", "quotas", "events", "release", "pause", "unpause", "search", "references"];
 
 /** Commands of one word: what is going on, all in all. */
 export async function overviewCommand(command: string, args: string[]): Promise<number> {
   if (inTurn()) throw new UsageError(`${AGENT_ONLY}; "${command}" is for a person`);
+  if (command === "storage") return storageCommand(args);
   if (command === "usage") return usageCommand(args);
   if (command === "quotas") return quotasCommand(args);
   const { values, positionals } = readOptions(
@@ -51,6 +53,7 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       out(`tjorch ${s.build} (API v${s.apiVersion}), running since ${s.startedAt}, ${s.activeTurns} turns running`);
       if (s.pause) out(`PAUSED by ${describeActor(s.pause.by)} since ${s.pause.at}: ${s.pause.reason}`);
       if (s.blocked) out(`NO TURN STARTS: ${s.blocked}`);
+      for (const { text, since } of s.warnings) out(`WARNING since ${since}: ${text}`);
       for (const a of s.accounts) out(`account:   ${a.name}: ${a.running}${a.parallel === null ? "" : ` of ${a.parallel}`} turns running${a.quotas.map((q) => `, ${Math.round(q.used * 100)} % of ${q.window} used${q.resetAt ? ` until ${q.resetAt}` : ""}`).join("")}${a.reserve ? `, ${Math.round(a.reserve * 100)} % kept for you` : ""}${a.heldUntil && !a.trouble ? `, used up until ${a.heldUntil}` : ""}`);
       for (const { name, trouble, heldUntil } of s.accounts) if (trouble) out(`           ${name} NEEDS YOU since ${trouble.since}: ${trouble.text}\n           ${heldUntil ? `one turn tries it again at ${heldUntil}` : "one turn tries it now"}; once it works again: tjorch release ${name}`);
       out(`agents:    ${s.agents.map((a) => `${a.name} (${a.adapter}${a.takeOver ? ", terminal" : ""})`).join(", ") || "(none)"}`);

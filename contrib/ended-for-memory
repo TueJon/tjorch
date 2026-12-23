@@ -1,0 +1,23 @@
+#!/bin/sh
+# If the kernel has ended the server for lack of memory, this leaves a note in the data directory, and the server says so
+# when it runs again. In a container it is the first process and starts the server: `ended-for-memory tjorch serve`.
+# A systemd service calls it without arguments, as its ExecStopPost.
+
+note() {
+  group=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)
+  grep -q '^oom_kill [1-9]' "$group/memory.events" 2>/dev/null || return 0
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $(cat "$group/memory.max")" > "${TJORCH_HOME:-$HOME/.tjorch}/ended-for-memory"
+}
+
+if [ $# -eq 0 ]; then
+  if [ "$EXIT_STATUS" = KILL ]; then note; fi
+  exit 0
+fi
+
+"$@" &
+server=$!
+trap 'kill -TERM $server' TERM INT
+# A signal ends `wait` as well, long before the server has stopped.
+while wait $server; code=$?; kill -0 $server 2>/dev/null; do :; done
+if [ $code -eq 137 ]; then note; fi # 128 and the number of SIGKILL
+exit $code

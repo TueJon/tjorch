@@ -1,11 +1,6 @@
 import type { UsageBy, UsageSum } from "@tjorch/client";
 import { client, needCount, out, readOptions } from "./context.js";
-
-/** Rows under each other; numbers to the right. */
-function table(head: string[], rows: string[][], words: number): void {
-  const widths = head.map((title, i) => Math.max(title.length, ...rows.map((row) => row[i]!.length)));
-  for (const row of [head, ...rows]) out(row.map((cell, i) => (i < words ? cell.padEnd(widths[i]!) : cell.padStart(widths[i]!))).join("  ").trimEnd());
-}
+import { table } from "./print.js";
 
 const number = (n: number) => n.toLocaleString("en");
 const numbers = (s: UsageSum) => [s.turns, s.totalTokens, s.inputTokens, s.cachedTokens, s.outputTokens].map(number);

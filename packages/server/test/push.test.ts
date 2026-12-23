@@ -11,6 +11,7 @@ import { TjorchClient, type EndTurn, type PushMessage } from "@tjorch/client";
 import { copyDbFile, person } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
+import { Level } from "../src/level.js";
 import { encrypt, keyProblem, ServerKey } from "../src/push/crypto.js";
 import { addressProblem, isPublic, post, publicOnly, type Answer, type Post } from "../src/push/post.js";
 
@@ -240,6 +241,27 @@ describe("push", () => {
     turn(create().id, { kind: "done", result: "Well." });
     await settled();
     expect(got).toHaveLength(2);
+  });
+
+  it("tells operators, and nobody else, when something about the server gets tight, unless that is over already", async () => {
+    const { add, join, operator, got, engine } = await start();
+    await add(operator, "phone");
+    await add(await join("kim"), "kim");
+    const memory = new Level(engine, "memory", "server.memory_high", "server.memory_ok", () => {});
+    memory.set("The memory runs out.");
+    const event = engine.lastEventId();
+    await vi.waitFor(() => expect(got).toHaveLength(1));
+    expect(got[0]).toMatchObject({ at: "phone", message: { kind: "warning", warning: event, title: "The memory runs out." } });
+    memory.set(null);
+    memory.set("For a moment only.");
+    memory.set(null);
+    await vi.waitFor(() => expect(got).toHaveLength(2));
+    expect(got[1]!.message).toEqual({ kind: "warning", warning: event, gone: true });
+    await settled();
+    await operator.setPush({ content: false });
+    memory.set("Once more.");
+    await vi.waitFor(() => expect(got).toHaveLength(3));
+    expect(got[2]!.message).toEqual({ kind: "warning", warning: engine.lastEventId() });
   });
 
   it("takes a question back that was answered elsewhere, where a browser lets it", async () => {

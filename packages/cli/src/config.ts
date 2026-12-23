@@ -23,8 +23,9 @@ const DEFAULTS = {
   keepEventsDays: 0,
   keepFilesDays: 0,
   keepBackups: 7,
+  maxStorageGb: 20,
   minFreeGb: 2,
-
+  metricsToken: undefined as string | undefined,
   checkIntervalSeconds: 30,
   passEnv: [] as string[],
   publicUrls: [] as string[],
@@ -53,10 +54,12 @@ resumeBelowTokens = 60000  # … and only while the session's context is smaller
 holdSeconds = 8            # an answer can be taken back this long before it takes effect
 waitHours = 24             # deadline of a wait that names none
 personWaitHours = 168      # an unanswered question goes back to the agent, and other things that wait for you are brought up again, after this long
-keepEventsDays = 0         # delete events older than this; 0 = keep them all
+keepEventsDays = 0         # delete the events of a task this long after its end; 0 = keep them all
 keepFilesDays = 0          # delete the output and the attachments of a task this long after its end; 0 = keep them all
-keepBackups = 7            # daily copies of the database kept in backups/ of this directory; 0 = none are made
+keepBackups = 7            # daily copies of the database kept in backups/ of this directory, beside four weekly ones; 0 = none are made
+maxStorageGb = 20          # database, attachments and copies together: a warning at 80 percent, no new files at 95; 0 = no limit
 minFreeGb = 2              # with less free space on the disk of this directory no turn starts; 0 = nobody looks
+# metricsToken = "…"       # opens /metrics for Prometheus, which has to present it; at least 20 characters
 # person = "jo"            # who you are in the records; default: your user name on this machine
 # dock = "work"            # the dock your tasks start in; needed only if there are several (\`tjorch docks\` lists them, or \`dock list\`)
 defaultAgent = "claude"
@@ -174,6 +177,7 @@ export function readConfig(raw: Record<string, unknown>): Config {
   for (const [name, table] of Object.entries(config.plugin)) if (typeOf(table) !== "table") throw new UsageError(`config.toml: plugin.${name} must be a table, [plugin.${name}]`);
   if (!(Number.isInteger(config.port) && config.port <= 65_535)) throw new UsageError("config.toml: port must be a whole number from 0 to 65535");
   if (!Number.isInteger(config.keepBackups)) throw new UsageError("config.toml: keepBackups must be a whole number");
+  if (config.metricsToken !== undefined && config.metricsToken.length < 20) throw new UsageError("config.toml: metricsToken must have at least 20 characters, or it can be guessed");
   const names = Object.keys(config.agents);
   for (const name of names) {
     const agent = config.agents[name]!;

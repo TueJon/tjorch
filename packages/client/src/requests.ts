@@ -14,9 +14,14 @@ const writeInput = object({
 });
 export type WriteInput = Infer<typeof writeInput>;
 
-/** `data` is base64; at most 25 MB. */
-const newAttachment = object({ name: text, mediaType: maybe(name), data: text });
-export type NewAttachment = Infer<typeof newAttachment>;
+/** A file to send, at most 25 MB. What a browser gets from a file input is one: `{ name: file.name, mediaType: file.type, data: file }`. */
+export interface NewAttachment {
+  name: string;
+  mediaType?: string;
+  data: Blob;
+}
+/** The body of a route that takes a file. The server writes it to its disk as it arrives. */
+export const FILE: Schema<Record<string, never>> = { says: "the file itself, at most 25 MB; its name is in the address, `?name=plan.pdf`, and its type in `Content-Type`", check: () => null };
 
 const newTask = object({
   goal: text,
@@ -39,8 +44,8 @@ const newTask = object({
 });
 export type NewTask = Infer<typeof newTask>;
 
-/** `attachments` are there before its first turn begins. */
-const createTask = object({ ...newTask.fields, attachments: maybe(list(newAttachment)) });
+/** `attachments` are the numbers of files you have sent to /attachments. They are there before its first turn begins. */
+const createTask = object({ ...newTask.fields, attachments: maybe(list(whole)) });
 export type CreateTaskRequest = Infer<typeof createTask>;
 
 const { goal, agent, model, space, docks, writes, title, urgent } = newTask.fields;
@@ -256,7 +261,9 @@ export const BODIES = {
   "POST /tasks/:id/assign": object({ agent: maybe(name), model: maybe(nullable(name)) }),
   "POST /tasks/:id/messages": object({ text, holdSeconds: maybe(number), attachments: maybe(list(whole)), wake: maybe(flag) }),
   "DELETE /messages/:id": nothing,
-  "POST /tasks/:id/attachments": newAttachment,
+  /** For a task that you create within a day. */
+  "POST /attachments": FILE,
+  "POST /tasks/:id/attachments": FILE,
   "POST /tasks/:id/references": referenceInput,
   "DELETE /tasks/:id/references": object({ kind: name, id: name }),
   "POST /references": referenceInput,
@@ -291,8 +298,7 @@ export const BODIES = {
   "POST /turn/tell": object({ task: whole, text }),
   "POST /turn/tasks": object({ task: childTask }),
   "POST /turn/references": object({ reference: referenceInput }),
-  "POST /turn/attachments": newAttachment,
-  "POST /turn/attachments/fetch": object({ id: whole }),
+  "POST /turn/attachments": FILE,
 } satisfies Record<string, Schema>;
 
 /** The body of a write; for everything else there is none. */

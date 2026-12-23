@@ -50,7 +50,7 @@ describe("spaces", () => {
     const { as, url, engine } = await start();
     const kim = as("kim");
     const { task } = await kim.createTask({ goal: "the secret plan", space: "team", writes: [] });
-    const { attachment } = await kim.attach(task.id, { name: "a.txt", data: Buffer.from("x").toString("base64") });
+    const { attachment } = await kim.attach(task.id, { name: "a.txt", data: new Blob(["x"]) });
     const claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" })!;
     engine.references.link(task.id, { kind: "pull_request", id: "acme/web#1", state: "open" }, person("kim"));
     engine.endWith(claim.turn.id, claim.token, { kind: "ask", notes: "n", decision: { title: "Publish the secret plan?", background: "Why now." } });

@@ -40,7 +40,7 @@ else {
   spawn("setsid", ["sleep", "300"], { stdio: "ignore" }).unref();
   const result = { uid: process.getuid(), HOME, USER, sock: SSH_AUTH_SOCK ?? null, read, cwd: process.cwd(), args: process.argv.length };
   const [, id] = /tjorch turn fetch (\\d+)/.exec(brief) ?? [];
-  if (id) result.file = Buffer.from((await post("attachments/fetch", { id: Number(id) })).data, "base64").toString();
+  if (id) result.file = await (await fetch(TJORCH_URL + "/api/v1/turn/attachments/" + id, { headers: { authorization: "Turn " + TJORCH_TURN + "." + TJORCH_TOKEN } })).text();
   result.child = (await post("tasks", { task: { goal: "read it for me", agent: "own" } })).error;
   try { writeFileSync("made.txt", "by the agent"); result.wrote = true; } catch (err) { result.wrote = err.code; }
   await post("end", { ending: { kind: "stuck", notes: "n", reason: JSON.stringify(result) } });
@@ -108,7 +108,7 @@ describe.skipIf(!possible)("an agent that runs as another user", () => {
     const repo = join(theirs, "repo");
     execFileSync(join(bin, "sudo"), ["-n", "-H", "-u", "agent", "--preserve-env=", "--", "sh", "-c", `git init -qb main ${repo} && cd ${repo} && git -c user.name=a -c user.email=a@a commit -q --allow-empty -m 1`]);
     const task = engine.createTask({ goal: "look around", agent: "apart", space: spaceAt(engine, repo), writes: [{ directory: ".", worktree: true }] }, person("jo"));
-    await api.attach(task.id, { name: "plan.txt", data: Buffer.from("the plan").toString("base64") });
+    await api.attach(task.id, { name: "plan.txt", data: new Blob(["the plan"]) });
     const seen = JSON.parse(await reason(task.id));
     expect(seen).toMatchObject({
       uid: 2000, HOME: "/tmp", USER: "agent", sock: null,
