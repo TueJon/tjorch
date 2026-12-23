@@ -5,6 +5,8 @@ export interface AgentConfig {
   /** `claude`, `codex`, or `generic` (default) for any other CLI. */
   adapter?: string;
   command: string;
+  /** The OS user the agent runs as. Without one it is the server's own user and can read all the server can, the operator token included. See docs/separate-user.md. */
+  user?: string;
   /** Extra arguments for a headless turn, e.g. the permission mode. */
   args?: string[];
   /** The model, unless a task names another. Belongs here, not into the arguments. */

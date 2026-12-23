@@ -161,6 +161,7 @@ export class TjorchClient {
       checkpoint: (notes: string, o?: WriteOptions) => this.post<{ ok: true }>("/turn/checkpoint", { ...auth, notes }, o),
       createTask: (task: Partial<CreateTaskRequest>, o?: WriteOptions) => this.post<TaskResponse>("/turn/tasks", { ...auth, task }, o),
       link: (reference: ReferenceInput, o?: WriteOptions) => this.post<ReferenceResponse>("/turn/references", { ...auth, reference }, o),
+      fetch: (id: number) => this.post<AttachmentResponse & { data: string }>("/turn/attachments/fetch", { ...auth, id }),
       attach: (file: NewAttachment, o?: WriteOptions) => this.post<AttachmentResponse>("/turn/attachments", { ...auth, ...file }, o),
     };
   }

@@ -12,14 +12,19 @@ export interface EnvironmentOptions {
   passEnv?: string[];
   /** Directory with the `tjorch` executable; put first on the PATH. */
   binDir?: string;
+  /** The user the agent runs as, if it is not the server's. */
+  user?: string | null;
 }
+
+/** What belongs to the server's user and is wrong, or none of the business, of another one. */
+const PERSONAL = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "XDG_*", "SSH_AUTH_SOCK"];
 
 /**
  * The environment of a turn and of a terminal: what is passed on, then the agent's configuration,
  * the context provider's additions and the identity, each over the one before.
  */
 export function agentEnvironment(options: EnvironmentOptions, ...layers: Array<Record<string, string> | undefined>): Record<string, string> {
-  const names = [...PASSED, ...(options.passEnv ?? [])];
+  const names = [...PASSED.filter((name) => !options.user || !PERSONAL.includes(name)), ...(options.passEnv ?? [])];
   const passed = Object.entries(process.env).filter(([name]) => names.some((n) => (n.endsWith("*") ? name.startsWith(n.slice(0, -1)) : n === name)));
   const env: Record<string, string> = Object.assign(Object.fromEntries(passed), ...layers);
   if (options.binDir) env.PATH = [options.binDir, env.PATH].filter(Boolean).join(":");

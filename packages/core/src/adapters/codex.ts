@@ -119,8 +119,17 @@ function lastReset(quotas: Quota[]): string | null {
 
 const TAIL = 512 * 1024;
 
+/** Null also when the files belong to another user, who does not let the server read them. */
+function readSession(home: string, threadId: string): ReturnType<typeof readSessionFile> {
+  try {
+    return readSessionFile(home, threadId);
+  } catch {
+    return null;
+  }
+}
+
 /** The last token count in a thread's session file: what the thread has used, its context, the quota. */
-function readSession(home: string, threadId: string): { total: Tokens; context: number; quotas: Quota[] } | null {
+function readSessionFile(home: string, threadId: string): { total: Tokens; context: number; quotas: Quota[] } | null {
   const file = sessionFile(home, threadId);
   if (!file) return null;
   const fd = openSync(file, "r");

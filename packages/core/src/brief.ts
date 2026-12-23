@@ -24,16 +24,18 @@ const RESUMED = "## How to end this turn\nAs before: exactly one `tjorch turn` c
 /**
  * The brief of a turn. A fresh agent gets the goal, the saved notes and the instructions. A resumed
  * one already has them in its context and gets only what is new: why it runs and what changed.
- * `checkouts` says where the task writes, `binDir` where the `tjorch` command is.
+ * `checkouts` says where the task writes, `binDir` where the `tjorch` command is, `user` as which other
+ * user the agent runs; it cannot read files of the server then and has them sent.
  */
-export function renderBrief(data: BriefData, checkouts?: Checkout[], binDir?: string): string {
+export function renderBrief(data: BriefData, checkouts?: Checkout[], { binDir, user = null }: { binDir?: string; user?: string | null } = {}): string {
   const { task, turn, previous } = data;
+  const file = (f: BriefData["files"][number]) => (user === null ? f.path : `${f.name}; get it with: tjorch turn fetch ${f.id}`);
   const fresh = turn.mode === "fresh";
   const parts: string[] = [`# Task ${task.id}: ${task.title}`, `Turn ${turn.seq}. It is ${data.now}.`];
   if (fresh) {
     parts.push("", "## Goal", task.goal);
     const added = data.files.filter((f) => !data.messages.some((m) => m.id === f.messageId));
-    if (added.length) parts.push("", "## Files added to this task", ...added.map((f) => `- ${f.path}`));
+    if (added.length) parts.push("", "## Files added to this task", ...added.map((f) => `- ${file(f)}`));
     if (checkouts) parts.push("", "## Where you write", ...places(checkouts));
     if (data.scope) parts.push("", "## What you may do without asking", data.scope, "Ask before anything beyond that.");
   }
@@ -42,7 +44,7 @@ export function renderBrief(data: BriefData, checkouts?: Checkout[], binDir?: st
   // The likeliest cause besides forgetting it: a login shell that sets its own PATH.
   if (turn.reminder && binDir) why.push(`If your shell does not find \`tjorch\`, run ${join(binDir, "tjorch")}.`);
   if (why.length) parts.push("", "## Why you are running", ...why);
-  if (data.messages.length) parts.push("", "## New messages", ...data.messages.map((m) => [`- ${describeActor(m.from)}, ${m.createdAt}: ${m.text}`, ...data.files.filter((f) => f.messageId === m.id).map((f) => `  with the file ${f.path}`)].join("\n")));
+  if (data.messages.length) parts.push("", "## New messages", ...data.messages.map((m) => [`- ${describeActor(m.from)}, ${m.createdAt}: ${m.text}`, ...data.files.filter((f) => f.messageId === m.id).map((f) => `  with the file ${file(f)}`)].join("\n")));
 
   parts.push("", "## State");
   if (!fresh) parts.push("You continue your own session; your notes are as you left them.");

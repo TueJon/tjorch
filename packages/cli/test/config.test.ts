@@ -30,6 +30,9 @@ describe("config.toml", () => {
     expect(refusal('plugins = "a.js"')).toBe("config.toml: plugins must be a list");
     expect(refusal("holdSeconds = -1")).toBe("config.toml: holdSeconds must not be negative");
     expect(refusal("[agents.x]\nadapter = 'claude'")).toBe("config.toml: agents.x.command is missing");
+    expect(refusal("[agents.x]\ncommand = 'x'\nusr = 'agent'")).toContain('there is no setting "usr" in [agents.x]');
+    expect(refusal("[agents.x]\ncommand = 'x'\nuser = '-u root'")).toBe("config.toml: agents.x.user must be the name of a user");
+    expect(refusal("[accounts.x]\nreserv = 0.2")).toContain('there is no setting "reserv" in [accounts.x]');
     expect(refusal("defaultAgent = 'y'\n[agents.x]\ncommand = 'x'")).toBe('config.toml: defaultAgent is "y", but there is no [agents.y]');
     expect(refusal("turnBudget = 0\n[agents.x]\ncommand = 'x'")).toBe("accepted");
   });

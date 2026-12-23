@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import type { Action, EndTurn, Evidence, NewTask, RiskLevel } from "@tjorch/client";
 import { belongs, client, inTurn, needId, needText, out, parseTime, readArgs, readFile, readOptions, UsageError } from "./context.js";
 
@@ -29,6 +29,7 @@ While you work:
                                                     creates a child task; it writes where you do unless you say otherwise
 
   tjorch turn attach <file>                         keeps a file with the task, for the person or as evidence
+  tjorch turn fetch <id> [<path>]                   writes a file somebody gave you, if you cannot read it where it lies
   tjorch turn link <kind> <id> [--url <url>] [--title <text>] [--state <text>]
                                                     says what the task is about, e.g. pull_request acme/web#12
 
@@ -74,6 +75,7 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       fresh: [1],
       checkpoint: [1],
       attach: [1],
+      fetch: [2],
       link: [2, "url", "title", "state"],
     },
   );
@@ -84,6 +86,13 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
   if (command === "attach") {
     const { attachment } = await turn.attach(readFile(needText(positionals[0], "a file")));
     out(`attached as ${attachment.id}: ${attachment.name}`);
+    return 0;
+  }
+  if (command === "fetch") {
+    const { attachment, data } = await turn.fetch(needId(positionals[0], "the number of a file"));
+    const path = positionals[1] ?? attachment.name;
+    writeFileSync(path, Buffer.from(data, "base64"), { flag: "wx" }); // never over something that is there
+    out(path);
     return 0;
   }
   if (command === "link") {

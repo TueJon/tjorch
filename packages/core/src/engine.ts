@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -8,6 +8,7 @@ import { outOfBudget, refillBudget, spentBudget } from "./budgets.js";
 import { canonicalDirectory, normalizeWrites, overlap } from "./checkouts.js";
 import { Decisions, normalizeQuestion } from "./decisions.js";
 import { Lists } from "./lists.js";
+import { newMarker } from "./process.js";
 import { finished, NEEDS_PERSON, Records } from "./records.js";
 import { References } from "./references.js";
 import { rowToTask, rowToWait } from "./rows.js";
@@ -72,7 +73,7 @@ export interface BriefData {
   awaited: Task[];
   messages: Message[];
   /** Files the agent has not been told of: all of them for a fresh one, otherwise those of the new messages. */
-  files: Array<{ messageId: number | null; path: string }>;
+  files: Array<{ id: number; messageId: number | null; name: string; path: string }>;
   /** True when the previous turn's `done` or `stuck` was set aside because a message had arrived unseen. */
   superseded: boolean;
   /** What an automation's task may do without asking. */
@@ -399,7 +400,7 @@ export class Engine extends Records {
    * Returns null when the task is not queued any more, its budget is used up, or somebody else works
    * in its checkouts.
    */
-  claim(taskId: number, start: { adapter: string; account: string; model?: string | null; cwd: string | null }): ClaimedTurn | null {
+  claim(taskId: number, start: { adapter: string; account: string; model?: string | null; cwd: string | null; user?: string | null }): ClaimedTurn | null {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (task.state !== "queued") return null;
@@ -429,7 +430,7 @@ export class Engine extends Records {
       }
 
       const token = randomBytes(24).toString("base64url");
-      const marker = randomUUID();
+      const marker = newMarker(start.user ?? null);
       const seq = (previous?.seq ?? 0) + 1;
       const briefWait = (this.one("select coalesce(max(id), 0) m from waits where task_id = ?", taskId) as { m: number }).m;
       const res = this.run(
@@ -781,7 +782,7 @@ export class Engine extends Records {
     return {
       task,
       turn,
-      files: files.map((a) => ({ messageId: a.messageId, path: this.attachments.path(a) })),
+      files: files.map((a) => ({ id: a.id, messageId: a.messageId, name: a.name, path: this.attachments.path(a) })),
       previous: previousRow ? this.getTurn(previousRow.id as number) : null,
       waits: waits.map((w) => ({ ...w, outcome: this.decisions.outcome(w) })),
       awaited,

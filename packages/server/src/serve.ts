@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
@@ -86,6 +86,21 @@ export function operatorToken(dataDir: string): string {
 }
 
 /**
+ * Keeps what the server stores to its own user, and returns the files that would give everything away.
+ * Agents of another user pass through the directory to their worktrees, and see nothing on the way.
+ */
+function protect(dataDir: string, otherUsers: boolean): string[] {
+  mkdirSync(join(dataDir, "turns"), { recursive: true });
+  chmodSync(dataDir, otherUsers ? 0o711 : 0o700);
+  chmodSync(join(dataDir, "turns"), 0o700);
+  const files = ["operator-token", "config.toml", "tjorch.db", "server.lock"].map((name) => join(dataDir, name));
+  // SQLite gives its other files the mode of the database, so that is right before it is opened.
+  closeSync(openSync(files[2]!, "a", 0o600));
+  for (const file of files) if (existsSync(file)) chmodSync(file, 0o600);
+  return [...files, join(dataDir, "turns")];
+}
+
+/**
  * One server per data directory: a second one would end the first one's running agents as leftovers.
  * SQLite holds a lock of the operating system on the file, which is gone the moment the process is.
  */
@@ -107,7 +122,7 @@ function lockDataDir(dataDir: string): () => void {
 export async function serve(options: ServeOptions): Promise<Running> {
   const host = options.host ?? "127.0.0.1";
   const log = options.log ?? ((message: string) => process.stderr.write(message + "\n"));
-  mkdirSync(options.dataDir, { recursive: true });
+  const secrets = protect(options.dataDir, Object.values(options.agents).some((agent) => agent.user));
   const unlock = lockDataDir(options.dataDir);
   const db = openDb(join(options.dataDir, "tjorch.db"));
   const engine = new Engine(db, { attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, neverByRule: options.neverByRule, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
@@ -165,6 +180,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     url,
     binDir: options.binDir,
     passEnv: options.passEnv,
+    secrets,
     hub,
     tickMs: options.tickMs,
     killGraceMs: options.run?.killGraceMs,

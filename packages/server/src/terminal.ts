@@ -3,15 +3,14 @@ import type { Duplex } from "node:stream";
 import pty, { type IPty } from "node-pty";
 import { WebSocketServer, type WebSocket } from "ws";
 import { API_PREFIX, type Identity, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
-import { randomUUID } from "node:crypto";
-import { CommandError, MARKER, endMarked, insist, insistEnded, type Argv, type Engine } from "@tjorch/core";
+import { asUser, CommandError, MARKER, endMarked, insist, insistEnded, newMarker, signalMarked, type Argv, type Engine } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import type { Authentication } from "./identity.js";
 
 export interface TerminalsOptions {
   engine: Engine;
   /** The command line that opens a task's session for a person; comes from the adapter and the context provider. */
-  command: (taskId: number) => Promise<Argv>;
+  command: (taskId: number) => Promise<Argv & { user?: string | null }>;
   /** Output kept for clients that connect later. Default 256 KB. */
   replayBytes?: number;
   /** Time between asking the CLI to end and killing it. Default 3000 ms. */
@@ -28,6 +27,8 @@ interface Terminal {
   controller: WebSocket | null;
   cols: number;
   rows: number;
+  /** Marks the processes of the terminal, and says whose they are. */
+  marker: string;
   exited: Promise<void>;
 }
 
@@ -133,17 +134,19 @@ export class Terminals {
     // Preparing the command took time; the server may be stopping, or the session handed back, by now.
     if (!this.accepting || engine.activeWait(session.taskId)?.kind !== "takeover") throw new CommandError("invalid_state", "the session is no longer taken over");
     // Stored before anything is started, so that a crash leaves nothing the next server cannot find.
-    const marker = randomUUID();
+    const marker = newMarker(argv.user ?? null);
     engine.setTerminal(sessionId, marker);
-    const terminal: Terminal = previous ?? { process: null, replay: "", clients: new Map(), controller: null, cols: 120, rows: 40, exited: Promise.resolve() };
+    const terminal: Terminal = previous ?? { process: null, replay: "", clients: new Map(), controller: null, cols: 120, rows: 40, marker, exited: Promise.resolve() };
     let child: IPty;
     try {
-      child = pty.spawn(argv.command, argv.args, { name: "xterm-256color", cwd: argv.cwd, env: { ...argv.env, [MARKER]: marker }, cols: terminal.cols, rows: terminal.rows });
+      const program = asUser(argv.user ?? null, { ...argv, env: { ...argv.env, [MARKER]: marker } });
+      child = pty.spawn(program.command, program.args, { name: "xterm-256color", cwd: program.cwd, env: program.env, cols: terminal.cols, rows: terminal.rows });
     } catch (err) {
       engine.setTerminal(sessionId, null);
       throw err;
     }
     terminal.process = child;
+    terminal.marker = marker;
     const limit = this.options.replayBytes ?? 256 * 1024;
     const broadcast = (message: TerminalServerMessage) => {
       const text = JSON.stringify(message);
@@ -176,6 +179,7 @@ export class Terminals {
     if (child) {
       // The PTY's process leads its own session, so the negative pid reaches everything it started.
       const signal = (name: NodeJS.Signals) => {
+        if (terminal.marker.includes("@")) void signalMarked(terminal.marker, name); // sudo runs as root and is not ours to end
         try {
           process.kill(-child.pid, name);
         } catch {

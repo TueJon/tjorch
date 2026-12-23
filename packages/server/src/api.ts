@@ -1,4 +1,4 @@
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -346,11 +346,21 @@ export function createApi(options: ApiOptions): Server {
   turn("tasks", ({ turnId, token, body }) => {
     const { goal, title, agent, model, context, writes, urgent } = (body.task ?? {}) as NewTask;
     if (context) checkContext(context.provider);
-    if (agent || model) checkAgent(agent ?? engine.getTask(engine.authorizeTurn(turnId, token).taskId).agent, model);
+    const own = engine.getTask(engine.authorizeTurn(turnId, token).taskId).agent;
+    if (agent || model) checkAgent(agent ?? own, model);
+    // Or an agent that is kept from the server's files would ask one that is not to read them.
+    const { user } = options.agents[own] ?? {};
+    if (user && options.agents[agent ?? own]!.user !== user) throw new CommandError("forbidden", `this agent runs as the user "${user}"; its child tasks need an agent that does so too`);
     return answer(engine.createChildTask(turnId, token, { goal, title, agent, model, context, writes, urgent }).id);
   });
   turn("references", (r) => ({ reference: references.link(own(r).taskId, r.body.reference, own(r).by) }));
   turn("attachments", (r) => ({ attachment: attachments.add(own(r).taskId, readFile(r.body), own(r).by) }), 35_000_000);
+  // For an agent that runs as another user and cannot read the server's files.
+  turn("attachments/fetch", (r) => {
+    const attachment = attachments.get(Number(r.body.id));
+    if (attachment.taskId !== own(r).taskId) throw new CommandError("forbidden", `attachment ${attachment.id} belongs to another task`);
+    return { attachment, data: readFileSync(attachments.path(attachment)).toString("base64") };
+  });
 
   const server = createServer((req, res) => {
     // A page on another site can make its own name point here; the Host it sends gives it away.

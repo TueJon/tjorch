@@ -1,11 +1,16 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { constants } from "node:os";
-import { promisify } from "node:util";
+import { asUser, outputOf } from "./user.js";
 
 /** Environment variable that marks every process started for a turn or a terminal. */
 export const MARKER = "TJORCH_RUN";
+
+/** A new marker. It also says as which user the process runs, because nobody else can find and end it. */
+export const newMarker = (user: string | null): string => `${randomUUID()}${user === null ? "" : `@${user}`}`;
+const userOf = (marker: string): string | null => marker.split("@")[1] ?? null;
 
 /** How a process went: `code`, or the `signal` that ended it, or the `error` that kept it from starting. */
 export interface ProcessEnd {
@@ -24,7 +29,7 @@ export interface Supervised {
 export interface ProcessOptions {
   command: string;
   args: string[];
-  cwd: string;
+  cwd: string | null;
   env: Record<string, string>;
   stdin: string | null;
   /** Value of `TJORCH_RUN` in the process and all it starts. */
@@ -42,11 +47,13 @@ const MAX_LINE = 16_000_000;
 
 /** Starts a program without a shell and sees to it that nothing it started outlives it. */
 export function supervise(options: ProcessOptions): Supervised {
-  const { command, args, cwd, env, stdin, marker } = options;
+  const { stdin, marker } = options;
+  const user = userOf(marker);
+  const { command, args, cwd, env } = asUser(user, { ...options, env: { ...options.env, [MARKER]: marker } });
   let child: ReturnType<typeof spawn>;
   try {
     // Its own process group, so that a stop reaches what the program started in the usual way.
-    child = spawn(command, args, { cwd, env: { ...env, [MARKER]: marker }, detached: true, stdio: [stdin === null ? "ignore" : "pipe", "pipe", "pipe"] });
+    child = spawn(command, args, { cwd, env, detached: true, stdio: [stdin === null ? "ignore" : "pipe", "pipe", "pipe"] });
   } catch (err) {
     // spawn can throw before a process exists, e.g. when the arguments are too long
     return { stop() {}, ended: Promise.resolve({ code: null, signal: null, error: (err as Error).message }) };
@@ -78,7 +85,7 @@ export function supervise(options: ProcessOptions): Supervised {
     child.on("exit", async (code, signal) => {
       clearTimeout(force);
       const closed = new Promise((r) => child.once("close", r));
-      signalGroup("SIGKILL");
+      if (user === null) signalGroup("SIGKILL");
       await insistEnded(marker, options.endProcesses ?? endMarked, (why) => options.onLeft?.(why));
       await Promise.race([closed, new Promise((r) => setTimeout(r, 2000))]);
       resolve({ code, signal });
@@ -90,8 +97,10 @@ export function supervise(options: ProcessOptions): Supervised {
   return {
     ended,
     stop() {
-      signalGroup("SIGTERM");
-      force ??= setTimeout(() => signalGroup("SIGKILL"), options.killGraceMs).unref();
+      if (force) return;
+      if (user === null) signalGroup("SIGTERM");
+      else void signalMarked(marker, "SIGTERM");
+      force = setTimeout(() => (user === null ? signalGroup("SIGKILL") : void signalMarked(marker, "SIGKILL")), options.killGraceMs).unref();
     },
   };
 }
@@ -122,10 +131,11 @@ export async function endMarked(markers: string[]): Promise<Ended> {
   for (let pass = 0; left.length && pass < 40; pass++) {
     if (pass) await new Promise((r) => setTimeout(r, Math.min(10 * pass, 100)));
     try {
-      const found = (await marked()).filter((p) => p.pid !== process.pid && left.includes(p.marker));
+      const users = [...new Set(left.map(userOf))];
+      const found = (await Promise.all(users.map(marked))).flat().filter((p) => p.pid !== process.pid && left.includes(p.marker));
       left = left.filter((marker) => found.some((p) => p.marker === marker));
       for (const { pid, marker } of found) {
-        if (await kill(pid, marker)) killed.add(pid);
+        if (await kill(pid, marker, "SIGKILL")) killed.add(pid);
       }
       why = `the processes ${found.map((p) => p.pid).join(", ")} do not end`;
     } catch (err) {
@@ -145,11 +155,22 @@ export async function insistEnded(marker: string, end: typeof endMarked, waiting
   }
 }
 
-/** Kills a process that still carries the marker; by now its number may belong to another one. */
-async function kill(pid: number, marker: string): Promise<boolean> {
+/** Sends a signal to all processes with a marker, once. What it does not reach is ended by `endMarked`. */
+export async function signalMarked(marker: string, signal: NodeJS.Signals): Promise<void> {
+  const found = await marked(userOf(marker)).catch(() => []);
+  await Promise.all(found.filter((p) => p.marker === marker).map(({ pid }) => kill(pid, marker, signal)));
+}
+
+/** Signals a process that still carries the marker; by now its number may belong to another one. */
+async function kill(pid: number, marker: string, signal: NodeJS.Signals): Promise<boolean> {
+  const user = userOf(marker);
+  if (user !== null) {
+    const same = LINUX ? 'grep -qzxF "$2" "/proc/$1/environ"' : 'ps eww -o command= -p "$1" | grep -qF "$2"';
+    return outputOf(user, "/bin/sh", ["-c", `${same} && kill -s "$3" "$1"`, "sh", String(pid), `${MARKER}=${marker}`, signal.slice(3)]).then(() => true, () => false);
+  }
   if ((await markerOf(pid)) !== marker) return false;
   try {
-    process.kill(pid, "SIGKILL");
+    process.kill(pid, signal);
     return true;
   } catch {
     return false; // already gone, or not ours; the next look tells
@@ -158,14 +179,23 @@ async function kill(pid: number, marker: string): Promise<boolean> {
 
 const LINUX = existsSync("/proc/self/environ");
 
-/** All of this user's processes with a marker in the environment they were started with. */
-async function marked(): Promise<Array<{ pid: number; marker: string }>> {
+/** All processes of a user, by default the server's own, with a marker in the environment they were started with. */
+async function marked(user: string | null): Promise<Array<{ pid: number; marker: string }>> {
+  if (user !== null && LINUX) {
+    // The last line tells a look that found nothing from one that did not happen.
+    const found = await outputOf(user, "/bin/sh", ["-c", `cd /proc && grep -zH "^${MARKER}=" [0-9]*/environ 2>/dev/null | tr "\\0" "\\n"; echo looked`]);
+    if (!found.endsWith("looked\n")) throw new Error(`the processes of ${user} were not looked at`);
+    return found.split("\n").flatMap((line) => {
+      const [, pid, marker] = /^(\d+)\/environ:\w+=(.+)$/.exec(line) ?? [];
+      return pid ? [{ pid: Number(pid), marker: marker! }] : [];
+    });
+  }
   if (LINUX) {
     const pids = (await readdir("/proc")).filter((name) => /^\d+$/.test(name)).map(Number);
     const markers = await Promise.all(pids.map(markerOf));
     return pids.flatMap((pid, i) => (markers[i] ? [{ pid, marker: markers[i] }] : []));
   }
-  return (await ps("axeww", "-o", "pid=,command=")).split("\n").flatMap((line) => {
+  return (await outputOf(user, "ps", ["axeww", "-o", "pid=,command="])).split("\n").flatMap((line) => {
     const marker = markerIn(line.split(" "));
     return marker ? [{ pid: parseInt(line, 10), marker }] : [];
   });
@@ -174,9 +204,7 @@ async function marked(): Promise<Array<{ pid: number; marker: string }>> {
 /** The marker of one process; null when it has none, is gone, or belongs to somebody else. */
 async function markerOf(pid: number): Promise<string | null> {
   if (LINUX) return readFile(`/proc/${pid}/environ`, "utf8").then((text) => markerIn(text.split("\0")), () => null);
-  return ps("eww", "-o", "command=", "-p", String(pid)).then((text) => markerIn(text.split(" ")), () => null);
+  return outputOf(null, "ps", ["eww", "-o", "command=", "-p", String(pid)]).then((text) => markerIn(text.split(" ")), () => null);
 }
 
 const markerIn = (words: string[]): string | null => words.findLast((word) => word.startsWith(`${MARKER}=`))?.slice(MARKER.length + 1).trim() || null;
-
-const ps = async (...args: string[]): Promise<string> => (await promisify(execFile)("ps", args, { maxBuffer: 512 * 1024 * 1024, timeout: 10_000 })).stdout;

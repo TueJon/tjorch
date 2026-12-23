@@ -1,13 +1,13 @@
-import { execFile } from "node:child_process";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { promisify } from "node:util";
 import type { ContextProvider } from "@tjorch/plugin-api";
+import { outputOf } from "./user.js";
 import { CommandError, type Checkout, type Task, type Write, type WriteInput } from "./types.js";
 
-const exec = promisify(execFile);
-const git = async (cwd: string, ...args: string[]): Promise<string> => (await exec("git", args, { cwd })).stdout.trim();
-const exists = (dir: string, ref: string): Promise<boolean> => git(dir, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`).then(() => true, () => false);
+/** Git in a directory, run by the user the agent runs as: what it creates belongs to them. */
+type Git = (dir: string, ...args: string[]) => Promise<string>;
+const gitOf = (user: string | null): Git => async (dir, ...args) => (await outputOf(user, "git", ["-C", dir, ...args])).trim();
+const exists = (git: Git, dir: string, ref: string): Promise<boolean> => git(dir, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`).then(() => true, () => false);
 
 /** The canonical path, so two spellings of one directory cannot be taken for two. */
 export function canonicalDirectory(path: string): string {
@@ -15,8 +15,8 @@ export function canonicalDirectory(path: string): string {
     const real = realpathSync(path);
     if (!statSync(real).isDirectory()) throw new Error("not a directory");
     return real;
-  } catch {
-    throw new CommandError("invalid_input", `"${path}" is not an existing directory`);
+  } catch (err) {
+    throw new CommandError("invalid_input", (err as NodeJS.ErrnoException).code === "EACCES" ? `the server is not allowed into "${path}"` : `"${path}" is not an existing directory`);
   }
 }
 
@@ -37,7 +37,18 @@ export function directoryContext(directories: string[] = []): ContextProvider {
 }
 
 /** As git sees it: a file that points to the repository, or a directory with a HEAD. Sandboxes leave empty `.git` directories behind. */
-const isCheckout = (dir: string): boolean => existsSync(join(dir, ".git", "HEAD")) || (statSync(join(dir, ".git"), { throwIfNoEntry: false })?.isFile() ?? false);
+function isCheckout(dir: string): boolean {
+  const git = join(dir, ".git");
+  try {
+    const found = statSync(git, { throwIfNoEntry: false });
+    if (!found?.isDirectory()) return !!found;
+    accessSync(git, constants.X_OK);
+  } catch {
+    // Guessing "no" would lock the wrong directory.
+    throw new CommandError("invalid_input", `the server is not allowed into ${git}, so it cannot tell which checkout this is`);
+  }
+  return existsSync(join(git, "HEAD"));
+}
 
 /** The root of the git checkout a directory is in, or the directory itself outside of git. */
 function checkoutOf(directory: string): { path: string; git: boolean } {
@@ -94,17 +105,20 @@ export class Checkouts {
   }
 
   /** Creates the worktrees that do not exist yet. Repeatable: called before every turn. */
-  async prepare(task: Task): Promise<void> {
+  async prepare(task: Task, user: string | null = null): Promise<void> {
+    const git = gitOf(user);
+    // Another user creates its worktrees itself, in a directory that is open to all like that for temporary files.
+    if (user !== null && task.writes.some((w) => w.worktree)) mkdirSync(this.root, { recursive: true }), chmodSync(this.root, 0o1777);
     for (const { checkout, path, branch, base } of this.of(task)) {
       if (branch === null) continue;
-      if (existsSync(path)) {
+      if (await git(path, "rev-parse", "--git-dir").then(() => true, () => existsSync(path))) {
         // A directory with the right name is not enough: it has to be this repository's worktree on this task's branch.
         const [head, common, own] = await Promise.all([git(path, "rev-parse", "--abbrev-ref", "HEAD"), git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"), git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")]).catch(() => []);
         if (head !== branch || !common || common !== own) throw new Error(`${path} exists but is not the worktree of this task (branch ${branch} of ${checkout}); move it away`);
         continue;
       }
       // A reopened task finds its branch again.
-      const from = (await exists(checkout, `refs/heads/${branch}`)) ? [path, branch] : ["-b", branch, path, await this.startOf(task, checkout, base)];
+      const from = (await exists(git, checkout, `refs/heads/${branch}`)) ? [path, branch] : ["-b", branch, path, await this.startOf(git, task, checkout, base)];
       await git(checkout, "worktree", "add", "--no-track", ...from);
     }
   }
@@ -114,19 +128,20 @@ export class Checkouts {
    * created from, else the repository's default branch. Never what happens to be checked out in the
    * shared checkout: that may be somebody's half-done work.
    */
-  private async startOf(task: Task, checkout: string, base: string | null): Promise<string> {
+  private async startOf(git: Git, task: Task, checkout: string, base: string | null): Promise<string> {
     if (base) {
-      if (!base.startsWith("-") && (await exists(checkout, base))) return base;
+      if (!base.startsWith("-") && (await exists(git, checkout, base))) return base;
       throw new Error(`${checkout} has no branch or commit "${base}" to start from`);
     }
-    if (task.parentId !== null && (await exists(checkout, `refs/heads/${branchOf(task.parentId)}`))) return branchOf(task.parentId);
-    for (const ref of ["refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"]) if (await exists(checkout, ref)) return ref;
+    if (task.parentId !== null && (await exists(git, checkout, `refs/heads/${branchOf(task.parentId)}`))) return branchOf(task.parentId);
+    for (const ref of ["refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"]) if (await exists(git, checkout, ref)) return ref;
     throw new Error(`${checkout} has no default branch (origin/HEAD, main or master); name the base of the worktree`);
   }
 
   /** Removes the task's worktrees. Not by force: one with uncommitted work stays, and git says why. The branches always stay. */
-  async release(task: Task): Promise<void> {
-    for (const { checkout, path, branch } of this.of(task)) if (branch !== null && existsSync(path)) await git(checkout, "worktree", "remove", path);
+  async release(task: Task, user: string | null = null): Promise<void> {
+    const git = gitOf(user);
+    for (const { checkout, path, branch } of this.of(task)) if (branch !== null && existsSync(join(this.root, `task-${task.id}`))) await git(checkout, "worktree", "remove", path);
   }
 }
 

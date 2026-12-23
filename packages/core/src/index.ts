@@ -13,7 +13,7 @@ export { describeCheck, describeWait, waitKey, checkKey, canonical } from "./wai
 export { Automations } from "./automations.js";
 export { adapterOf, claudeAdapter, codexAdapter, genericAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
 export { runTurn, settle, type Launch, type RunContext, type RunningTurn, type Stop } from "./runner.js";
-export { MARKER, endMarked, insistEnded, supervise, type Ended } from "./process.js";
+export { MARKER, endMarked, insistEnded, newMarker, signalMarked, supervise, type Ended } from "./process.js";
 export { insist, within } from "./patience.js";
 export { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 export { OutputHub, Recorder, readEntries, turnOutputFile } from "./output.js";
@@ -23,5 +23,6 @@ export type { Argv, CheckProvider, CommandRequest, ContextProvider } from "@tjor
 export { Accounts, type AccountConfig, type Refusal } from "./accounts.js";
 export { Dispatcher, type DispatcherOptions } from "./dispatcher.js";
 export { gitCommitCheck } from "./git-check.js";
+export { asUser, checkUser, type Program } from "./user.js";
 export { cronMatches, fieldsOf, isDue, parseCron } from "./cron.js";
 export { Findings, parseReports } from "./findings.js";

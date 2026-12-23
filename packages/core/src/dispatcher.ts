@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { Accounts, Refusal } from "./accounts.js";
 import { adapterOf, type AgentAdapter, type AgentConfig } from "./adapters/index.js";
 import { renderBrief } from "./brief.js";
@@ -11,6 +12,7 @@ import { finished } from "./records.js";
 import { runTurn, settle, type RunningTurn } from "./runner.js";
 import type { Task } from "./types.js";
 import { insist, within } from "./patience.js";
+import { checkUser } from "./user.js";
 
 export interface DispatcherOptions {
   agents: Record<string, AgentConfig>;
@@ -25,6 +27,8 @@ export interface DispatcherOptions {
   url: string;
   /** Directory that contains the `tjorch` executable; first on the PATH of turns and terminals. */
   binDir?: string;
+  /** Files an agent that runs as another user must not be able to read; nothing is started if it can. */
+  secrets?: string[];
   /** Names of further environment variables of the server that agents get. */
   passEnv?: string[];
   hub?: OutputHub;
@@ -65,6 +69,7 @@ export class Dispatcher {
   private releasing = new Set<number>();
   /** What the plugin that chooses accounts said about a queued task; without `choice` while it is being asked. */
   private accounts = new Map<number, { choice?: Account | Refusal; until: number }>();
+  private users = new Map<string, Promise<{ home: string }>>();
   private timer: NodeJS.Timeout | undefined;
   private soon: NodeJS.Immediate | undefined;
   private stopping = false;
@@ -233,19 +238,33 @@ export class Dispatcher {
     );
   }
 
+  /** The home directory of the user an agent runs as, once it is certain that the user cannot read the server's secrets. Null for the server's own user. */
+  private async homeOf(user: string | null): Promise<string | null> {
+    if (user === null) return null;
+    let checked = this.users.get(user);
+    if (!checked) {
+      const { binDir, secrets = [] } = this.options;
+      this.users.set(user, (checked = checkUser(user, secrets, binDir ? join(binDir, "tjorch") : null)));
+      checked.catch(() => this.users.delete(user)); // looked at again with the next start
+    }
+    return (await checked).home;
+  }
+
   /** Where the agent of a task starts, with the task's worktrees there. */
-  private async place(task: Task, provider: ContextProvider): Promise<string | null> {
+  private async place(task: Task, provider: ContextProvider, user: string | null): Promise<string | null> {
     const { directory } = await this.ask(provider, "open", provider.open(task.context));
-    await within(this.options.checkouts.prepare(task), this.options.providerTimeoutMs ?? 60_000, "git");
+    await within(this.options.checkouts.prepare(task, user), this.options.providerTimeoutMs ?? 60_000, "git");
     return startDirectory(directory, this.options.checkouts.of(task));
   }
 
   private async begin(task: Task, slot: Slot, account: Account, config: AgentConfig, adapter: AgentAdapter, provider: ContextProvider): Promise<void> {
     let claim: ClaimedTurn | null = null;
     try {
-      const cwd = await this.place(task, provider);
+      const user = config.user ?? null;
+      const home = await this.homeOf(user);
+      const cwd = await this.place(task, provider, user);
       const model = task.model ?? config.model ?? null;
-      claim = this.engine.claim(task.id, { adapter: adapter.id, account: account.account, model, cwd });
+      claim = this.engine.claim(task.id, { adapter: adapter.id, account: account.account, model, cwd, user });
       if (!claim) {
         // It was stopped or closed while its start was being prepared.
         this.engine.leaveCheckouts(task.id);
@@ -253,7 +272,7 @@ export class Dispatcher {
         return void this.slots.delete(task.id);
       }
       const resume = claim.turn.mode === "resume" ? claim.session.nativeId : null;
-      const headless = adapter.headless(config, { brief: renderBrief(this.engine.briefData(claim.turn.id), this.options.checkouts.of(task), this.options.binDir), resume, model });
+      const headless = adapter.headless(config, { brief: renderBrief(this.engine.briefData(claim.turn.id), this.options.checkouts.of(task), { binDir: this.options.binDir, user }), resume, model });
       const argv = await this.ask(provider, "command", provider.command(cwd, { agent: adapter.id, command: config.command, args: headless.args, mode: "headless", context: task.context, taskId: task.id, sessionId: claim.session.id }));
       // A stop or take-over that came while the command was being prepared found no process to stop.
       // The turn is settled here, without ever starting the agent.
@@ -262,11 +281,11 @@ export class Dispatcher {
         return void this.slots.delete(task.id);
       }
       // The identity of the turn comes last: it replaces whatever the layers before it carried.
-      const env = agentEnvironment(this.options, config.env, account.env, argv.env, { TJORCH_URL: this.options.url, TJORCH_TASK: String(task.id), TJORCH_TURN: String(claim.turn.id), TJORCH_TOKEN: claim.token });
+      const env = agentEnvironment({ ...this.options, user }, config.env, account.env, argv.env, { TJORCH_URL: this.options.url, TJORCH_TASK: String(task.id), TJORCH_TURN: String(claim.turn.id), TJORCH_TOKEN: claim.token });
       slot.run = (this.options.runTurn ?? runTurn)(
         this.engine,
         claim,
-        { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env }), limits: config },
+        { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env } }), limits: config },
         { hub: this.options.hub, onQuotas: (quotas) => this.options.accounts.noteQuotas(account.account, quotas), killGraceMs: this.options.killGraceMs, endProcesses: this.options.endProcesses, outputFile: turnOutputFile(this.options.dataDir, claim.turn.id), log: this.options.log },
       );
       void slot.run.done.finally(() => {
@@ -296,7 +315,7 @@ export class Dispatcher {
     if (this.releasing.has(taskId)) return;
     this.releasing.add(taskId);
     try {
-      await within(this.options.checkouts.release(task), this.options.providerTimeoutMs ?? 60_000, "git");
+      await within(this.options.checkouts.release(task, this.options.agents[task.agent]?.user ?? null), this.options.providerTimeoutMs ?? 60_000, "git");
     } catch (err) {
       this.options.log?.(`the worktrees of task ${taskId} stay: ${err instanceof Error ? err.message.trim() : err}`);
     } finally {
@@ -308,7 +327,7 @@ export class Dispatcher {
    * The command line that opens a task's session in a terminal. It comes from the same adapter and
    * the same provider as a turn, so a person works under the same rules as the agent.
    */
-  async terminal(taskId: number): Promise<Argv & { sessionId: number }> {
+  async terminal(taskId: number): Promise<Argv & { sessionId: number; user: string | null }> {
     const task = this.engine.getTask(taskId);
     const session = this.engine.currentSession(taskId);
     const config = this.options.agents[task.agent];
@@ -316,10 +335,12 @@ export class Dispatcher {
     const provider = this.provider(task.context.provider);
     if (!session?.nativeId || !config || !adapter?.terminal || !provider) throw new Error(`the session of task ${taskId} cannot be opened in a terminal`);
     // The person may work where another task holds the lock: they see what they are doing.
-    const cwd = await this.place(task, provider);
+    const user = config.user ?? null;
+    await this.homeOf(user);
+    const cwd = await this.place(task, provider, user);
     const argv = await this.ask(provider, "command", provider.command(cwd, { agent: adapter.id, command: config.command, args: adapter.terminal(config, { nativeId: session.nativeId, model: session.model }), mode: "terminal", context: task.context, taskId, sessionId: session.id }));
     // A person at the terminal is not a turn: there is no turn token.
-    return { ...argv, env: agentEnvironment(this.options, config.env, this.options.accounts.env(session.account), argv.env, { TJORCH_URL: this.options.url, TJORCH_TASK: String(taskId) }), sessionId: session.id };
+    return { ...argv, user, env: agentEnvironment({ ...this.options, user }, config.env, this.options.accounts.env(session.account), argv.env, { TJORCH_URL: this.options.url, TJORCH_TASK: String(taskId) }), sessionId: session.id };
   }
 
   /** Whether the agent of a task has a CLI session a person could open. */
