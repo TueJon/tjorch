@@ -153,7 +153,7 @@ async function taskView(id) {
       d.changed && h("div", { class: "text" }, `You had answered this. Then something changed: ${JSON.stringify(d.changed.evidence)}`),
       h("strong", null, d.title),
       h("div", { class: "text" }, d.background),
-      d.details && h("details", { class: "turn" }, h("summary", null, "Details"), h("div", { class: "text" }, d.details)),
+      d.details && fold(`decision ${d.id}`, "Details", d.details),
       d.evidence && evidenceBlock(d.evidence),
       d.answer
         ? [
@@ -192,7 +192,7 @@ async function taskView(id) {
     h("h1", null, `#${task.id} ${task.title}`),
     h("div", { class: "meta" }, badge(task, wait), h("span", null, `agent ${task.agent}`), h("span", null, `space ${task.space}`), task.parentId && h("a", { href: `#/task/${task.parentId}` }, `child of #${task.parentId}`), h("span", null, `updated ${ago(task.updatedAt)}`)),
     needs,
-    task.result && h("div", { class: "panel box" }, h("strong", null, task.result.split("\n")[0]), task.result.includes("\n") && h("details", { class: "turn" }, h("summary", null, "Details"), h("div", { class: "text" }, task.result.split("\n").slice(1).join("\n").trim()))),
+    task.result && h("div", { class: "panel box" }, h("strong", null, task.result.split("\n")[0]), task.result.includes("\n") && fold(`result ${task.id}`, "Details", task.result.split("\n").slice(1).join("\n").trim())),
     h(
       "div",
       { class: "actions" },
@@ -247,6 +247,11 @@ function entryText(e) {
 }
 
 const openTurns = new Set();
+/** A text shown only on request. The view is drawn anew every few seconds, and what was opened stays open. */
+const unfolded = new Set();
+const fold = (key, title, text) =>
+  h("details", { class: "turn", open: unfolded.has(key), ontoggle: (e) => (e.target.open ? unfolded.add(key) : unfolded.delete(key)) }, h("summary", null, title), h("div", { class: "text" }, text));
+
 function turnBlock(turn, latest) {
   const running = turn.endedAt === null;
   const pre = h("pre", { class: "log" }, "…");
@@ -392,7 +397,6 @@ async function instructionsView(named) {
   const { spaces } = await getMeta();
   const space = named ?? spaces[0].id;
   const [{ parts, brief }, ...histories] = await Promise.all([api("GET", `/instructions?space=${space}`), ...["installation", "space"].map((part) => api("GET", `/instructions/${part}/versions?space=${space}`))]);
-  const fold = (title, text) => h("details", { class: "turn" }, h("summary", null, h("span", { class: "grow" }, title), h("span", { class: "sub" }, `${new Blob([text]).size} bytes`)), h("div", { class: "text" }, text));
   const editor = (part, title, { items: versions }) => {
     const current = parts[part];
     const input = h("textarea", { rows: 10 });
@@ -421,8 +425,8 @@ async function instructionsView(named) {
     editor("installation", "For everybody", histories[0]),
     editor("space", `For the space ${spaces.find((s) => s.id === space)?.title ?? space}`, histories[1]),
     h("h2", null, "The rest"),
-    fold("The protocol, part of tjorch", parts.protocol.text),
-    fold("A whole brief of a new task here", brief.text),
+    fold("protocol", `The protocol, part of tjorch: ${parts.protocol.bytes} bytes`, parts.protocol.text),
+    fold("brief", `A whole brief of a new task here: ${brief.bytes} bytes`, brief.text),
   );
 }
 

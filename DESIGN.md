@@ -8,8 +8,8 @@ tjorch runs coding agents on tasks. One server process, one SQLite file, any age
 2. **No guessing.** tjorch never infers progress from prose and never repeats work whose effects it cannot
    know. A failure is recorded and handed to a person, except where it is provably not the task's fault.
 3. **Waiting costs no agent.** A waiting task hangs on a condition the server looks at. Every wait ends.
-4. **Only a person decides.** An agent cannot answer a question, and a rule answers only what a person has
-   allowed in advance.
+4. **Only a person decides.** Neither an agent nor the server answers a question. What an agent may do without
+   asking is a text it reads; the server enforces limits (budgets, spaces, tokens), not judgement.
 5. **One way to do each thing.** One store, one dispatcher, one runner, one API for the CLI, the UI, apps
    and agents.
 6. **Small core, extension by plugin.** The core knows no company, no host and no chat app.
@@ -19,21 +19,22 @@ tjorch runs coding agents on tasks. One server process, one SQLite file, any age
 
 | Record | What it holds |
 |---|---|
-| Task | goal, context, writes, agent and model, parent, person it works for, state, notes, result, budget |
+| Space | where tasks live: members, entry dock, docks its tasks may reach, default agent and model, language |
+| Task | goal, space, docks, writes, agent and model, parent, person it works for, state, notes, result, budget |
 | Turn | one run of the agent: session, account, exit, failure, ending, tokens |
 | Session | the agent CLI's own conversation: its id, context size, last use, who holds it |
 | Wait | why a task waits: kind, reason, deadline, the task or check it hangs on, the last evidence. At most one open per task |
 | Decision | a question to a person, its evidence and premise, and the answer |
-| Rule | a standing permission, with every use |
 | Message | a note to a task: queued, delivered to a turn, or cancelled |
-| Automation | schedule, goal, probe, purpose, scope, question budget; its runs and findings |
+| Automation | what starts it, goal, probe, purpose, scope; its runs and findings |
+| Instructions | the text of the installation or of a space, every version |
 | Reference, attachment | what a task is about outside of tjorch; files it was given |
 | Event | increasing id, task, turn, actor, kind, payload: the audit log and the feed of clients and plugins |
 | Receipt | request key and first answer of a write, kept for a month, so that a repeat changes nothing |
 
 A task is `queued`, `running`, `waiting`, `done` or `closed` (ended without a result: closed by a person, or
 its question was rejected). Every change is a command of the `Engine`: one transaction that leaves events.
-Actors are `{kind, id}`, and the kind (`person`, `service`, `agent`, `rule`, `tjorch`) is what the server
+Actors are `{kind, id}`, and the kind (`person`, `service`, `agent`, `tjorch`) is what the server
 verified, so nothing done by a program can look like the work of a person.
 
 ## How a turn ends
@@ -43,7 +44,7 @@ end its turn, save notes, create child tasks, and add references and attachments
 
 | Ending | Meaning | The task then |
 |---|---|---|
-| `done "<result>"` | finished | is done |
+| `done "<what is different now>"` | finished | is done |
 | `ask "<question>" …` | a person decides | waits for the decision |
 | `wait "<reason>" …` | the server looks at a condition | waits for it |
 | `stuck "<reason>"` | the agent cannot continue | waits for a person |
@@ -80,7 +81,7 @@ trying; other tasks go on. What clears its own environment and leaves its proces
 
 | Kind | Ends when |
 |---|---|
-| `decision` | a person, or a rule, has answered |
+| `decision` | a person has answered |
 | `time` | the time has come |
 | `task`, `children` | the tasks are finished, or one of them is stuck with a person |
 | `check` | the check is true |
@@ -102,10 +103,18 @@ when the agent asks for them.
 
 ## Decisions
 
-A question is data: question, what was done, what the answer starts, a risk with a text, two or more options
-with one recommended (or none for free text), and evidence: checks, a comparison, a diff, attachments. It is
-addressed to the person the task works for. An answer names the revision that was shown, so it never lands on
-a question that has changed.
+A question is read by somebody who changes between many topics and does not know this one. It has a `title`,
+the question itself, ending with a question mark (90 characters); a `background`, what this is about and why it
+comes now (280); two or more options with one recommended, or none for free text, each with a label and its
+`effect`, what happens then (120); `details` for everything else, shown only on request; and evidence: checks,
+a comparison, a diff, attachments. Hashes, paths, long ids and commands in title, background and effects are
+refused with the reason and a pointer to the details. The same holds for the title of a task that an agent or
+a program creates (90), and for the first line of a result (140), which says what is different now. The limits
+are in one place (`texts.ts`) and configurable (`[texts]`). What they cannot check, whether a text says
+something, is asked of the agent in its brief, together with the language of the space.
+
+A question is addressed to the person the task works for, and each one is asked by itself, at once. An
+answer names the revision that was shown, so it never lands on a question that has changed.
 
 - **Held.** An answer takes effect after a few seconds (`holdSeconds`, 8 unless configured; a client may
   choose up to 300). Until then nothing has started and it can be taken back, a batch in one call.
@@ -124,62 +133,71 @@ a question that has changed.
 A plain message never answers a question. Where a task waits for a person without a question, a message or
 `resume` of a person ends that; what programs write is read in the next turn.
 
-### Rules
-
-An agent can say what its recommended option does: a class, targets, and facts. A **rule** a person gave
-answers such a question in its own name when class, all targets and all conditions fit; what is not stated
-does not fit. It can be limited to an automation, a project or a task, to a date and a number of uses, and it
-answers only questions to the person who gave it. Every use is counted and listed. The facts are the agent's
-word: what has to be certain belongs into the premise, which the server checks itself.
-
-A rule is asked twice: when the question comes, and when the answer takes effect, because the check of a
-premise can take a while. If it was revoked, changed or has run out in between, the person is asked and the
-use is given back. A rule made from an answer needs one that has taken effect. It allows what was asked and no
-more: the same targets (an asterisk written by the agent is an asterisk), facts and premise. The person sees
-all of it before it applies, and widens it if they want to.
-
 ## Sessions and the brief
 
 A turn continues the task's session if agent, account and model are the same, the last turn ended less than 30
 minutes ago, and the context is known to be below 60,000 tokens. Otherwise it starts fresh. After a hand-back
 and when a task continues by itself, the session is always resumed.
 
-The brief is made from stored state only. A fresh agent gets the goal, the saved notes and the instructions
-(below 2 KB; the rest comes from `tjorch turn --help` and from refusals). A resumed agent has all that and gets
+The brief is made from stored state only. A fresh agent gets the goal, the saved notes, the docks it has, the
+instructions of the installation and of the space, the scope of its automation, and the protocol: how a turn
+ends (1.5 KB; the rest comes from `tjorch turn --help` and from refusals). A resumed agent has all that and gets
 only what is new: the answer, the evidence, messages, how the last turn failed. What a turn was told counts as
 delivered only when it ended cleanly.
 
-## Context and writes
+### Instructions
 
-A **context** says where the agent gets its instructions and tools from; many tasks can share one. **Writes**
-name the git checkouts a task changes. Only these are locked: from the first turn until the task is finished,
-also while it waits, so that nobody builds on work that is not committed. A task that waits for others lets
-those in and comes first again afterwards, but never beside a turn that runs or is being prepared, or a
+What tjorch itself tells an agent can be read in one place (`GET /instructions`): the protocol, which is part of
+tjorch, the text of the installation, which its operator writes, the text of the space, which its members
+write, and the brief they make, with sizes in bytes. A text is saved on the revision it is based on, every
+version is kept, and going back saves an old one again. Agents cannot change them. A session that is resumed
+keeps what it was told when it began; a restart of the task gives it the new text. An empty installation adds
+nothing: the brief of a new task is then about 1.6 KB plus its goal.
+
+## Spaces and docks
+
+A **dock** is a directory with instructions, skills, hooks and tools, as
+[agentdock](https://github.com/TueJon/agentdock) defines it. A **space** is where tasks, questions and
+automations live. It names its members, the **entry dock** in which every task starts, the docks its tasks
+may reach (`always` attached, or `on_request` by a task that names them), the default agent and model, and
+the language its people read. Everybody has a space of their own from the first login.
+
+- Only members see a space, in every list, search, event stream and terminal, and at every address. To others
+  it does not exist. Programs (services) see all.
+- A dock outside of the list is refused, when a task is created and again before each turn. Only the operator
+  can give a space any dock; others can only give what a space of theirs reaches already.
+- A child task stays in the space of its parent. Only a person moves a task. It starts with an empty context
+  in the entry dock of the new space; its notes go along, its children stay.
+
+**This is a rule of the server and no file permission.** All agents of one OS user can read what that user can,
+other docks included. Where that matters, give agents a user of their own
+([docs/separate-user.md](docs/separate-user.md)), or run a second server.
+
+agentdock is the only way a task gets its context. A pinned copy ships in `packages/agentdock`, unchanged, and
+agents are started through its `dock run`, turns and terminals alike. It is a Python program without
+dependencies, so tjorch needs `python3`, 3.9 or newer: without it the server does not start, says so, and has
+created nothing. The docks are those of the user the server runs as, so a `dock` installed beside tjorch sees
+the same ones. Which dock the first space begins in: the one `dock` in the configuration names, or the only one
+there is; with several the server asks for that setting, and with none it makes one in its data directory. The
+interface `Docks` in the core exists for tests and is no setting.
+
+## Writes
+
+**Writes** name the git checkouts a task changes. Only these are locked: from the first turn until the task is
+finished, also while it waits, so that nobody builds on work that is not committed. A task that waits for others
+lets those in and comes first again afterwards, but never beside a turn that runs or is being prepared, or a
 person at the terminal of a session. Who starts gets a checkout before anything is prepared and gives it back
 if nothing comes of it. With `worktree` a task gets a git worktree on the branch
 `tjorch/task-<id>` instead, starting from its parent's branch, the default branch or a named base; a worktree
 with uncommitted work is never removed.
 
-A context provider lists contexts, says where one lies, and builds the command line:
-
-```ts
-interface ContextProvider {
-  id: string;
-  list(person: string): Promise<ContextInfo[]>;
-  open(context: ContextRef): Promise<{ directory: string | null }>;
-  command(cwd: string | null, request: CommandRequest): Promise<Argv>;
-}
-```
-
-`command` gets the agent, its arguments and the mode, so that a turn and a terminal run under the same rules.
-`directory` is built in; `@tjorch/plugin-agentdock` starts agents through `dock run`.
-
 ## What starts, and when
 
-Urgent tasks first, then whoever has waited longest, within `maxParallel` and the limits of the account. Budget,
-checkouts and account are looked at before a task takes a place. A task that could be next and does not start
-says why. One that cannot start goes to a person and blocks no other. Once a task has waited for an hour and only
-running turns are in its way, its checkouts are kept for it, so that others do not take them in turns.
+Urgent tasks first, then whoever has waited longest, within `maxParallel` and the limits of the account.
+Budget, checkouts and account are looked at before a task takes a place. A task that could be next and does
+not start says why. One that cannot start goes to a person and blocks no other. Once a task has waited for
+an hour and only running turns are in its way, its checkouts are kept for it, so that others do not take
+them in turns.
 
 An **account** is a login at a provider: how many turns at once, the environment that selects it, and a
 `reserve` of its quota that agents leave to people. The adapters read how much is used of each window, five
@@ -219,7 +237,20 @@ continue, so a session never has two writers.
 
 ## Automations
 
-A schedule (five-field cron, in a time zone) that creates ordinary tasks. Each minute is served once, also
+What creates ordinary tasks. Its `trigger` says what starts it by itself; every one can also be started by hand.
+
+| Trigger | Starts |
+|---|---|
+| `manual` | only by hand |
+| `schedule` | at the times of a five-field cron expression, in a time zone |
+| `event` | for an event from a plugin (`<plugin>:<name>`), or through a webhook address of its own |
+
+A webhook is opened by its own secret only, as a bearer token or as an HMAC signature of the body. The secret is
+shown once, and a new one ends the old. An event has a key, and the same key starts nothing twice; its payload
+(at most 16 KB) goes into the brief as data, marked as sent from outside. Events run one after the other and
+none is left out.
+
+On a schedule each minute is served once, also
 across restarts and when clocks change: which runs are due is stored together with how far the clock has been
 read. A run missed while the server was down is made up for within `catchUpMinutes` and recorded as missed
 after that, so that nobody takes silence for "all is well". One that was cut off happens once more.
@@ -231,9 +262,10 @@ lasted, and is over only once it has been missing as long. One run creates at mo
 has needed one the longest. Exit codes other
 than 0 are failed runs, reported after two in a row.
 
-An automation states its purpose, what its tasks may do without asking (this goes into their brief), and how
-many questions a month it may ask one by one. Further questions share a group per day. Nothing is answered or
-hidden.
+An automation states its purpose and its scope: what its tasks may do without asking. That is a text for
+their brief; the server compares nothing with it. How many questions its tasks have asked this month is
+counted and shown, and limits nothing. A copy starts switched off. Deleting keeps runs, tasks and questions
+readable.
 
 ## API, people, plugins
 
@@ -246,7 +278,7 @@ hidden.
   verified. The server answers only to its own address and the configured `publicUrls`.
 - **Plugins** get every event in order from a cursor of their own, at least once; `once(key, …)` makes an
   effect happen once. An event a plugin cannot handle is set aside after five tries and reported. They provide
-  checks, contexts, authentication and the choice of accounts.
+  checks, events for automations, authentication and the choice of accounts.
 
 What an agent may not do is enforced by tokens at the API. An agent that runs as the server's own user can read
 the operator token and get around that; one with a `user` of its own cannot.
@@ -260,7 +292,7 @@ packages/
   core/              engine, store, brief, adapters, runner, dispatcher, checks, automations
   server/            HTTP API, terminal, plugin loader, the small reference UI, serve()
   cli/               the `tjorch` binary
-  plugin-agentdock/  contexts from agentdock docks
+  agentdock/         a pinned copy of agentdock, and how docks are found and agents started in them
 ```
 
 ## Decisions that could have gone the other way
@@ -273,13 +305,17 @@ packages/
   hand-back the agent chooses again, knowing the note.
 - **Trust questions of the agent CLIs are not answered by tjorch.** That would mean writing into their
   settings. They appear once, in the terminal, in front of a person.
-- **What is not understood is refused, not ignored.** An option a command does not take, a condition given twice,
-  a field no rule has: with permissions, what is dropped in silence allows more than was meant.
+- **What is not understood is refused, not ignored.** An option a command does not take or a setting nobody
+  knows was meant to say something.
 - **A wrong setting stops the start.** A server that runs with a guessed setting is worse than one that says
   what is wrong with it.
 - **References have no meaning.** That a pull request was merged is something a plugin knows; the core only
-  groups tasks by it.
-- **Question budgets count in UTC days and months.**
+  lists tasks by it.
+- **No standing permissions.** Answers given in advance to classes of actions need the agent to name its action
+  in a fixed form, and the server to judge whether it fits. A text says the same with less, and the agent reads
+  it before it asks.
+- **Questions are not collected.** Each one arrives when it is asked. What notifies people can wait or
+  bundle; the core does not.
 
 ## Not in the core
 

@@ -2,10 +2,11 @@
 
 Run coding agents on tasks. One server, one SQLite file, any agent CLI.
 
-You give tjorch a task with a goal. It starts an agent (Claude Code, Codex, or any other CLI) in your
-project. The agent works in *turns*, and **every turn must end with an explicit ending**: done, a
-question to you, a wait for a condition, stuck, or a fresh start. If an agent crashes or forgets, the
-task comes to you with the reason. tjorch never guesses what an agent meant.
+You give tjorch a task with a goal. It starts an agent (Claude Code, Codex, or any other CLI) in a *dock*, a
+directory with the instructions and tools for this kind of work. The agent works in *turns*, and **every
+turn must end with an explicit ending**: done, a question to you, a wait for a condition, stuck, or a fresh
+start. If an agent crashes or forgets, the task comes to you with the reason. tjorch never guesses what an
+agent meant.
 
 > Status: early. Expect changes before 1.0. [DESIGN.md](DESIGN.md) describes the model and the
 > reasoning, [docs/requirements.md](docs/requirements.md) what is tested and why.
@@ -19,8 +20,8 @@ bookkeeping, not a security boundary.
 
 ## Quick start
 
-Requires Node.js 24 or newer, a C++ compiler for the terminal's native part, and at least one agent
-CLI on your PATH.
+Requires Node.js 24 or newer, Python 3.9 or newer, a C++ compiler for the terminal's native part, and at
+least one agent CLI on your PATH.
 
 ```sh
 git clone https://github.com/TueJon/tjorch.git
@@ -30,7 +31,11 @@ npm link ./packages/cli      # puts `tjorch` on your PATH
 tjorch serve
 ```
 
-In another terminal, in the directory the agent should work in:
+The first start needs a dock. If you use [agentdock](https://github.com/TueJon/agentdock) already, tjorch
+begins in your dock, and asks you to name one if there are several. If you have none, it makes one in
+`~/.tjorch/dock`; write into its `AGENTS.md` what every agent should know.
+
+In another terminal, in the directory the agent should work on:
 
 ```sh
 tjorch task new "Add a --json flag to the export command and cover it with a test"
@@ -58,12 +63,18 @@ Inside a turn the agent uses the same CLI:
 
 | Command | Meaning |
 |---|---|
-| `tjorch turn done "<result>"` | the goal is reached |
-| `tjorch turn ask "<question>" --recommend "<option>" --option "<other>"` | a person decides |
+| `tjorch turn done "<what is different now>"` | the goal is reached |
+| `tjorch turn ask "<question>?" --background "<why now>" --recommend "<option>: <effect>" --option "<other>: <effect>"` | a person decides |
 | `tjorch turn wait "<reason>" --check <name> --arg key=value --until +2h` | wake me when the condition is true |
 | `tjorch turn wait "<reason>" --until <time>` \| `--for-task <id>` \| `--for-children` | wake me then |
 | `tjorch turn stuck "<reason>"` | I cannot continue; a person takes the next move |
 | `tjorch turn fresh "<notes>"` | start me again with an empty context |
+
+You answer questions about many tasks and know none of them by heart. So a question, its background and what
+each option brings about are short and in plain words. tjorch refuses hashes, paths, long ids and commands
+there and tells the agent to put them into `--details`, which you see when you ask for it. The same holds
+for the title of a task an agent creates and the first line of a result. `[texts]` in the configuration has
+the limits.
 
 The next turn often starts without this one's memory. So before it asks, waits or gives up, an agent has to
 save **notes** for whoever continues, with `--notes` or, at any time during the turn, with `tjorch turn
@@ -115,10 +126,43 @@ example an API key, name it: `passEnv = ["ANTHROPIC_API_KEY"]`.
 `turnBudget` and `tokenBudget` limit what a task may use together with the tasks created from it. A spent
 budget is a question to you; it never ends a task. `tjorch pause "<reason>"` lets no new turn start.
 
-## What a task reads and what it writes
+## Spaces and docks
 
-A task's **context** is where the agent gets its instructions from: a directory, or whatever a plugin
-provides. What it **writes** are git checkouts. By default both are the directory you are in.
+A task lives in a **space**. The space says in which dock every task starts, which other docks it may
+have, who sees it, which agent works by default, and in which language questions are written. You have one
+of your own from the first start; make others for teams, customers or anything you want to keep apart:
+
+```sh
+tjorch docks                                                 # the docks of this machine
+tjorch space new shop --entry shop --with tools --on-request billing --member kim --language de
+tjorch task new "Why is the import slow?" --space shop --dock billing
+tjorch task move 12 --to shop                                # begins anew there, with its notes
+```
+
+A dock outside of the list is refused, for people and agents alike, and nobody but the members sees a space,
+its tasks, questions and automations. This is a rule of the server, not a file permission: agents that run as
+one OS user can read whatever that user can.
+
+Docks come from [agentdock](https://github.com/TueJon/agentdock), which ships with tjorch; see
+[docs/agentdock.md](docs/agentdock.md).
+
+## Instructions
+
+Besides the dock, tjorch tells every agent three things: how a turn ends, a text for the whole installation,
+and a text of the space. What an agent may do without asking belongs there.
+
+```sh
+tjorch instructions show --space shop          # all of it, with sizes
+tjorch instructions edit space --space shop    # in your editor
+tjorch instructions versions space --space shop
+tjorch instructions brief --task 12            # exactly what its next agent gets
+```
+
+Only people change them, every version is kept, and agents that start from then on get the new text.
+
+## What a task writes
+
+A task names the git checkouts it changes. By default it is the directory you are in.
 
 ```sh
 tjorch task new "Why is the import slow?" --read-only        # locks nothing
@@ -128,9 +172,6 @@ tjorch task new "Rename the field" --writes ../api --writes ../web
 
 A checkout is locked for its task from the first turn until the task is finished, so that nobody builds on
 half-done work. Tasks with `--worktree` get a git worktree of their own and work side by side.
-
-With `@tjorch/plugin-agentdock` a context can be a dock of
-[agentdock](https://github.com/TueJon/agentdock); see [docs/agentdock.md](docs/agentdock.md).
 
 ## Take over
 
@@ -145,43 +186,40 @@ again shows the screen as it is. The agent continues only after the hand-back, w
 same session. Claude Code and Codex ask once whether you trust a folder you have never opened with them;
 answer that in the terminal.
 
-## Rules
-
-What you keep saying yes to can become a rule. An agent names what it wants to do (`--action merge --target
-acme/web --fact tests=green`), and a rule you gave answers in your name:
-
-```sh
-tjorch rule new --from 12                                    # what you have allowed; shows all of it first
-tjorch rule new --class merge --target "acme/*" --if tests=green --if "lines<=200" --project web --uses 20
-tjorch rule show 3                                           # every use, with its question
-tjorch rule revoke 3
-```
-
-Anything a rule does not clearly cover comes to you, with the reason. The facts are the agent's word; what
-must not be taken on trust goes into a `--premise`, a check the server makes itself. A rule is asked again at
-the moment its answer takes effect, so revoking it also stops what is just under way. `neverByRule` in the
-configuration names what no rule may allow.
-
 ## Automations
 
+An automation creates ordinary tasks: when you start it, on a schedule, or for an event.
+
 ```sh
+tjorch automation new "Write the weekly summary" --title "Weekly summary"          # by hand
 tjorch automation new "Bring the site back to the latest version" \
   --schedule "0 7 * * 1-5" --timezone Europe/Vienna \
   --probe ./examples/sites-probe.py --probe https://example.com/sites.json \
   --purpose "Every site runs the latest version" \
-  --scope "Read anything. Repeat a deployment once." \
-  --questions 4
+  --scope "Read anything. Repeat a deployment once."
+tjorch automation new "Look at the failed build" --webhook   # prints its address and secret, once
+tjorch automation new "Answer the review" --event ci:review  # an event of a plugin
+tjorch automation run 1      # any of them, at any time
 tjorch automation show 1     # runs with outcome and cost, findings, questions asked this month
-tjorch automation run 1
 ```
 
-The probe runs first, without an agent, and prints one JSON line per thing that needs somebody: `{"key":
+`duplicate` makes a copy that is switched off, and `remove` deletes an automation; its runs and tasks can
+still be read. `--scope` is a text for the agent: what it may do without asking.
+
+A **probe** runs first, without an agent, and prints one JSON line per thing that needs somebody: `{"key":
 "…", "title": "…", "body": "…"}`. A new key gets a task. While that is at work, and for a week after it, the
 same key starts nothing; a key the probe stops reporting is over. A failing probe is reported after two
 failures in a row. Without a probe every run creates one task.
 
-Beyond its questions per month an automation's questions are grouped into one per day. They are never
-answered or dropped for you.
+An **event** starts one run, in the order of arrival. It carries a key, so that the same event starts nothing
+twice, and up to 16 KB of JSON that the agent gets as data:
+
+```sh
+curl -X POST http://127.0.0.1:4580/api/v1/webhooks/3 -H "Authorization: Bearer $SECRET" \
+  -H "Idempotency-Key: build-4711" -H "Content-Type: application/json" -d '{"build": 4711}'
+```
+
+Webhooks signed as GitHub does it (`X-Hub-Signature-256`) work as they are.
 
 ## Plugins
 
@@ -201,8 +239,8 @@ export default {
     // Every event in order. If this throws, the same event comes again.
     api.onEvent(async (event) => {
       if (event.kind !== "decision.asked") return;
-      const { question, person } = event.payload.decision;
-      const res = await fetch(api.config.webhook, { method: "POST", body: `${person}: ${question}` });
+      const { title, person } = event.payload.decision;
+      const res = await fetch(api.config.webhook, { method: "POST", body: `${person}: ${title}` });
       if (!res.ok) throw new Error(`the webhook answered ${res.status}`);
     });
   },
@@ -217,9 +255,10 @@ url = "https://ci.example.com"
 webhook = "https://example.com/hook"
 ```
 
-A plugin can provide checks and contexts, choose the account a turn runs on, tell the server who somebody
-is, and use the task commands, also on behalf of a person it has verified. It depends on
-`@tjorch/plugin-api` only. The server refuses a plugin written for another version of that contract.
+A plugin can provide checks, start automations (`api.automations.event`), choose the account a turn runs on,
+tell the server who somebody is, and use the task commands, also on behalf of a person it has verified. It
+depends on `@tjorch/plugin-api` only. The server refuses a plugin written for another version of that
+contract.
 
 ## API
 
@@ -250,7 +289,8 @@ over a session can type in it. Programs answer nothing.
 ## Data
 
 Everything lives in `~/.tjorch` (or `$TJORCH_HOME`): `tjorch.db`, `config.toml`, `operator-token`, the output
-of the turns, attachments and worktrees. Back up the directory while the server is stopped.
+of the turns, attachments and worktrees, and the first dock if tjorch made it. agentdock keeps the list of
+docks in `~/.config/agentdock`. Back up the directory while the server is stopped.
 
 ## Development
 
