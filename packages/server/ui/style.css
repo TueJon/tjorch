@@ -75,5 +75,10 @@ pre.log { margin: 0; padding: 14px; background: #0f1115; color: #d6dae3; border-
 .turn summary::-webkit-details-marker { display: none; }
 .turn { border-top: 1px solid var(--line); }
 .turn:first-child { border-top: 0; }
+table { border-collapse: collapse; margin: 10px 14px; font-size: 14px; }
+caption { text-align: left; color: var(--muted); }
+th, td { text-align: left; padding: 4px 16px 4px 0; border-bottom: 1px solid var(--line); }
+.needs-box > .turn { margin-top: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.needs-box .turn .text { padding: 0 14px 10px; }
 .grow { flex: 1; min-width: 0; }
 @media (max-width: 640px) { main { padding: 16px; } header { padding: 10px 16px; gap: 12px; } .row .sub { display: none; } }

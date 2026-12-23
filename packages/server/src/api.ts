@@ -354,7 +354,7 @@ export function createApi(options: ApiOptions): Server {
     // The UI itself is static and holds no data; everything it shows comes from the API.
     const ui = req.method === "GET" ? UI_FILES[url.pathname] : undefined;
     if (!ui) return void router.handle(req, res, url);
-    res.writeHead(200, { "content-type": ui[1], "cache-control": "no-cache", "content-security-policy": "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'", "x-content-type-options": "nosniff" });
+    res.writeHead(200, { "content-type": ui[1], "cache-control": "no-cache", "content-security-policy": "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'", "x-content-type-options": "nosniff" });
     createReadStream(join(UI_DIR, ui[0])).on("error", () => res.end()).pipe(res);
   });
   // Above the idle timeout of common reverse proxies, so the proxy never reuses a connection the server just closed.
