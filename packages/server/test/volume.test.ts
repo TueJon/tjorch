@@ -99,14 +99,23 @@ describe("after a year", () => {
 
   it("a tick, the start of a turn, its brief and a question of an automation do not slow down either", async () => {
     const { engine } = server;
-    const time = (what: () => unknown) => {
-      const began = performance.now();
-      what();
-      return performance.now() - began;
+    const tasks = engine.queue().slice(0, 7);
+    /** The median of several, each on another task. */
+    const time = (what: (task: number) => unknown) => {
+      const each = tasks.map(({ id }) => {
+        const began = performance.now();
+        what(id);
+        return performance.now() - began;
+      });
+      return each.sort((x, y) => x - y)[3]!;
     };
-    const task = engine.queue()[0]!;
-    let claim!: ReturnType<typeof engine.claim>;
-    const times = { tick: time(() => engine.tick()), start: time(() => (claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" }))), brief: time(() => engine.briefData(claim!.turn.id)), questions: time(() => engine.decisions.askedThisMonth(1)) };
+    const turns = new Map<number, number>();
+    const times = {
+      tick: time(() => engine.tick()),
+      start: time((id) => turns.set(id, engine.claim(id, { adapter: "generic", account: "a", cwd: "/" })!.turn.id)),
+      brief: time((id) => engine.briefData(turns.get(id)!)),
+      questions: time(() => engine.decisions.askedThisMonth(1)),
+    };
     if (process.env.TJORCH_SHOW_TIMES) console.log(times);
     expect(Object.entries(times).filter(([, ms]) => ms >= LIMIT_MS)).toEqual([]);
   });
