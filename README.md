@@ -115,6 +115,23 @@ parallel = 2                  # turns running on it at the same time
 reserve = 0.2                 # agents leave this share of its quota to you
 ```
 
+If you have several logins for one program, name them all. Each new task gets the one that has used the least of its
+quota, and when one is used up in the middle of a task, the next takes over by itself:
+
+```toml
+[agents.codex]
+accounts = ["work", "second"]
+
+[accounts.work]
+env = { CODEX_HOME = "/home/me/.codex-work" }
+reserve = 0.2
+
+[accounts.second]
+env = { CODEX_HOME = "/home/me/.codex-second" }
+```
+
+[docs/agents.md](docs/agents.md#several-accounts) has the rest: shared sessions, prepaid credits, what is known of a quota.
+
 With the `claude`, `codex` and `opencode` adapters tjorch continues a session while it is warm and small
 (under 30 minutes and 60,000 tokens of context by default) and starts fresh otherwise, shows the output as it
 happens, and records tokens and what is known of the quota. The adapter `acp` runs every agent that speaks the
@@ -133,8 +150,8 @@ budget is a question to you; it never ends a task. `tjorch pause "<reason>"` let
 
 `tjorch usage` shows the turns and tokens of the last 30 days; `--by project`, `task`, `automation`, `agent`,
 `model` or `space` tells them apart, `--by day,project` for each day. `tjorch quotas` shows how much of each
-account's quota is used, when it starts anew and when that was measured. The numbers come from the agents
-themselves, with each turn; tjorch does not ask the provider.
+account's quota is used, when it starts anew, when that was measured, and which account a new task gets. The numbers
+come from the agents themselves, with each turn; an idle Codex account is asked through Codex now and then.
 
 ## Spaces and docks
 

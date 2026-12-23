@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Actor, Automation, InstructionsResponse, NewTask, PluginsResponse, SearchHit, Space, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
-import { adapterOf, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, readEntries, renderBrief, usageReport, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
+import { accountsOf, adapterOf, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, readEntries, renderBrief, usageReport, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
@@ -102,8 +102,9 @@ export function createApi(options: ApiOptions): Server {
   };
 
   // ---- the server
-  /** The configured agents and those of plugins, each with the account it runs on. */
-  const agentAccounts = () => Object.entries(options.agents).map(([name, config]) => ({ name, account: config.account ?? name }));
+  const running = (account: string) => options.dispatcher().running(account);
+  /** The configured agents and those of plugins, each with the accounts it runs on. */
+  const agentAccounts = () => Object.entries(options.agents).map(([name, config]) => ({ name, accounts: accountsOf(name, config) }));
   route("GET", "/status", ({ by }): StatusResponse => ({
     you: by,
     version: options.version,
@@ -111,8 +112,8 @@ export function createApi(options: ApiOptions): Server {
     startedAt,
     activeTurns: options.dispatcher().activeTurns,
     pause: engine.getPause(),
-    agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", model: config.model ?? null, account: config.account ?? name, takeOver: opensTerminal(config) })),
-    accounts: options.accounts.list((account) => options.dispatcher().running(account), agentAccounts().map((a) => a.account)),
+    agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", model: config.model ?? null, accounts: accountsOf(name, config), takeOver: opensTerminal(config) })),
+    accounts: options.accounts.list(running, agentAccounts().flatMap((a) => a.accounts)),
     defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
     agentdock: options.agentdock,
     texts: engine.texts,
@@ -120,7 +121,7 @@ export function createApi(options: ApiOptions): Server {
     plugins: options.plugins.names,
   }));
   route("GET", "/usage", (r) => usageReport(engine, { from: text(r, "from"), to: text(r, "to"), by: text(r, "by")?.split(","), spaces: seen(r), limit: number(r, "limit") }));
-  route("GET", "/quotas", () => ({ accounts: options.accounts.quotas(agentAccounts()) }));
+  route("GET", "/quotas", () => options.accounts.quotas(agentAccounts(), running));
   loginRoutes(route, options);
   route("GET", "/agents", async (r) => ({ agents: await options.known.list(r.query.get("fresh") === "true"), offered: await options.known.offered() }));
   route("GET", "/agents/models", async (r) => ({ models: await options.known.models(text(r, "agent") ?? "") }));

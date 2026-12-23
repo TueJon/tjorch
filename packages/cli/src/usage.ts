@@ -29,17 +29,23 @@ export async function usageCommand(args: string[]): Promise<number> {
   return 0;
 }
 
-/** `tjorch quotas`: what the providers last said about each account. */
+/** `tjorch quotas`: what is known about each account, and which one is next. */
 export async function quotasCommand(args: string[]): Promise<number> {
   readOptions("tjorch", "quotas", args, {}, { quotas: [0] });
-  const { accounts } = await client().quotas();
+  const { agents, accounts, chosenByPlugin } = await client().quotas();
   if (!accounts.length) return out("no accounts"), 0;
-  const minute = (time: string | null) => (time === null ? "unknown" : `${time.slice(0, 16).replace("T", " ")}`);
+  const minute = (time: string | null) => (time === null ? "unknown" : time.slice(0, 16).replace("T", " "));
   table(
     ["account", "window", "used", "starts anew", "measured"],
     accounts.flatMap(({ account, windows }) => (windows.length ? windows.map((w) => [account, w.window, w.used === null ? "expired" : `${Math.round(w.used * 100)} %`, minute(w.resetAt), minute(w.measuredAt)]) : [[account, "", "unknown", "", ""]])),
     5,
   );
-  out("times in UTC; a number is from the last turn on the account that reported one");
+  for (const { account, credits, creditsDownTo, heldUntil, problem } of accounts) {
+    if (credits && (credits.unlimited || credits.balance !== 0)) out(`${account}: ${credits.unlimited ? "goes on beyond its quota for money, which turns never do" : `${credits.balance === null ? "some" : number(credits.balance)} credits, ${creditsDownTo === null ? "never spent" : `spent down to ${number(creditsDownTo)}`}`}`);
+    if (heldUntil) out(`${account}: a turn found it used up; none starts on it before ${minute(heldUntil)}`);
+    else if (problem) out(`${account}: ${problem}`);
+  }
+  for (const { name, accounts: own, next } of agents) if (own.length > 1) out(`${name}: ${chosenByPlugin ? "a plugin chooses the account" : next === null ? "no account can start a turn now" : `a new task gets the account ${next}`}`);
+  out("times in UTC; the numbers are what a turn, or the program itself, was last told");
   return 0;
 }

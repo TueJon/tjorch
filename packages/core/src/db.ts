@@ -505,9 +505,15 @@ export const MIGRATIONS: string[] = [
     allowed_at text not null
   );
   `,
-  // What turns have used, by time. It holds all that `usage.ts` adds up, so the turns themselves are not read.
+  // What turns have used, by time: the index holds all that `usage.ts` adds up, so the turns themselves are not read. And accounts beside their quotas.
   `
   create index turns_usage on turns(started_at, task_id, agent, model, input_tokens, cached_tokens, output_tokens);
+
+  create table accounts (
+    account text primary key,
+    held_until text, -- a turn found its quota used up
+    credits text
+  ) without rowid;
   `,
 ];
 

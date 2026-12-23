@@ -103,6 +103,8 @@ type NewWait = { kind: WaitKind; reason: string; until?: string; forTask?: numbe
 
 /** How long to wait before trying again after trouble at the provider; after the last one a person is asked. */
 const RETRY_MINUTES = [1, 5, 15];
+/** How long an account is held whose quota is used up, if nobody knows when it starts anew. */
+const HOLD_MINUTES = 30;
 
 /**
  * The task state machine. Every change to a task goes through one of these commands, each in one
@@ -520,9 +522,9 @@ export class Engine extends Records {
    * Opens a turn on a queued task: decides between a fresh context and resuming the session, hands
    * the queued messages to the turn and takes the task out of the queue, all in one transaction.
    * Returns null when the task is not queued any more, its budget is used up, or somebody else works
-   * in its checkouts.
+   * in its checkouts. `sharedWith` names the accounts whose sessions this one can continue.
    */
-  claim(taskId: number, start: { adapter: string; account: string; model?: string | null; cwd: string; user?: string | null }): ClaimedTurn | null {
+  claim(taskId: number, start: { adapter: string; account: string; sharedWith?: string[]; model?: string | null; cwd: string; user?: string | null }): ClaimedTurn | null {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (task.state !== "queued") return null;
@@ -541,11 +543,11 @@ export class Engine extends Records {
       const wantsFresh = previous?.exit === "ok" && previous.ending?.kind === "fresh";
       const restarted = this.row("tasks", taskId).fresh_next === 1;
       const model = start.model ?? null;
-      // A session belongs to its CLI, its account and its model; on another one it cannot be continued.
-      const same = session?.adapter === start.adapter && session.account === start.account && session.model === model;
+      // A session belongs to its CLI, its account and its model; on another one it cannot be continued, except by accounts that share theirs.
+      const same = session?.adapter === start.adapter && (session.account === start.account || !!start.sharedWith?.includes(session.account)) && session.model === model;
       const resume = !!session?.nativeId && same && session.heldBy === null && !restarted && (forced || (!wantsFresh && warm && small));
       if (session && resume) {
-        this.run("update sessions set resume_next = 0, last_used_at = ? where id = ?", at, session.id);
+        this.run("update sessions set resume_next = 0, account = ?, last_used_at = ? where id = ?", start.account, at, session.id);
       } else {
         const res = this.run("insert into sessions (task_id, adapter, account, model, cwd, created_at, last_used_at) values (?, ?, ?, ?, ?, ?, ?)", taskId, start.adapter, start.account, model, start.cwd, at, at);
         session = this.getSession(Number(res.lastInsertRowid));
@@ -567,6 +569,11 @@ export class Engine extends Records {
       this.emit(taskId, turnId, TJORCH, "turn.started", { seq, reminder, mode: resume ? "resume" : "fresh", sessionId: session.id });
       return { task: this.getTask(taskId), turn: this.getTurn(turnId), session: this.getSession(session.id), token, marker };
     });
+  }
+
+  /** Whether the next turn has to continue the session, warm or not: a person has handed it back, or its last turn was cut off. */
+  mustContinue(taskId: number): boolean {
+    return !!this.one("select 1 from sessions s join tasks t on t.id = s.task_id where t.id = ? and t.fresh_next = 0 and s.resume_next = 1 and s.id = (select max(id) from sessions where task_id = t.id)", taskId);
   }
 
   /** A queued task that cannot start (unknown agent, missing context) goes to a person and leaves the queue. */
@@ -706,6 +713,7 @@ export class Engine extends Records {
       this.run("update turns set ended_at = ?, exit = ?, diagnostic = ?, failure = ?, silent_since = null where id = ?", at, exit, outcome.diagnostic ?? null, failure ? JSON.stringify(failure) : null, turnId);
       if (turn.sessionId !== null) this.run("update sessions set last_used_at = ? where id = ?", at, turn.sessionId);
       this.leaveCheckouts(taskId);
+      if (outcome.failure?.kind === "quota") this.holdAccount(turn, outcome.failure.resetAt);
       this.emit(taskId, turnId, TJORCH, "turn.ended", { exit, diagnostic: outcome.diagnostic ?? null, failure, usage: this.getTurn(turnId).usage });
       // A turn that did not end cleanly may not have read its brief: its messages are delivered again.
       if (exit !== "ok") this.run("update messages set state = 'queued', turn_id = null, delivered_at = null where turn_id = ?", turnId);
@@ -713,6 +721,15 @@ export class Engine extends Records {
       this.settleWaits();
       return this.getTask(taskId);
     });
+  }
+
+  /** Lets no turn start on an account whose quota is used up until it starts anew. Stored with the end of the turn, so that a restart forgets neither. */
+  private holdAccount(turn: Turn, resetAt: string | null): void {
+    const inMinutes = (n: number) => this.hoursFromNow(n / 60);
+    // A time that has passed says nothing, and the clocks of two machines differ.
+    const until = resetAt === null || resetAt <= this.stamp() ? inMinutes(HOLD_MINUTES) : resetAt < inMinutes(1) ? inMinutes(1) : resetAt;
+    this.run("insert into accounts (account, held_until) values (?, ?) on conflict (account) do update set held_until = max(coalesce(held_until, ''), excluded.held_until)", turn.account, until);
+    this.emit(turn.taskId, turn.id, TJORCH, "account.held", { account: turn.account, until });
   }
 
   /** The one place that decides how a task goes on when a turn is over. The first case that fits applies. */
@@ -739,12 +756,18 @@ export class Engine extends Records {
     }
     // One follow-up turn that only asks for the missing ending.
     if (exit === "ok" && !turn.reminder) return this.setState(taskId, "queued");
+    if (failure?.kind === "quota") {
+      // Neither the task's fault nor a person's business. The account is held; the next turn starts on another one, or on this one when its quota does.
+      this.run("update turns set auto_resumed = 1 where id = ?", turn.id);
+      if (session?.nativeId) this.run("update sessions set resume_next = 1 where id = ?", session.id);
+      this.emit(taskId, turn.id, TJORCH, "turn.auto_resume", { failure });
+      return this.setState(taskId, "queued");
+    }
     if (failure && session && this.mayResumeAlone(turn, failure, session)) {
       // Not the task's fault, and the agent's session knows what it was doing: continue without a person.
       this.run("update turns set auto_resumed = 1 where id = ?", turn.id);
       this.run("update sessions set resume_next = 1 where id = ?", session.id);
       this.emit(taskId, turn.id, TJORCH, "turn.auto_resume", { failure });
-      if (failure.kind === "quota") return this.park(taskId, { kind: "time", reason: "the agent's quota is used up", until: failure.resetAt! }, TJORCH);
       if (failure.kind === "transient") return this.park(taskId, { kind: "time", reason: "the provider had trouble; trying again", until: this.retryAt(taskId) }, TJORCH);
       return this.setState(taskId, "queued");
     }
@@ -1097,9 +1120,8 @@ export class Engine extends Records {
    */
   private mayResumeAlone(turn: Turn, failure: Failure, session: Session): boolean {
     if (turn.stopRequested || !session.nativeId) return false;
-    if (failure.kind === "quota" && failure.resetAt === null) return false;
     if (failure.kind === "restart" && failure.planned) return true;
-    return this.resumedAlone(turn.taskId, failure.kind) < ({ quota: 3, transient: RETRY_MINUTES.length, killed: 1, restart: 1 }[failure.kind as string] ?? 0);
+    return this.resumedAlone(turn.taskId, failure.kind) < ({ transient: RETRY_MINUTES.length, killed: 1, restart: 1 }[failure.kind as string] ?? 0);
   }
 
   /** How often the task has continued by itself after such a failure since its last clean turn. */

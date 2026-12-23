@@ -16,12 +16,12 @@ function setup(agents: Record<string, AgentConfig>, accounts: Record<string, Acc
 
 describe("an agent", () => {
   it("is usable when it is installed and logged in, and otherwise says what a person has to do", async () => {
-    const { known, program, dir } = setup({ codex: { adapter: "codex", command: "codex" }, work: { adapter: "codex", command: "codex", account: "work" }, gone: { adapter: "claude", command: "claude" } }, { work: { env: { CODEX_HOME: "/home/me/.codex-work" } } });
+    const { known, program, dir } = setup({ codex: { adapter: "codex", command: "codex" }, work: { adapter: "codex", command: "codex", accounts: ["work"] }, gone: { adapter: "claude", command: "claude" } }, { work: { env: { CODEX_HOME: "/home/me/.codex-work" } } });
     program("codex", '[ "$1 $2" = "login status" ] || exit 9; [ -z "$CODEX_HOME" ]');
     const [codex, work, gone] = await known.list();
-    expect(codex).toMatchObject({ name: "codex", title: "Codex", path: join(dir, "codex"), loggedIn: true, usable: true });
-    expect(work).toMatchObject({ loggedIn: false, usable: false, problem: "not logged in; a person does that with: CODEX_HOME=/home/me/.codex-work codex login" });
-    expect(gone).toMatchObject({ path: null, loggedIn: null, usable: false, problem: 'not installed: there is no program "claude"' });
+    expect(codex).toMatchObject({ name: "codex", title: "Codex", path: join(dir, "codex"), accounts: [{ name: "codex", loggedIn: true, problem: null }], usable: true });
+    expect(work).toMatchObject({ accounts: [{ name: "work", loggedIn: false }], usable: false, problem: "not logged in; a person does that with: CODEX_HOME=/home/me/.codex-work codex login" });
+    expect(gone).toMatchObject({ path: null, accounts: [{ loggedIn: null }], usable: false, problem: 'not installed: there is no program "claude"' });
   });
 
   it("is not logged in when its program finds no login, whatever the exit code; one that cannot be asked is not judged", async () => {
@@ -30,20 +30,30 @@ describe("an agent", () => {
     program("mine", "exit 1");
     program("slow", "exec sleep 5");
     const [opencode, mine, asks, slow] = await known.list();
-    expect(opencode).toMatchObject({ loggedIn: false, usable: false });
-    expect(mine).toMatchObject({ title: null, loggedIn: null, usable: true, problem: null });
-    expect(asks).toMatchObject({ loggedIn: false, problem: "not logged in; a person does that with: mine enter" });
-    expect(slow).toMatchObject({ loggedIn: null, usable: true });
+    expect(opencode).toMatchObject({ accounts: [{ loggedIn: false }], usable: false });
+    expect(mine).toMatchObject({ title: null, accounts: [{ loggedIn: null }], usable: true, problem: null });
+    expect(asks).toMatchObject({ accounts: [{ loggedIn: false }], problem: "not logged in; a person does that with: mine enter" });
+    expect(slow).toMatchObject({ accounts: [{ loggedIn: null }], usable: true });
     program("opencode", "echo '[{\"id\":\"acme\"}]'");
-    expect((await known.list())[0]!.loggedIn).toBe(false); // for a minute
-    expect((await known.list(true))[0]!.loggedIn).toBe(true); // asked anew
+    expect((await known.list())[0]!.accounts[0]!.loggedIn).toBe(false); // for a minute
+    expect((await known.list(true))[0]!.accounts[0]!.loggedIn).toBe(true); // asked anew
   });
 
   it("is not usable while its account is used up", async () => {
     const { known, registry, program } = setup({ mine: { command: "mine" } });
     program("mine", "");
-    registry.noteQuotas("mine", [{ window: "5h", used: 1, resetAt: new Date(Date.now() + 60_000).toISOString(), seenAt: new Date().toISOString() }]);
-    expect((await known.list())[0]).toMatchObject({ usable: false, problem: 'the quota of the account "mine" (5h) is used up' });
+    const resetAt = new Date(Date.now() + 60_000).toISOString();
+    registry.note("mine", { quotas: [{ window: "5h", used: 1, resetAt, seenAt: new Date().toISOString() }] });
+    expect((await known.list())[0]).toMatchObject({ usable: false, problem: `the quota of the account "mine" (5h) is used up, until ${resetAt}` });
+  });
+
+  it("is usable while one of its accounts is, and says what is wrong with the others", async () => {
+    const { known, program } = setup({ codex: { adapter: "codex", command: "codex", accounts: ["one", "two"] } }, { one: { env: { CODEX_HOME: "/one" } }, two: { env: { CODEX_HOME: "/two" } } });
+    program("codex", '[ "$CODEX_HOME" = /two ]');
+    const away = "not logged in; a person does that with: CODEX_HOME=/one codex login";
+    expect((await known.list())[0]).toMatchObject({ usable: true, problem: null, accounts: [{ name: "one", problem: away }, { name: "two", loggedIn: true, problem: null }] });
+    program("codex", "exit 1");
+    expect((await known.list(true))[0]).toMatchObject({ usable: false, problem: `one: ${away}; two: not logged in; a person does that with: CODEX_HOME=/two codex login` });
   });
 
   it("lists its models, one per line or as JSON", async () => {

@@ -45,6 +45,14 @@ describe("config.toml", () => {
     expect(refusal("[agents.x]\ncommand = 'x'\nadapter = 'acp'\npermissions = 'yes'")).toContain('must be "allow" or "reject"');
     expect(refusal("[agents.x]\ncommand = 'x'\nusr = 'agent'")).toContain('there is no setting "usr" in [agents.x]');
     expect(refusal("[agents.x]\ncommand = 'x'\nuser = '-u root'")).toBe("config.toml: agents.x.user must be the name of a user");
+    const two = (agent: string, rest = "") => refusal(`[agents.a]\ncommand = "x"\n${agent}\n[accounts.one]\nenv = { CODEX_HOME = "/one" }\n[accounts.two]\n${rest}`);
+    expect(two('accounts = ["one", "tow"]')).toContain('agents.a: accounts names "tow", but there is no [accounts.tow]; there are: one, two');
+    expect(two('accounts = "one"')).toContain('accounts must be a list of different names');
+    expect(two('accounts = ["one", "two"]', 'env = { CODEX_HOME = "/one" }')).toContain('"one" and "two" are the same login');
+    expect(two('account = "one"')).toContain('there is no setting "account"');
+    expect(two('sharedSessions = "yes"')).toContain("sharedSessions must be true or false");
+    expect(two("", "credits = -1")).toContain("accounts.two.credits must be the number of credits that are kept");
+    expect(two("", "reserve = 20")).toContain("accounts.two.reserve must be a share from 0 to 1");
     expect(refusal("[accounts.x]\nreserv = 0.2")).toContain('there is no setting "reserv" in [accounts.x]');
     expect(refusal("defaultAgent = 'y'\n[agents.x]\ncommand = 'x'")).toBe('config.toml: defaultAgent is "y", but there is no [agents.y]');
     expect(refusal("[texts]\nresultLines = 100")).toContain('there is no setting "resultLines" in [texts]');

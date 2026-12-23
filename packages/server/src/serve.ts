@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, Agents, Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type Docks } from "@tjorch/core";
+import { Accounts, Agents, Automations, Checkouts, Checks, Dispatcher, Engine, Inquiries, OutputHub, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type Docks } from "@tjorch/core";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
@@ -163,6 +163,10 @@ export async function serve(options: ServeOptions): Promise<Running> {
   let dispatcher!: Dispatcher;
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
 
+  const environment = { passEnv: options.passEnv, binDirs: [options.binDir, docks.binDir].filter((dir) => dir !== undefined) };
+  const running = (account: string) => dispatcher.running(account);
+  const inquiries = new Inquiries({ agents, accounts, running, environment, log });
+
   const api: Server = createApi({
     engine,
     automations,
@@ -178,7 +182,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     authentication,
     allowed,
     agents,
-    known: new Agents({ agents, accounts, running: (account) => dispatcher.running(account), environment: { passEnv: options.passEnv, binDirs: [options.binDir, docks.binDir].filter((dir) => dir !== undefined) } }),
+    known: new Agents({ agents, accounts, running, environment }),
     defaultAgent: options.defaultAgent,
     version: VERSION,
     log,
@@ -215,6 +219,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
       if (Date.now() - sweptAt > 60_000) (sweptAt = Date.now()), authentication.people.sweep();
       checks.poll();
       automations.runDue();
+      inquiries.poll();
     },
   });
   // What a plugin throws in a timer reaches nobody and would end the server. Anything else that nobody caught still does.
@@ -240,7 +245,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     plugins,
     terminals,
     async close() {
-      await dispatcher.stop();
+      await Promise.all([dispatcher.stop(), inquiries.close()]);
       await terminals.closeAll();
       // Probes, checks and plugins get a moment to finish; a hanging one must not keep the server from stopping.
       await within(Promise.all([automations.idle(), checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));

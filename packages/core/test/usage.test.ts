@@ -69,14 +69,16 @@ describe("quotas", () => {
     const { engine, clock } = setup();
     const accounts = new Accounts(engine, { main: { reserve: 0.2, env: { TOKEN: "secret" } } });
     const at = (hours: number) => new Date(Date.parse("2026-01-01T00:00:00Z") + hours * 3_600_000).toISOString();
-    accounts.noteQuotas("main", [{ window: "5h", used: 0.5, resetAt: at(5), seenAt: at(0) }, { window: "7d", used: 0.3, resetAt: at(100), seenAt: at(0) }]);
-    accounts.noteQuotas("old", [{ window: "quota", used: 1, resetAt: null, seenAt: at(0) }]);
+    accounts.note("main", { quotas: [{ window: "5h", used: 0.5, resetAt: at(5), seenAt: at(0) }, { window: "7d", used: 0.3, resetAt: at(100), seenAt: at(0) }] });
+    accounts.note("old", { quotas: [{ window: "quota", used: 1, resetAt: null, seenAt: at(0) }] });
     clock.advance(6 * 3_600_000);
-    const quotas = accounts.quotas([{ name: "a", account: "main" }, { name: "b", account: "main" }, { name: "c", account: "c" }]);
-    expect(quotas).toEqual([
-      { account: "c", agents: ["c"], reserve: 0, state: "unknown", windows: [] },
-      { account: "main", agents: ["a", "b"], reserve: 0.2, state: "current", windows: [{ window: "7d", state: "current", used: 0.3, resetAt: at(100), measuredAt: at(0) }, { window: "5h", state: "expired", used: null, resetAt: at(5), measuredAt: at(0) }] },
-      { account: "old", agents: [], reserve: 0, state: "expired", windows: [{ window: "quota", state: "expired", used: null, resetAt: null, measuredAt: at(0) }] },
+    const { agents, accounts: said } = accounts.quotas([{ name: "a", accounts: ["main", "old"] }, { name: "c", accounts: ["c"] }], () => 0);
+    expect(agents).toEqual([{ name: "a", accounts: ["main", "old"], next: "main" }, { name: "c", accounts: ["c"], next: "c" }]);
+    const nothing = { reserve: 0, used: null, credits: null, creditsDownTo: null, heldUntil: null, problem: null };
+    expect(said).toEqual([
+      { ...nothing, account: "c", state: "unknown", windows: [] },
+      { ...nothing, account: "main", reserve: 0.2, state: "current", used: 0.3, windows: [{ window: "7d", state: "current", used: 0.3, resetAt: at(100), measuredAt: at(0) }, { window: "5h", state: "expired", used: null, resetAt: at(5), measuredAt: at(0) }] },
+      { ...nothing, account: "old", state: "expired", windows: [{ window: "quota", state: "expired", used: null, resetAt: null, measuredAt: at(0) }] },
     ]);
   });
 });

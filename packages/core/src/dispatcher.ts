@@ -1,6 +1,6 @@
 import { join } from "node:path";
-import type { Accounts, Refusal } from "./accounts.js";
-import { adapterOf, opensTerminal, type AgentAdapter, type AgentConfig } from "./adapters/index.js";
+import { accountsOf, describeRefusal, isRefusal, type AccountRequest, type Accounts, type ChosenAccount, type KnownAccounts, type Refusal } from "./accounts.js";
+import { adapterOf, opensTerminal, type AccountReading, type AgentAdapter, type AgentConfig } from "./adapters/index.js";
 import { renderBrief } from "./brief.js";
 import type { Argv } from "@tjorch/plugin-api";
 import { overlap, startDirectory, type Checkouts } from "./checkouts.js";
@@ -44,14 +44,8 @@ export interface DispatcherOptions {
   log?: (message: string) => void;
 }
 
-type Account = { account: string; env: Record<string, string> };
-
 /** After this long in the queue a task's checkouts are kept for it as soon as only running turns are in its way. */
 const PATIENCE_MS = 3_600_000;
-
-const isRefusal = (choice: Account | Refusal): choice is Refusal => "reason" in choice;
-
-const describeRefusal = ({ reason, until }: Refusal): string => (until ? `${reason}, until ${until}` : reason);
 
 interface Slot {
   account: string;
@@ -67,7 +61,7 @@ export class Dispatcher {
   private slots = new Map<number, Slot>();
   private releasing = new Set<number>();
   /** What the plugin that chooses accounts said about a queued task; without `choice` while it is being asked. */
-  private accounts = new Map<number, { choice?: Account | Refusal; until: number }>();
+  private accounts = new Map<number, { choice?: ChosenAccount | Refusal; until: number }>();
   private users = new Map<string, Promise<{ home: string }>>();
   private timer: NodeJS.Timeout | undefined;
   private soon: NodeJS.Immediate | undefined;
@@ -141,6 +135,7 @@ export class Dispatcher {
       if (this.engine.getPause()) return;
       const queue = this.engine.queue();
       for (const id of this.accounts.keys()) if (!queue.some((t) => t.id === id)) this.accounts.delete(id);
+      const known: KnownAccounts = new Map();
       const promised: Array<{ task: number; path: string }> = [];
       for (const task of queue) {
         if (this.slots.size >= (this.options.maxParallel ?? 2)) return;
@@ -162,11 +157,12 @@ export class Dispatcher {
             if (obstacle.soon && this.engine.now().getTime() - Date.parse(this.engine.queuedSince(task.id)) > PATIENCE_MS) promised.push(...mine.map((path) => ({ task: task.id, path })));
             continue;
           }
-          const account = this.account(task, config, adapter);
+          const account = this.account(task, config, adapter, known);
           if (!account || !this.engine.lockCheckouts(task)) continue;
           // The slot is taken here, before anything asynchronous, so no other tick can start the task as well.
           const slot: Slot = { account: account.account, started: Promise.resolve() };
           this.slots.set(task.id, slot);
+          this.options.accounts.begins(account.account);
           slot.started = this.begin(task, slot, account, config, adapter);
         }
       }
@@ -184,30 +180,25 @@ export class Dispatcher {
    * The account for a task's next turn, or null when there is none now; the reason is on the task
    * then. A plugin that chooses is asked first, which takes a moment; the task takes no place meanwhile.
    */
-  private account(task: Task, config: AgentConfig, adapter: AgentAdapter): Account | null {
+  private account(task: Task, config: AgentConfig, adapter: AgentAdapter, known: KnownAccounts): ChosenAccount | null {
     const { accounts } = this.options;
-    const configured = config.account ?? task.agent;
-    let choice: Account | Refusal = { account: configured, env: accounts.env(configured) };
+    const request: AccountRequest = { agent: task.agent, candidates: accountsOf(task.agent, config), session: this.engine.currentSession(task.id)?.account ?? null, bound: !config.sharedSessions && this.engine.mustContinue(task.id) };
+    const running = (name: string) => this.running(name);
+    let choice: ChosenAccount | Refusal;
     if (accounts.chosenByPlugin) {
       const said = this.accounts.get(task.id);
-      if (said && (!said.choice || this.engine.now().getTime() < said.until)) {
-        if (!said.choice || isRefusal(said.choice)) return null;
-        choice = said.choice;
-      } else return this.askForAccount(task, configured, adapter), null;
-    }
-    const refusal = isRefusal(choice) ? choice : accounts.refusal(choice.account, this.running(choice.account));
-    if (!refusal) return this.accounts.delete(task.id), choice as Account;
-    this.engine.setBlocked(task.id, describeRefusal(refusal));
-    if (accounts.chosenByPlugin) this.accounts.set(task.id, { choice: refusal, until: this.askAgain(refusal) });
+      if (!said || (said.choice && this.engine.now().getTime() >= said.until)) return this.askForAccount(task, request, adapter), null;
+      if (!said.choice || isRefusal(said.choice)) return null;
+      choice = accounts.refusal(said.choice.account, this.running(said.choice.account)) ?? said.choice;
+    } else choice = accounts.choose(request, running, known);
+    if (!isRefusal(choice)) return this.accounts.delete(task.id), choice;
+    this.engine.setBlocked(task.id, describeRefusal(choice));
+    // The plugin may know another account by then.
+    if (accounts.chosenByPlugin) this.accounts.set(task.id, { choice, until: this.engine.now().getTime() + 30_000 });
     return null;
   }
 
-  /** When to ask the plugin that chooses accounts again. */
-  private askAgain({ until }: Refusal): number {
-    return until ? Date.parse(until) : this.engine.now().getTime() + 30_000;
-  }
-
-  private askForAccount(task: Task, account: string, adapter: AgentAdapter): void {
+  private askForAccount(task: Task, request: AccountRequest, adapter: AgentAdapter): void {
     const question = { until: 0 };
     this.accounts.set(task.id, question);
     const answered = (then: () => void) => {
@@ -222,11 +213,12 @@ export class Dispatcher {
       }
       this.tick();
     };
-    this.options.accounts.pick({ task, adapter: adapter.id, account, session: this.engine.currentSession(task.id)?.account ?? null }, (name) => this.running(name)).then(
+    this.options.accounts.ask({ task, adapter: adapter.id, candidates: request.candidates, session: request.session }, request, (name) => this.running(name)).then(
       (choice) =>
         answered(() => {
           if (isRefusal(choice)) this.engine.setBlocked(task.id, describeRefusal(choice));
-          this.accounts.set(task.id, { choice, until: isRefusal(choice) ? this.askAgain(choice) : this.engine.now().getTime() + 10_000 });
+          const now = this.engine.now().getTime();
+          this.accounts.set(task.id, { choice, until: isRefusal(choice) ? (choice.until ? Date.parse(choice.until) : now + 30_000) : now + 10_000 });
         }),
       (err: unknown) => answered(() => this.engine.failStart(task.id, err instanceof Error ? err.message : String(err))),
     );
@@ -252,14 +244,16 @@ export class Dispatcher {
     return startDirectory(directory, this.options.checkouts.of(task));
   }
 
-  private async begin(task: Task, slot: Slot, account: Account, config: AgentConfig, adapter: AgentAdapter): Promise<void> {
+  private async begin(task: Task, slot: Slot, account: ChosenAccount, config: AgentConfig, adapter: AgentAdapter): Promise<void> {
     let claim: ClaimedTurn | null = null;
     try {
       const user = config.user ?? null;
       const home = await this.homeOf(user);
       const cwd = await this.place(task, user);
       const model = task.model ?? config.model ?? null;
-      claim = this.engine.claim(task.id, { adapter: adapter.id, account: account.account, model, cwd, user });
+      const own = accountsOf(task.agent, config);
+      const sharedWith = config.sharedSessions && own.includes(account.account) ? own : [];
+      claim = this.engine.claim(task.id, { adapter: adapter.id, account: account.account, sharedWith, model, cwd, user });
       if (!claim) {
         // It was stopped or closed while its start was being prepared.
         this.engine.leaveCheckouts(task.id);
@@ -276,13 +270,14 @@ export class Dispatcher {
         await settle(this.engine, claim.turn.id, this.stopping ? { exit: "interrupted", failure: { kind: "restart", planned: true }, diagnostic: "the server stopped before the agent was started" } : { exit: "stopped", diagnostic: "stopped before the agent was started" }, this.options.log);
         return void this.slots.delete(task.id);
       }
+      const turnId = claim.turn.id;
       // The identity of the turn comes last: it replaces whatever the layers before it carried.
       const env = agentEnvironment(this.environment(user), config.env, account.env, argv.env, { TJORCH_URL: this.options.url, TJORCH_TASK: String(task.id), TJORCH_TURN: String(claim.turn.id), TJORCH_TOKEN: claim.token });
       slot.run = (this.options.runTurn ?? runTurn)(
         this.engine,
         claim,
         { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env }, config, brief, model, cwd }), limits: config },
-        { hub: this.options.hub, onQuotas: (quotas) => this.options.accounts.noteQuotas(account.account, quotas), killGraceMs: this.options.killGraceMs, endProcesses: this.options.endProcesses, outputFile: turnOutputFile(this.options.dataDir, claim.turn.id), log: this.options.log },
+        { hub: this.options.hub, onAccount: (said) => this.noteAccount(slot, turnId, said), killGraceMs: this.options.killGraceMs, endProcesses: this.options.endProcesses, outputFile: turnOutputFile(this.options.dataDir, claim.turn.id), log: this.options.log },
       );
       void slot.run.done.finally(() => {
         this.slots.delete(task.id); // the slot is freed whatever happened to the turn
@@ -298,6 +293,14 @@ export class Dispatcher {
       }
       this.slots.delete(task.id);
     }
+  }
+
+  /** What a turn says about its account. One that goes on with credits nobody allowed is ended, unless it has already chosen how to end. */
+  private noteAccount(slot: Slot, turnId: number, said: AccountReading): void {
+    const { accounts } = this.options;
+    accounts.note(slot.account, said);
+    const over = accounts.overspends(slot.account);
+    if (over && this.engine.getTurn(turnId).ending === null) slot.run?.interrupt({ exit: "failed", why: "the account's quota is used up, and its credits are not to be spent", failure: { kind: "quota", resetAt: over.until } });
   }
 
   private command(task: Task, cwd: string, start: Omit<DockRequest, "dock" | "docks">): Promise<Argv> {

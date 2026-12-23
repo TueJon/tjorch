@@ -6,7 +6,7 @@ import { opencodeAdapter } from "./opencode.js";
 import type { AgentAdapter, AgentConfig } from "./types.js";
 
 export { acpAdapter, claudeAdapter, codexAdapter, genericAdapter, opencodeAdapter };
-export type { AgentAdapter, AgentConfig, EntryBody, Headless, OutputParser, ParsedTurn } from "./types.js";
+export type { AccountInquiry, AccountReading, AgentAdapter, AgentConfig, EntryBody, Headless, OutputParser, ParsedTurn } from "./types.js";
 
 const ADAPTERS: Record<string, AgentAdapter> = { generic: genericAdapter, claude: claudeAdapter, codex: codexAdapter, opencode: opencodeAdapter, acp: acpAdapter };
 

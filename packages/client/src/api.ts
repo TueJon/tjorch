@@ -65,7 +65,7 @@ export interface StatusResponse {
   startedAt: string;
   /** Turns running right now. */
   activeTurns: number;
-  agents: Array<{ name: string; adapter: string; model: string | null; account: string; takeOver: boolean }>;
+  agents: Array<{ name: string; adapter: string; model: string | null; accounts: string[]; takeOver: boolean }>;
   accounts: AccountState[];
   /** Set while nothing is allowed to start. */
   pause: Pause | null;
@@ -87,7 +87,11 @@ export interface StatusResponse {
 export type UsageResponse = UsageReport;
 /** GET /quotas */
 export interface QuotasResponse {
+  /** `next` is the account a new task would get now; null if none can start, or if a plugin chooses. */
+  agents: Array<{ name: string; accounts: string[]; next: string | null }>;
   accounts: AccountQuotas[];
+  /** A plugin chooses the accounts. What it leaves open is chosen by what is said here. */
+  chosenByPlugin: boolean;
 }
 
 /** GET /login, open to everybody */

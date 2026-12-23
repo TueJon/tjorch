@@ -284,6 +284,6 @@ describe("runTurn with an adapter", () => {
     const { run, engine, task } = setup();
     const { turn } = await run(withScript(fakeClaude([{ type: "system", subtype: "init", session_id: "sess-2" }, { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 4102444800 } }], 1)));
     expect(turn).toMatchObject({ exit: "failed", failure: { kind: "quota", resetAt: "2100-01-01T00:00:00.000Z" }, autoResumed: true });
-    expect(engine.activeWait(task.id)).toMatchObject({ kind: "time", until: "2100-01-01T00:00:00.000Z" });
+    expect(engine.getTask(task.id).state).toBe("queued"); // for another account, or for this one in 2100
   });
 });

@@ -126,7 +126,7 @@ export type TurnExit = "ok" | "failed" | "stopped" | "interrupted";
  * so it continues by itself, a limited number of times. Everything else goes to a person.
  */
 export type Failure =
-  /** The account's quota is used up. It continues at `resetAt`; without a known reset a person decides. */
+  /** The account's quota is used up. The account is held until `resetAt`, or for half an hour if that is unknown, and the task goes on with another one, or on this one then. */
   | { kind: "quota"; resetAt: string | null }
   /** The provider was overloaded or the connection broke. */
   | { kind: "transient" }
@@ -830,7 +830,9 @@ export interface AgentDefinition {
   terminalArgs?: string[];
   permissions?: "allow" | "reject";
   model?: string;
-  account?: string;
+  /** Names of `[accounts.<name>]`. Without any it is one account with the name of the agent. */
+  accounts?: string[];
+  sharedSessions?: boolean;
   env?: Record<string, string>;
   login?: string;
   loginCheck?: string[];
@@ -862,7 +864,6 @@ export interface AgentState {
   adapter: string;
   command: string;
   model: string | null;
-  account: string;
   /** The OS user it runs as, if not the server's. */
   user: string | null;
   /** Whether a person can open its sessions in a terminal. */
@@ -871,10 +872,17 @@ export interface AgentState {
   listsModels: boolean;
   /** Where the program is; null if it is not installed. */
   path: string | null;
-  /** Null if the program cannot be asked. */
-  loggedIn: boolean | null;
-  /** The command a person logs in with. */
-  login: string | null;
+  /** The accounts it can run on. */
+  accounts: Array<{
+    name: string;
+    /** Null if the program cannot be asked. */
+    loggedIn: boolean | null;
+    /** The command a person logs in with. */
+    login: string | null;
+    /** Why no turn can start on it now. */
+    problem: string | null;
+  }>;
+  /** Whether one of them can start a turn. */
   usable: boolean;
   /** Why it is not usable. */
   problem: string | null;
@@ -890,18 +898,36 @@ export interface AccountState {
   reserve: number;
   /** What the provider last said about each window of the quota that is not over. */
   quotas: Quota[];
+  credits: Credits | null;
+  /** A turn found its quota used up; none starts on it before. */
+  heldUntil: string | null;
 }
 
-/** What is known about the quota of an account. The numbers come from the turns that ran on it; nobody else is asked. */
+/** What somebody has paid for beyond the quota of a plan, as the provider last said it. */
+export interface Credits {
+  /** Null if the provider does not say how many are left. */
+  balance: number | null;
+  /** Nothing was paid in advance: whatever goes beyond the quota is billed. */
+  unlimited: boolean;
+  seenAt: string;
+}
+
+/** What is known about the quota of an account: what its last turns were told, or what its program says without a turn. */
 export interface AccountQuotas {
   account: string;
-  /** The configured agents that run on it. */
-  agents: string[];
   /** The share that is kept for people. */
   reserve: number;
-  /** `unknown`: no turn has said anything yet. `expired`: what is known is over in every window. */
+  /** `unknown`: nothing has been said yet. `expired`: what is known is over in every window. */
   state: "current" | "expired" | "unknown";
+  /** The share of the fullest window; it is what accounts are compared by. Null if nothing is known now. */
+  used: number | null;
   windows: QuotaWindow[];
+  credits: Credits | null;
+  /** Turns may go beyond the quota while more credits than this are left. Null: never. */
+  creditsDownTo: number | null;
+  heldUntil: string | null;
+  /** Why no turn can start on it now. */
+  problem: string | null;
 }
 
 export interface QuotaWindow {

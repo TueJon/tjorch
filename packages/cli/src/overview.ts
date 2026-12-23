@@ -28,7 +28,7 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       const s = await api.status();
       out(`tjorch ${s.version} (API v${s.apiVersion}), running since ${s.startedAt}, ${s.activeTurns} turns running`);
       if (s.pause) out(`PAUSED by ${describeActor(s.pause.by)} since ${s.pause.at}: ${s.pause.reason}`);
-      for (const a of s.accounts) out(`account:   ${a.name}: ${a.running}${a.parallel === null ? "" : ` of ${a.parallel}`} turns running${a.quotas.map((q) => `, ${Math.round(q.used * 100)} % of ${q.window} used${q.resetAt ? ` until ${q.resetAt}` : ""}`).join("")}${a.reserve ? `, ${Math.round(a.reserve * 100)} % kept for you` : ""}`);
+      for (const a of s.accounts) out(`account:   ${a.name}: ${a.running}${a.parallel === null ? "" : ` of ${a.parallel}`} turns running${a.quotas.map((q) => `, ${Math.round(q.used * 100)} % of ${q.window} used${q.resetAt ? ` until ${q.resetAt}` : ""}`).join("")}${a.reserve ? `, ${Math.round(a.reserve * 100)} % kept for you` : ""}${a.heldUntil ? `, used up until ${a.heldUntil}` : ""}`);
       out(`agents:    ${s.agents.map((a) => `${a.name} (${a.adapter}${a.takeOver ? ", terminal" : ""})`).join(", ") || "(none)"}`);
       out(`agentdock: ${s.agentdock}`);
       out(`checks:    ${s.checks.join(", ") || "(none)"}`);
@@ -46,7 +46,7 @@ export async function overviewCommand(command: string, args: string[]): Promise<
         return 0;
       }
       const { agents, offered } = await api.agents(true);
-      for (const a of agents) out(`${a.name}: ${a.usable ? "ready" : a.problem}${a.usable && a.loggedIn === null ? " (whether somebody is logged in cannot be asked)" : ""}\n    ${a.title ?? a.command}, adapter ${a.adapter}, account ${a.account}${a.user ? `, runs as ${a.user}` : ""}${a.model ? `, model ${a.model}` : ""}${a.listsModels && a.usable ? `; models: tjorch agents ${a.name}` : ""}`);
+      for (const a of agents) out(`${a.name}: ${a.usable ? "ready" : a.problem}${a.usable && a.accounts.every((c) => c.loggedIn === null) ? " (whether somebody is logged in cannot be asked)" : ""}\n    ${a.title ?? a.command}, adapter ${a.adapter}, account${a.accounts.length > 1 ? "s" : ""} ${a.accounts.map((c) => (a.usable && c.problem ? `${c.name} (${c.problem})` : c.name)).join(", ")}${a.user ? `, runs as ${a.user}` : ""}${a.model ? `, model ${a.model}` : ""}${a.listsModels && a.usable ? `; models: tjorch agents ${a.name}` : ""}`);
       for (const { name, title, config, login, installed, docs } of offered) {
         out(installed ? `\n${title} is installed. To use it, log in with \`${login}\` and add to config.toml:\n${stringify({ agents: { [name]: config } }).replace(/^/gm, "    ")}` : `\n${title} is not installed: ${docs}`);
       }

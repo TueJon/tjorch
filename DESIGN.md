@@ -63,14 +63,15 @@ the task gets another turn with the message.
 | What happened instead | Result |
 |---|---|
 | clean exit without an ending | one reminder turn; after that a person |
-| quota used up, reset time known | continues then; three times |
+| quota used up | continues at once on another account, or on the same one when its quota starts anew, however often |
 | trouble at the provider | continues after 1, 5 and 15 minutes |
 | killed from outside, or the server crashed | continues at once; one time |
 | the server was stopped on purpose | continues at the next start, however often |
 | error exit, 30 minutes of silence, 24 hours of running time, stopped by a person | a person, with the reason and what the agent had chosen |
 
 The limits count since the last clean turn. To continue by itself a task needs a session the CLI can resume,
-because a fresh agent would repeat work it knows nothing about. An ending of a turn that did not end cleanly
+because a fresh agent would repeat work it knows nothing about. Only a used-up quota is no reason to wait for a
+person: the next agent is told that the turn before was cut off, and looks at what is there. An ending of a turn that did not end cleanly
 does not take effect; the next brief names it.
 
 Each process gets a random marker in its environment, stored before the start. A turn is settled only when no
@@ -136,9 +137,10 @@ A plain message never answers a question. Where a task waits for a person withou
 
 ## Sessions and the brief
 
-A turn continues the task's session if agent, account and model are the same, the last turn ended less than 30
-minutes ago, and the context is known to be below 60,000 tokens. Otherwise it starts fresh. After a hand-back
-and when a task continues by itself, the session is always resumed.
+A turn continues the task's session if agent, account and model are the same (or the account shares its sessions
+with the one before), the last turn ended less than 30 minutes ago, and the context is known to be below 60,000
+tokens. Otherwise it starts fresh. After a hand-back and when a task continues by itself, the session is always
+resumed, unless the quota of its account is used up and another account takes over.
 
 The brief is made from stored state only. A fresh agent gets the goal, the saved notes, the docks it has, the
 instructions of the installation and of the space, the scope of its automation, and the protocol: how a turn
@@ -202,8 +204,26 @@ them in turns.
 
 An **account** is a login at a provider: how many turns at once, the environment that selects it, and a
 `reserve` of its quota that agents leave to people. The adapters read how much is used of each window, five
-hours or a week, and a turn starts only if every window allows it. A plugin can choose
-the account for each turn, or refuse with a reason and a time.
+hours or a week, and a turn starts only if every window allows it.
+
+An agent can name **several accounts**. A task stays on the account of its session while that may start turns: going
+on in a warm session is worth more than an even use. Otherwise it gets the account whose fullest window is used the
+least, then the one with fewer running turns, then the one that has waited longest. An account of which nothing is
+known counts as the least used of the known ones, so it takes turns with that one: it neither gets everything nor
+nothing. That all accounts fill up evenly is no harm to the agents, but would be to the person, for whom `reserve`
+keeps a share of each. A plugin can choose instead, or refuse with a reason and a time.
+
+A turn that finds the **quota used up** is no failure of the task and no question to anybody. The account is held until
+the quota starts anew, or for half an hour if nobody knows when, and the task is queued again: another account takes
+it at once, with an empty context and the brief of a new agent that also names what happened, or in the same session if
+the accounts share theirs (`sharedSessions`). If all accounts are used up, the task says so, with the earliest time, and
+starts by itself then. A session that has to go on, after a hand-back or a turn that was cut off, waits for a place on
+its account rather than begin anew, but not for its quota.
+
+Prepaid **credits** are never spent unless `credits` says down to which number. A turn that goes on with them all the
+same is ended, and its task moves on. Credits without an end are a bill: they are never used beyond a quota, and an
+account that has nothing else is not chosen beside others. What is unknown of an idle account is asked of its program,
+if the provider documents a way that costs nothing (`codex app-server`), every ten minutes at most, one at a time.
 
 A **budget** in turns and tokens covers a task and all tasks created from it. When it is spent, also in the
 middle of a turn, that is one question on the task that owns the budget, however many tasks hang on it. Only a

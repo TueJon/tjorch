@@ -30,7 +30,7 @@ function setup(options: Partial<DispatcherOptions> = {}, docks: Partial<Docks> =
   const script = join(root, "agent.sh");
   writeFileSync(script, `#!/bin/sh\necho "start $TJORCH_TASK" >> ${root}/order\nwhile [ ! -e ${root}/go-$TJORCH_TASK ] && [ ! -e ${root}/go-all ]; do sleep 0.02; done\necho "end $TJORCH_TASK" >> ${root}/order\n`);
   chmodSync(script, 0o755);
-  const agents: Record<string, AgentConfig> = { a: { command: script }, b: { command: script, account: "shared" }, c: { command: script, account: "shared" } };
+  const agents: Record<string, AgentConfig> = { a: { command: script }, b: { command: script, accounts: ["shared"] }, c: { command: script, accounts: ["shared"] } };
   const make = (extra: Partial<DispatcherOptions> = {}) => {
     const d = new Dispatcher(engine, { agents, checkouts: new Checkouts(join(root, "worktrees")), accounts: new Accounts(engine), dataDir: root, url: "http://127.0.0.1:0", tickMs: 20, killGraceMs: 100, maxParallel: 10, ...options, ...extra });
     dispatchers.push(d);

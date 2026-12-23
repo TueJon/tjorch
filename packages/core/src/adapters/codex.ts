@@ -1,8 +1,8 @@
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Failure, Quota, Usage } from "../types.js";
-import { fromSeconds, jsonLine, modelArgs, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
+import type { Credits, Failure, Quota, Usage } from "../types.js";
+import { fromSeconds, jsonLine, modelArgs, plain, toolText, type AccountInquiry, type AccountReading, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
 
 interface Tokens {
   input_tokens: number;
@@ -27,6 +27,7 @@ export const codexAdapter: AgentAdapter = {
   // Without --no-daemon the shared background server keeps the session open, and the next headless
   // turn fails with "already has an active writer".
   terminal: (config, { nativeId, model }) => ["resume", "--no-daemon", ...modelArgs(model), ...(config.terminalArgs ?? []), nativeId],
+  inquire,
   parser: ({ resume, env }) => new CodexParser(resume, env.CODEX_HOME ?? join(env.HOME ?? homedir(), ".codex")),
 };
 
@@ -37,14 +38,19 @@ const TRANSIENT = /stream disconnected|at capacity|high demand|exceeded retry li
 class CodexParser implements OutputParser {
   nativeId: string | null = null;
   quotas: Quota[] = [];
+  credits: Credits | null = null;
   failure: Failure | undefined;
   private readonly before: Tokens | null;
+  /** When the thread last said something before this turn. That was about the account it ran on then. */
+  private readonly saidBefore: string | null;
   private total: Tokens | null = null;
   private context: number | null = null;
 
   constructor(resume: string | null, private readonly home: string) {
     // What the thread had used before this turn, a person's work in the terminal included.
-    this.before = resume ? (readSession(home, resume)?.total ?? null) : { input_tokens: 0, output_tokens: 0 };
+    const session = resume ? readSession(home, resume) : null;
+    this.before = resume ? (session?.total ?? null) : { input_tokens: 0, output_tokens: 0 };
+    this.saidBefore = session?.at ?? null;
   }
 
   /** Unknown, not zero, when the thread's total from before the turn is unknown. */
@@ -59,7 +65,9 @@ class CodexParser implements OutputParser {
     if (!session) return;
     if (!this.total || session.total.input_tokens > this.total.input_tokens) this.total = session.total;
     this.context = session.context;
+    if (session.at === this.saidBefore) return;
     this.quotas = session.quotas;
+    this.credits = session.credits;
     if (this.failure?.kind === "quota") this.failure = { kind: "quota", resetAt: lastReset(session.quotas) };
   }
 
@@ -110,6 +118,42 @@ function item(item: Record<string, any>): EntryBody[] {
   }
 }
 
+/** Some models have a limit of their own beside the account's. */
+function windowName(limit: unknown, minutes: unknown, name: string): string {
+  const length = typeof minutes === "number" ? (minutes % 1440 ? `${minutes / 60}h` : `${minutes / 1440}d`) : name;
+  return limit && limit !== "codex" ? `${limit} ${length}` : length;
+}
+
+/** The balance comes as a text. */
+function creditsOf(has: unknown, credits: { unlimited?: unknown; balance?: unknown } | null | undefined, seenAt: string): Credits | null {
+  if (typeof has !== "boolean") return null;
+  const balance = has ? parseFloat(String(credits?.balance)) : 0;
+  return { balance: Number.isNaN(balance) ? null : balance, unlimited: credits?.unlimited === true, seenAt };
+}
+
+/** `codex app-server` speaks JSON-RPC over stdin and stdout, and `account/rateLimits/read` asks no model. See https://learn.chatgpt.com/docs/app-server. */
+function inquire(): AccountInquiry {
+  return {
+    args: ["app-server"],
+    begin: JSON.stringify({ id: 1, method: "initialize", params: { clientInfo: { name: "tjorch", title: "tjorch", version: "1" } } }),
+    line(text, send): AccountReading | null {
+      const { id, error, result } = jsonLine(text) ?? {};
+      if (error) throw new Error(String(error.message ?? "it refused to say"));
+      if (id === 1) (send(JSON.stringify({ method: "initialized" })), send(JSON.stringify({ id: 2, method: "account/rateLimits/read" })));
+      if (id !== 2) return null;
+      const seenAt = new Date().toISOString();
+      const limits = result?.rateLimits;
+      return {
+        quotas: (["primary", "secondary"] as const).flatMap((name): Quota[] => {
+          const w = limits?.[name];
+          return typeof w?.usedPercent === "number" ? [{ window: windowName(limits.limitId, w.windowDurationMins, name), used: w.usedPercent / 100, resetAt: fromSeconds(w.resetsAt), seenAt }] : [];
+        }),
+        credits: creditsOf(limits?.credits?.hasCredits, limits?.credits, seenAt),
+      };
+    },
+  };
+}
+
 /** When a spent quota can be used again: when the last of its spent windows starts anew. */
 function lastReset(quotas: Quota[]): string | null {
   const spent = quotas.filter((q) => q.used >= 1);
@@ -128,8 +172,8 @@ function readSession(home: string, threadId: string): ReturnType<typeof readSess
   }
 }
 
-/** The last token count in a thread's session file: what the thread has used, its context, the quota. */
-function readSessionFile(home: string, threadId: string): { total: Tokens; context: number; quotas: Quota[] } | null {
+/** The last token count in a thread's session file: when it was, what the thread has used, its context, the account. */
+function readSessionFile(home: string, threadId: string): { at: string; total: Tokens; context: number; quotas: Quota[]; credits: Credits | null } | null {
   const file = sessionFile(home, threadId);
   if (!file) return null;
   const fd = openSync(file, "r");
@@ -147,16 +191,17 @@ function readSessionFile(home: string, threadId: string): { total: Tokens; conte
     const { timestamp, payload } = jsonLine(line) ?? {};
     const { info, rate_limits: limits } = payload ?? {};
     if (!info?.total_token_usage || !info.last_token_usage) continue;
+    const at = String(timestamp ?? new Date().toISOString());
     return {
+      at,
       total: info.total_token_usage,
       context: (info.last_token_usage.input_tokens ?? 0) + (info.last_token_usage.output_tokens ?? 0),
       quotas: (["primary", "secondary"] as const).flatMap((name): Quota[] => {
         const w = limits?.[name];
         if (typeof w?.used_percent !== "number") return [];
-        const length = typeof w.window_minutes === "number" ? (w.window_minutes % 1440 ? `${w.window_minutes / 60}h` : `${w.window_minutes / 1440}d`) : name;
-        // Some models have a limit of their own beside the account's.
-        return [{ window: limits.limit_id && limits.limit_id !== "codex" ? `${limits.limit_id} ${length}` : length, used: w.used_percent / 100, resetAt: fromSeconds(w.resets_at), seenAt: String(timestamp ?? new Date().toISOString()) }];
+        return [{ window: windowName(limits.limit_id, w.window_minutes, name), used: w.used_percent / 100, resetAt: fromSeconds(w.resets_at), seenAt: at }];
       }),
+      credits: creditsOf(limits?.credits?.has_credits, limits?.credits, at),
     };
   }
   return null;

@@ -158,15 +158,15 @@ export interface PersonCommands extends TaskCommands {
 
 /**
  * Says on which account a task's next turn runs. Asked before every turn; `null` leaves it to the
- * configuration. A refusal keeps the task in the queue with the reason on it, and the plugin is not
+ * built-in choice between the accounts of the agent. A refusal keeps the task in the queue with the reason on it, and the plugin is not
  * asked again before `until`, or half a minute later. Other tasks go on.
  */
 export type ChooseAccount = (request: {
   task: Task;
   adapter: string;
-  /** The account the agent is configured with. */
-  account: string;
-  /** The account the task's session belongs to. On any other the next turn starts with an empty context. */
+  /** The accounts the agent is configured with. */
+  candidates: string[];
+  /** The account the task's session belongs to. On any other the next turn starts with an empty context, unless the agent has `sharedSessions`. */
   session: string | null;
   accounts: AccountState[];
 }) => Promise<AccountChoice | null> | AccountChoice | null;

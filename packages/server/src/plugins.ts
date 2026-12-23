@@ -335,10 +335,12 @@ export class Plugins {
       automations: { event: (event, about) => (may("automations"), void this.options.automations.raise(`${name}:${event}`, about)) },
       accounts: { register: (choose) => (may("accounts"), void undo.push(this.options.accounts.register(choose))) },
       agents: {
-        register: (agentName, { adapter, command, args, terminalArgs, permissions, model, account, env, login, loginCheck, listModels }) => {
+        register: (agentName, { adapter, command, args, terminalArgs, permissions, model, accounts, sharedSessions, env, login, loginCheck, listModels }) => {
           may("agents");
-          const agent: AgentConfig = { adapter, command, args, terminalArgs, permissions, model, account, env, login, loginCheck, listModels };
+          const agent: AgentConfig = { adapter, command, args, terminalArgs, permissions, model, accounts, sharedSessions, env, login, loginCheck, listModels };
           if (!command || !adapterOf(agent)) throw new Error(`its agent "${agentName}" has no command or an adapter tjorch does not know`);
+          const problem = this.options.accounts.problem(agent);
+          if (problem) throw new Error(`its agent "${agentName}": ${problem}`);
           if (agents[agentName]) return void (plugin.note = `there is an agent "${agentName}" already, which stays`);
           agents[agentName] = agent;
           undo.push(() => void delete agents[agentName]);

@@ -39,7 +39,7 @@ function setup(accounts: Record<string, AccountConfig> = {}, agents: Record<stri
 
 describe("accounts", () => {
   it("limit the turns that run on them at once; other accounts go on, and the task says what it waits for", async () => {
-    const { engine, dispatcher, create, order, go } = setup({ shared: { parallel: 1, env: { ACCOUNT: "shared" } } }, { b: { account: "shared" }, c: { account: "shared" } });
+    const { engine, dispatcher, create, order, go } = setup({ shared: { parallel: 1, env: { ACCOUNT: "shared" } } }, { b: { accounts: ["shared"] }, c: { accounts: ["shared"] } });
     const [one, two, free] = [create("b"), create("c"), create("a")];
     await dispatcher.start();
     await until(() => order().length === 2, "two starts");
@@ -52,9 +52,9 @@ describe("accounts", () => {
   it("keep a reserve of their quota for the person, and start again when the quota does", async () => {
     const { engine, registry, dispatcher, create, order } = setup({ a: { reserve: 0.2 } });
     const resetAt = new Date(Date.now() + 1500).toISOString();
-    registry.noteQuotas("a", [{ window: "5h", used: 0.79, resetAt, seenAt: new Date().toISOString() }]);
+    registry.note("a", { quotas: [{ window: "5h", used: 0.79, resetAt, seenAt: new Date().toISOString() }] });
     expect(registry.refusal("a", 0)).toBeNull();
-    registry.noteQuotas("a", [{ window: "5h", used: 0.8, resetAt, seenAt: new Date().toISOString() }]);
+    registry.note("a", { quotas: [{ window: "5h", used: 0.8, resetAt, seenAt: new Date().toISOString() }] });
     const task = create();
     await dispatcher.start();
     await until(() => engine.getTask(task.id).blocked !== null, "the reason");
@@ -68,16 +68,16 @@ describe("accounts", () => {
     const accounts = new Accounts(engine, { a: { reserve: 0.2 } });
     const at = (minutes: number) => new Date(clock.now().getTime() + minutes * 60_000).toISOString();
     const [short, long, started] = [at(1), at(60), at(0)];
-    accounts.noteQuotas("a", [{ window: "5h", used: 0.9, resetAt: short, seenAt: started }, { window: "7d", used: 0.85, resetAt: long, seenAt: started }]);
+    accounts.note("a", { quotas: [{ window: "5h", used: 0.9, resetAt: short, seenAt: started }, { window: "7d", used: 0.85, resetAt: long, seenAt: started }] });
     expect(accounts.refusal("a", 0)).toMatchObject({ until: long });
     clock.advance(2 * 60_000);
     expect(accounts.refusal("a", 0)).toMatchObject({ reason: '85 % of the quota of the account "a" (7d) is used; the rest is kept for you', until: long });
     expect(accounts.list(() => 0)[0]!.quotas).toMatchObject([{ window: "7d", used: 0.85 }]); // of the other one nothing is known any more
     // A turn that began earlier reports late what it saw before.
-    accounts.noteQuotas("a", [{ window: "7d", used: 0.5, resetAt: long, seenAt: at(-10) }]);
+    accounts.note("a", { quotas: [{ window: "7d", used: 0.5, resetAt: long, seenAt: at(-10) }] });
     expect(accounts.refusal("a", 0)).not.toBeNull();
     // The other window alone says nothing about this one.
-    accounts.noteQuotas("a", [{ window: "5h", used: 0.1, resetAt: at(300), seenAt: at(1) }]);
+    accounts.note("a", { quotas: [{ window: "5h", used: 0.1, resetAt: at(300), seenAt: at(1) }] });
     expect(accounts.refusal("a", 0)).not.toBeNull();
     clock.advance(60 * 60_000);
     expect(accounts.refusal("a", 0)).toBeNull();
@@ -90,7 +90,7 @@ describe("accounts", () => {
     const { engine, dispatcher, create } = setup({ claude: { parallel: 1 } }, { claude: { adapter: "claude", command: script } });
     const [one, two] = [create("claude"), create("claude")];
     await dispatcher.start();
-    await until(() => engine.activeWait(one.id)?.kind === "time", "the first task to wait for the reset");
+    await until(() => engine.getTask(one.id).blocked?.includes("is used up") === true, "the first task to wait for the reset");
     await until(() => engine.getTask(two.id).blocked?.includes("is used up") === true, "the second to say why it does not start");
     expect(engine.listTurns(two.id)).toEqual([]);
   });
@@ -110,7 +110,7 @@ describe("a plugin that chooses accounts", () => {
     await dispatcher.start();
     await until(() => order().length === 2, "both starts");
     expect(order().sort()).toEqual(["1 on second", "2 on configured"]);
-    expect(requests[0]).toMatchObject({ adapter: "generic", account: "a", session: null, accounts: [{ name: "a" }, { name: "second", parallel: 3, quotas: [] }] });
+    expect(requests[0]).toMatchObject({ adapter: "generic", candidates: ["a"], session: null, accounts: [{ name: "a" }, { name: "second", parallel: 3, quotas: [] }] });
   });
 
   it("can refuse with a reason and a time, and is not asked again before", async () => {

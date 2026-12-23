@@ -298,24 +298,22 @@ describe("failures that are not the task's fault", () => {
     expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "the turn failed: overloaded" });
   });
 
-  it("wait for the quota to reset when the reset time is known", () => {
-    const { engine, create, claim, later, clock } = setup();
+  it("go on by themselves when a quota is used up, however often, and the account is held until it starts anew", () => {
+    const { engine, create, claim, later } = setup();
     const task = create();
+    const held = () => engine.one("select held_until from accounts where account = 'acc'")!.held_until as string;
+    const spend = (resetAt: string | null) => engine.endTurn(claim(task.id).turn.id, { exit: "failed", failure: { kind: "quota", resetAt }, diagnostic: "usage limit reached" });
     const resetAt = later(2 * 3_600_000);
-    const c = claim(task.id);
-    engine.endTurn(c.turn.id, { exit: "failed", failure: { kind: "quota", resetAt }, diagnostic: "usage limit reached" });
-    expect(engine.activeWait(task.id)).toMatchObject({ kind: "time", until: resetAt });
-    expect(engine.tick()).toBe(0); // no retry against a spent quota
-    clock.advance(2 * 3_600_000);
-    engine.tick();
+    expect(spend(null)).toMatchObject({ state: "queued" }); // nobody is asked
+    const half = Date.parse(held()) - Date.parse(later(0));
+    expect(half).toBeGreaterThan(29 * 60_000);
+    expect(half).toBeLessThanOrEqual(30 * 60_000);
+    for (let i = 0; i < 5; i++) spend(resetAt);
+    expect(held()).toBe(resetAt);
+    spend(later(-1000)); // a time that has passed says nothing, and does not shorten what is known
+    expect(held()).toBe(resetAt);
+    expect(engine.activeWait(task.id)).toBeNull();
     expect(claim(task.id).turn.mode).toBe("resume");
-  });
-
-  it("go to a person when the quota reset is unknown", () => {
-    const { engine, create, claim } = setup();
-    const task = create();
-    engine.endTurn(claim(task.id).turn.id, { exit: "failed", failure: { kind: "quota", resetAt: null }, diagnostic: "usage limit reached" });
-    expect(engine.activeWait(task.id)!.kind).toBe("person");
   });
 
   it("resume after a kill from outside, but not after a stop a person asked for", () => {

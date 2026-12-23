@@ -1,4 +1,4 @@
-import type { Entry, Failure, Quota, Usage } from "../types.js";
+import type { Credits, Entry, Failure, Quota, Usage } from "../types.js";
 
 /** How an agent is configured. `adapter` chooses who builds its command line and reads its output. */
 export interface AgentConfig {
@@ -21,8 +21,10 @@ export interface AgentConfig {
   listModels?: string[];
   /** Extra environment for the agent process. */
   env?: Record<string, string>;
-  /** The account at the provider, whose limits and quota the agent shares with others. Default: the agent's name. */
-  account?: string;
+  /** The accounts at the provider it can run on, each with limits and a quota it shares with other agents. Default: one with the agent's name. */
+  accounts?: string[];
+  /** These accounts keep their sessions in one place, so that one account can continue what another began. */
+  sharedSessions?: boolean;
   /** A turn that prints nothing for this long is reported, and ended as failed. Defaults 15 and 30. */
   silenceWarnMinutes?: number;
   silenceStopMinutes?: number;
@@ -44,8 +46,9 @@ export interface OutputParser {
   usage: Usage | null;
   /** Size of the session's context, from an agent that says it without the tokens of the turn. */
   contextTokens?: number | null;
-  /** What the provider said about the account's quota, with the time it was so. */
+  /** What the provider said about the account during this turn, with the time it was so. */
   quotas?: Quota[];
+  credits?: Credits | null;
   /** Why the turn failed, in the agent CLI's own terms. */
   failure?: Failure;
   /**
@@ -76,6 +79,20 @@ export interface Headless {
   stdin: string | null;
 }
 
+/** What a provider says about an account. */
+export interface AccountReading {
+  quotas: Quota[];
+  credits?: Credits | null;
+}
+
+/** A conversation in which a program says how much of its account is used, without a turn. It is over when `line` returns that, or throws. */
+export interface AccountInquiry {
+  args: string[];
+  /** The first thing to say. */
+  begin: string;
+  line(text: string, send: (line: string) => void): AccountReading | null;
+}
+
 /** Knows one agent CLI: how to start and resume it, and what its output means. */
 export interface AgentAdapter {
   id: string;
@@ -84,6 +101,8 @@ export interface AgentAdapter {
   /** Arguments of a headless turn. `resume` is the native session id to continue, or null for a fresh start. */
   headless(config: AgentConfig, turn: { brief: string; resume: string | null; model: string | null }): Headless;
   parser(turn: ParsedTurn): OutputParser;
+  /** Asks the program about its account. Only where the provider documents a way that uses nothing up. */
+  inquire?(): AccountInquiry;
   /** Arguments that open the session for a person. Absent, or null, when the CLI has no such thing. */
   terminal?(config: AgentConfig, session: { nativeId: string; model: string | null }): string[] | null;
 }

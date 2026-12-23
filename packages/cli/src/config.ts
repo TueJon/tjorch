@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
-import { adapterOf, TEXT_LIMITS, type AccountConfig, type AgentConfig } from "@tjorch/core";
+import { accountsProblem, adapterOf, TEXT_LIMITS, type AccountConfig, type AgentConfig } from "@tjorch/core";
 import { UsageError } from "./context.js";
 
 /** Every setting with its default. A budget of 0 and `keepEventsDays = 0` mean "no limit". */
@@ -68,10 +68,12 @@ plugins = []               # npm packages or paths (relative to this directory) 
 # resultLine = 140         # the first line of a result
 # instructions = 8000      # the instructions of the installation and of a space, each
 
-# An account at a provider. Agents name theirs with \`account = "…"\`; without it, it is the agent's name.
+# An account at a provider. Agents name theirs with \`accounts = ["work", "second"]\`, and each turn runs on the one that
+# has used the least of its quota; without it, it is one account with the agent's name.
 # [accounts.claude]
 # parallel = 2             # turns running on it at the same time
 # reserve = 0.2            # agents leave this share of its quota to you
+# credits = 2000           # turns may go beyond the quota while more prepaid credits than this are left; without it, never
 # env = { CLAUDE_CONFIG_DIR = "/home/me/.claude-work" }
 
 # An agent is a program. "claude", "codex" and "opencode" have adapters: tjorch resumes their sessions, reads
@@ -109,8 +111,8 @@ export function loadConfig(dir = dataDir()): Config {
   return readConfig(parse(readFileSync(file, "utf8")));
 }
 
-const AGENT_KEYS: Array<keyof AgentConfig> = ["adapter", "command", "user", "args", "model", "terminalArgs", "permissions", "login", "loginCheck", "listModels", "env", "account", "silenceWarnMinutes", "silenceStopMinutes", "timeoutMinutes"];
-const ACCOUNT_KEYS: Array<keyof AccountConfig> = ["parallel", "reserve", "env"];
+const AGENT_KEYS: Array<keyof AgentConfig> = ["adapter", "command", "user", "args", "model", "terminalArgs", "permissions", "login", "loginCheck", "listModels", "env", "accounts", "sharedSessions", "silenceWarnMinutes", "silenceStopMinutes", "timeoutMinutes"];
+const ACCOUNT_KEYS: Array<keyof AccountConfig> = ["parallel", "reserve", "credits", "env"];
 
 /** A misspelt `user` or `reserve` would be a protection that is not there. */
 function checkKeys(table: string, given: object, known: string[]): void {
@@ -141,9 +143,17 @@ export function readConfig(raw: Record<string, unknown>): Config {
     if (user !== undefined && (typeof user !== "string" || !/^[\w.-]+$/.test(user))) throw new UsageError(`config.toml: agents.${name}.user must be the name of a user`);
     if (agent.adapter !== undefined && !adapterOf(agent)) throw new UsageError(`config.toml: agents.${name}.adapter is "${agent.adapter}", which tjorch does not know`);
     if (agent.permissions !== undefined && !(agent.adapter === "acp" && ["allow", "reject"].includes(agent.permissions))) throw new UsageError(`config.toml: agents.${name}.permissions is for the adapter "acp" and must be "allow" or "reject"`);
+    const wrong = accountsProblem(agent, config.accounts);
+    if (wrong) throw new UsageError(`config.toml: agents.${name}: ${wrong}`);
+    if (agent.sharedSessions !== undefined && typeof agent.sharedSessions !== "boolean") throw new UsageError(`config.toml: agents.${name}.sharedSessions must be true or false`);
     if (typeof command !== "string" || !command) throw new UsageError(`config.toml: agents.${name}.command is missing`);
   }
-  for (const [name, account] of Object.entries(config.accounts)) checkKeys(`accounts.${name}`, account, ACCOUNT_KEYS);
+  for (const [name, account] of Object.entries(config.accounts)) {
+    checkKeys(`accounts.${name}`, account, ACCOUNT_KEYS);
+    const { reserve = 0, credits = 0 } = account;
+    if (!(reserve >= 0 && reserve <= 1)) throw new UsageError(`config.toml: accounts.${name}.reserve must be a share from 0 to 1`);
+    if (!(typeof credits === "number" && credits >= 0)) throw new UsageError(`config.toml: accounts.${name}.credits must be the number of credits that are kept, 0 or more`);
+  }
   if (raw.defaultAgent === undefined) config.defaultAgent = names[0] ?? config.defaultAgent;
   else if (!names.includes(config.defaultAgent)) throw new UsageError(`config.toml: defaultAgent is "${config.defaultAgent}", but there is no [agents.${config.defaultAgent}]`);
   return { ...config, turnBudget: config.turnBudget || null, tokenBudget: config.tokenBudget || null, keepEventsDays: config.keepEventsDays || null };

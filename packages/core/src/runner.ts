@@ -1,9 +1,9 @@
-import type { AgentConfig, OutputParser } from "./adapters/types.js";
+import type { AccountReading, AgentConfig, OutputParser } from "./adapters/types.js";
 import type { ClaimedTurn, Engine, TurnOutcome } from "./engine.js";
 import { Recorder, type OutputHub } from "./output.js";
 import { insist } from "./patience.js";
 import { signalExitCode, supervise, type endMarked, type ProcessEnd } from "./process.js";
-import type { Failure, Quota, TurnExit } from "./types.js";
+import type { Failure, TurnExit } from "./types.js";
 
 /** The finished command line of a turn, as the adapter and the docks built it. */
 export interface Launch {
@@ -22,8 +22,8 @@ export interface RunContext {
   outputFile: string;
   /** Live watchers of the turn. */
   hub?: OutputHub;
-  /** Told whenever the agent says how much of its account's quota is used. */
-  onQuotas?: (quotas: Quota[]) => void;
+  /** Told whenever the agent says how much of its account is used. */
+  onAccount?: (said: AccountReading) => void;
   /** Grace period between SIGTERM and SIGKILL. Default 10 seconds. */
   killGraceMs?: number;
   /** For tests. */
@@ -69,10 +69,10 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
 
   /** Passes on what the parser has learned. If the database does not take it now, it is told again later. */
   const report = () => {
-    const facts = { nativeId: parser.nativeId, usage: parser.usage, contextTokens: parser.contextTokens, quotas: parser.quotas };
+    const facts = { nativeId: parser.nativeId, usage: parser.usage, contextTokens: parser.contextTokens, quotas: parser.quotas ?? [], credits: parser.credits };
     if (JSON.stringify(facts) === known) return;
     try {
-      if (facts.quotas?.length) ctx.onQuotas?.(facts.quotas);
+      if (facts.quotas.length || facts.credits) ctx.onAccount?.(facts);
       const { overBudget } = engine.noteProgress(turn.id, facts);
       known = JSON.stringify(facts);
       if (overBudget) interrupt({ exit: "failed", why: overBudget, failure: { kind: "budget" } });

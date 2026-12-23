@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import type { AgentState, KnownAgent, OfferedAgent } from "@tjorch/client";
-import type { Accounts } from "./accounts.js";
+import { accountsOf, describeRefusal, type Accounts } from "./accounts.js";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
 import { CATALOGUE } from "./catalogue.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
@@ -11,7 +11,7 @@ import { asUser } from "./user.js";
 /** How long what was found out about an agent is taken for true. */
 const FRESH_MS = 60_000;
 
-type Found = Pick<AgentState, "path" | "loggedIn">;
+type Found = { path: string | null; loggedIn: boolean | null };
 
 /**
  * What is known about the configured agents: whether the program is there and logged in. Found out by asking
@@ -52,23 +52,31 @@ export class Agents {
     if (!config) throw new CommandError("not_found", `no agent named "${name}"`);
     const args = config.listModels ?? knownAs(config)?.listModels;
     if (!args) throw new CommandError("invalid_state", `tjorch does not know how to ask "${name}" for its models; \`listModels\` in its configuration can say it`);
-    const { code, output } = await this.run(config, config.account ?? name, config.command, args);
+    const { code, output } = await this.run(config, accountsOf(name, config)[0]!, config.command, args);
     if (code !== 0) throw new CommandError("invalid_state", `"${name}" did not say which models it has: ${output.trim().split("\n").at(-1) || "no answer"}`);
     return modelsIn(output);
   }
 
   private async state(name: string, config: AgentConfig): Promise<AgentState> {
-    const { accounts, running } = this.options;
     const known = knownAs(config);
-    const account = config.account ?? name;
-    const { path, loggedIn } = await this.look(name, config, account);
-    const env = { ...config.env, ...accounts.env(account) };
-    const home = known?.homeVariable && env[known.homeVariable];
-    const command = config.login ?? known?.login ?? null;
-    const login = command === null ? null : `${config.user ? `sudo -u ${config.user} -i ` : ""}${home ? `${config.user ? "env " : ""}${known.homeVariable}=${home} ` : ""}${command}`;
-    const refusal = accounts.refusal(account, running(account));
-    const problem = path === null ? `not installed: there is no program "${config.command}"${config.user ? ` for the user ${config.user}` : ""}` : loggedIn === false ? `not logged in${login ? `; a person does that with: ${login}` : ""}` : (refusal?.reason ?? null);
-    return { name, title: known?.title ?? null, adapter: config.adapter ?? "generic", command: config.command, model: config.model ?? null, account, user: config.user ?? null, takeOver: opensTerminal(config), listsModels: !!(config.listModels ?? known?.listModels), path, loggedIn, login, usable: problem === null, problem };
+    const found = await Promise.all(accountsOf(name, config).map(async (account) => ({ account, ...(await this.look(`${name} ${account}`, config, account)) })));
+    const path = found[0]!.path;
+    const accounts = found.map(({ account, loggedIn }) => {
+      const login = this.loginOf(config, account);
+      const refusal = this.options.accounts.refusal(account, this.options.running(account));
+      return { name: account, loggedIn, login, problem: loggedIn === false ? `not logged in${login ? `; a person does that with: ${login}` : ""}` : refusal && describeRefusal(refusal) };
+    });
+    const problem = path === null ? `not installed: there is no program "${config.command}"${config.user ? ` for the user ${config.user}` : ""}` : accounts.some((a) => a.problem === null) ? null : accounts.map((a) => (accounts.length > 1 ? `${a.name}: ${a.problem}` : a.problem)).join("; ");
+    return { name, title: known?.title ?? null, adapter: config.adapter ?? "generic", command: config.command, model: config.model ?? null, user: config.user ?? null, takeOver: opensTerminal(config), listsModels: !!(config.listModels ?? known?.listModels), path, accounts, usable: problem === null, problem };
+  }
+
+  /** What a person types to log in on an account. */
+  private loginOf(config: AgentConfig, account: string): string | null {
+    const known = knownAs(config);
+    const command = config.login ?? known?.login;
+    if (command === undefined) return null;
+    const home = known?.homeVariable && { ...config.env, ...this.options.accounts.env(account) }[known.homeVariable];
+    return `${config.user ? `sudo -u ${config.user} -i ` : ""}${home ? `${config.user ? "env " : ""}${known.homeVariable}=${home} ` : ""}${command}`;
   }
 
   private look(key: string, config: AgentConfig, account: string): Promise<Found> {

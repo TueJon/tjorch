@@ -39,14 +39,64 @@ listModels = ["models"]             # prints one model per line
 
 The catalogue itself is one list in `packages/core/src/catalogue.ts`.
 
-**Several accounts** at one provider are several `[accounts.<name>]`, each with the variable that makes the
-program use another login:
+## Several accounts
+
+An agent runs on one account with its own name, or on those it lists. Each needs an `[accounts.<name>]` with the
+variable that makes the program use another login; two with the same `env` would be one login, and are refused.
 
 | Program | Variable |
 |---|---|
 | Claude Code | `CLAUDE_CONFIG_DIR` |
 | Codex | `CODEX_HOME` |
 | OpenCode | `XDG_DATA_HOME` (the commands the agent runs see it as well) |
+
+```toml
+[agents.codex]
+adapter = "codex"
+command = "codex"
+accounts = ["work", "second"]
+sharedSessions = true               # only if both homes have the same sessions, see below
+
+[accounts.work]
+env = { CODEX_HOME = "/home/me/.codex-work" }
+parallel = 3                        # turns at the same time
+reserve = 0.2                       # 20 % of every window stay for you
+credits = 2000                      # go beyond the quota while more credits than this are left
+
+[accounts.second]
+env = { CODEX_HOME = "/home/me/.codex-second" }
+```
+
+`tjorch agents` prints the command with which you log in on each. Whether a provider allows several subscriptions
+to one person is between you and the provider.
+
+**Which account a turn gets.** The one of the task's session, while that may start turns. Otherwise the one whose
+fullest window is used the least; if several are, the one with fewer running turns. This fills all accounts evenly,
+the ones you use yourself as well, until all are empty at the same time. So give the account you work on a `reserve`.
+
+**When a quota is used up**, also in the middle of a turn, that account gets no turn until the quota starts anew, or
+for half an hour if the program does not say when. The task goes on with the next account at once. Nobody is asked,
+and it does not count as a failed try, only as a turn of the budget. When no account is left, the task says so and
+starts by itself at the earliest of these times.
+
+**What the agent notices.** On another account it starts with an empty context: with the goal, the notes that were
+saved, and the hint that the turn before was cut off and may have left something behind. So it is worth saving notes
+during a long turn (`tjorch turn checkpoint`). If the homes share their sessions, for Codex by making `sessions` of
+one a symbolic link to that of the other, say `sharedSessions = true`, and it goes on where it was. tjorch does not
+check that they do; if they do not, the turn fails because the program does not find the session.
+
+**Prepaid credits.** Codex goes on with credits by itself once a quota is used up. tjorch ends such a turn within
+some seconds and gives the task to another account, unless `credits` allows it, and then only down to that number. Quota
+that is still there on another account goes first. An account that is billed by use, with credits "without limit",
+never goes beyond its quota; if it has no quota at all, it is only used by an agent that names no other account. Only
+Codex says how many credits there are. Extra usage that you have switched on at another provider is not seen by tjorch;
+switch it off there if you do not want it.
+
+**What tjorch knows of a quota** is what the program says during a turn. An account on which no turn runs says nothing,
+so what you use yourself shows with the next turn. When nothing is known, or what was known is over, tjorch asks
+Codex: it starts `codex app-server` with the account's login and sends `account/rateLimits/read` [13], every ten
+minutes at most, one account at a time, never beside a turn. Claude Code documents no such way, so there it stays
+unknown until the next turn. `tjorch quotas` shows all of it.
 
 ## Adapters
 
@@ -113,3 +163,4 @@ The protocol leaves it to an agent whether it can load a session.
 [10]: https://moonshotai.github.io/kimi-code/en/reference/kimi-acp.html
 [11]: https://www.kimi.com/help/kimi-code/third-party-agents
 [12]: https://docs.grok.com/build/cli/headless-scripting
+[13]: https://learn.chatgpt.com/docs/app-server
