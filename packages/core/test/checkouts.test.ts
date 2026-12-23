@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { directoryDocks, spaceAt } from "./docks.js";
+import { createTask, move, directoryDocks, spaceAt } from "./docks.js";
 import { jo } from "./helpers.js";
 import { Checkouts, Engine, openDb, startDirectory, type Task } from "../src/index.js";
 
@@ -22,7 +22,7 @@ function repository() {
     const engine = new Engine(openDb(join(root, data, "t.db")), { docks: directoryDocks(), defaultAgent: "a", holdSeconds: 0 });
     engine.spaces.begin(root);
     const checkouts = new Checkouts(engine, join(root, data, "worktrees"));
-    const create = (extra: object = {}) => engine.createTask({ goal: "g", agent: "a", space: spaceAt(engine, repo), writes: [{ directory: ".", worktree: true }], ...extra }, jo);
+    const create = (extra: object = {}) => createTask(engine, { goal: "g", agent: "a", space: spaceAt(engine, repo), writes: [{ directory: ".", worktree: true }], ...extra }, jo);
     const prepare = async (task: Task) => (await checkouts.prepare(task), checkouts.of(task).find((c) => c.branch !== null)!.path);
     /** Ends a task and takes its worktrees back, as the dispatcher does. */
     const end = async (task: Task) => (engine.close(task.id, null, jo, "keep"), await checkouts.release(task), await checkouts.forgetMerged(repo));
@@ -145,9 +145,9 @@ describe("the worktree of a task", () => {
     const { root, repo, install } = repository();
     const { engine, checkouts, prepare } = install();
     const [a, b] = ["one", "two"].map((name) => (mkdirSync(join(root, name)), spaceAt(engine, join(root, name))));
-    const task = engine.createTask({ goal: "g", agent: "a", space: a, writes: [{ directory: "." }, { directory: join(root, "two") }, { directory: repo, worktree: true }] }, jo);
+    const task = createTask(engine, { goal: "g", agent: "a", space: a, writes: [{ directory: "." }, { directory: join(root, "two") }, { directory: repo, worktree: true }] }, jo);
     const path = await prepare(task);
-    const moved = engine.move(task.id, { space: b! }, jo);
+    const moved = move(engine, task.id, { space: b! }, jo);
     expect(moved.writes).toHaveLength(2);
     expect(await prepare(moved)).toBe(path);
     await checkouts.release(moved);

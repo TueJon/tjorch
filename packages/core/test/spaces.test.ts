@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Automations, Engine, openDb, person, renderBrief, service, type EndTurn, type NewSpace, type TurnOutcome } from "../src/index.js";
-import { directoryDocks } from "./docks.js";
+import { createTask, lookedAt, move, directoryDocks } from "./docks.js";
 import { jo, kim } from "./helpers.js";
 
 const operator = person("ann");
@@ -17,7 +17,7 @@ function setup() {
   const engine = new Engine(openDb(":memory:"), { docks, operator: "ann", defaultAgent: "a", holdSeconds: 0 });
   engine.spaces.begin("home");
   const team = (extra: Partial<NewSpace> = {}) => engine.spaces.create({ id: "team", title: "Team", dock: "team", docks: [{ id: "lab", attach: "always" }, { id: "shop", attach: "on_request" }], members: ["jo", "kim"], ...extra }, operator);
-  const create = (extra: object = {}, by = jo) => engine.createTask({ goal: "g", writes: [], ...extra }, by);
+  const create = (extra: object = {}, by = jo) => createTask(engine, { goal: "g", writes: [], ...extra }, by);
   const claim = (id: number) => engine.claim(id, { adapter: "fake", account: "acc", cwd: "/x" })!;
   return { engine, known, team, create, claim };
 }
@@ -77,12 +77,12 @@ describe("a space", () => {
     team();
     const task = create({ writes: undefined });
     expect(task.writes).toMatchObject([{ directory: engine.docks.find("home")!.directory }]);
-    expect(() => engine.move(task.id, { space: "team" }, service("bot"))).toThrow(/only a person can move a task/);
+    expect(() => move(engine, task.id, { space: "team" }, service("bot"))).toThrow(/only a person can move a task/);
     const c = claim(task.id);
-    expect(() => engine.move(task.id, { space: "team" }, jo)).toThrow(/running|turn/);
+    expect(() => move(engine, task.id, { space: "team" }, jo)).toThrow(/running|turn/);
     engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "r", until: "2099-01-01T00:00:00Z", notes: "n" });
     engine.endTurn(c.turn.id, { exit: "ok" });
-    expect(engine.move(task.id, { space: "team", docks: ["shop"] }, jo)).toMatchObject({ space: "team", dock: "team", docks: ["lab", "shop"], writes: [{ directory: engine.docks.find("team")!.directory }] });
+    expect(move(engine, task.id, { space: "team", docks: ["shop"] }, jo)).toMatchObject({ space: "team", dock: "team", docks: ["lab", "shop"], writes: [{ directory: engine.docks.find("team")!.directory }] });
     engine.resume(task.id, jo);
     expect(claim(task.id).turn.mode).toBe("fresh");
   });
@@ -94,7 +94,7 @@ describe("a space", () => {
     const first = claim(parent.id);
     const [moved, stays, stuck] = ["Secret plan", "Open plan", "Secret bill"].map((title) => engine.createChildTask(first.turn.id, first.token, { goal: title, title }));
     // Between two turns a person takes two of them away.
-    for (const { id } of [moved!, stuck!]) engine.move(id, { space: engine.spaces.own("jo").id }, jo);
+    for (const { id } of [moved!, stuck!]) move(engine, id, { space: engine.spaces.own("jo").id }, jo);
     const refusal = () => {
       try {
         engine.endWith(first.turn.id, first.token, { kind: "done", result: "r", notes: "n" });
@@ -139,7 +139,7 @@ describe("a space", () => {
       const c = claim(waiter.id);
       engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "that one", forTask: target.id, notes: "n" });
       engine.endTurn(c.turn.id, { exit: "ok" });
-      if (target === moved) engine.move(moved.id, { space: engine.spaces.own("jo").id }, jo);
+      if (target === moved) move(engine, moved.id, { space: engine.spaces.own("jo").id }, jo);
       const t = claim(target.id);
       engine.endWith(t.turn.id, t.token, { kind: "done", result: `Result of ${target.title}` });
       engine.endTurn(t.turn.id, { exit: "ok" });
@@ -158,7 +158,7 @@ describe("a space", () => {
     const automations = new Automations(engine);
     const a = automations.create({ title: "Look", goal: "g", schedule: "0 8 * * *", space: "team", writes: [] }, jo);
     const ask = () => {
-      const task = engine.createTask({ goal: "g", writes: [], space: "team", automationId: a.id }, jo);
+      const task = createTask(engine, { goal: "g", writes: [], space: "team", automationId: a.id }, jo);
       const c = claim(task.id);
       engine.endWith(c.turn.id, c.token, { kind: "ask", decision: { title: "Pay?", background: "Why now." }, notes: "n" });
       engine.endTurn(c.turn.id, { exit: "ok" });
@@ -168,7 +168,7 @@ describe("a space", () => {
     engine.decisions.answer([{ decision: one.decision.id, revision: one.decision.revision, text: "only for the board" }], jo, 0);
     engine.tick();
     expect(ask().decision.earlier).toMatchObject({ answer: "only for the board" });
-    engine.move(one.task.id, { space: engine.spaces.own("jo").id }, jo);
+    move(engine, one.task.id, { space: engine.spaces.own("jo").id }, jo);
     expect(ask().decision.earlier).toBeNull();
    
   });
@@ -186,15 +186,15 @@ describe("a space", () => {
     execFileSync("git", ["init", "-q"], { cwd: known[1]!.directory });
     const lab = known[2]!.directory; // no git there
     const writes = (input?: object) => create({ space: "team", writes: input && [input] }).writes;
-    const repo = { directory: known[1]!.directory, base: null };
+    const repo = { directory: known[1]!.directory, base: null, git: true };
     team();
     expect(writes()).toEqual([{ ...repo, worktree: false }]);
     expect(engine.spaces.update("team", { revision: 1, worktree: true }, jo).worktree).toBe(true);
     expect(writes()).toEqual([{ ...repo, worktree: true }]);
     expect(writes({ directory: ".", base: "main" })).toEqual([{ ...repo, base: "main", worktree: true }]);
     expect(writes({ directory: ".", worktree: false })).toEqual([{ ...repo, worktree: false }]);
-    expect(writes({ directory: lab })).toEqual([{ directory: lab, worktree: false, base: null }]);
-    expect(new Automations(engine).create({ goal: "g", space: "team" }, jo).writes).toEqual([{ ...repo, worktree: true }]);
+    expect(writes({ directory: lab })).toEqual([{ directory: lab, worktree: false, base: null, git: false }]);
+    expect(new Automations(engine).create({ goal: "g", space: "team" }, jo, lookedAt([repo.directory])).writes).toEqual([{ ...repo, worktree: true }]);
   });
 
   it("refuses docks that are not there, cannot be attached or are named twice", () => {

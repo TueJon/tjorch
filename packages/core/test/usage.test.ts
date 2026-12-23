@@ -1,4 +1,5 @@
 // What turns have used, added up by day and by what they were for.
+import { createTask } from "./docks.js";
 import { describe, expect, it } from "vitest";
 import { Accounts, Automations, usageReport, type UsageQuery } from "../src/index.js";
 import { jo, kim, setup, usage } from "./helpers.js";
@@ -7,7 +8,7 @@ function start() {
   const s = setup();
   const { engine, create, turn, clock } = s;
   const automation = new Automations(engine).create({ goal: "look", title: "Morning look", agent: "fake", schedule: "0 7 * * *", writes: [] }, jo);
-  const [web, plain, hers] = [create("web", { project: "web", writes: [] }), create("plain", { automationId: automation.id, writes: [] } as object), engine.createTask({ goal: "hers", agent: "other", model: "big", writes: [] }, kim)];
+  const [web, plain, hers] = [create("web", { project: "web", writes: [] }), create("plain", { automationId: automation.id, writes: [] } as object), createTask(engine, { goal: "hers", agent: "other", model: "big", writes: [] }, kim)];
   const next = { kind: "fresh" } as const;
   turn(web.id, next, { exit: "ok", usage: { inputTokens: 100, cachedTokens: 80, outputTokens: 10, contextTokens: 110 } });
   turn(plain.id, next, { exit: "ok", usage: usage(50, 5) });

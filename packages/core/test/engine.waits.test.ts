@@ -1,3 +1,4 @@
+import { createTask } from "./docks.js";
 import { describe, expect, it } from "vitest";
 import { renderBrief, type EndTurn } from "../src/index.js";
 import { ci, jo, kim, setup } from "./helpers.js";
@@ -361,7 +362,7 @@ describe("messages", () => {
     expect(renderBrief(engine.briefs.of(claim(waiting!.id).turn.id))).toContain(`- the agent of task ${speaker!.id}, `);
     expect(() => tell(speaker!.id)).toThrow(/that is this task itself/);
     expect(() => tell(99)).toThrow(/does not exist in this space/);
-    const elsewhere = engine.createTask({ goal: "g", writes: [] }, kim);
+    const elsewhere = createTask(engine, { goal: "g", writes: [] }, kim);
     expect(() => tell(elsewhere.id)).toThrow(/does not exist in this space/);
     engine.close(child.id, null, jo);
     expect(() => tell(child.id)).toThrow(/is finished/);

@@ -1,9 +1,8 @@
-import { PerCheckout } from "./checkouts.js";
 import type { Engine } from "./engine.js";
-import type { Task } from "./types.js";
+import { PerCheckout, type Place } from "./writes.js";
 
-/** The checkouts a task works in itself, which only one task may do at a time. */
-export const lockedPaths = (task: Pick<Task, "writes">): string[] => task.writes.filter((w) => !w.worktree).map((w) => w.directory);
+/** SQL: what the task `t` knows about the path of its lock `l`. */
+export const IS_GIT = "(select max(w.value ->> '$.git') from json_each(iif(json_valid(t.writes), t.writes, '[]')) w where w.value ->> '$.directory' = l.path)";
 
 interface Kept {
   id: number;
@@ -30,12 +29,12 @@ export class Locks {
 
   constructor(private readonly engine: Engine) {
     const rows = engine.all(
-      `select l.id, l.path, l.task_id, l.since, l.admitted, l.admitted or exists (select 1 from waits w where w.task_id = l.task_id and w.closed_at is null and w.kind = 'takeover') busy
-       from locks l order by l.id`,
+      `select l.id, l.path, l.task_id, l.since, l.admitted, ${IS_GIT} git, l.admitted or exists (select 1 from waits w where w.task_id = l.task_id and w.closed_at is null and w.kind = 'takeover') busy
+       from locks l join tasks t on t.id = l.task_id order by l.id`,
     );
     for (const r of rows) {
       const lock: Kept = { id: r.id as number, path: r.path as string, taskId: r.task_id as number, since: r.since as string, admitted: r.admitted === 1, busy: r.busy === 1 };
-      this.kept.add(lock.path, lock);
+      this.kept.add({ path: lock.path, git: r.git === 1 }, lock);
       this.own.set(lock.taskId, [...(this.own.get(lock.taskId) ?? []), lock]);
     }
   }
@@ -46,12 +45,12 @@ export class Locks {
   }
 
   /** What keeps a task from working in its checkouts now, or null. `soon` says that only running turns are in the way, so that it is a matter of time. */
-  inTheWay(taskId: number, paths: string[]): { reason: string; soon: boolean } | null {
+  inTheWay(taskId: number, places: Place[]): { reason: string; soon: boolean } | null {
     const own = this.own.get(taskId) ?? [];
-    if (own.filter((lock) => lock.admitted).length === paths.length) return null;
-    const obstacles = paths.flatMap((path) => {
-      const mine = own.find((lock) => lock.path === path)?.id ?? Infinity;
-      return this.kept.near(path).filter((lock) => lock.taskId !== taskId && (lock.busy || (lock.id < mine && !this.lets(lock.taskId, taskId)))).sort((a, b) => a.id - b.id);
+    if (own.filter((lock) => lock.admitted).length === places.length) return null;
+    const obstacles = places.flatMap((place) => {
+      const mine = own.find((lock) => lock.path === place.path)?.id ?? Infinity;
+      return this.kept.near(place).filter((lock) => lock.taskId !== taskId && (lock.busy || (lock.id < mine && !this.lets(lock.taskId, taskId)))).sort((a, b) => a.id - b.id);
     });
     const [first] = obstacles;
     return first ? { reason: `task ${first.taskId} is working in ${first.path} since ${first.since}`, soon: obstacles.every((lock) => lock.admitted) } : null;

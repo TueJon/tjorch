@@ -60,12 +60,11 @@ export function measure(dataDir: string): Measured {
   const all = [...tasks.values()];
   const sum = (kind: keyof StoredFor, of = all) => of.reduce((total, task) => total + task[kind], 0);
   const whole = (task: StoredFor) => task.database + task.attachments + task.output + task.worktrees;
-  const inSpace = Map.groupBy(all, (task) => task.space);
   return {
     at,
     output,
     worktrees: worktrees && [...worktrees.values()].reduce((total, bytes) => total + bytes, 0),
-    spaces: [...inSpace].map(([space, of]) => ({ space, database: sum("database", of), attachments: sum("attachments", of), output: sum("output", of), worktrees: sum("worktrees", of) })).sort((a, b) => whole(b) - whole(a)),
+    spaces: [...new Set(all.map((task) => task.space))].map((space) => [space, all.filter((task) => task.space === space)] as const).map(([space, of]) => ({ space, database: sum("database", of), attachments: sum("attachments", of), output: sum("output", of), worktrees: sum("worktrees", of) })).sort((a, b) => whole(b) - whole(a)),
     tasks: all.sort((a, b) => whole(b) - whole(a)).slice(0, LARGEST).map(({ over: _, ...task }) => task),
     room: [
       { setting: "keepFilesDays" as const, days: DAYS, stored: oldFiles, output: sum("output", all.filter((task) => task.over)) },

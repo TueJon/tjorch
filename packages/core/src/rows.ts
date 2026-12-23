@@ -1,13 +1,16 @@
 // Maps SQLite rows to the records in @tjorch/client. The only place that knows column names of results.
 import { API_PREFIX } from "@tjorch/client";
-import type { Answer, Attachment, Automation, AutomationTrigger, CheckEvidence, Decision, Ending, Failure, Message, PersonCause, Reference, Session, Space, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
+import type { Answer, Attachment, Automation, AutomationTrigger, CheckEvidence, Decision, Ending, Failure, Message, PersonCause, Reference, Session, Space, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause, Write } from "./types.js";
 import { actorOf } from "./actors.js";
 import { describeWait } from "./waits.js";
+import type { StoredWrite } from "./writes.js";
 
 export type Row = Record<string, unknown>;
 
 const json = <T>(value: unknown): T | null => (typeof value === "string" ? (JSON.parse(value) as T) : null);
 const text = (value: unknown): string | null => (value as string | null) ?? null;
+/** Until somebody has looked at the directory, nobody has decided about a worktree either. */
+export const toWrites = (stored: StoredWrite[]): Write[] => stored.map(({ directory, worktree, base, git = null }) => ({ directory, worktree: worktree ?? false, base, git }));
 const num = (value: unknown): number | null => (value as number | null) ?? null;
 
 export function rowToTask(r: Row): Task {
@@ -18,7 +21,7 @@ export function rowToTask(r: Row): Task {
     space: r.space_id as string,
     dock: r.dock as string,
     docks: json(r.docks) ?? [],
-    writes: json(r.writes) ?? [],
+    writes: toWrites(json(r.writes) ?? []),
     agent: r.agent as string,
     model: text(r.model),
     parentId: num(r.parent_id),
@@ -191,7 +194,7 @@ export function rowToAutomation(r: Row): Automation {
     agent: r.agent as string,
     space: r.space_id as string,
     docks: json(r.docks) ?? [],
-    writes: json(r.writes) ?? [],
+    writes: toWrites(json(r.writes) ?? []),
     probe: json<string[]>(r.probe),
     purpose: text(r.purpose),
     scope: text(r.scope),

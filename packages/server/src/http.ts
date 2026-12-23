@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { API_PREFIX, BODIES, FILE, type Actor, type Body, type ErrorCode, type Identity, type Schema } from "@tjorch/client";
-import { CommandError, type Engine, type Incoming } from "@tjorch/core";
+import { CommandError, lookAt, type Engine, type Incoming, type Looked } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import type { Authentication } from "./identity.js";
 import { wantsStream } from "./stream.js";
@@ -22,6 +22,8 @@ export interface Request<B = unknown> {
   login: string | null;
   /** What a running agent presented; for its routes only. */
   turn: { id: number; token: string };
+  /** What the machine says about the directories the route wanted to have looked at. */
+  looked: Looked;
   /** The request key and what identifies the request, for writes. */
   key: string;
   fingerprint: string;
@@ -44,6 +46,8 @@ interface Route {
    * second effect.
    */
   external?: boolean;
+  /** The directories a write names. They are looked at before it begins, because its transaction waits for nothing. */
+  look?: (request: Request<never>) => string[];
   /** For somebody who is not logged in, too: logging in itself. Everything else holds as for any other route. */
   anybody?: boolean;
   /**
@@ -70,7 +74,7 @@ export class Router {
   constructor(private readonly engine: Engine, private readonly authentication: Authentication, private readonly allowed: AllowedHosts, private readonly full: () => string | null) {}
 
   /** `:id` stands for a number, `:name` for a word or the id of a space. The first route that matches is taken. */
-  add<M extends string, P extends string>(method: M, path: P, handler: (request: Request<Body<`${M} ${P}`>>) => unknown, options: Omit<Route, "method" | "pattern" | "keys" | "handler" | "body"> = {}): void {
+  add<M extends string, P extends string>(method: M, path: P, handler: (request: Request<Body<`${M} ${P}`>>) => unknown, options: Omit<Route, "method" | "pattern" | "keys" | "handler" | "body" | "look"> & { look?: (request: Request<Body<`${M} ${P}`>>) => string[] } = {}): void {
     const keys: string[] = [];
     const pattern = new RegExp(`^${API_PREFIX}${path.replace(/:(\w+)/g, (_, key: string) => (keys.push(key), key === "name" ? "([a-z0-9_-]+)" : "(\\d+)"))}$`);
     const body = (BODIES as Record<string, Schema>)[`${method} ${path}`] ?? null;
@@ -96,8 +100,11 @@ export class Router {
       if (route.agent) this.engine.authorizeTurn(turn.id, turn.token);
       if (route.body === FILE) file = await this.receive(req, url);
       const text = write && !file ? (await readBody(req, route.maxBody)).toString("utf8") : "";
-      // Whoever sends slowly may have been signed out or removed in between.
-      if (login && !this.authentication.people.has(login)) throw new CommandError("unauthorized", "you are signed out");
+      // Whoever sends slowly may have been signed out or removed in between, or while the machine was asked.
+      const stillThere = () => {
+        if (login && !this.authentication.people.has(login)) throw new CommandError("unauthorized", "you are signed out");
+      };
+      stillThere();
       const body = route.webhook ? {} : asJson(text);
       const wrong = write && route.body?.check(body, "");
       if (wrong) throw new CommandError("invalid_input", wrong);
@@ -113,12 +120,14 @@ export class Router {
         identity,
         login,
         turn,
+        looked: new Map(),
         key: String(key ?? ""),
         fingerprint: `${req.method} ${url.pathname} ${file ? `${url.search} ${file.content.hash}` : JSON.stringify(body)}`,
         req,
         res,
       };
       if (login && wantsStream(req)) res.once("close", this.authentication.people.hold(login, () => res.destroy()));
+      if (route.look && !this.engine.receipt(request.by, request.key, request.fingerprint)) (request.looked = await lookAt(route.look(request as Request<never>))), stillThere();
       // A write and its receipt are one transaction: a repeat returns the first answer and changes nothing.
       const result = write && !route.external && !route.webhook ? this.engine.once(request.by, request.key, request.fingerprint, () => route.handler(request as Request<never>)) : await route.handler(request as Request<never>);
       if (result !== undefined) send(res, 200, result);

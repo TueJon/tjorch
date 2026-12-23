@@ -108,6 +108,7 @@ describe("API v1", () => {
     expect((await api.tasks()).items).toEqual([]); // a refused one leaves nothing behind
     await expect(api.createTask({ goal: "g", agent: "slow", docks: ["x"] })).rejects.toThrow('tasks in the space "jo" cannot reach the dock "x"');
     await expect(api.createTask({ goal: "g", agent: "slow", writes: [{ directory: "/does/not/exist" }] })).rejects.toBeInstanceOf(TjorchError);
+    await expect(api.createAutomation({ goal: "g", agent: "slow", writes: [{ directory: "/does/not/exist" }] })).rejects.toThrow("not an existing directory"); // and not at three in the morning
   });
 
   it("shows an account that does not work, and lets a person open it again", async () => {

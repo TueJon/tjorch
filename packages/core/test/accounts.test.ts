@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AccountChoice, ChooseAccount } from "@tjorch/plugin-api";
-import { directoryDocks, spaceAt } from "./docks.js";
+import { createTask, directoryDocks, spaceAt } from "./docks.js";
 import { Accounts, Checkouts, Dispatcher, Engine, openDb, type AccountConfig, type AgentConfig } from "../src/index.js";
 import { ci, jo, kim, setup as engineSetup, usage } from "./helpers.js";
 
@@ -32,7 +32,7 @@ function setup(accounts: Record<string, AccountConfig> = {}, agents: Record<stri
   const dispatcher = new Dispatcher(engine, { agents: configured, checkouts: new Checkouts(engine, join(root, "worktrees")), accounts: registry, dataDir: root, url: "http://x", tickMs: 20, killGraceMs: 100, maxParallel: 10 });
   dispatchers.push(dispatcher);
   mkdirSync(join(root, "ws"));
-  const create = (agent = "a") => engine.createTask({ goal: "g", agent, space: spaceAt(engine, join(root, "ws")), writes: [] }, jo);
+  const create = (agent = "a") => createTask(engine, { goal: "g", agent, space: spaceAt(engine, join(root, "ws")), writes: [] }, jo);
   const order = () => (existsSync(join(root, "order")) ? readFileSync(join(root, "order"), "utf8").trim().split("\n") : []);
   return { root, engine, registry, dispatcher, create, order, go: (id?: number) => writeFileSync(join(root, id === undefined ? "go" : `go-${id}`), "") };
 }

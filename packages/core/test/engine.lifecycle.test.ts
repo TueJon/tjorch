@@ -2,7 +2,7 @@ import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CommandError, openDb, renderBrief } from "../src/index.js";
-import { spaceAt } from "./docks.js";
+import { createTask, spaceAt } from "./docks.js";
 import { jo, kim, setup } from "./helpers.js";
 
 describe("task lifecycle", () => {
@@ -114,9 +114,9 @@ describe("task lifecycle", () => {
     const { engine, ws, root } = setup();
     const real = ws("real");
     symlinkSync(real, join(root, "link"));
-    const create = (directory: string) => engine.createTask({ goal: "g", space: spaceAt(engine, root), writes: [{ directory }] }, jo);
-    expect(create(join(root, "link")).writes).toEqual([{ directory: real, worktree: false, base: null }]);
-    expect(create("real").writes).toEqual([{ directory: real, worktree: false, base: null }]); // counted from the entry dock
+    const create = (directory: string) => createTask(engine, { goal: "g", space: spaceAt(engine, root), writes: [{ directory }] }, jo);
+    expect(create(join(root, "link")).writes).toEqual([{ directory: real, worktree: false, base: null, git: false }]);
+    expect(create("real").writes).toEqual([{ directory: real, worktree: false, base: null, git: false }]); // counted from the entry dock
     expect(() => create(join(root, "nope"))).toThrow(CommandError);
   });
 

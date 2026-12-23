@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { directoryDocks, spaceAt } from "./docks.js";
+import { createTask, move, directoryDocks, spaceAt } from "./docks.js";
 import { Accounts, Checkouts, CommandError, Dispatcher, Engine, MARKER, endMarked, openDb, renderBrief, type AgentConfig, type DispatcherOptions, type Ended, type Task, type Docks } from "../src/index.js";
 import { jo, readEntries } from "./helpers.js";
 
@@ -40,7 +40,7 @@ function setup(options: Partial<DispatcherOptions> = {}, docks: Partial<Docks> =
   const go = (id: number | "all") => writeFileSync(join(root, `go-${id}`), "");
   /** Lets the running turn of a task end with `done`. */
   const finish = (id: number) => (engine.run("update turns set ending = ? where task_id = ? and ended_at is null", JSON.stringify({ kind: "done", result: "r" }), id), go(id));
-  const create = (directory: string, extra: object = {}) => engine.createTask({ goal: "g", agent: "a", space: spaceAt(engine, ws(directory)), ...extra }, jo);
+  const create = (directory: string, extra: object = {}) => createTask(engine, { goal: "g", agent: "a", space: spaceAt(engine, ws(directory)), ...extra }, jo);
   return { root, engine, ws, make, order, go, finish, create };
 }
 
@@ -307,6 +307,31 @@ describe("one writer per checkout", () => {
     for (const dir of ["app", "app/vendor/lib"]) execFileSync("git", ["init", "-q"], { cwd: ws(dir) });
     expect([create("app"), create("app/vendor/lib")].map((t) => start(t.id))).toEqual([true, true]);
   });
+
+  it("looks at the directories before the start where whoever created the task could not wait for that", async () => {
+    const { engine, ws, make, create, order } = setup();
+    const repo = ws("repo");
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    // From before it was written down what is git, and kept by a task that waits: what lies in it is still free for others.
+    const waiting = create("repo");
+    const c = engine.claim(waiting.id, { adapter: "generic", account: "a", cwd: "/" })!;
+    engine.endWith(c.turn.id, c.token, { kind: "stuck", reason: "r", notes: "n" });
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    engine.run("update tasks set writes = json_remove(writes, '$[0].git') where id = ?", waiting.id);
+    const within = create("repo/vendor/lib", { writes: [] });
+    execFileSync("git", ["init", "-q"], { cwd: within.dock });
+    const space = within.space;
+    const plugin = (directory: string, extra = {}) => engine.createTask({ goal: "g", agent: "a", space, writes: [{ directory, ...extra }] }, jo);
+    const [inner, same, tree, nowhere] = [plugin("."), plugin(join(repo, "vendor")), plugin(ws("plain"), { worktree: true }), plugin("/does/not/exist")];
+    expect(same.writes).toEqual([{ directory: join(repo, "vendor"), worktree: false, base: null, git: null }]);
+    await make().start();
+    await until(() => engine.getTask(nowhere.id).state === "waiting" && engine.getTask(tree.id).state === "waiting" && order().length === 2, "the starts");
+    expect(order().sort()).toEqual([`start ${within.id}`, `start ${inner.id}`]);
+    await until(() => engine.getTask(same.id).blocked !== null, "the reason");
+    expect(engine.getTask(same.id)).toMatchObject({ writes: [{ directory: repo, git: true }], blocked: expect.stringContaining(`task ${waiting.id} is working in ${repo}`) });
+    expect(engine.activeWait(tree.id)!.reason).toMatch(/could not start: .*plain is not a git repository/);
+    expect(engine.activeWait(nowhere.id)!.reason).toBe('could not start: "/does/not/exist" is not an existing directory');
+  });
 });
 
 describe("what happens while a start is being prepared", () => {
@@ -328,7 +353,7 @@ describe("what happens while a start is being prepared", () => {
     const [task, to] = [create("from"), spaceAt(engine, ws("to"))];
     await make().start();
     await begun();
-    engine.move(task.id, { space: to }, jo);
+    move(engine, task.id, { space: to }, jo);
     const other = create("from");
     release();
     await until(() => started.length === 2, "both starts");
@@ -405,11 +430,11 @@ describe("a tick", () => {
     const asked = (tasks: number) => {
       const { engine, ws, make } = setup();
       const space = spaceAt(engine, ws("dock"));
-      const holder = engine.createTask({ goal: "g", agent: "a", space, writes: [{ directory: ws("same") }] }, jo);
+      const holder = createTask(engine, { goal: "g", agent: "a", space, writes: [{ directory: ws("same") }] }, jo);
       expect(engine.lockCheckouts(holder)).toBe(true);
       engine.stop(holder.id, jo);
       engine.run("insert into accounts (account, held_until) values ('a', '2099-01-01T00:00:00.000Z')");
-      for (let i = 0; i < tasks; i++) engine.createTask({ goal: "g", agent: "a", writes: i % 2 ? [] : [{ directory: ws("same") }], ...(i % 3 ? { space } : { parentId: holder.id }) }, jo);
+      for (let i = 0; i < tasks; i++) createTask(engine, { goal: "g", agent: "a", writes: i % 2 ? [] : [{ directory: ws("same") }], ...(i % 3 ? { space } : { parentId: holder.id }) }, jo);
       const dispatcher = make({ tickMs: 1e6 });
       dispatcher.tick();
       expect(engine.queue().every((t) => t.blocked !== null)).toBe(true);
@@ -431,7 +456,7 @@ describe("a tick", () => {
     let answers = 0;
     accounts.register(async () => (await sleep(5 * Math.random()), answers++, answers % 2 ? { account: "a" } : null));
     engine.run("insert into accounts (account, held_until) values ('a', '2099-01-01T00:00:00.000Z')");
-    engine.tx(() => { for (let i = 0; i < 500; i++) engine.createTask({ goal: "g", agent: "a", space, writes: [] }, jo); });
+    engine.tx(() => { for (let i = 0; i < 500; i++) createTask(engine, { goal: "g", agent: "a", space, writes: [] }, jo); });
     let [worst, last] = [0, performance.now()];
     const timer = setInterval(() => (([worst, last] = [Math.max(worst, performance.now() - last), performance.now()])), 5);
     await make({ accounts, tickMs: 1000 }).start();
@@ -576,7 +601,7 @@ describe("worktrees", () => {
     mkdirSync(join(repo, "api"));
     writeFileSync(join(repo, "api/file.txt"), "hello\n");
     git("add", "."), git("commit", "-q", "-m", "main work");
-    const create = (extra: object = {}, base?: string) => s.engine.createTask({ goal: "g", agent: "a", space: spaceAt(s.engine, repo), writes: [{ directory: ".", worktree: true, base }], ...extra }, jo);
+    const create = (extra: object = {}, base?: string) => createTask(s.engine, { goal: "g", agent: "a", space: spaceAt(s.engine, repo), writes: [{ directory: ".", worktree: true, base }], ...extra }, jo);
     const checkouts = new Checkouts(s.engine, join(s.root, "worktrees"));
     const prepare = async (task: Task) => (await checkouts.prepare(task), checkouts.of(task)[0]!);
     return { ...s, repo, git, create, prepare, checkouts };
@@ -690,6 +715,6 @@ describe("worktrees", () => {
     mkdirSync(join(pretend.ws("outer"), "inner"));
     expect(pretend.create("outer/inner").writes[0]!.directory).toBe(join(pretend.root, "outer/inner"));
     const { engine, ws } = setup();
-    expect(() => engine.createTask({ goal: "g", agent: "a", space: spaceAt(engine, ws("plain")), writes: [{ directory: ".", worktree: true }] }, jo)).toThrow(/plain is not a git repository/);
+    expect(() => createTask(engine, { goal: "g", agent: "a", space: spaceAt(engine, ws("plain")), writes: [{ directory: ".", worktree: true }] }, jo)).toThrow(/plain is not a git repository/);
   });
 });

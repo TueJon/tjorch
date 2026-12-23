@@ -2,7 +2,6 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import type { Spaces } from "@tjorch/plugin-api";
 import { assertTimeZone, lastDue, nextDue, parseCron } from "./cron.js";
 import { TJORCH } from "./actors.js";
-import { normalizeWrites } from "./checkouts.js";
 import type { Engine } from "./engine.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { Findings, parseReports, type Report } from "./findings.js";
@@ -13,7 +12,8 @@ import { newMarker, supervise, type Supervised } from "./process.js";
 import { covers } from "./spaces.js";
 import { checkText, cut } from "./texts.js";
 import { rowToAutomation, rowToTask, type Row } from "./rows.js";
-import { CommandError, type Actor, type Automation, type AutomationEvent, type AutomationOutcome, type AutomationRun, type AutomationSummary, type Finding, type NewAutomation, type Page } from "./types.js";
+import { CommandError, type Actor, type Automation, type AutomationEvent, type AutomationOutcome, type AutomationRun, type AutomationSummary, type Finding, type NewAutomation, type Page, type Write, type WriteInput } from "./types.js";
+import { readWrites, storeWrites, type Looked } from "./writes.js";
 
 export interface AutomationsOptions {
   now?: () => Date;
@@ -24,6 +24,9 @@ export interface AutomationsOptions {
   /** Tasks one run may create; further findings wait for the next run. Default 10. */
   tasksPerRun?: number;
 }
+
+/** As it is asked for, or as it is stored. */
+type Wanted = Omit<NewAutomation, "writes"> & { writes?: Array<WriteInput | Write> };
 
 const MAX_OUTPUT = 16_000;
 /** What a probe may print. */
@@ -76,13 +79,14 @@ export class Automations {
     });
   }
 
-  create(input: NewAutomation, by: Actor): Automation {
-    return this.insert(input, by, true);
+  /** What `looked` does not say about the directories is looked at before each of its tasks starts. */
+  create(input: NewAutomation, by: Actor, looked?: Looked): Automation {
+    return this.insert(input, by, true, looked);
   }
 
-  private insert(input: NewAutomation, by: Actor, enabled: boolean): Automation {
+  private insert(input: Wanted, by: Actor, enabled: boolean, looked?: Looked): Automation {
     return this.change(null, by, "created", () => {
-      const a = this.validate(input, by);
+      const a = this.validate(input, by, looked);
       const res = this.engine.run(
         `insert into automations (title, trigger, schedule, event, secret, timezone, goal, agent, space_id, docks, writes, probe, purpose, scope, remind_after_hours, catch_up_minutes, project, person, enabled, created_at)
          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -99,14 +103,14 @@ export class Automations {
   }
 
   /** Changes an automation. `revision` is the one the edit was based on; an edit of an older state is refused. */
-  update(id: number, patch: Partial<NewAutomation> & { revision: number }, by: Actor): Automation {
+  update(id: number, patch: Partial<NewAutomation> & { revision: number }, by: Actor, looked?: Looked): Automation {
     return this.change(id, by, "updated", () => {
       const current = this.get(id);
       if (patch.revision !== current.revision) throw new CommandError("conflict", `automation ${id} was changed meanwhile (it is at revision ${current.revision}); load it again`);
       const given = Object.fromEntries(Object.entries(patch).filter(([key, value]) => key !== "revision" && value !== undefined));
       // Fields the patch does not name keep their value, the time zone included. Only what started it before goes when something else does now.
       const kept = patch.trigger || patch.schedule || patch.event ? { ...current, trigger: undefined, schedule: null, event: null } : current;
-      const a = this.validate({ ...kept, ...given }, by);
+      const a = this.validate({ ...kept, ...given }, by, looked);
       this.engine.run(
         `update automations set title = ?, trigger = ?, schedule = ?, event = ?, secret = ${a.webhook ? "coalesce(secret, ?)" : "?"}, timezone = ?, goal = ?, agent = ?, space_id = ?, docks = ?, writes = ?, probe = ?, purpose = ?, scope = ?, remind_after_hours = ?, catch_up_minutes = ?, project = ?, person = ?, revision = revision + 1 where id = ?`,
         a.title, a.trigger, a.schedule, a.event, a.webhook ? newSecret() : null, a.timezone, a.goal, a.agent, a.space, JSON.stringify(a.docks), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.remindAfterHours, a.catchUpMinutes, a.project, a.person, id,
@@ -115,7 +119,7 @@ export class Automations {
     });
   }
 
-  private validate(input: NewAutomation, by: Actor) {
+  private validate(input: Wanted, by: Actor, looked?: Looked) {
     const fail = (message: string): never => {
       throw new CommandError("invalid_input", message);
     };
@@ -151,7 +155,7 @@ export class Automations {
       agent: this.engine.agentFor(space, input).agent,
       space: space.id,
       docks: input.docks ?? [],
-      writes: normalizeWrites(input.writes, this.engine.spaces.directoryOf(space.dock), space.worktree), // a directory that does not exist is refused now, not at three in the morning
+      writes: storeWrites(readWrites(input.writes, this.engine.spaces.directoryOf(space.dock)), space.worktree, looked),
       probe: input.probe ?? null,
       purpose: text(input.purpose),
       scope: text(input.scope),

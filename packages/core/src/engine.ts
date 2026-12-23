@@ -6,23 +6,23 @@ import { actorText, agentOf, describeActor, TJORCH } from "./actors.js";
 import { Attachments } from "./attachments.js";
 import { Briefs } from "./briefs.js";
 import { outOfBudget, refillBudget, refillStoppedBudget, spentBudget, type Spent } from "./budgets.js";
-import { normalizeWrites, PerCheckout } from "./checkouts.js";
 import { Decisions, normalizeQuestion } from "./decisions.js";
 import { noDocks, type Docks } from "./docks.js";
 import { Holds } from "./holds.js";
 import { Instructions } from "./instructions.js";
 import { inSpaces, Lists } from "./lists.js";
-import { lockedPaths, Locks } from "./locks.js";
+import { IS_GIT, Locks } from "./locks.js";
 import { databaseFails, mend } from "./mend.js";
 import { newMarker } from "./process.js";
 import { finished, NEEDS_PERSON, Records, type OpenCheck } from "./records.js";
 import { References } from "./references.js";
-import { rowToTask } from "./rows.js";
+import { rowToTask, toWrites } from "./rows.js";
 import { Settling } from "./settling.js";
 import { Spaces } from "./spaces.js";
 import { blank, hash } from "./store.js";
+import { lockedPlaces, PerCheckout, readWrites, storeWrites, unlooked, type Looked, type Place, type StoredWrite } from "./writes.js";
 import { checkResult, checkText, cut, TEXT_LIMITS } from "./texts.js";
-import { CommandError, type Actor, type Attachment, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type PersonCause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write } from "./types.js";
+import { CommandError, type Actor, type Attachment, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type PersonCause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write, type WriteInput } from "./types.js";
 
 export interface EngineOptions {
   /** The docks of this machine. */
@@ -87,7 +87,9 @@ export interface Queued {
   agent: string;
   model: string | null;
   /** The checkouts it works in itself. */
-  paths: string[];
+  places: Place[];
+  /** Directories it writes in and nobody has looked at yet. That comes first. */
+  unlooked: string[];
   /** What was said last about why it does not start. */
   blocked: string | null;
   since: string;
@@ -158,7 +160,17 @@ export class Engine extends Records {
     return own ? cut(goal, limit) : checkText("the title, here the first line of the goal,", goal.trim().split("\n")[0]!, limit, { rest: "goal" });
   }
 
-  createTask(input: NewTask & { automationId?: number; runId?: number }, by: Actor): Task {
+  /** The directories a new task or automation names, for whoever asks the machine about them before it is stored. */
+  directoriesOf(input: Pick<NewTask, "space" | "parentId" | "writes">, by: Actor): string[] {
+    const { dock } = this.spaceFor(input.space ?? (input.parentId === undefined ? undefined : this.getTask(input.parentId).space), by);
+    return unlooked(readWrites(input.writes, this.spaces.directoryOf(dock)));
+  }
+
+  /**
+   * `looked` is what the machine has said about the directories. What is missing there, because nobody could wait for the
+   * answer, is stored as it was given and looked at before the task starts.
+   */
+  createTask(input: Omit<NewTask, "writes"> & { writes?: Array<WriteInput | Write>; automationId?: number; runId?: number }, by: Actor, looked?: Looked): Task {
     if (blank(input.goal)) throw new CommandError("invalid_input", "goal must not be empty");
     return this.tx(() => {
       const parent = input.parentId === undefined ? null : this.getTask(input.parentId);
@@ -167,7 +179,7 @@ export class Engine extends Records {
       if (by.kind === "agent" && space.id !== parent?.space) throw new CommandError("forbidden", `a child task stays in the space of its parent, "${parent?.space}"; only a person moves it`);
       const { agent, model } = this.agentFor(space, input);
       const docks = this.spaces.reach(space, input.docks);
-      const writes = normalizeWrites(input.writes, this.spaces.directoryOf(space.dock), space.worktree);
+      const writes = storeWrites(readWrites(input.writes, this.spaces.directoryOf(space.dock)), space.worktree, looked);
       const at = this.stamp();
       const title = this.titleFor(input, by);
       const person = this.spaces.member(space, input.person?.trim() || this.personFor(space, parent?.person, by));
@@ -211,9 +223,9 @@ export class Engine extends Records {
   /**
    * Moves a task to another space. It starts in the entry dock there, with an empty context, because
    * the session of its agent belongs to the dock it was in. Where it wrote in its old dock itself, it
-   * writes in the new one. Tasks created from it stay where they are.
+   * writes in the new one, so `looked` has to say of both docks which checkout they are in. Tasks created from it stay where they are.
    */
-  move(taskId: number, to: { space: string; docks?: string[] }, by: Actor): Task {
+  move(taskId: number, to: { space: string; docks?: string[] }, by: Actor, looked: Looked): Task {
     this.requirePerson(by, "move a task to another space");
     return this.tx(() => {
       const task = this.getTask(taskId);
@@ -223,9 +235,9 @@ export class Engine extends Records {
       if (task.state === "running") throw new CommandError("invalid_state", "the task is running; stop it or wait for the end of its turn before you move it");
       if (this.activeWait(taskId)?.kind === "takeover") throw new CommandError("invalid_state", "the session is taken over; hand it back first");
       const decision = this.activeDecision(taskId);
-      const [before] = normalizeWrites(undefined, this.docks.find(task.dock)?.directory ?? "/");
-      const [after] = normalizeWrites(undefined, this.spaces.directoryOf(space.dock));
-      const writes = task.writes.map((w) => (w.directory === before!.directory ? { ...w, directory: after!.directory } : w)).filter((w, i, all) => all.findIndex((other) => other.directory === w.directory) === i);
+      const [before, after] = this.docksOfMove(task, space).map((directory) => looked.get(directory));
+      if (!before || !after) throw new CommandError("conflict", "the dock of the task or of the space has changed in this moment; try again");
+      const writes = task.writes.map((w) => (w.directory === before.path ? { ...w, directory: after.path, git: after.git } : w)).filter((w, i, all) => all.findIndex((other) => other.directory === w.directory) === i);
       const stays = (person: string) => (space.members.includes(person) ? person : by.id);
       this.run("update tasks set space_id = ?, dock = ?, docks = ?, writes = ?, person = ?, fresh_next = 1, updated_at = ?, revision = revision + 1 where id = ?", space.id, space.dock, JSON.stringify(docks), JSON.stringify(writes), stays(task.person), this.stamp(), taskId);
       for (const { path } of this.all("select path from locks where task_id = ?", taskId)) if (!writes.some((w) => w.directory === path)) this.run("delete from locks where task_id = ? and path = ?", taskId, path as string);
@@ -234,6 +246,11 @@ export class Engine extends Records {
       this.emit(taskId, null, by, "task.moved", { from: task.space, space: space.id, dock: space.dock, docks });
       return this.getTask(taskId);
     });
+  }
+
+  /** The directories of the dock a task is in and of the one it would come to. */
+  docksOfMove(task: Task, to: Space): [string, string] {
+    return [this.docks.find(task.dock)?.directory ?? "/", this.spaces.directoryOf(to.dock)];
   }
 
   /**
@@ -655,10 +672,19 @@ export class Engine extends Records {
        from tasks t left join sessions s on s.id = (select max(id) from sessions where task_id = t.id) where t.state = 'queued' order by t.urgent desc, t.queued_at, t.id`,
     ).flatMap((r) => {
       try {
-        return { id: r.id as number, agent: r.agent as string, model: r.model as string | null, paths: lockedPaths({ writes: JSON.parse(r.writes as string) as Write[] }), blocked: r.blocked as string | null, since: r.queued_at as string, session: r.account as string | null, bound: r.bound === 1 };
+        const writes = toWrites(JSON.parse(r.writes as string) as StoredWrite[]);
+        return { id: r.id as number, agent: r.agent as string, model: r.model as string | null, places: lockedPlaces({ writes }), unlooked: unlooked(writes), blocked: r.blocked as string | null, since: r.queued_at as string, session: r.account as string | null, bound: r.bound === 1 };
       } catch (err) {
         return this.failed(r.id as number, err), [];
       }
+    });
+  }
+
+  /** What somebody has seen in the directories of a task that nobody had looked at. */
+  setWrites(taskId: number, looked: Looked): void {
+    this.tx(() => {
+      const before = JSON.parse(this.row("tasks", taskId).writes as string) as StoredWrite[];
+      this.run("update tasks set writes = ?, updated_at = ?, revision = revision + 1 where id = ?", JSON.stringify(storeWrites(before, true, looked)), this.stamp(), taskId);
     });
   }
 
@@ -732,7 +758,7 @@ export class Engine extends Records {
   }
 
   /** Creates a child of the task a running turn belongs to. The only way an agent creates tasks. */
-  createChildTask(turnId: number, token: string, input: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "space" | "docks" | "writes" | "urgent">>): Task {
+  createChildTask(turnId: number, token: string, input: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "space" | "docks" | "writes" | "urgent">>, looked?: Looked): Task {
     return this.tx(() => {
       const parent = this.getTask(this.authorizeTurn(turnId, token).taskId);
       if (this.intent(parent.id)?.kind === "close") throw new CommandError("invalid_state", "this task is being closed; nothing more is created from it");
@@ -751,6 +777,7 @@ export class Engine extends Records {
           automationId: parent.automationId ?? undefined,
         },
         agentOf(parent.id),
+        looked,
       );
     });
   }
@@ -974,23 +1001,23 @@ export class Engine extends Records {
   /** Who keeps which checkout since when, and who waits for it; of one task, or of some spaces. */
   locks({ task, spaces }: { task?: number; spaces?: string[] } = {}): Lock[] {
     const [seen, ...values] = inSpaces("t.space_id", spaces) || ["1"];
-    const rows = this.all(`select l.path, l.since, t.id, t.title, t.state from locks l join tasks t on t.id = l.task_id where t.id = coalesce(?, t.id) and ${seen} order by l.id`, task ?? null, ...values);
+    const rows = this.all(`select l.path, l.since, ${IS_GIT} git, t.id, t.title, t.state from locks l join tasks t on t.id = l.task_id where t.id = coalesce(?, t.id) and ${seen} order by l.id`, task ?? null, ...values);
     const want = new PerCheckout<{ id: number; place: number }>();
-    if (rows.length) this.queue().forEach(({ id, paths }, place) => paths.forEach((path) => want.add(path, { id, place })));
-    return rows.map(({ path, since, id, title, state }) => ({
+    if (rows.length) this.queue().forEach(({ id, places }, place) => places.forEach((at) => want.add(at, { id, place })));
+    return rows.map(({ path, git, since, id, title, state }) => ({
       path: path as string,
       task: { id: id as number, title: title as string, state: state as TaskState },
       since: since as string,
-      waiting: [...new Set(want.near(path as string).sort((a, b) => a.place - b.place).map((t) => t.id))].filter((other) => other !== id),
+      waiting: [...new Set(want.near({ path: path as string, git: git === 1 }).sort((a, b) => a.place - b.place).map((t) => t.id))].filter((other) => other !== id),
     }));
   }
 
   /** Locks the checkouts of a task for its next turn, all or none. False, with the reason on the task, when another one is in the way. */
   lockCheckouts(task: Task): boolean {
     return this.tx(() => {
-      const obstacle = new Locks(this).inTheWay(task.id, lockedPaths(task));
+      const obstacle = new Locks(this).inTheWay(task.id, lockedPlaces(task));
       if (obstacle) return this.setBlocked(task.id, obstacle.reason), false;
-      for (const path of lockedPaths(task)) this.run("insert into locks (path, task_id, admitted, since) values (?, ?, 1, ?) on conflict (path, task_id) do update set admitted = 1", path, task.id, this.stamp());
+      for (const { path } of lockedPlaces(task)) this.run("insert into locks (path, task_id, admitted, since) values (?, ?, 1, ?) on conflict (path, task_id) do update set admitted = 1", path, task.id, this.stamp());
       return true;
     });
   }

@@ -1,7 +1,7 @@
 // What a person leaves behind does not go on by itself, and somebody sees it.
 import { describe, expect, it } from "vitest";
 import { Automations } from "../src/index.js";
-import { spaceAt } from "./docks.js";
+import { createTask, spaceAt } from "./docks.js";
 import { jo, kim, setup } from "./helpers.js";
 
 /** jo runs the server; kim has a space of her own and one together with lee, whom jo does not see. */
@@ -10,7 +10,7 @@ function start(holdSeconds = 0) {
   const { engine } = s;
   const own = engine.spaces.own("kim").id;
   const shared = engine.spaces.create({ id: "both", title: "Both", dock: s.root, members: ["lee"] }, kim).id;
-  const task = (goal: string, extra: object = {}) => engine.createTask({ goal, agent: "fake", space: own, writes: [], ...extra }, kim);
+  const task = (goal: string, extra: object = {}) => createTask(engine, { goal, agent: "fake", space: own, writes: [], ...extra }, kim);
   const state = (id: number) => ({ state: engine.getTask(id).state, person: engine.getTask(id).person, wait: engine.activeWait(id)?.kind });
   return { ...s, own, shared, task, state };
 }

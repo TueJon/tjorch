@@ -91,7 +91,8 @@ export function createApi(options: ApiOptions): Server {
   /** Adds a route. Whatever its path names by a number has to be in a space the caller sees; one place looks, so that no route can forget it. */
   const route: Router["add"] = (method, path, handler, more) => {
     const kind = path.split("/")[1] as Parameters<typeof spaces.require>[1];
-    router.add(method, path, path.includes("/:id") ? (r: Parameters<typeof handler>[0]) => (spaces.require(r.by, kind, id(r)), handler(r)) : handler, more);
+    const inside = <T>(run: (r: Parameters<typeof handler>[0]) => T) => (path.includes("/:id") ? (r: Parameters<typeof handler>[0]) => (spaces.require(r.by, kind, id(r)), run(r)) : run);
+    router.add(method, path, inside(handler), { ...more, look: more?.look && inside(more.look) });
   };
   const text = (r: Request, name: string) => r.query.get(name) || undefined;
   /** What cannot be read is refused: a list that ignores it would answer another question than was asked. */
@@ -251,12 +252,12 @@ export function createApi(options: ApiOptions): Server {
       paging(r),
     ),
   );
-  route("POST", "/tasks", ({ body: { attachments: files = [], ...wanted }, by }) => {
-    const task = engine.createTask(wanted, by);
+  route("POST", "/tasks", ({ body: { attachments: files = [], ...wanted }, by, looked }) => {
+    const task = engine.createTask(wanted, by, looked);
     attachments.give(files, task.id, by);
     checkAgent(options.agents, task.agent, task.model); // which one it is follows from the space; a refusal takes the task back
     return answer(task.id);
-  });
+  }, { look: (r) => engine.directoriesOf(r.body, r.by) });
   route("GET", "/tasks/:id", (r) => detail(r.by, id(r)));
   route("GET", "/tasks/:id/turns", (r) => lists.turns(id(r), paging(r)));
   route("GET", "/tasks/:id/messages", (r) => lists.messages(id(r), paging(r)));
@@ -284,12 +285,12 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/tasks/:id/references", (r) => ({ reference: references.link(id(r), r.body, r.by) }));
   route("DELETE", "/tasks/:id/references", (r) => (references.unlink(id(r), r.body.kind, r.body.id, r.by), answer(id(r))));
   /** A command on a task, which answers with the task as it is then. */
-  const command = <C extends TaskCommand["command"]>(name: C, run: (r: Request<Body<`POST /tasks/:id/${C}`>>) => unknown) => route("POST", `/tasks/:id/${name}`, (r) => (run(r), answer(id(r))));
+  const command = <C extends TaskCommand["command"]>(name: C, run: (r: Request<Body<`POST /tasks/:id/${C}`>>) => unknown, look?: (r: Request<Body<`POST /tasks/:id/${C}`>>) => string[]) => route("POST", `/tasks/:id/${name}`, (r) => (run(r), answer(id(r))), { look });
   command("resume", (r) => engine.resume(id(r), r.by));
   command("stop", (r) => engine.stop(id(r), r.by));
   command("restart", (r) => engine.restart(id(r), r.by));
   command("close", (r) => engine.close(id(r), r.body.reason ?? null, r.by, r.body.children));
-  command("move", (r) => engine.move(id(r), r.body, r.by));
+  command("move", (r) => engine.move(id(r), r.body, r.by, r.looked), (r) => engine.docksOfMove(engine.getTask(id(r)), spaces.seenBy(r.by, r.body.space)));
   command("reopen", (r) => engine.reopen(id(r), r.body.instructions, r.by));
   command("urgent", (r) => engine.setUrgent(id(r), r.body.urgent, r.by));
   command("assign", (r) => {
@@ -375,7 +376,7 @@ export function createApi(options: ApiOptions): Server {
     return { run: run.id, outcome: run.outcome }; // whoever sends events is told no more about what comes of them
   }, { webhook: true, maxBody: MAX_EVENT });
   route("GET", "/automations", (r) => automations.page(r.by, { person: person(r), spaces: seen(r) }, paging(r)));
-  route("POST", "/automations", (r) => withSecret(r.by, checked(r, automations.create(r.body, r.by))));
+  route("POST", "/automations", (r) => withSecret(r.by, checked(r, automations.create(r.body, r.by, r.looked))), { look: (r) => engine.directoriesOf(r.body, r.by) });
   route("GET", "/automations/:id", (r) => automations.detail(r.by, id(r)));
   route("GET", "/automations/:id/runs", (r) => automations.runs(r.by, id(r), paging(r)));
   route("GET", "/automations/:id/findings", (r) => automations.findings.page(automations.get(id(r)), paging(r)));
@@ -387,9 +388,9 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/automations/:id/remove", (r) => (automations.remove(id(r), r.by), { ok: true }));
   route("POST", "/automations/:id/update", (r) => {
     const before = automations.get(id(r));
-    const updated = checked(r, automations.update(id(r), r.body, r.by), before);
+    const updated = checked(r, automations.update(id(r), r.body, r.by, r.looked), before);
     return before.webhook ? automations.detail(r.by, updated.id) : withSecret(r.by, updated);
-  });
+  }, { look: (r) => engine.directoriesOf({ ...automations.get(id(r)), ...r.body }, r.by) });
   route("POST", "/automations/:id/enable", (r) => (automations.setEnabled(id(r), true, r.by), automations.detail(r.by, id(r))));
   route("POST", "/automations/:id/disable", (r) => (automations.setEnabled(id(r), false, r.by), automations.detail(r.by, id(r))));
 
@@ -473,7 +474,7 @@ export function createApi(options: ApiOptions): Server {
 
   // ---- what a running agent may do, on its own task except for `tell`
   // The router has checked the turn before it read the body; the commands check it again, because it may have ended since.
-  const turn = <P extends string>(path: P, run: (r: Request<Body<`POST /turn/${P}`>>) => unknown) => route("POST", `/turn/${path}`, run, { agent: true });
+  const turn = <P extends string>(path: P, run: (r: Request<Body<`POST /turn/${P}`>>) => unknown, more: { look?: (r: Request<Body<`POST /turn/${P}`>>) => string[] } = {}) => route("POST", `/turn/${path}`, run, { agent: true, ...more });
   const own = ({ turn: { id, token } }: Request) => {
     const { taskId } = engine.authorizeTurn(id, token);
     return { taskId, by: { kind: "agent" as const, id: String(taskId) } };
@@ -491,8 +492,8 @@ export function createApi(options: ApiOptions): Server {
     // Or an agent that is kept from the server's files would ask one that is not to read them.
     const { user } = options.agents[parent] ?? {};
     if (user && options.agents[agent ?? parent]!.user !== user) throw new CommandError("forbidden", `this agent runs as the user "${user}"; its child tasks need an agent that does so too`);
-    return answer(engine.createChildTask(r.turn.id, r.turn.token, r.body.task).id);
-  });
+    return answer(engine.createChildTask(r.turn.id, r.turn.token, r.body.task, r.looked).id);
+  }, { look: (r) => (r.body.task.writes ? engine.directoriesOf({ space: engine.getTask(own(r).taskId).space, ...r.body.task }, own(r).by) : []) });
   turn("references", (r) => ({ reference: references.link(own(r).taskId, r.body.reference, own(r).by) }));
   turn("attachments", (r) => ({ attachment: attachments.add(own(r).taskId, r.file!, own(r).by) }));
   // For an agent that runs as another user and cannot read the server's files.

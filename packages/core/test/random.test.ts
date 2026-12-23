@@ -404,10 +404,10 @@ class World {
   checkReasons(): void {
     const { engine } = this;
     if (engine.getPause()) return;
-    const inside = this.dispatcher as unknown as { slots: Map<number, unknown>; releasing: Set<number>; accounts: Map<number, unknown> };
+    const inside = this.dispatcher as unknown as { slots: Map<number, unknown>; releasing: Set<number>; looking: Set<number>; accounts: Map<number, unknown> };
     if (inside.slots.size >= 3) return;
     for (const task of engine.queue()) {
-      if (inside.slots.has(task.id) || inside.releasing.has(task.id) || inside.accounts.has(task.id)) continue;
+      if (inside.slots.has(task.id) || inside.releasing.has(task.id) || inside.looking.has(task.id) || inside.accounts.has(task.id)) continue;
       if (task.blocked === null) throw new Error(`BROKEN: task ${task.id} does not start and does not say why`);
       const [, holder] = /^task (\d+) is working in/.exec(task.blocked) ?? [];
       if (holder && !engine.one("select 1 from locks where task_id = ?", Number(holder))) throw new Error(`BROKEN: task ${task.id} waits for task ${holder}, which works nowhere`);

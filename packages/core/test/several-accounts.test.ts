@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { directoryDocks, spaceAt } from "./docks.js";
+import { createTask, directoryDocks, spaceAt } from "./docks.js";
 import { Accounts, Checkouts, Dispatcher, Engine, Inquiries, openDb, type AccountConfig, type AgentConfig } from "../src/index.js";
 import { jo, setup as engineSetup } from "./helpers.js";
 
@@ -117,7 +117,7 @@ function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent 
   const lines = <T>(file: string): T[] => (existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8").trim().split("\n").map((l) => JSON.parse(l) as T) : []);
   const turns = () => lines<TurnSeen>("turns.log");
   const started = (n: number) => until(() => turns()[n - 1], `turn ${n}`);
-  const create = (engine = first.engine) => engine.createTask({ goal: "the goal", agent: "x", space: spaceAt(engine, join(root, "ws")), writes: [] }, jo);
+  const create = (engine = first.engine) => createTask(engine, { goal: "the goal", agent: "x", space: spaceAt(engine, join(root, "ws")), writes: [] }, jo);
   /** Lets the running turn of a task end, stuck, and a person send it on. */
   const again = async ({ task, turn, token }: TurnSeen, engine = first.engine) => {
     engine.endWith(turn, token, { kind: "stuck", reason: "look", notes: "half of it" });
