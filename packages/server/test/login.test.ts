@@ -358,6 +358,22 @@ describe("a central login, with the example plugin for OpenID Connect", () => {
     expect(await (await fetch(`${url}${API_PREFIX}/login/callback?error=x&state=%3Cscript%3E`)).text()).not.toContain("<script>");
   });
 
+  it("believes only a token that is for this login, and forgets who came in another way than the one that is active", async () => {
+    const { url, who, logIn } = await withProvider(KIM);
+    for (const wrong of [{ nonce: "of another login" }, { aud: "another program" }, { exp: 1000 }, { iss: "https://evil.example" }]) {
+      const before = { ...who };
+      Object.assign(who, wrong);
+      expect((await logIn(new Browser(url))).res.status, JSON.stringify(wrong)).toBe(403);
+      for (const key of Object.keys(wrong)) delete who[key as keyof typeof who];
+      Object.assign(who, before);
+    }
+    const browser = new Browser(url);
+    await logIn(browser);
+    expect(await browser.you()).not.toBeNull();
+    server!.engine.run("update logins set source = 'password'"); // as if made before config.toml named the plugin
+    expect(await browser.you()).toBeNull();
+  });
+
   it("takes only the browser that was sent away, and sends it nowhere else", async () => {
     const { url, logIn } = await withProvider(KIM);
     const attacker = new Browser(url);
