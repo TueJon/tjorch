@@ -2,13 +2,19 @@
 
 Run coding agents on tasks. One server, one SQLite file, any agent CLI.
 
-You give tjorch a task with a goal. It starts an agent (Claude Code, Codex, or any other CLI) in
-your workspace. The agent works in *turns*, and **every turn must end with an explicit next
-action**: done, ask you something, wait for a condition, hand back, or start again. If an agent
-crashes or forgets, the task comes to you with the reason. tjorch never guesses what an agent meant.
+You give tjorch a task with a goal. It starts an agent (Claude Code, Codex, or any other CLI) in your
+project. The agent works in *turns*, and **every turn must end with an explicit ending**: done, a
+question to you, a wait for a condition, stuck, or a fresh start. If an agent crashes or forgets, the
+task comes to you with the reason. tjorch never guesses what an agent meant.
 
 > Status: early. Expect changes before 1.0. [DESIGN.md](DESIGN.md) describes the model and the
-> reasoning, [docs/requirements.md](docs/requirements.md) what is tested.
+> reasoning, [docs/requirements.md](docs/requirements.md) what is tested and why.
+
+**Know this before you start it:** the default configuration runs agents with all permission checks of
+their CLI off, because nobody is there to confirm anything. An agent can do whatever your user can,
+including reading the operator token of tjorch itself. The limits tjorch sets (what an agent may do
+without asking, that only a person answers) are instructions and bookkeeping, not a security boundary. If
+you need one, run tjorch as an OS user of its own or in a container, or change `args` in the configuration.
 
 ## Quick start
 
@@ -23,14 +29,11 @@ npm link ./packages/cli      # puts `tjorch` on your PATH
 tjorch serve
 ```
 
-An npm package will follow.
-
 In another terminal, in the directory the agent should work in:
 
 ```sh
 tjorch task new "Add a --json flag to the export command and cover it with a test"
 tjorch task list
-tjorch task show 1
 tjorch task log 1 --follow
 tjorch open        # prints the link to the web UI
 ```
@@ -39,39 +42,46 @@ When a task needs you, it says so:
 
 ```sh
 tjorch decision list                       # every open question, answerable without reading more
-tjorch decision answer 4@1=Merge 7@1=Keep  # one or many; <id>@<revision>=<option or text>
+tjorch decision answer 4@1=Merge 7@1=Keep  # one or many: <id>@<revision>=<option or text>
+tjorch decision take-back 7                # within a few seconds, before anything has started
+tjorch decision later 9 --until +1d
 tjorch task message 1 "Also update the README"
 tjorch waits                               # what tasks hang on, and since when
 ```
 
+`tjorch help` lists every command.
+
 ## How a turn ends
 
-Inside a turn the agent uses the same CLI to say what happens next:
+Inside a turn the agent uses the same CLI:
 
 | Command | Meaning |
 |---|---|
 | `tjorch turn done "<result>"` | the goal is reached |
-| `tjorch turn ask "<question>" --recommend "<option>" --option "<other>"` | I need a decision |
+| `tjorch turn ask "<question>" --recommend "<option>" --option "<other>"` | a person decides |
 | `tjorch turn wait "<reason>" --check <name> --arg key=value --until +2h` | wake me when the condition is true |
-| `tjorch turn wait "<reason>" --until <time>` \| `--for-task <id>` \| `--for-children` | park until then |
-| `tjorch turn stuck "<reason>"` | I cannot continue; you decide |
+| `tjorch turn wait "<reason>" --until <time>` \| `--for-task <id>` \| `--for-children` | wake me then |
+| `tjorch turn stuck "<reason>"` | I cannot continue; a person takes the next move |
 | `tjorch turn fresh "<notes>"` | start me again with an empty context |
 
-`tjorch turn checkpoint "<notes>"` saves the agent's notes without ending the turn.
+The next turn often starts without this one's memory. So before it asks, waits or gives up, an agent has to
+save **notes** for whoever continues, with `--notes` or, at any time during the turn, with `tjorch turn
+checkpoint "<notes>"`.
 
-An agent that ends without choosing gets a single reminder turn. A turn that is cut off by a server
-restart, a kill from outside or a used-up quota with a known reset continues by itself, once. Every
-other failure comes to you with the reason.
+Waiting costs no agent: the server checks the condition (a time, another task, or a check a plugin
+provides, such as "CI of this pull request finished") and wakes the agent with the evidence. Every wait has
+a deadline, and one for something that is itself stuck ends early.
 
-Waiting costs no agent: the server checks the condition (a time, another task, or a check provided
-by a plugin, such as "CI of this pull request finished") and wakes the agent with the evidence.
+An agent can split its work: `tjorch task new …` inside a turn creates a child task, and `tjorch turn wait
+"…" --for-children` parks the parent until the children are done.
 
-An agent can split work by creating tasks itself: `tjorch task new …` inside a turn creates a
-child task, and `tjorch turn wait "…" --for-children` parks the parent until they are done.
+An agent that ends without choosing gets one reminder. A turn cut off by a restart of the server, a
+used-up quota or trouble at the provider goes on by itself, a limited number of times. Every other failure
+comes to you with the reason.
 
-## Agents
+## Agents and accounts
 
-An agent is a few lines in `~/.tjorch/config.toml`:
+`tjorch serve` writes `~/.tjorch/config.toml` with every setting and its default. An agent is a few lines:
 
 ```toml
 [agents.claude]
@@ -83,20 +93,43 @@ args = ["--dangerously-skip-permissions"]
 adapter = "codex"
 command = "codex"
 args = ["--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check"]
+terminalArgs = ["--dangerously-bypass-approvals-and-sandbox"]
 
 [agents.other]
 command = "my-agent"          # generic adapter: the brief on stdin, or in place of {prompt}
-args = ["--yes"]
+
+[accounts.claude]
+parallel = 2                  # turns running on it at the same time
+reserve = 0.2                 # agents leave this share of its quota to you
 ```
 
-With the `claude` and `codex` adapters tjorch continues a session while it is warm and small
-(under 30 minutes and 60,000 tokens of context by default) and starts fresh otherwise, shows the
-turn's output as it happens, and records the tokens of each turn. Any other CLI that can run shell
-commands works with the generic adapter.
+With the `claude` and `codex` adapters tjorch continues a session while it is warm and small (under 30
+minutes and 60,000 tokens of context by default) and starts fresh otherwise, shows the output as it
+happens, and records tokens and quota. Any other CLI that can run shell commands works with the generic
+adapter.
 
-Agents run with your user's permissions in the workspace you give them, and they could read the
-operator token in the data directory. Run tjorch as a separate OS user or in a container if you do
-not trust what an agent may do.
+Agents get a short list of environment variables (`PATH`, `HOME` and the like). If yours needs more, for
+example an API key, name it: `passEnv = ["ANTHROPIC_API_KEY"]`.
+
+`turnBudget` and `tokenBudget` limit what a task may use together with the tasks created from it. A spent
+budget is a question to you; it never ends a task. `tjorch pause "<reason>"` lets no new turn start.
+
+## What a task reads and what it writes
+
+A task's **context** is where the agent gets its instructions from: a directory, or whatever a plugin
+provides. What it **writes** are git checkouts. By default both are the directory you are in.
+
+```sh
+tjorch task new "Why is the import slow?" --read-only        # locks nothing
+tjorch task new "Fix the import" --worktree                  # on a branch of its own
+tjorch task new "Rename the field" --writes ../api --writes ../web
+```
+
+A checkout is locked for its task from the first turn until the task is finished, so that nobody builds on
+half-done work. Tasks with `--worktree` get a git worktree of their own and work side by side.
+
+With `@tjorch/plugin-agentdock` a context can be a dock of
+[agentdock](https://github.com/TueJon/agentdock); see [docs/agentdock.md](docs/agentdock.md).
 
 ## Take over
 
@@ -106,41 +139,47 @@ tjorch session attach 1            # the agent's own CLI session, in your termin
 tjorch session handback 1 "Rebased by hand. Run the tests, then finish."
 ```
 
-The terminal lives on the server: closing the window or losing the connection ends nothing, and
-attaching again shows the screen as it is. The agent continues only after the hand-back, with your
-note and in the same session.
+The terminal lives on the server: closing the window or losing the connection ends nothing, and attaching
+again shows the screen as it is. The agent continues only after the hand-back, with your note and in the
+same session. Claude Code and Codex ask once whether you trust a folder you have never opened with them;
+answer that in the terminal.
 
-## Workspaces
+## Rules
 
-A workspace is a directory. With `--worktree` a task gets its own git worktree on its own branch, so
-several tasks can work on one repository at once. Plugins add other kinds: with
-`@tjorch/plugin-agentdock`, `tjorch task new "…" --provider agentdock --workspace <dock>` runs a
-task in an agentdock dock.
+What you keep saying yes to can become a rule. An agent names what it wants to do (`--action merge --target
+acme/web --fact tests=green`), and a rule you gave answers in your name:
 
-## Limits
+```sh
+tjorch rule new --from 12                                    # exactly what you have just allowed
+tjorch rule new --class merge --target "acme/*" --if tests=green --if "lines<=200" --project web --uses 20
+tjorch rule show 3                                           # every use, with its question
+tjorch rule revoke 3
+```
 
-`config.toml` sets how many turns run at once (`maxParallel`), per workspace and per agent account
-(`[limits]`), and how many turns and tokens a task may use together with the tasks created from it
-(`turnBudget`, `tokenBudget`, or `--turns` and `--tokens` per task). A used-up budget brings the
-task to you; it never ends it. `tjorch task urgent <id>` puts a task in front of the queue.
+Anything a rule does not clearly cover comes to you, with the reason. The facts are the agent's word; what
+must not be taken on trust goes into a `--premise`, a check the server makes itself. `neverByRule` in the
+configuration names what no rule may allow.
 
 ## Automations
 
 ```sh
-tjorch automation new "Find out why the nightly build is red and fix it" \
+tjorch automation new "Bring the site back to the latest version" \
   --schedule "0 7 * * 1-5" --timezone Europe/Vienna \
-  --probe ./scripts/nightly-is-red.sh \
-  --purpose "A red build is fixed before the team starts" \
-  --scope "Read anything. Restart the build once. Revert a commit that is yours." \
+  --probe ./examples/sites-probe.py --probe https://example.com/sites.json \
+  --purpose "Every site runs the latest version" \
+  --scope "Read anything. Repeat a deployment once." \
   --questions 4
-tjorch automation show 1     # runs with outcome and cost, questions asked this month
+tjorch automation show 1     # runs with outcome and cost, findings, questions asked this month
 tjorch automation run 1
 ```
 
-The probe runs first and decides whether an agent is needed: exit 0 means nothing to do, exit 10
-means a finding (what it printed goes into the task's goal), anything else is a failed run, reported
-after two in a row. Without a probe every run creates a task. Beyond its questions per month an
-automation's questions are grouped into one per day; they are never answered or dropped for you.
+The probe runs first, without an agent, and prints one JSON line per thing that needs somebody: `{"key":
+"…", "title": "…", "body": "…"}`. A new key gets a task. While that is at work, and for a week after it, the
+same key starts nothing; a key the probe stops reporting is over. A failing probe is reported after two
+failures in a row. Without a probe every run creates one task.
+
+Beyond its questions per month an automation's questions are grouped into one per day. They are never
+answered or dropped for you.
 
 ## Plugins
 
@@ -150,18 +189,19 @@ export default {
   name: "ci",
   apiVersion: 2,
   register(api) {
-    // A condition tasks can wait on: `tjorch turn wait "CI" --check ci:run --arg pr=12 --until +2h`
+    // A condition tasks can wait on: tjorch turn wait "CI" --check ci:run --arg pr=12 --until +2h
     api.checks.register("run", {
       async poll({ pr }) {
         const run = await (await fetch(`${api.config.url}/pulls/${pr}/ci`)).json();
         return { done: run.finished, evidence: { conclusion: run.conclusion, url: run.url } };
       },
     });
-    // Every event, in order, again after a failure.
+    // Every event in order. If this throws, the same event comes again.
     api.onEvent(async (event) => {
       if (event.kind !== "decision.asked") return;
-      const wait = api.tasks.wait(event.taskId);
-      await fetch(api.config.webhook, { method: "POST", body: `Task ${event.taskId} asks: ${wait.decision.question}` });
+      const { question, person } = event.payload.decision;
+      const res = await fetch(api.config.webhook, { method: "POST", body: `${person}: ${question}` });
+      if (!res.ok) throw new Error(`the webhook answered ${res.status}`);
     });
   },
 };
@@ -175,46 +215,48 @@ url = "https://ci.example.com"
 webhook = "https://example.com/hook"
 ```
 
-Plugins provide checks and workspace providers, get every event in order and use the same task
-commands as the CLI. They depend on `@tjorch/plugin-api` only, so upgrading tjorch does not break
-them.
+A plugin can provide checks and contexts, choose the account a turn runs on, tell the server who somebody
+is, and use the task commands, also on behalf of a person it has verified. It depends on
+`@tjorch/plugin-api` only. The server refuses a plugin written for another version of that contract.
 
 ## API
 
-Everything the CLI does goes through the HTTP API v1, which the web UI and your own clients use too.
-`@tjorch/client` has the types of every record and route and a small client:
+The CLI, the web UI and your own clients use the same HTTP API. `@tjorch/client` has the types of every
+record and route, and a small client:
 
 ```ts
 import { TjorchClient } from "@tjorch/client";
 
 const tjorch = new TjorchClient({ url: "http://127.0.0.1:4580", token });
-const { decisions } = await tjorch.decisions();
-await tjorch.answer(decisions.map((d) => ({ decision: d.wait.id, revision: d.wait.decision.revision, option: "1" })));
+const { items } = await tjorch.decisions();
+await tjorch.answer(items.map((d) => ({ decision: d.id, revision: d.revision, option: d.options[0].id })));
 for await (const event of tjorch.followEvents(cursor)) console.log(event.kind);
 ```
 
-Every write carries a request key, so a request repeated after a lost connection has its effect once.
+Lists come in pages, and a stream that breaks off goes on where it was. Every write carries a request key, so
+a request repeated after a lost connection has its effect once.
 
 ## Access
 
-tjorch has no login. It listens on `127.0.0.1`, and every request needs the operator token stored
-in `~/.tjorch/operator-token`, which the CLI reads by itself. To reach it from elsewhere, put your
-own authentication in front (reverse proxy, VPN, SSH tunnel).
+tjorch listens on `127.0.0.1` and has no login of its own. The CLI and the web UI use the operator token in
+`~/.tjorch/operator-token`; whoever has it is you. To reach tjorch from elsewhere, put your login, VPN or
+tunnel in front and name the address: `publicUrls = ["https://tjorch.example.com"]`. If that login says who
+somebody is, a plugin can verify it (`api.identity.register`). Then several people work with one server:
+questions go to the person a task works for, and only who took over a session can type in it.
 
 ## Data
 
-Everything lives in `~/.tjorch` (or `$TJORCH_HOME`): `tjorch.db`, `config.toml`, `operator-token`,
-`turns/<id>.jsonl` and `worktrees/`. Back up the directory while the server is stopped.
+Everything lives in `~/.tjorch` (or `$TJORCH_HOME`): `tjorch.db`, `config.toml`, `operator-token`, the output
+of the turns, attachments and worktrees. Back up the directory while the server is stopped.
 
 ## Development
 
 ```sh
 pnpm install
 pnpm build
+pnpm typecheck
 pnpm test
 ```
-
-See [DESIGN.md](DESIGN.md) for the model and the reasoning.
 
 ## License
 
