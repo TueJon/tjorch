@@ -17,7 +17,6 @@ import { checkUser } from "./user.js";
 
 export interface DispatcherOptions {
   agents: Record<string, AgentConfig>;
-
   checkouts: Checkouts;
   /** How many turns may run at the same time. Default 2. */
   maxParallel?: number;

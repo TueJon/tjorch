@@ -125,7 +125,6 @@ answer names the revision that was shown, so it never lands on a question that h
 - **Rejected.** "Do not do this" closes the task. That is not `done`, and whoever waits for it is told.
 - **Put off.** The person can snooze a question until a time, a task or a check, with a reason.
 - **No answer in time.** The question goes back to the agent, and nothing has been decided.
-
 - **Only the addressee decides.** Nobody else can answer, put off or change a question, not even another
   person. The addressee, or the operator when they are away, hands it over; that is recorded. A program that
   passes an answer on acts as the person it has verified.

@@ -102,6 +102,7 @@ export function createApi(options: ApiOptions): Server {
   };
 
   // ---- the server
+  /** The configured agents and those of plugins, each with the account it runs on. */
   const agentAccounts = () => Object.entries(options.agents).map(([name, config]) => ({ name, account: config.account ?? name }));
   route("GET", "/status", ({ by }): StatusResponse => ({
     you: by,
@@ -315,9 +316,7 @@ export function createApi(options: ApiOptions): Server {
     return { run: run.id, outcome: run.outcome }; // whoever sends events is told no more about what comes of them
   }, { webhook: true, maxBody: MAX_EVENT });
   route("GET", "/automations", (r) => automations.page({ person: person(r), spaces: seen(r) }, paging(r)));
-  route("POST", "/automations", ({ body, by }) => {
-    return withSecret(checked(automations.create(body, by)));
-  });
+  route("POST", "/automations", ({ body, by }) => withSecret(checked(automations.create(body, by))));
   route("GET", "/automations/:id", (r) => automations.detail(id(r)));
   route("GET", "/automations/:id/runs", (r) => automations.runs(id(r), paging(r)));
   route("GET", "/automations/:id/findings", (r) => automations.findings.page(automations.get(id(r)), paging(r)));

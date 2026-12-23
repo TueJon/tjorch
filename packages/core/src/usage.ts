@@ -64,7 +64,7 @@ export function usageReport(engine: Engine, { from, to, by = ["day"], spaces, li
   return {
     from: first,
     to: last,
-    by: by as UsageBy[],
+    by: [...(daily ? ["day"] : []), ...(other === undefined ? [] : [other])] as UsageBy[],
     rows: rows.map((r): UsageRow => ({ ...(daily ? { day: r.day as string } : {}), ...(dimension ? { key: r.key as string | number | null, title: r.title as string | null } : {}), ...sum(r) })),
     total: sum(rows[0], "all_"),
     rowsLeftOut: Number(rows[0]?.all_rows ?? 0) - rows.length,

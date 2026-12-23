@@ -43,6 +43,7 @@ describe("usage", () => {
     expect(short({ by: ["agent"] })).toEqual([["fake", 4, 1166], ["other", 1, 7]]);
     expect(short({ by: ["model"] })).toEqual([[null, 4, 1166], ["big", 1, 7]]);
     expect(short({ by: ["project", "day"] })).toEqual([["2026-01-02", "web", 1, 1001], ["2026-01-02", null, 1, 7], ["2026-01-01", "web", 1, 110], ["2026-01-01", null, 2, 55]]);
+    expect(report({ by: ["project", "day", "day"] }).by).toEqual(["day", "project"]);
     expect(report({ by: ["automation"] }).rows.map((r) => [r.key, r.title])).toEqual([[null, null], [automation.id, "Morning look"]]);
     expect(report({ by: ["space"] }).rows.map((r) => r.title)).toEqual(["ws", "kim"]);
   });

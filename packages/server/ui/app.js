@@ -519,7 +519,7 @@ async function render({ keepForms = false } = {}) {
     if (task) view = await taskView(Number(task[1]));
     else if (route === "/new") view = keepForms ? null : await newTaskView();
     else if (route.startsWith("/instructions")) view = keepForms ? null : await instructionsView(route.split("/")[2]);
-    else if (route === "/password") view = await passwordView();
+    else if (route === "/password") view = keepForms ? null : await passwordView();
     else if (route === "/automations") view = await automationsView();
     else view = await tasksView();
   } catch (err) {
