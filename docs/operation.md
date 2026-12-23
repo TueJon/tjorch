@@ -126,7 +126,8 @@ it cannot read the newer database.
 
 With less than `minFreeGb` (2 GB) free on the disk of the data directory no turn starts. Running ones go on, and
 turns start again by themselves when there is room. `tjorch status`, the web UI and the log say so, and plugins get
-the events `server.disk_low` and `server.disk_ok`. Only that one disk is looked at. If `/tmp` is small, give the agents
+the events `server.disk_low` and `server.disk_ok`. When the disk is really full, whatever is asked for is refused and has changed nothing (`busy`), and what has happened meanwhile is
+written down as soon as there is room; `tjorch stop` works all the same. Only that one disk is looked at. If `/tmp` is small, give the agents
 another one: `env = { TMPDIR = "/var/tmp" }` in `[agents.<name>]`.
 
 Nothing a task has left behind is deleted unless you say so in `config.toml`:

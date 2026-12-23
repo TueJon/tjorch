@@ -58,14 +58,18 @@ export class Gate {
 
   /** Lets no turn start any more, and stops the server when the last one has ended, or after `minutes` all the same. Asked again, the new time counts. */
   stopWhenIdle(minutes: number, by: Actor): void {
-    const { engine, running } = this.options;
+    const { engine, running, log } = this.options;
     this.stopBy = Date.now() + minutes * 60_000;
-    engine.tx(() => engine.emit(null, null, by, "server.stopping", { until: new Date(this.stopBy!).toISOString() }));
     this.timer ??= setInterval(() => {
       if (running() > 0 && Date.now() < this.stopBy!) return;
       this.close();
       this.stop();
     }, 200);
+    try {
+      engine.tx(() => engine.emit(null, null, by, "server.stopping", { until: new Date(this.stopBy!).toISOString() }));
+    } catch (err) {
+      log(`the server stops, which could not be written down: ${(err as Error).message}`); // a full disk is a good reason to stop
+    }
   }
 
   close(): void {
