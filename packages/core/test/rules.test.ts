@@ -166,3 +166,63 @@ describe("a rule and a premise", () => {
     expect(engine.rules.get(1).uses).toBe(1);
   });
 });
+
+describe("a rule whose answer still waits for its premise", () => {
+  const premise = { premise: { name: "test:head" } };
+  /** A question a rule has answered; the check of its premise is still running. */
+  const pending = (options: Parameters<typeof harness>[0] = {}, rule: Partial<NewRule> = {}) => {
+    const s = harness(options);
+    const { id } = s.engine.rules.create({ ...RULE, ...rule }, jo);
+    const { task, decision } = s.ask(merge(undefined, undefined, premise));
+    expect(decision).toMatchObject({ state: "held", answer: { by: { kind: "rule", id: String(id) } } });
+    const [due] = s.engine.decisions.duePremises();
+    return { ...s, id, task, decision, holds: () => (s.engine.decisions.recordPremise(due!, { done: true }), s.engine.getDecision(decision.id)) };
+  };
+
+  it("allows nothing any more once it is revoked, paused, expired, edited or forbidden: the person is asked", () => {
+    const changes: Array<[string, (s: ReturnType<typeof pending>) => unknown]> = [
+      ["it is revoked", (s) => s.engine.rules.setState(s.id, "revoke", jo)],
+      ["it is paused", (s) => s.engine.rules.setState(s.id, "pause", jo)],
+      ["it is expired", (s) => s.clock.advance(3_600_000)],
+      ["acme/web#12 is not among its targets", (s) => s.engine.rules.update(s.id, { targets: ["acme/api#*"], revision: 1 }, jo)],
+      ["it is for something else", (s) => s.engine.rules.update(s.id, { for: { project: "shop" }, revision: 1 }, jo)],
+      ['"merge" never goes by rule', (s) => (s.engine.rules as unknown as { never: string[] }).never.push("merge")],
+    ];
+    for (const [why, change] of changes) {
+      const s = pending({}, why.includes("expired") ? { expiresAt: "2026-01-01T00:30:00.000Z" } : {});
+      change(s);
+      expect(s.holds(), why).toMatchObject({ state: "open", revision: 2, answer: null, ruleNote: expect.stringContaining(why) });
+      expect(s.engine.getTask(s.task.id).state).toBe("waiting");
+      expect(s.engine.rules.get(s.id).uses).toBe(0);
+      expect(s.engine.events({ taskId: s.task.id }).map((e) => e.kind)).toContain("decision.asked"); // the person hears of it for the first time
+    }
+  });
+
+  it("counts itself only once: its single use is still good for it, and comes back when the question is withdrawn", () => {
+    const good = pending({}, { maxUses: 1 });
+    expect(good.holds().state).toBe("answered");
+    expect(good.engine.rules.get(good.id)).toMatchObject({ uses: 1, state: "used_up" });
+    for (const end of ["restart", "close", "takeOver"] as const) {
+      const s = pending({}, { maxUses: 1 });
+      if (end === "restart") s.engine.restart(s.task.id, jo);
+      else if (end === "close") s.engine.close(s.task.id, null, jo);
+      else s.engine.takeOver(s.task.id, "now", jo);
+      expect(s.engine.rules.get(s.id), end).toMatchObject({ uses: 0, state: "active" });
+    }
+  });
+
+  it("that went with its automation allows nothing, and its history stays", async () => {
+    const s = harness();
+    const automations = new Automations(s.engine);
+    const a = automations.create({ schedule: "0 0 1 1 *", goal: "g", agent: "fake", context: { ref: s.create().context.ref }, writes: [] }, jo);
+    const { id } = s.engine.rules.create({ ...RULE, for: { automation: a.id } }, jo);
+    const first = await automations.run(a.id, jo);
+    s.turn(first.tasks[0]!.id, merge());
+    s.turn(first.tasks[0]!.id, merge(undefined, undefined, premise));
+    const [due] = s.engine.decisions.duePremises();
+    automations.remove(a.id, jo);
+    s.engine.decisions.recordPremise(due!, { done: true });
+    expect(s.engine.getDecision(due!.decision)).toMatchObject({ state: "open", ruleNote: expect.stringContaining("it is revoked") });
+    expect(s.engine.rules.get(id)).toMatchObject({ state: "revoked", for: { automation: a.id }, uses: 1 });
+  });
+});

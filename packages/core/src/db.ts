@@ -135,7 +135,7 @@ const MIGRATIONS: string[] = [
     title text not null,
     person text not null,
     state text not null default 'active',
-    automation_id integer references automations(id) on delete cascade,
+    automation_id integer, -- a rule outlives its automation, revoked: its uses say who allowed what
     project text,
     task_id integer references tasks(id),
     class text not null,

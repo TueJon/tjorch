@@ -118,6 +118,8 @@ export class Decisions {
   private apply(d: Decision, evidence?: unknown): void {
     const { engine } = this;
     const answer = d.answer!;
+    const obstacle = answer.by.kind === "rule" ? engine.rules.obstacle(Number(answer.by.id), d) : null;
+    if (obstacle) return this.giveBack(d, null, obstacle);
     engine.run("update decisions set closed_at = ? where id = ?", engine.stamp(), d.id);
     engine.emit(d.taskId, null, answer.by, "decision.answered", { decisionId: d.id, answer, ...(evidence === undefined ? {} : { evidence }) });
     if (answer.reject) engine.finish(d.taskId, { state: "closed", cause: "rejected", by: answer.by, reason: answer.text ?? `rejected: ${d.question}` });
@@ -146,11 +148,16 @@ export class Decisions {
       const tries = (this.tries.get(d.id) ?? 0) + 1;
       if (result.error !== undefined && tries < PREMISE_TRIES) return void this.tries.set(d.id, tries);
       this.tries.delete(d.id);
-      if (d.answer.by.kind === "rule") engine.rules.unuse(d.id);
-      const changed: Decision["changed"] = { at: engine.stamp(), evidence: result.error !== undefined ? { error: result.error } : (result.evidence ?? null), answer: d.answer };
-      engine.run("update decisions set answer = null, effective_at = null, changed = ?, revision = revision + 1 where id = ?", JSON.stringify(changed), d.id);
-      engine.emit(d.taskId, null, TJORCH, "decision.changed", { decision: this.forEvent(d.id) });
+      this.giveBack(d, { at: engine.stamp(), evidence: result.error !== undefined ? { error: result.error } : (result.evidence ?? null), answer: d.answer }, d.ruleNote);
     });
+  }
+
+  /** The answer does not take effect; the question lies with the person again, or for the first time when a rule had answered it. */
+  private giveBack(d: Decision, changed: Decision["changed"], ruleNote: string | null): void {
+    const byRule = d.answer!.by.kind === "rule";
+    if (byRule) this.engine.rules.unuse(d.id);
+    this.engine.run("update decisions set answer = null, effective_at = null, changed = ?, rule_note = ?, revision = revision + 1 where id = ?", json(changed), ruleNote, d.id);
+    this.engine.emit(d.taskId, null, TJORCH, byRule ? "decision.asked" : "decision.changed", { decision: this.forEvent(d.id) });
   }
 
   /** Changes a question that has no answer yet, or hands it to another person. Answers to the earlier revision come back as `changed`. */
@@ -176,6 +183,7 @@ export class Decisions {
   withdraw(taskId: number, by: Actor, why: string): void {
     const d = this.engine.activeDecision(taskId);
     if (!d) return;
+    if (d.answer?.by.kind === "rule") this.engine.rules.unuse(d.id);
     this.engine.run("update decisions set closed_at = ?, answer = null, effective_at = null where id = ?", this.engine.stamp(), d.id);
     this.engine.emit(taskId, null, by, "decision.withdrawn", { decisionId: d.id, why });
   }

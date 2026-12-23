@@ -159,13 +159,33 @@ export class Rules {
     return false;
   }
 
-  /** Records that a rule has answered a question. */
+  /**
+   * What keeps a rule's answer from taking effect, although the rule applied when it was given: the
+   * premise took a while to check, and the rule may have been revoked, changed or run out since.
+   */
+  obstacle(id: number, d: Decision): string | null {
+    // Its own use is already counted and does not stand in its way.
+    const row = this.engine.one("select r.*, (select count(*) from rule_uses u where u.rule_id = r.id and u.decision_id != ?) uses, null last_used_at from rules r where r.id = ?", d.id, id)!;
+    const rule = this.toRule(row);
+    const why =
+      (this.never.includes(d.action!.class) ? `"${d.action!.class}" never goes by rule` : null) ??
+      whyNot(rule, d.action!) ??
+      (rule.person !== d.person ? "the question is for somebody else" : this.isFor(rule, this.engine.getTask(d.taskId)) ? null : "it is for something else");
+    return why && `rule ${rule.id} (${rule.title}) does not apply any more: ${why}`;
+  }
+
+  /** An automation is gone, and with it what its tasks were allowed. */
+  revokeFor(automationId: number): void {
+    this.engine.run("update rules set state = 'revoked', revision = revision + 1 where automation_id = ?", automationId);
+  }
+
+  /** Records that a rule has answered a question. A use counts from here on, so that two questions cannot share the last one. */
   use(rule: Rule, d: Decision): void {
     this.engine.run("insert into rule_uses (rule_id, decision_id, task_id, at) values (?, ?, ?, ?)", rule.id, d.id, d.taskId, this.engine.stamp());
     this.engine.emit(d.taskId, null, byRule(rule.id), "rule.used", { ruleId: rule.id, decisionId: d.id, action: d.action, person: rule.person });
   }
 
-  /** Its answer came to nothing, because the premise of the question no longer held. */
+  /** Its answer came to nothing. */
   unuse(decisionId: number): void {
     this.engine.run("delete from rule_uses where decision_id = ?", decisionId);
   }

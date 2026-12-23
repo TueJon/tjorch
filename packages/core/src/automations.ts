@@ -132,6 +132,7 @@ export class Automations {
   remove(id: number, by: Actor): void {
     this.change(id, by, "removed", () => {
       this.get(id);
+      this.engine.rules.revokeFor(id);
       this.engine.run("delete from automations where id = ?", id);
     });
   }
