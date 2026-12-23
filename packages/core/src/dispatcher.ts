@@ -30,6 +30,8 @@ export interface DispatcherOptions {
   hub?: OutputHub;
   tickMs?: number;
   killGraceMs?: number;
+  /** For tests. */
+  endProcesses?: typeof endMarked;
   /** How long a context provider, or git, may take to answer. Default 60 seconds. */
   providerTimeoutMs?: number;
   /** Called on every tick before tasks are started: checks, automations. */
@@ -86,9 +88,9 @@ export class Dispatcher {
   /** Cleans up after a previous process, then starts ticking. No turn starts before recovery is through. */
   async start(): Promise<void> {
     try {
-      const killed = await endMarked(this.engine.leftoverMarkers());
-      const recovered = this.engine.recover();
-      if (killed || recovered) this.options.log?.(`recovered ${recovered} interrupted turns and ended ${killed} leftover processes`);
+      const left = await this.cleanUp(this.engine.leftoverMarkers());
+      this.engine.forgetStarts();
+      if (left.length) void this.keepCleaning(left);
     } catch (err) {
       // A failed recovery must not keep the server down; the open turns are tried again at the next start.
       this.options.log?.(`recovery failed: ${err instanceof Error ? err.message : err}`);
@@ -96,6 +98,29 @@ export class Dispatcher {
     if (this.stopping) return;
     this.timer = setInterval(() => this.tick(), this.options.tickMs ?? 1000);
     this.tick();
+  }
+
+  /**
+   * Ends what a previous server left running and recovers the turns of which nothing is left. The
+   * others stay open, and their checkouts locked: a new turn beside an old agent would be two writers.
+   */
+  private async cleanUp(markers: string[]): Promise<string[]> {
+    const { killed, left, why } = await (this.options.endProcesses ?? endMarked)(markers);
+    if (this.stopping) return [];
+    const recovered = this.engine.recover(markers.filter((marker) => !left.includes(marker)));
+    if (killed || recovered) this.options.log?.(`recovered ${recovered} interrupted turns and ended ${killed} leftover processes`);
+    if (left.length) {
+      this.engine.notRecovered(left, why!);
+      this.options.log?.(`${left.length} interrupted turns or terminals cannot be recovered yet: ${why}`);
+    }
+    return left;
+  }
+
+  private async keepCleaning(left: string[]): Promise<void> {
+    for (let wait = this.options.tickMs ?? 1000; left.length && !this.stopping; wait = Math.min(wait * 2, 30_000)) {
+      await new Promise((r) => setTimeout(r, wait).unref());
+      if (!this.stopping) left = await this.cleanUp(left).catch((err: Error) => (this.options.log?.(`recovery failed: ${err.message}`), left));
+    }
   }
 
   tick(): void {
@@ -236,7 +261,7 @@ export class Dispatcher {
         this.engine,
         claim,
         { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env }), limits: config },
-        { hub: this.options.hub, onQuota: (quota) => this.options.accounts.noteQuota(account.account, quota), killGraceMs: this.options.killGraceMs, outputFile: turnOutputFile(this.options.dataDir, claim.turn.id), log: this.options.log },
+        { hub: this.options.hub, onQuota: (quota) => this.options.accounts.noteQuota(account.account, quota), killGraceMs: this.options.killGraceMs, endProcesses: this.options.endProcesses, outputFile: turnOutputFile(this.options.dataDir, claim.turn.id), log: this.options.log },
       );
       void slot.run.done.finally(() => {
         this.slots.delete(task.id); // the slot is freed whatever happened to the turn

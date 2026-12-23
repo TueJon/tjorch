@@ -635,14 +635,28 @@ export class Engine extends Records {
     this.park(taskId, { kind: "person", reason: `${what}${diagnostic ? `: ${diagnostic}` : ""}${ending ? ` (the agent had chosen "${ending.kind}")` : ""}` }, TJORCH);
   }
 
-  /** Startup recovery: every turn still open belongs to a process that no longer exists. */
-  recover(): number {
+  /**
+   * Startup recovery: ends the turns and terminals of a server that is gone. `gone` are the markers of
+   * which no process is left; a turn that still has one is not over, and its task stays where it is.
+   */
+  recover(gone = this.leftoverMarkers()): number {
     // Rows are read first and closed one by one, so a crash in the middle repeats safely.
-    const open = this.all("select id from turns where ended_at is null") as Array<{ id: number }>;
+    const open = this.all("select id, marker from turns where ended_at is null").filter((r) => gone.includes(r.marker as string)) as Array<{ id: number }>;
     for (const { id } of open) this.endTurn(id, { exit: "interrupted", failure: { kind: "restart", planned: false }, diagnostic: "the server crashed during the turn" });
-    this.run("update sessions set terminal_marker = null where terminal_marker is not null");
-    for (const { task_id } of this.all("select distinct task_id from locks where admitted = 1")) this.leaveCheckouts(task_id as number); // starts that were being prepared
+    for (const marker of gone) this.run("update sessions set terminal_marker = null where terminal_marker = ?", marker);
     return open.length;
+  }
+
+  /** Says on the tasks whose processes could not be ended why they do not go on. */
+  notRecovered(left: string[], why: string): void {
+    for (const { task_id, marker } of this.all("select task_id, marker from turns where ended_at is null")) {
+      if (left.includes(marker as string)) this.setBlocked(task_id as number, `its last turn ended with the server, but not all it started: ${why}`);
+    }
+  }
+
+  /** At startup nothing is being prepared, whatever the server before was about to start. */
+  forgetStarts(): void {
+    for (const { task_id } of this.all("select distinct task_id from locks l where admitted = 1 and not exists (select 1 from turns t where t.task_id = l.task_id and t.ended_at is null)")) this.leaveCheckouts(task_id as number);
   }
 
   /** Lets everything take effect whose time has come or whose condition is met. Safe to call often; the dispatcher calls it on every tick. */

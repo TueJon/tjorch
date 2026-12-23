@@ -1,11 +1,12 @@
+import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Engine, OutputHub, adapterOf, agentEnvironment, endMarked, openDb, readEntries, renderBrief, runTurn, type AgentConfig, type Entry, type RunningTurn } from "../src/index.js";
+import { Engine, OutputHub, adapterOf, agentEnvironment, endMarked, openDb, readEntries, renderBrief, runTurn, type AgentConfig, type Entry, type RunContext, type RunningTurn } from "../src/index.js";
 import { jo } from "./helpers.js";
 
-function setup() {
+function setup(options: Partial<RunContext> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-runner-"));
   const engine = new Engine(openDb(":memory:"));
   const task = engine.createTask({ goal: "say hello", context: { ref: dir }, agent: "sh" }, jo);
@@ -20,7 +21,7 @@ function setup() {
       engine,
       claim,
       { command: agent.command, args: headless.args, cwd: dir, env, stdin: headless.stdin, parser: adapter.parser({ resume: null, env }), limits: agent },
-      { outputFile: join(dir, "turns", `${claim.turn.id}.jsonl`), killGraceMs: 200, hub, log: (m) => logs.push(m) },
+      { outputFile: join(dir, "turns", `${claim.turn.id}.jsonl`), killGraceMs: 200, hub, log: (m) => logs.push(m), ...options },
     );
     return { claim, running };
   };
@@ -137,10 +138,29 @@ describe("runTurn", () => {
     const { claim, running } = start(sh("setsid sleep 30 & sleep 30"));
     expect(engine.leftoverMarkers()).toEqual([claim.marker]); // stored before anything was started
     await sleep(150);
-    expect(await endMarked(["another-marker"])).toBe(0);
-    expect(await endMarked([claim.marker])).toBeGreaterThanOrEqual(3); // the shell, its child, and the one in a session of its own
+    const bystander = spawn("sleep", ["30"], { env: { NOTE: `TJORCH_RUN=${claim.marker}` } }); // it only mentions the marker
+    await new Promise((r) => bystander.once("spawn", r));
+    expect(await endMarked(["another-marker"])).toEqual({ killed: 0, left: [] });
+    const ended = await endMarked([claim.marker]);
+    expect(ended).toMatchObject({ left: [] });
+    expect(ended.killed).toBeGreaterThan(0); // the turn itself ends the rest of its group as soon as the shell is gone
+    expect(alive(bystander.pid!)).toBe(true);
+    bystander.kill();
     await running.done;
     expect(engine.leftoverMarkers()).toEqual([]);
+  });
+
+  it("does not settle a turn while something it started may still be there, and says so", async () => {
+    let sure = false;
+    const { start, engine } = setup({ endProcesses: async (markers) => (sure ? { killed: 0, left: [] } : { killed: 0, left: markers, why: "the processes 7 do not end" }) });
+    const { claim, running } = start(sh("exit 0"));
+    await sleep(400);
+    expect(engine.getTurn(claim.turn.id).endedAt).toBeNull();
+    expect(engine.getTask(claim.task.id)).toMatchObject({ state: "running", blocked: "the agent has ended, but not all it started: the processes 7 do not end" });
+    sure = true;
+    await running.done;
+    expect(engine.getTurn(claim.turn.id).exit).toBe("ok");
+    expect(engine.getTask(claim.task.id).blocked).toBeNull();
   });
 
   it("ends a helper that moved to a session of its own, as the shell commands of agents do", async () => {

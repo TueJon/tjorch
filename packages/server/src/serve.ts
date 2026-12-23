@@ -122,7 +122,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const contexts: ContextProvider[] = [directoryContext(options.directories)];
   const pluginNames: string[] = [];
   let dispatcher!: Dispatcher;
-  const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs });
+  const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
 
   const allowed = new AllowedHosts(options.publicUrls);
   const api: Server = createApi({

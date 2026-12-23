@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { Accounts, Checkouts, Dispatcher, Engine, MARKER, directoryContext, endMarked, openDb, readEntries, renderBrief, type AgentConfig, type DispatcherOptions, type Task, type ContextProvider } from "../src/index.js";
+import { Accounts, Checkouts, Dispatcher, Engine, MARKER, directoryContext, endMarked, openDb, readEntries, renderBrief, type AgentConfig, type DispatcherOptions, type Ended, type Task, type ContextProvider } from "../src/index.js";
 import { jo } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -106,12 +106,31 @@ describe("dispatcher", () => {
     const logs: string[] = [];
     await make({ log: (m) => logs.push(m), maxParallel: 0 }).start();
     expect(logs).toEqual(["recovered 1 interrupted turns and ended 1 leftover processes"]);
-    expect(await endMarked([claim.marker])).toBe(0);
+    expect(await endMarked([claim.marker])).toEqual({ killed: 0, left: [] });
     expect(engine.listTurns(task.id)[0]).toMatchObject({ exit: "interrupted", failure: { kind: "restart", planned: false } });
   });
 });
 
 describe("trouble in the dispatcher itself", () => {
+  it("is no reason to start beside an agent that may still be there: its turn stays open until it is certainly gone", async () => {
+    const { engine, make, create, order } = setup();
+    const [task, same, other] = [create("a"), create("a"), create("b")];
+    const claim = engine.claim(task.id, { adapter: "generic", account: "acc", cwd: "/" })!;
+    let answer: (markers: string[]) => Ended = (markers) => ({ killed: 0, left: markers, why: "the running processes cannot be listed: no ps" });
+    const logs: string[] = [];
+    await make({ endProcesses: async (markers) => (markers.includes(claim.marker) ? answer(markers) : { killed: 0, left: [] }), log: (m) => logs.push(m) }).start();
+    await until(() => order().includes(`start ${other.id}`), "the task with another checkout");
+    await sleep(100);
+    expect(engine.getTurn(claim.turn.id).endedAt).toBeNull();
+    expect(engine.getTask(task.id)).toMatchObject({ state: "running", blocked: "its last turn ended with the server, but not all it started: the running processes cannot be listed: no ps" });
+    expect(engine.getTask(same.id).blocked).toBe(`task ${task.id} is working in ${task.context.ref}`);
+    expect(engine.leftoverMarkers()).toContain(claim.marker);
+    answer = () => ({ killed: 1, left: [] });
+    await until(() => engine.getTurn(claim.turn.id).endedAt !== null, "the recovery");
+    expect(engine.getTurn(claim.turn.id)).toMatchObject({ exit: "interrupted" });
+    expect(logs.join()).toContain("cannot be recovered yet");
+  });
+
   it("is logged and keeps no task from starting: a failed recovery, a failed tick, a failed hook", async () => {
     const { engine, make, order, go, create } = setup();
     const task = create("a");

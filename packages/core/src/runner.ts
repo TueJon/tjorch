@@ -2,7 +2,7 @@ import type { AgentConfig, OutputParser, Quota } from "./adapters/types.js";
 import type { ClaimedTurn, Engine, TurnOutcome } from "./engine.js";
 import { Recorder, type OutputHub } from "./output.js";
 import { insist } from "./patience.js";
-import { signalExitCode, supervise, type ProcessEnd } from "./process.js";
+import { signalExitCode, supervise, type endMarked, type ProcessEnd } from "./process.js";
 import type { Failure, TurnExit } from "./types.js";
 
 /** The finished command line of a turn, as the adapter and the context provider built it. */
@@ -26,6 +26,8 @@ export interface RunContext {
   onQuota?: (quota: Quota) => void;
   /** Grace period between SIGTERM and SIGKILL. Default 10 seconds. */
   killGraceMs?: number;
+  /** For tests. */
+  endProcesses?: typeof endMarked;
   log?: (message: string) => void;
 }
 
@@ -80,6 +82,11 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
     ...launch,
     marker,
     killGraceMs: ctx.killGraceMs ?? 10_000,
+    endProcesses: ctx.endProcesses,
+    onLeft: (why) => {
+      attempt(() => engine.setBlocked(claim.task.id, `the agent has ended, but not all it started: ${why}`));
+      log(`turn ${turn.id} cannot be settled yet: ${why}`);
+    },
     onLine(line, stream) {
       lastOutput = Date.now();
       if (line.trim()) lastLine = line.trim();

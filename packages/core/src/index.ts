@@ -13,7 +13,7 @@ export { describeCheck, describeWait, waitKey, checkKey, canonical } from "./wai
 export { Automations } from "./automations.js";
 export { adapterOf, claudeAdapter, codexAdapter, genericAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser, type Quota } from "./adapters/index.js";
 export { runTurn, settle, type Launch, type RunContext, type RunningTurn, type Stop } from "./runner.js";
-export { MARKER, endMarked, supervise } from "./process.js";
+export { MARKER, endMarked, insistEnded, supervise, type Ended } from "./process.js";
 export { insist, within } from "./patience.js";
 export { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 export { OutputHub, Recorder, readEntries, turnOutputFile } from "./output.js";

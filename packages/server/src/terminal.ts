@@ -4,7 +4,7 @@ import pty, { type IPty } from "node-pty";
 import { WebSocketServer, type WebSocket } from "ws";
 import { API_PREFIX, type Identity, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
 import { randomUUID } from "node:crypto";
-import { CommandError, MARKER, endMarked, insist, type Argv, type Engine } from "@tjorch/core";
+import { CommandError, MARKER, endMarked, insist, insistEnded, type Argv, type Engine } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import type { Authentication } from "./identity.js";
 
@@ -16,6 +16,7 @@ export interface TerminalsOptions {
   replayBytes?: number;
   /** Time between asking the CLI to end and killing it. Default 3000 ms. */
   killGraceMs?: number;
+  log?: (message: string) => void;
 }
 
 interface Terminal {
@@ -127,6 +128,7 @@ export class Terminals {
     if (engine.currentSession(session.taskId)?.id !== sessionId || engine.activeWait(session.taskId)?.kind !== "takeover") {
       throw new CommandError("invalid_state", "take the session over before opening its terminal");
     }
+    if (session.terminal) throw new CommandError("invalid_state", "something the last terminal of this session started is still running; it is being ended");
     const argv = await this.options.command(session.taskId);
     // Preparing the command took time; the server may be stopping, or the session handed back, by now.
     if (!this.accepting || engine.activeWait(session.taskId)?.kind !== "takeover") throw new CommandError("invalid_state", "the session is no longer taken over");
@@ -154,7 +156,7 @@ export class Terminals {
     terminal.exited = new Promise((resolve) =>
       child.onExit(async ({ exitCode }) => {
         // The CLI is gone; whatever it started and left behind goes with it.
-        await endMarked([marker]);
+        await insistEnded(marker, endMarked, (why) => this.options.log?.(`the terminal of session ${sessionId} has not ended yet: ${why}`));
         terminal.process = null;
         await insist(`the end of the terminal of session ${sessionId} could not be stored`, () => engine.setTerminal(sessionId, null));
         broadcast({ type: "exit", code: exitCode });
