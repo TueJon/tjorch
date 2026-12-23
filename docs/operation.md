@@ -148,7 +148,7 @@ name into a directory of its own, here `~/.tjorch/limited/claude`:
 ```sh
 #!/bin/sh
 exec systemd-run --user --scope --quiet --collect --expand-environment=no \
-  -p MemoryMax=8G -p MemorySwapMax=1G -- /home/me/.local/bin/claude "$@"
+  -p MemoryMax=8G -p MemorySwapMax=1G -p OOMPolicy=continue -- /home/me/.local/bin/claude "$@"
 ```
 
 Make it executable, and let the agent find it first:
@@ -165,6 +165,23 @@ env = { PATH = "/home/me/.tjorch/limited:/home/me/.local/bin:/usr/local/bin:/usr
 - `--expand-environment=no` needs systemd 254. Without it systemd-run replaces `$…` in the arguments.
 - TJorch still finds and ends everything the turn has started, because a scope keeps the environment of the process.
 - When the kernel ends the agent itself, the turn counts as killed from outside and goes on once by itself. When it ends
-  only something the agent had started, such as a build, the agent sees that and can go on.
+  only something the agent had started, such as a build, the agent sees that and can go on. That is what
+  `OOMPolicy=continue` is for: without it systemd ends the agent as well.
 - It needs the systemd of the user: `XDG_RUNTIME_DIR` has to be set, as it is in a user service. For an agent with a `user`
   of its own, that user needs lingering and its own `XDG_RUNTIME_DIR` in `env`.
+
+## Uninstall
+
+```sh
+tjorch worktrees                         # what is there and nowhere else
+tjorch stop
+systemctl --user disable tjorch          # if it is a service
+rm ~/.config/systemd/user/tjorch.service
+systemctl --user daemon-reload
+rm ~/.local/bin/tjorch
+packages/agentdock/agentdock/bin/dock link tjorch --unlink   # in the directory you have cloned: only if TJorch made the first dock
+rm -r ~/.tjorch                          # tasks, output, copies of the database, worktrees, the first dock
+```
+
+Then delete the directory you have cloned. Your repositories keep the branches `tjorch/task-…`; `git worktree prune` makes
+git forget the worktrees that are gone. The logins of the agent CLIs were never touched.

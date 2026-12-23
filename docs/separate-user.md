@@ -48,7 +48,10 @@ Then, as `tjorch-agent`:
   and the copy of agentdock in TJorch's own directory, and Python has to be on its PATH. The registry lies
   in the home directory of `jo` by default. If that is closed to others, start the server with
   `AGENTDOCK_REGISTRY=/srv/tjorch/docks.json` and register the docks there:
-  `AGENTDOCK_REGISTRY=/srv/tjorch/docks.json dock link shop /srv/docks/shop --attach full`.
+  `AGENTDOCK_REGISTRY=/srv/tjorch/docks.json dock link shop /srv/docks/shop --attach full`. `dock link` writes that file
+  readable for `jo` only, so run `chmod 644 /srv/tjorch/docks.json` after it, every time.
+- **Data.** The worktrees and TJorch's own first dock lie in its data directory. If the home directory of `jo` is closed
+  to others, put that somewhere else as well: `TJORCH_HOME=/srv/tjorch/home`, for the server and for every `tjorch` you type.
 
 Try it: `tjorch task new "Run id and say what it prints" --agent claude --writes /srv/checkouts/shop`.
 
