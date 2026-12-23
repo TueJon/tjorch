@@ -4,7 +4,8 @@
 
 There is no release yet, and nothing is on npm. What is in the repository works and is tested, but commands, settings,
 the API and the plugin contract still change without a transition. The database is carried along: its schema is
-updated at the start, after a copy was made. One exception: a database of the first published source (4 December 2026) has
+updated at the start, after a copy was made. From the first release on no migration is ever edited; before it that has happened, so
+a database of a commit from in between may lack something. One exception: a database of the first published source (4 December 2026) has
 nothing in common with today's and is not read. `tjorch check` and the start say so; keep the file and start with a new data
 directory.
 
