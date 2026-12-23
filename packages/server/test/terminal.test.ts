@@ -264,7 +264,7 @@ describe("terminal lifecycle", () => {
   }
   const attach = (terminals: Terminals, sessionId: number) => {
     const socket = fakeSocket();
-    return { socket, attached: terminals.attach(sessionId, socket as never, jo) };
+    return { socket, attached: terminals.attach(sessionId, socket as never, { kind: "person", id: "jo" }) };
   };
 
   it("does not start before the server has cleaned up after its predecessor", async () => {

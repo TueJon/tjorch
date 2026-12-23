@@ -1,7 +1,7 @@
 // What happens between commands: crashes after a claim, results that arrive late, input that
 // crosses with the end of a turn.
 import { describe, expect, it } from "vitest";
-import { renderBrief } from "../src/index.js";
+import { renderBrief, type EndTurn } from "../src/index.js";
 import { ci, jo, setup } from "./helpers.js";
 
 describe("between commands", () => {
@@ -90,7 +90,7 @@ describe("between commands", () => {
 
   it("answers the rest of a batch when one decision lost the chosen option", () => {
     const { engine, create, turn } = setup();
-    const ask = (q: string) => ({ kind: "ask", decision: { question: q, options: [{ label: "yes", recommended: true }, { label: "no" }, { label: "later" }] } }) as const;
+    const ask = (q: string): EndTurn => ({ kind: "ask", decision: { question: q, options: [{ label: "yes", recommended: true }, { label: "no" }, { label: "later" }] } });
     const [a, b] = [create("a", { workspace: "a" }), create("b", { workspace: "b" })];
     turn(a.id, ask("A?"));
     turn(b.id, ask("B?"));

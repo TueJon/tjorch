@@ -156,8 +156,8 @@ describe("the hold of an answer", () => {
 
   it("is chosen by the client and survives a restart, because it is stored", () => {
     const { engine, decisions, state, clock } = asked([["a"]], { holdSeconds: 8 });
-    const [{ current }] = engine.decisions.answer([{ decision: decisions[0]!.id, revision: 1, option: "1" }], jo, 120) as [{ current: { answer: { at: string; effectiveAt: string } } }];
-    expect(Date.parse(current.answer.effectiveAt) - Date.parse(current.answer.at)).toBe(120_000);
+    const { answer } = engine.decisions.answer([{ decision: decisions[0]!.id, revision: 1, option: "1" }], jo, 120)[0]!.current;
+    expect(Date.parse(answer!.effectiveAt) - Date.parse(answer!.at)).toBe(120_000);
     clock.advance(60_000);
     engine.tick();
     expect(state(0)).toBe("waiting");

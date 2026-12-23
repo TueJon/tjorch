@@ -193,9 +193,9 @@ describe("notes for whoever continues", () => {
   it("can come with the ending itself, and are saved only when the ending is accepted", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    expect(() => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "ask", decision: { question: " " }, notes: "lost" })).toThrow(/question must not be empty/);
+    expect(() => engine.endWith(c.turn.id, c.token, { kind: "ask", decision: { question: " " }, notes: "lost" })).toThrow(/question must not be empty/);
     expect(engine.getTask(c.task.id).notes).toBeNull();
-    engine.endWith(c.turn.id, c.token, { notes: "n", kind: "ask", decision: { question: "Merge?" }, notes: "tests are green" });
+    engine.endWith(c.turn.id, c.token, { kind: "ask", decision: { question: "Merge?" }, notes: "tests are green" });
     expect(engine.getTask(c.task.id).notes).toBe("tests are green");
   });
 

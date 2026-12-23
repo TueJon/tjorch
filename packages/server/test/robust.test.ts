@@ -243,7 +243,7 @@ describe("the event stream", () => {
       }
     })();
     await sleep(100);
-    engine.tx(() => engine.emit(null, null, "a", "new", {}));
+    engine.tx(() => engine.emit(null, null, jo, "new", {}));
     await until(() => seen.length > 0, "the new event");
     expect(seen).toEqual(["new"]);
     stop.abort();
