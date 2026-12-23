@@ -55,7 +55,7 @@ program use another login:
 | headless | `opencode run --standalone --format json …`, the brief on stdin | the configured program; tjorch talks to it over stdin and stdout |
 | resume | `--session <id>` | `session/resume` or `session/load`, if the agent offers one. Otherwise every turn starts fresh |
 | model | `--model provider/model` | the session option of the category `model`; an agent without one refuses the turn |
-| tokens | every request, cached and reasoning tokens included | only if the agent sends them with its answer; the protocol has no field for them yet |
+| tokens | every request, cached and reasoning tokens included | unknown: some agents send a number with their answer, but the protocol leaves open whether it is that of the turn or a running total. So `turnBudget` limits such an agent, `tokenBudget` does not |
 | context | the last request | `usage_update`, if the agent sends it |
 | quota used up | known; when it starts anew is not | an error for a person |
 | terminal | `opencode --standalone --session <id>` | none, unless `terminalArgs` contains `{session}` |

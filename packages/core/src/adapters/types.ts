@@ -42,6 +42,8 @@ export interface OutputParser {
   refresh?(): void;
   /** Tokens of the turn so far; null while nothing is known. */
   usage: Usage | null;
+  /** Size of the session's context, from an agent that says it without the tokens of the turn. */
+  contextTokens?: number | null;
   /** What the provider said about the account's quota, with the time it was so. */
   quotas?: Quota[];
   /** Why the turn failed, in the agent CLI's own terms. */

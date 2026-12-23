@@ -1,4 +1,4 @@
-import type { Failure, Usage } from "../types.js";
+import type { Failure } from "../types.js";
 import { jsonLine, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser, type ParsedTurn } from "./types.js";
 
 /**
@@ -21,7 +21,12 @@ const NOT_FOUND = -32601;
 
 class Conversation implements OutputParser {
   nativeId: string | null = null;
-  usage: Usage | null = null;
+  /**
+   * Never known. The `usage` some agents add to their answer is, by the protocol's own account of it, the tokens of
+   * the turn, a running total of the session or those of the last request, and nothing says which.
+   */
+  readonly usage = null;
+  contextTokens: number | null = null;
   failure: Failure | undefined;
   over: { error: string | null } | null = null;
   private send: (message: Json) => void = () => {};
@@ -95,8 +100,7 @@ class Conversation implements OutputParser {
 
   private prompt(sessionId: string): void {
     this.prompted = true;
-    this.ask("session/prompt", { sessionId, prompt: [{ type: "text", text: this.turn.brief ?? "" }] }, ({ stopReason, usage }) => {
-      if (usage) this.count(usage);
+    this.ask("session/prompt", { sessionId, prompt: [{ type: "text", text: this.turn.brief ?? "" }] }, ({ stopReason }) => {
       this.over = { error: stopReason === "end_turn" ? null : `the agent stopped early: ${stopReason}` };
     });
   }
@@ -117,16 +121,11 @@ class Conversation implements OutputParser {
         return [...this.said(), tool(call)];
       }
       case "usage_update":
-        this.usage = { inputTokens: 0, cachedTokens: 0, outputTokens: 0, ...this.usage, contextTokens: Number(update.used) || null };
+        this.contextTokens = Number(update.used) || null;
         return [];
       default:
         return [];
     }
-  }
-
-  /** Tokens of the turn: not part of the protocol yet, but some agents say them with the answer. */
-  private count({ inputTokens = 0, outputTokens = 0, thoughtTokens = 0, cachedReadTokens = 0, cachedWriteTokens = 0 }: Json): void {
-    this.usage = { inputTokens: inputTokens + cachedReadTokens + cachedWriteTokens, cachedTokens: cachedReadTokens, outputTokens: outputTokens + thoughtTokens, contextTokens: this.usage?.contextTokens ?? null };
   }
 
   private permission({ id, params }: Json): EntryBody[] {
@@ -153,7 +152,7 @@ class Conversation implements OutputParser {
 
   private end(error: string | null): EntryBody[] {
     this.over = { error };
-    return [...this.said(), ...(error ? [{ type: "error" as const, text: error }] : []), ...(this.usage ? [{ type: "usage" as const, usage: this.usage }] : [])];
+    return [...this.said(), ...(error ? [{ type: "error" as const, text: error }] : [])];
   }
 
   private explain({ code, message, data }: Json): string {

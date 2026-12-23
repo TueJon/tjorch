@@ -69,7 +69,7 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
 
   /** Passes on what the parser has learned. If the database does not take it now, it is told again later. */
   const report = () => {
-    const facts = { nativeId: parser.nativeId, usage: parser.usage, quotas: parser.quotas };
+    const facts = { nativeId: parser.nativeId, usage: parser.usage, contextTokens: parser.contextTokens, quotas: parser.quotas };
     if (JSON.stringify(facts) === known) return;
     try {
       if (facts.quotas?.length) ctx.onQuotas?.(facts.quotas);
@@ -148,7 +148,7 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
     report();
     // The turn counts as ended only once its output is on disk, so whoever reads it next sees all of it.
     await recorder.close();
-    await settle(engine, turn.id, { ...outcome(end, stop, parser, launch.command, lastError || lastLine), nativeId: parser.nativeId, usage: parser.usage }, log);
+    await settle(engine, turn.id, { ...outcome(end, stop, parser, launch.command, lastError || lastLine), nativeId: parser.nativeId, usage: parser.usage, contextTokens: parser.contextTokens }, log);
     ctx.hub?.publish(turn.id, null);
   });
   return { done, interrupt };

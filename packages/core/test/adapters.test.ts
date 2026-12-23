@@ -89,6 +89,11 @@ describe("claude adapter, output of real sessions", () => {
     expect(parse(result({ is_error: true, subtype: "error_max_turns" })).failure).toBeUndefined();
   });
 
+  it("adds up the results of a turn that went on after the first, for work in the background", () => {
+    const parser = parse(message("a", 100, 5), result({ usage: { input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 40 } }), message("b", 200, 7), result({ usage: { input_tokens: 200, cache_read_input_tokens: 1000, output_tokens: 60 } }), message("c", 300, 9));
+    expect(parser.usage).toEqual({ inputTokens: 3600, cachedTokens: 3000, outputTokens: 109, contextTokens: 1309 });
+  });
+
   it("counts the requests of a turn that was cut off before its result, each once", () => {
     const parser = parse(message("m1", 93_000, 10), message("m1", 93_000, 10), message("m2", 200, 40));
     expect(parser.usage).toEqual({ inputTokens: 95_200, cachedTokens: 2000, outputTokens: 50, contextTokens: 1240 });

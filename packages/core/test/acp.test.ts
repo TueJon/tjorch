@@ -60,26 +60,25 @@ async function run(act: object = {}, { resume = null, model, ...config }: Partia
   await runTurn(engine, claim, { command: agent.command, ...acpAdapter.headless(agent, { brief: "", resume, model: null }), cwd: dir, env, parser, limits: agent }, { outputFile: join(dir, "turns", `${runs}.jsonl`), killGraceMs: 200 }).done;
   const messages = readFileSync(heard, "utf8").trim().split("\n").map((line) => JSON.parse(line));
   const entries = readEntries(dir, runs).map(({ seq: _, at: __, ...entry }) => entry);
-  return { turn: engine.getTurn(claim.turn.id), entries, parser, messages, methods: messages.flatMap((m) => m.method ?? []) };
+  return { turn: engine.getTurn(claim.turn.id), session: engine.getSession(claim.session.id), entries, parser, messages, methods: messages.flatMap((m) => m.method ?? []) };
 }
 
 describe("an agent that speaks the Agent Client Protocol", () => {
-  it("gets the brief as one prompt and reports text, tools, files and tokens", async () => {
-    const { turn, entries, messages, methods, parser } = await run({}, { permissions: "allow" });
+  it("gets the brief as one prompt and reports text, tools and files", async () => {
+    const { turn, session, entries, messages, methods, parser } = await run({}, { permissions: "allow" });
     expect(turn).toMatchObject({ exit: "ok", diagnostic: null });
     expect(methods).toEqual(["initialize", "session/new", "session/prompt"]);
     expect(messages[1].params).toEqual({ cwd: dir, mcpServers: [] });
     expect(messages[2].params).toEqual({ sessionId: "s-1", prompt: [{ type: "text", text: "THE BRIEF" }] });
     expect(messages.find((m) => m.id === 900).error.code).toBe(-32601); // it uses the machine itself
-    const usage = { inputTokens: 100, cachedTokens: 90, outputTokens: 7, contextTokens: 5300 };
     expect(entries).toEqual([
       { type: "text", text: "I will look." },
       { type: "tool", name: "ls", input: { command: "ls" }, output: "a.txt", ok: true },
       { type: "patch", files: [{ path: "/w/a.txt", change: "edit" }] },
       { type: "text", text: "Done." },
-      { type: "usage", usage },
     ]);
-    expect(turn.usage).toEqual(usage);
+    // Whether the tokens in its answer are those of the turn nobody can tell; the size of the context is clear.
+    expect([turn.usage, session.contextTokens]).toEqual([null, 5300]);
     expect(parser.nativeId).toBe("s-1");
   });
 

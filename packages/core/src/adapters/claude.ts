@@ -10,7 +10,8 @@ const inputOf = (u: Tokens) => (u?.input_tokens ?? 0) + (u?.cache_creation_input
 /**
  * Claude Code in print mode with `--output-format stream-json`: one JSON object per line.
  * `system/init` names the session, `assistant` and `user` carry text, tool calls and their results,
- * and the final `result` carries the usage summed over all requests of this invocation.
+ * and a `result` carries the usage summed over the requests since the one before it. There is usually one;
+ * when work in the background ends after it, the CLI goes on and prints another.
  */
 export const claudeAdapter: AgentAdapter = {
   id: "claude",
@@ -28,14 +29,15 @@ class ClaudeParser implements OutputParser {
   quotas: Quota[] = [];
   failure: Failure | undefined;
   private tools = new Map<string, string>();
-  /** Usage per request. One request can arrive in several messages, each repeating its usage. */
+  /** What the results have said. */
+  private totals: Tokens[] = [];
+  /** Usage per request since the last result. One request can arrive in several messages, each repeating its usage. */
   private requests = new Map<string, Tokens>();
-  private total: Tokens;
   private context: number | null = null;
 
-  /** The reported total, or, in a turn that was cut off before it came, the sum of the requests seen. */
+  /** What was reported as a total, and the requests no total has come for: the turn was cut off, or still runs. */
   get usage(): Usage | null {
-    const parts = this.total ? [this.total] : [...this.requests.values()];
+    const parts = [...this.totals, ...this.requests.values()];
     if (!parts.length) return null;
     const sum = (of: (u: Tokens) => number) => parts.reduce((n, u) => n + of(u), 0);
     return { inputTokens: sum(inputOf), cachedTokens: sum((u) => u?.cache_read_input_tokens ?? 0), outputTokens: sum((u) => u?.output_tokens ?? 0), contextTokens: this.context };
@@ -60,7 +62,7 @@ class ClaudeParser implements OutputParser {
         this.rateLimit(msg.rate_limit_info);
         return [];
       case "result": {
-        if (msg.usage) this.total = msg.usage;
+        if (msg.usage) (this.totals.push(msg.usage), this.requests.clear());
         const usage: EntryBody[] = this.usage ? [{ type: "usage", usage: this.usage }] : [];
         if (!msg.is_error) {
           // The CLI may go on after a rejected request (another model, paid overage). It succeeded; nothing failed.

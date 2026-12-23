@@ -66,6 +66,8 @@ export interface TurnOutcome {
   failure?: Failure;
   /** Null or absent when the agent reported none. */
   usage?: Usage | null;
+  /** Size of the session's context, where the usage does not say it. */
+  contextTokens?: number | null;
   nativeId?: string | null;
 }
 
@@ -657,7 +659,7 @@ export class Engine extends Records {
    * What is known about a running turn: the id the agent CLI gave its conversation, as soon as there
    * is one, and the tokens so far. Says so when they have used up a budget in the middle of the turn.
    */
-  noteProgress(turnId: number, facts: { nativeId: string | null; usage: Usage | null }): { overBudget: string | null } {
+  noteProgress(turnId: number, facts: { nativeId: string | null; usage: Usage | null; contextTokens?: number | null }): { overBudget: string | null } {
     return this.tx(() => {
       const turn = this.getTurn(turnId);
       if (turn.endedAt !== null) return { overBudget: null };
@@ -668,14 +670,14 @@ export class Engine extends Records {
     });
   }
 
-  private storeFacts(turn: Turn, { nativeId, usage }: { nativeId?: string | null; usage?: Usage | null }): void {
+  private storeFacts(turn: Turn, { nativeId, usage, contextTokens = usage?.contextTokens }: Pick<TurnOutcome, "nativeId" | "usage" | "contextTokens">): void {
     if (nativeId && turn.sessionId !== null && this.getSession(turn.sessionId).nativeId !== nativeId) {
       this.run("update sessions set native_id = ? where id = ?", nativeId, turn.sessionId);
       this.emit(turn.taskId, turn.id, TJORCH, "session.started", { sessionId: turn.sessionId, nativeId });
     }
-    if (!usage) return; // no report is "unknown", never zero
-    this.run("update turns set input_tokens = ?, cached_tokens = ?, output_tokens = ?, context_tokens = ? where id = ?", usage.inputTokens, usage.cachedTokens, usage.outputTokens, usage.contextTokens, turn.id);
-    if (turn.sessionId !== null) this.run("update sessions set context_tokens = coalesce(?, context_tokens) where id = ?", usage.contextTokens, turn.sessionId);
+    if (contextTokens && turn.sessionId !== null) this.run("update sessions set context_tokens = ? where id = ?", contextTokens, turn.sessionId);
+    // No report is "unknown", never zero.
+    if (usage) this.run("update turns set input_tokens = ?, cached_tokens = ?, output_tokens = ?, context_tokens = ? where id = ?", usage.inputTokens, usage.cachedTokens, usage.outputTokens, usage.contextTokens, turn.id);
   }
 
   /** The agent has printed nothing since `since` for longer than usual, or it prints again. */
