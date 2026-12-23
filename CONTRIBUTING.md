@@ -1,0 +1,32 @@
+# Contributing
+
+TJorch is young, and one person looks after it. Reports of what goes wrong are the greatest help. Before you write a larger
+change, open an issue and say what you want to do. Much does not belong into the core and is a
+[plugin](docs/plugins.md): chat apps, code hosts, whatever only one company needs.
+
+## Set up
+
+You need Node.js 24, pnpm 10, Python 3.9 or newer, git and a C++ compiler, on Linux.
+
+```sh
+pnpm install
+pnpm build        # the tests run the compiled packages, so build first, and again after a change
+pnpm typecheck
+pnpm test         # half a minute; needs no agent CLI, no login and no network
+pnpm load-test    # a busy server over the database of a year; if you touched what runs all the time
+```
+
+One file: `pnpm vitest run packages/core/test/dispatcher.test.ts`. Run your own server beside another one with a
+`TJORCH_HOME` and a `port` of its own.
+
+## A change
+
+- [DESIGN.md](DESIGN.md) says how things are meant and why. A change that contradicts it changes it, too, in the same commit.
+- Small and complete: one matter, with its tests and its documentation. No code for later, no second way to do a thing,
+  nothing left over of the first one.
+- A test says in its title what a user can rely on, and fails without the change. A bug gets a test that shows it.
+- Everything a person reads, messages included, is plain English in whole sentences, and says what to do next.
+- A published migration of the database is never changed; add a new one.
+- Commit messages say what is different now: "Stop what a removed person had going".
+
+By sending a change you agree that it is published under the [Apache License 2.0](LICENSE).
