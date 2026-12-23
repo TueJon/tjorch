@@ -49,11 +49,11 @@ async function machine(kind: "stub" | "agentdock", linked = false) {
     root, repo, engine, until,
     create: () => engine.createTask({ goal: "g", agent: "a", space: "jo", writes: [{ directory: ".", worktree: true }] }, jo),
     agentDoes: (lines: string) => writeFileSync(join(root, "do"), lines),
-    /** Lets the running turn of a task end, once its agent has done its work. The next one starts at once, so what that does is said before. */
-    async end(task: Task, how: EndTurn, next = "") {
+    /** Lets the running turn of a task end, once its agent has done its work. `next` is for the agent of the turn after it, which may begin at that very moment. */
+    async end(task: Task, how: EndTurn, next?: string) {
       await until(() => existsSync(join(root, `turn-${engine.activeTurn(task.id)?.id}`)), "the agent");
+      if (next !== undefined) writeFileSync(join(root, "do"), next);
       const { id } = engine.activeTurn(task.id)!;
-      writeFileSync(join(root, "do"), next);
       engine.run("update turns set ending = ? where id = ?", JSON.stringify(how), id);
       appendFileSync(join(root, `end-${id}`), "");
       await until(() => engine.getTurn(id).endedAt !== null, "the end of the turn");

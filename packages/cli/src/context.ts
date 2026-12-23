@@ -3,7 +3,7 @@ import { basename, extname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { TjorchClient, type NewAttachment } from "@tjorch/client";
+import { TjorchClient, type NewAttachment, type Reference } from "@tjorch/client";
 import { dataDir } from "./config.js";
 
 export const AGENT_ONLY = "inside a turn you can save checkpoints (tjorch turn checkpoint), create child tasks (tjorch task new) and end the turn (tjorch turn …)";
@@ -123,6 +123,12 @@ export function readArgs(pairs: string[] = []): Record<string, unknown> {
   const twice = args.find(([key], i) => args.findIndex(([other]) => other === key) !== i);
   if (twice) throw new UsageError(`"${twice[0]}" is given twice`);
   return Object.fromEntries(args);
+}
+
+/** How far a thing outside is, to stand behind its name: " (open, checks failed, review changes requested)". */
+export function standing({ state, details }: Reference): string {
+  const words = [state, details?.draft && "draft", details?.checks && `checks ${details.checks}`, details?.review && `review ${details.review.replace("_", " ")}`].filter(Boolean);
+  return words.length ? ` (${words.join(", ")})` : "";
 }
 
 /** A file as attachments are sent. */

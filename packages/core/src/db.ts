@@ -594,6 +594,9 @@ export const MIGRATIONS: string[] = [
   `
   alter table waits add column cause text;
   `,
+
+  // What stands between a thing outside and its end.
+  "alter table refs add column details text",
 ];
 
 /** Why this version cannot work with a database, null if it can. */

@@ -233,7 +233,7 @@ describe("the hold of an answer", () => {
   it("keeps what a check said about the premise of one answer from the next one, also within one millisecond", () => {
     let t = Date.parse("2026-01-01T00:00:00Z");
     const engine = new Engine(openDb(":memory:"), { docks: directoryDocks(), holdSeconds: 0, now: () => new Date(t) });
-    engine.checkExists = () => true;
+    engine.checkProblem = () => null;
     const task = engine.createTask({ goal: "g", agent: "a", space: spaceAt(engine, tmpdir()), writes: [] }, jo);
     const { turn, token } = engine.claim(task.id, { adapter: "fake", account: "acc", cwd: "/" })!;
     engine.endWith(turn.id, token, { ...ask("Merge?", { premise: { name: "test:head" } }), notes: "n" } as EndTurn);
@@ -288,6 +288,7 @@ describe("a premise", () => {
     let head = "abc";
     let down = false;
     checks.register("test:commit", {
+      spaces: "*",
       poll: async ({ sha }) => {
         if (down) throw new Error("github is down");
         return { done: sha === head, evidence: { head } };
@@ -343,7 +344,7 @@ describe("the check git:commit", () => {
     git("commit", "-q", "--allow-empty", "-m", "two");
     expect(await gitCommitCheck.poll(args)).toMatchObject({ done: false, evidence: { commit: git("rev-parse", "HEAD") } });
     await expect(gitCommitCheck.poll({ ...args, ref: "gone" })).rejects.toThrow();
-    await expect(gitCommitCheck.poll({ ...args, commit: "" })).rejects.toThrow(/needs directory, ref and commit/);
+    expect(() => gitCommitCheck.validate!({ ...args, commit: "" })).toThrow(/needs directory, ref and commit/);
   });
 });
 
@@ -367,7 +368,7 @@ describe("putting a question off", () => {
     engine.decisions.snooze([1], { forTask: good.id }, jo);
     engine.decisions.snooze([2], { forTask: bad.id }, jo);
     const checks = new Checks(engine);
-    checks.register("test:deploy", { poll: async () => ({ done: true }) });
+    checks.register("test:deploy", { spaces: "*", poll: async () => ({ done: true }) });
     engine.decisions.snooze([3], { check: { name: "test:deploy" } }, jo);
     expect(decisions.map((d) => engine.getDecision(d.id).snooze!.reason)).toEqual([`until task ${good.id} is finished`, `until task ${bad.id} is finished`, "until test:deploy is true"]);
     turn(good.id, { kind: "done", result: "ok" });

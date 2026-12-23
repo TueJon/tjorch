@@ -202,7 +202,7 @@ describe("check waits", () => {
   it("keeps the task waiting and stores the evidence while the check is false", () => {
     const s = setup();
     const task = park(s);
-    expect(s.engine.openChecks()).toEqual([{ key: 'check:test:ci:{"pr":12}', check: { name: "test:ci", args: { pr: 12 } }, waits: [1], decisions: [] }]);
+    expect(s.engine.openChecks()).toEqual([{ key: 'check:test:ci:{"pr":12}', check: { name: "test:ci", args: { pr: 12 } }, space: "ws", waits: [1], decisions: [] }]);
     expect(s.engine.recordCheck(polled(s), { done: false, evidence: { state: "pending" } })).toBe(0);
     s.engine.recordCheck(polled(s), { done: false, error: "network down" });
     expect(s.engine.getTask(task.id).state).toBe("waiting");

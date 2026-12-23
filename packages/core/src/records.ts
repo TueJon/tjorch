@@ -4,6 +4,16 @@ import { Store } from "./store.js";
 import { CommandError, type CheckRef, type Decision, type Message, type Session, type Task, type TaskEvent, type TaskState, type Turn, type Wait, type WaitGroup } from "./types.js";
 import { checkKey, waitKey } from "./waits.js";
 
+/** What tasks and put-off questions of one space ask of one check. */
+export interface OpenCheck {
+  /** The same for all spaces. */
+  key: string;
+  check: CheckRef;
+  space: string;
+  waits: number[];
+  decisions: number[];
+}
+
 /** SQL for the tasks that are not finished. */
 const UNFINISHED = "state not in ('done', 'closed')";
 /** Waits that only a person can end. */
@@ -103,20 +113,22 @@ export class Records extends Store {
 
   /**
    * The conditions somebody waits for: tasks through their check waits, people through questions they
-   * put off. One entry per distinct check and arguments, however many hang on it.
+   * put off. One entry per distinct check, arguments and space, however many hang on it.
    */
-  openChecks(): Array<{ key: string; check: CheckRef; waits: number[]; decisions: number[] }> {
-    const byKey = new Map<string, { key: string; check: CheckRef; waits: number[]; decisions: number[] }>();
-    const entry = (check: CheckRef) => {
+  openChecks(): OpenCheck[] {
+    const open = new Map<string, OpenCheck>();
+    const entry = (check: CheckRef, space: string) => {
       const key = checkKey(check);
-      if (!byKey.has(key)) byKey.set(key, { key, check, waits: [], decisions: [] });
-      return byKey.get(key)!;
+      const own = JSON.stringify([space, key]);
+      if (!open.has(own)) open.set(own, { key, check, space, waits: [], decisions: [] });
+      return open.get(own)!;
     };
-    for (const wait of this.all("select * from waits where closed_at is null and kind = 'check'").map(rowToWait)) entry(wait.check!).waits.push(wait.id);
-    for (const d of this.all("select * from decisions where closed_at is null and snooze is not null and answer is null").map(rowToDecision)) {
-      if (d.snooze?.check) entry(d.snooze.check).decisions.push(d.id);
+    for (const row of this.all("select w.*, t.space_id from waits w join tasks t on t.id = w.task_id where w.closed_at is null and w.kind = 'check' order by w.id")) entry(rowToWait(row).check!, row.space_id as string).waits.push(row.id as number);
+    for (const row of this.all("select d.*, t.space_id from decisions d join tasks t on t.id = d.task_id where d.closed_at is null and d.snooze is not null and d.answer is null order by d.id")) {
+      const { snooze } = rowToDecision(row);
+      if (snooze?.check) entry(snooze.check, row.space_id as string).decisions.push(row.id as number);
     }
-    return [...byKey.values()];
+    return [...open.values()];
   }
 
   getMessage(id: number): Message {

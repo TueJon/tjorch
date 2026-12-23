@@ -8,6 +8,7 @@ import type { AllowedHosts } from "./hosts.js";
 import { Router, send, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
 import { loginRoutes } from "./login.js";
+import type { PluginHttp } from "./plugin-http.js";
 import type { Plugins } from "./plugins.js";
 import type { createUi } from "./ui.js";
 import { LogStream, OutputReader, wantsStream } from "./stream.js";
@@ -32,6 +33,7 @@ export interface ApiOptions {
   known: Agents;
   defaultAgent?: string;
   plugins: Plugins;
+  pluginHttp: PluginHttp;
   ui: ReturnType<typeof createUi>;
   gate: Gate;
   backups: Backups;
@@ -165,7 +167,7 @@ export function createApi(options: ApiOptions): Server {
   const operator = { external: true, operator: true };
   route("GET", "/plugins", plugins, operator);
   route("POST", "/plugins/add", async (r) => (await options.plugins.add(r.body.source, r.by), plugins()), operator);
-  route("POST", "/plugins/remove", async (r) => (await options.plugins.remove(r.body.id, r.by), plugins()), operator);
+  route("POST", "/plugins/remove", async (r) => (await options.plugins.remove(r.body.id, r.body.data === true, r.by), plugins()), operator);
   route("POST", "/plugins/check", async (r) => (await options.plugins.check(r.body.id), plugins()), operator);
   route("POST", "/plugins/inspect", (r) => options.plugins.inspect(r.body.source), operator);
   route("POST", "/pause", ({ body, by }) => ({ pause: engine.pause(body.reason, by) }));
@@ -498,6 +500,7 @@ export function createApi(options: ApiOptions): Server {
       const ready = tickAgeSeconds !== null && tickAgeSeconds < 60;
       return send(res, ready ? 200 : 503, { ready, build: options.build, tickAgeSeconds } satisfies HealthResponse);
     }
+    if (options.pluginHttp.handle(req, res, url)) return;
     if (req.method === "GET" && !url.pathname.startsWith(`${API_PREFIX}/`) && options.ui(req, res, url.pathname)) return;
     void router.handle(req, res, url);
   });

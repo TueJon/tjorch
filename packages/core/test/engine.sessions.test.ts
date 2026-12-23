@@ -17,6 +17,13 @@ describe("sessions", () => {
     expect(engine.currentSession(task.id)).toMatchObject({ contextTokens: 12_000, lastUsedAt: engine.getTurn(c.turn.id).endedAt });
   });
 
+  it("stores no id that a program would take for an option", () => {
+    const { engine, create, claim } = setup();
+    const c = claim(create().id, null);
+    engine.noteProgress(c.turn.id, { nativeId: "--config=x", usage: null });
+    expect(engine.currentSession(c.task.id)!.nativeId).toBeNull();
+  });
+
   it("starts fresh by default and resumes when the last turn is recent and the context small", () => {
     const { engine, create, again, claim } = setup();
     const task = create();

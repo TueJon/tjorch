@@ -34,6 +34,19 @@ describe("task lifecycle", () => {
     expect(() => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "stuck", reason: "b" })).toThrow(/already ended with "done"/);
   });
 
+  it("takes a wait that names no time twice, and counts its deadline from the end of the turn", () => {
+    const { engine, create, claim, clock, later } = setup({ waitHours: 6 });
+    const c = claim(create().id);
+    const wait = { kind: "wait" as const, reason: "the build is running", check: { name: "test:build" }, notes: "n" };
+    engine.endWith(c.turn.id, c.token, wait);
+    clock.advance(3 * 3_600_000);
+    engine.endWith(c.turn.id, c.token, wait);
+    expect(() => engine.endWith(c.turn.id, c.token, { ...wait, until: later(3_600_000) })).toThrow(/already ended with "wait"/);
+    const ended = later(0);
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    expect(Date.parse(engine.activeWait(c.task.id)!.until!) - Date.parse(ended)).toBeGreaterThanOrEqual(6 * 3_600_000);
+  });
+
   it("accepts an ending only from the running turn with its token", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);

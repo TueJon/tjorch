@@ -32,7 +32,7 @@ const HELP = `tjorch — run coding agents on tasks
                                                  credits, and which account a new task gets
   tjorch person list | invite <id> [--name <name>] [--operator] | remove <id> | name <your name> | password
                                                  who may log in; the invitation is a link with which they set a password
-  tjorch plugin list | add <folder|package> | check [<id>|<folder>] | remove <id>
+  tjorch plugin list | add <folder|package> | check [<id>|<folder>] | remove <id> [--data]
                                                  plugins run inside the server; adding one allows the version it has now
   tjorch release <account>                       lift what holds an account: somebody has logged in or paid, or there is more quota
   tjorch pause "<reason>"                        let no turn start; running ones go on

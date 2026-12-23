@@ -142,11 +142,11 @@ export class Decisions {
   }
 
   /** Answers whose hold is over and whose premise has to be checked now. */
-  duePremises(): Array<AnswerRef & { check: CheckRef }> {
+  duePremises(): Array<AnswerRef & { check: CheckRef; space: string }> {
     return this.engine
       .all("select * from decisions where closed_at is null and effective_at <= ? and premise is not null order by id", this.engine.stamp())
       .map(rowToDecision)
-      .map((d) => ({ decision: d.id, check: d.premise!, revision: d.revision }));
+      .map((d) => ({ decision: d.id, check: d.premise!, revision: d.revision, space: this.engine.getTask(d.taskId).space }));
   }
 
   /**
@@ -154,11 +154,12 @@ export class Decisions {
    * question comes back as changed. A check that fails says neither; after a few tries the question
    * comes back as well, because an answer must not hang unseen.
    */
-  recordPremise(asked: AnswerRef, result: { done: boolean; evidence?: unknown; error?: string }): void {
+  recordPremise(asked: AnswerRef & { space: string }, result: { done: boolean; evidence?: unknown; error?: string }): void {
     const { engine } = this;
     engine.tx(() => {
       const d = engine.getDecision(asked.decision);
       if (d.closedAt !== null || !d.answer || d.revision !== asked.revision) return; // taken back or withdrawn while the check ran
+      if (engine.getTask(d.taskId).space !== asked.space) return; // moved; it is asked anew from there
       if (result.done) return this.apply(d, result.evidence ?? null);
       const before = this.tries.get(d.id);
       const tries = (before?.revision === d.revision ? before.count : 0) + 1;
@@ -186,6 +187,7 @@ export class Decisions {
       if (d.closedAt !== null) throw new CommandError("invalid_state", `decision ${id} is no longer open`);
       if (d.answer) throw new CommandError("invalid_state", `decision ${id} has just been answered`);
       const q = normalizeQuestion({ ...d, ...given(patch) }, engine.texts);
+      if (question.premise) engine.checkRef(question.premise, engine.getTask(d.taskId).space);
       const until = question.until === undefined ? d.until : engine.future(question.until);
       if (patch.person !== undefined && blank(patch.person)) throw new CommandError("invalid_input", "person must not be empty");
       if (person !== undefined) engine.spaces.member(engine.spaces.get(engine.getTask(d.taskId).space), person.trim());
@@ -223,7 +225,8 @@ export class Decisions {
       if (input.forTask === undefined && !input.check && input.until === undefined) throw new CommandError("invalid_input", "put a question off until a time, a task or a check");
       if (input.forTask !== undefined && finished(engine.getTask(input.forTask))) throw new CommandError("invalid_input", `task ${input.forTask} is already finished`);
       const until = input.until === undefined ? engine.hoursFromNow(this.limits.personWaitHours) : engine.future(input.until);
-      const check = input.check ? engine.checkRef(input.check) : null;
+      // For each of them, wherever its task is.
+      const [check = null] = input.check ? ids.map((id) => engine.checkRef(input.check!, engine.getTask(engine.getDecision(Number(id)).taskId).space)) : [];
       const reason = !blank(input.reason) ? input.reason.trim() : input.forTask !== undefined ? `until task ${input.forTask} is finished` : check ? `until ${check.name} is true` : `until ${until}`;
       const snooze: Snooze = { until, forTask: input.forTask ?? null, check, reason, by, at: engine.stamp() };
       return ids.map((id) => {

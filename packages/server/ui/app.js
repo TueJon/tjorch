@@ -51,6 +51,9 @@ async function run(handler, event) {
   }
 }
 
+/** How far a thing outside is: "open, checks failed, changes requested". */
+const standing = ({ state, details }) => [state, details?.draft && "draft", details?.checks && `checks ${details.checks}`, details?.review && `review ${details.review.replace("_", " ")}`].filter(Boolean).join(", ");
+
 /** A field with its name above it. */
 const field = (name, input) => h("label", null, name, input);
 
@@ -271,7 +274,7 @@ async function taskView(id) {
     ],
     (references.length > 0 || attachments.length > 0) && [
       h("h2", null, "About"),
-      h("div", { class: "panel" }, references.map((r) => h("a", { class: "row", href: r.url ?? "#", target: "_blank", rel: "noreferrer" }, h("span", { class: "title" }, `${r.kind} ${r.id} ${r.title ?? ""}`), r.state && h("span", { class: "badge" }, r.state))), attachments.map((a) => h("div", { class: "row" }, h("span", { class: "title" }, a.name), h("span", { class: "sub" }, `${Math.ceil(a.size / 1000)} KB`)))),
+      h("div", { class: "panel" }, references.map((r) => h("a", { class: "row", href: r.url ?? "#", target: "_blank", rel: "noreferrer" }, h("span", { class: "title" }, `${r.kind} ${r.id} ${r.title ?? ""}`), standing(r) && h("span", { class: "badge" }, standing(r)))), attachments.map((a) => h("div", { class: "row" }, h("span", { class: "title" }, a.name), h("span", { class: "sub" }, `${Math.ceil(a.size / 1000)} KB`)))),
     ],
     locks.length > 0 && [
       h("h2", null, "Keeps for itself"),

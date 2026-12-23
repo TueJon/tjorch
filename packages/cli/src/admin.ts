@@ -49,7 +49,7 @@ export async function personCommand(command: string, args: string[]): Promise<nu
 
 /** `tjorch plugin …`. Adding one allows its code to run inside the server. Only for operators. */
 export async function pluginCommand(command: string, args: string[]): Promise<number> {
-  const { positionals } = readOptions("plugin", command, args, {}, { list: [0], add: [1], check: [1], remove: [1] });
+  const { positionals, values } = readOptions("plugin", command, args, { data: { type: "boolean" } }, { list: [0], add: [1], check: [1], remove: [1, "data"] });
   const api = client();
   const [given] = positionals;
   const path = given && (given.startsWith(".") || isAbsolute(given) || (given.includes("/") && existsSync(given))) ? resolve(given) : null;
@@ -80,8 +80,8 @@ export async function pluginCommand(command: string, args: string[]): Promise<nu
     }
     case "remove":
       if (!given) throw new UsageError("`tjorch plugin remove` needs the id of a plugin");
-      await api.removePlugin(given);
-      out(`${given} is removed`);
+      await api.removePlugin(given, values.data);
+      out(values.data ? `${given} is removed, with everything it had kept` : `${given} is removed. If it has kept something for itself, that is still there; \`tjorch plugin remove ${given} --data\` removes it, too`);
       return 0;
     default:
       throw new UsageError(`unknown command "plugin ${command}"`);

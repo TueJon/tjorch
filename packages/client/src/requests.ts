@@ -48,6 +48,17 @@ const { goal, agent, model, space, docks, writes, title, urgent } = newTask.fiel
 const childTask = object({ goal, title, agent, model, space, docks, writes, urgent });
 export type ChildTask = Infer<typeof childTask>;
 
+const referenceDetails = object({
+  /** Those that run by themselves, all together. */
+  checks: maybe(oneOf("ok", "failed", "running")),
+  /** What the people who look at it have said, all together. */
+  review: maybe(oneOf("waiting", "approved", "changes_requested")),
+  /** Its author is not done. */
+  draft: maybe(flag),
+});
+/** What stands between a thing outside and its end. What does not apply is left out. */
+export type ReferenceDetails = Infer<typeof referenceDetails>;
+
 /** What is not given stays as it was. */
 const referenceInput = object({
   kind: name,
@@ -56,6 +67,8 @@ const referenceInput = object({
   title: maybe(nullable(text)),
   /** In the words of where it comes from: `open`, `merged`. */
   state: maybe(nullable(name)),
+  /** Replaces all of them. */
+  details: maybe(nullable(referenceDetails)),
 });
 export type ReferenceInput = Infer<typeof referenceInput>;
 
@@ -201,7 +214,11 @@ export const BODIES = {
   "POST /people/name": object({ name: text }),
   "POST /people/remove": object({ id: name }),
   "POST /plugins/add": object({ source: text }),
-  "POST /plugins/remove": object({ id: name }),
+  "POST /plugins/remove": object({
+    id: name,
+    /** Also what it has kept in its own directory. Works later, too. */
+    data: maybe(flag),
+  }),
   "POST /plugins/check": object({ id: maybe(name) }),
   "POST /plugins/inspect": object({ source: text }),
   "POST /pause": object({ reason: text }),

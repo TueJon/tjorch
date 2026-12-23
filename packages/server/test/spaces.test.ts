@@ -142,9 +142,13 @@ describe("spaces", () => {
     // A program that looks after such things says so once, for everybody.
     engine.references.update({ ...pr, state: "closed" }, service("watcher"));
     expect([(await kim.task(theirs)).references, (await lee.task(mine)).references]).toMatchObject([[{ state: "closed" }], [{ state: "closed" }]]);
+    // Unless it says who may know.
+    engine.references.update({ ...pr, state: "merged", details: { checks: "ok" } }, service("watcher"), ["team"]);
+    expect([(await kim.task(theirs)).references, (await lee.task(mine)).references]).toMatchObject([[{ state: "merged", details: { checks: "ok" } }], [{ state: "closed", details: null }]]);
+    expect(() => engine.references.update({ ...pr, state: "open" }, service("watcher"), ["jo"])).toThrow(/no task is about/);
     // A task that moves takes along what is known about it.
     await kim.taskCommand(theirs, { command: "move", space: "kim" });
-    expect((await kim.task(theirs)).references).toMatchObject([{ title: "Our secret", state: "closed" }]);
+    expect((await kim.task(theirs)).references).toMatchObject([{ title: "Our secret", state: "merged", details: { checks: "ok" } }]);
     expect((await as("jo").references()).items).toEqual([]);
   });
 
