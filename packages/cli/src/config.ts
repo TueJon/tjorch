@@ -20,6 +20,8 @@ const DEFAULTS = {
   waitHours: 24,
   personWaitHours: 168,
   keepEventsDays: 0,
+  keepBackups: 7,
+  minFreeGb: 2,
 
   checkIntervalSeconds: 30,
   passEnv: [] as string[],
@@ -49,6 +51,8 @@ holdSeconds = 8            # an answer can be taken back this long before it tak
 waitHours = 24             # deadline of a wait that names none
 personWaitHours = 168      # an unanswered question goes back to the agent, and other things that wait for you are brought up again, after this long
 keepEventsDays = 0         # delete events older than this; 0 = keep them all
+keepBackups = 7            # daily copies of the database kept in backups/ of this directory; 0 = none are made
+minFreeGb = 2              # with less free space on the disk of this directory no turn starts; 0 = nobody looks
 # person = "jo"            # who you are in the records; default: your user name on this machine
 # dock = "work"            # the dock your tasks start in; needed only if there are several (\`tjorch docks\` lists them, or \`dock list\`)
 defaultAgent = "claude"
@@ -108,16 +112,40 @@ export function loadConfig(dir = dataDir()): Config {
     mkdirSync(dir, { recursive: true });
     writeFileSync(file, DEFAULT_CONFIG);
   }
-  return readConfig(parse(readFileSync(file, "utf8")));
+  return readConfigFile(file);
 }
+
+/** Reads and checks a configuration that is there. */
+export function readConfigFile(file: string): Config {
+  let raw: Record<string, unknown>;
+  try {
+    raw = parse(readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new UsageError(`config.toml cannot be read: ${(err as Error).message.trim()}`);
+  }
+  return readConfig(raw);
+}
+
+/** What has to be a list of texts, a table of texts or a number; the other settings are looked at one by one. */
+const AGENT_TYPES = { adapter: "string", model: "string", login: "string", args: "list", terminalArgs: "list", loginCheck: "list", listModels: "list", env: "table", silenceWarnMinutes: "number", silenceStopMinutes: "number", timeoutMinutes: "number" };
+const ACCOUNT_TYPES = { parallel: "number", env: "table" };
 
 const AGENT_KEYS: Array<keyof AgentConfig> = ["adapter", "command", "user", "args", "model", "terminalArgs", "permissions", "login", "loginCheck", "listModels", "env", "accounts", "sharedSessions", "silenceWarnMinutes", "silenceStopMinutes", "timeoutMinutes"];
 const ACCOUNT_KEYS: Array<keyof AccountConfig> = ["parallel", "reserve", "credits", "env"];
 
 /** A misspelt `user` or `reserve` would be a protection that is not there. */
-function checkKeys(table: string, given: object, known: string[]): void {
+function checkKeys(table: string, given: object, known: string[], types: Record<string, string> = {}): void {
+  if (typeOf(given) !== "table") throw new UsageError(`config.toml: ${table} must be a table, [${table}]`);
   const unknown = Object.keys(given).find((key) => !known.includes(key));
   if (unknown) throw new UsageError(`config.toml: there is no setting "${unknown}" in [${table}]; it has ${known.join(", ")}`);
+  for (const [key, value] of Object.entries(given)) {
+    const wanted = types[key];
+    if (!wanted) continue;
+    const texts = typeof value === "object" && value !== null ? Object.values(value) : [];
+    if (typeOf(value) !== wanted || texts.some((v) => typeof v !== "string") || (typeof value === "number" && !(value > 0))) {
+      throw new UsageError(`config.toml: ${table}.${key} must be ${{ string: "a text", list: "a list of texts", table: "a table of texts", number: "a number above 0" }[wanted]}`);
+    }
+  }
 }
 
 const typeOf = (value: unknown) => (Array.isArray(value) ? "list" : typeof value === "object" ? "table" : typeof value);
@@ -135,11 +163,17 @@ export function readConfig(raw: Record<string, unknown>): Config {
   const limit = Object.entries(config.texts).find(([, value]) => !Number.isInteger(value) || (value as number) < 1);
   if (limit) throw new UsageError(`config.toml: texts.${limit[0]} must be a whole number of characters, 1 or more`);
   config.texts = { ...TEXT_LIMITS, ...config.texts };
+  for (const key of ["plugins", "passEnv", "publicUrls"] as const) if (config[key].some((v) => typeof v !== "string" || !v)) throw new UsageError(`config.toml: ${key} must be a list of texts`);
+  const address = config.publicUrls.find((url) => !/^https?:$/.test(URL.parse(url)?.protocol ?? ""));
+  if (address) throw new UsageError(`config.toml: publicUrls has "${address}", which is no address like "https://tjorch.example.com"`);
+  for (const [name, table] of Object.entries(config.plugin)) if (typeOf(table) !== "table") throw new UsageError(`config.toml: plugin.${name} must be a table, [plugin.${name}]`);
+  if (!(Number.isInteger(config.port) && config.port <= 65_535)) throw new UsageError("config.toml: port must be a whole number from 0 to 65535");
+  if (!Number.isInteger(config.keepBackups)) throw new UsageError("config.toml: keepBackups must be a whole number");
   const names = Object.keys(config.agents);
   for (const name of names) {
     const agent = config.agents[name]!;
     const { command, user } = agent;
-    checkKeys(`agents.${name}`, agent, AGENT_KEYS);
+    checkKeys(`agents.${name}`, agent, AGENT_KEYS, AGENT_TYPES);
     if (user !== undefined && (typeof user !== "string" || !/^[\w.-]+$/.test(user))) throw new UsageError(`config.toml: agents.${name}.user must be the name of a user`);
     if (agent.adapter !== undefined && !adapterOf(agent)) throw new UsageError(`config.toml: agents.${name}.adapter is "${agent.adapter}", which tjorch does not know`);
     if (agent.permissions !== undefined && !(agent.adapter === "acp" && ["allow", "reject"].includes(agent.permissions))) throw new UsageError(`config.toml: agents.${name}.permissions is for the adapter "acp" and must be "allow" or "reject"`);
@@ -149,7 +183,7 @@ export function readConfig(raw: Record<string, unknown>): Config {
     if (typeof command !== "string" || !command) throw new UsageError(`config.toml: agents.${name}.command is missing`);
   }
   for (const [name, account] of Object.entries(config.accounts)) {
-    checkKeys(`accounts.${name}`, account, ACCOUNT_KEYS);
+    checkKeys(`accounts.${name}`, account, ACCOUNT_KEYS, ACCOUNT_TYPES);
     const { reserve = 0, credits = 0 } = account;
     if (!(reserve >= 0 && reserve <= 1)) throw new UsageError(`config.toml: accounts.${name}.reserve must be a share from 0 to 1`);
     if (!(typeof credits === "number" && credits >= 0)) throw new UsageError(`config.toml: accounts.${name}.credits must be the number of credits that are kept, 0 or more`);

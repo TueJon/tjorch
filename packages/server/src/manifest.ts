@@ -37,11 +37,14 @@ export function readManifest(folder: string): PluginManifest {
 
 /** What the plugin needs and this machine does not have, as a sentence, or null. */
 export function missing({ id, needs }: PluginManifest, settings: Record<string, unknown> = {}): string | null {
-  const program = needs?.programs?.find((name) => !(process.env.PATH ?? "").split(delimiter).some((dir) => executable(join(dir, name))));
+  const program = needs?.programs?.find((name) => !onPath(name));
   if (program) return `it needs the program "${program}", which is not on the PATH of the server`;
   const setting = needs?.settings?.find((name) => settings[name] === undefined);
   return setting ? `it needs the setting "${setting}" in [plugin.${id}] of config.toml, which is read when the server starts` : null;
 }
+
+/** Whether a program is on the PATH of this process. */
+export const onPath = (name: string): boolean => (process.env.PATH ?? "").split(delimiter).some((dir) => executable(join(dir, name)));
 
 function executable(file: string): boolean {
   try {
