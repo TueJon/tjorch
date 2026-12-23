@@ -277,10 +277,12 @@ const MIGRATIONS: string[] = [
     slot text not null,
     at text not null,
     outcome text not null,
+    attempts integer not null default 0,
     reported integer,
     output text,
     unique (automation_id, slot)
   );
+  create index automation_runs_open on automation_runs(id) where outcome in ('due', 'running');
 
   -- What probes report, by key.
   create table findings (

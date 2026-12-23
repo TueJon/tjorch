@@ -178,7 +178,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const plugins = await loadPlugins({ engine, checks, accounts, authentication, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   contexts.push(...plugins.contexts);
   pluginNames.push(...plugins.names);
-  automations.recover();
   await dispatcher.start();
   terminals.ready();
 

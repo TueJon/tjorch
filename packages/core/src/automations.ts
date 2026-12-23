@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { assertTimeZone, cronMatches, fieldsOf, parseCron } from "./cron.js";
+import { assertTimeZone, isDue, parseCron } from "./cron.js";
 import { TJORCH } from "./actors.js";
 import { normalizePlace, type Engine } from "./engine.js";
 import { Findings, parseReports, type Report } from "./findings.js";
@@ -16,8 +16,8 @@ export interface AutomationsOptions {
 }
 
 const MAX_OUTPUT = 16_000;
-/** How far back missed minutes are looked for after a time without the server. */
-const LOOK_BACK_MINUTES = 7 * 24 * 60;
+/** How far back missed runs are looked for after a time without the server: far enough for a monthly one. */
+const LOOK_BACK_MINUTES = 62 * 24 * 60;
 
 /**
  * Schedules that create ordinary tasks. An automation may name a probe: a program that runs first
@@ -28,7 +28,7 @@ const LOOK_BACK_MINUTES = 7 * 24 * 60;
 export class Automations {
   private readonly now: () => Date;
   /** The run in progress, per automation. */
-  private active = new Map<number, { slot: string; done: Promise<void> }>();
+  private active = new Map<number, { id: number; slot: string; done: Promise<void> }>();
 
   readonly findings: Findings;
 
@@ -192,53 +192,75 @@ export class Automations {
   async run(id: number, by: Actor, slot = `manual:${this.engine.stamp()}`): Promise<AutomationRun> {
     const automation = this.get(id);
     const row = this.engine.one("select id from automation_runs where automation_id = ? and slot = ?", id, slot);
-    if (!row) return this.start(automation, slot, by);
+    // The row comes first. From here on the slot is taken, whatever happens to the probe or the server.
+    if (!row) return this.start(automation, Number(this.engine.run("insert into automation_runs (automation_id, slot, at, outcome) values (?, ?, ?, 'due')", id, slot, this.engine.stamp()).lastInsertRowid), slot, by);
     const active = this.active.get(id);
     if (active?.slot === slot) await active.done;
     return this.getRun(row.id as number);
   }
 
   /**
-   * Serves the schedules, each minute once, also across restarts: what the server has looked at is
-   * stored first. Minutes it was not running are looked at afterwards. Of the runs an automation has
-   * missed only the last one counts; it is made up for within `catchUpMinutes` and otherwise recorded
-   * as missed. Returns at once; probes run in the background.
+   * Serves the schedules, each minute once, also across restarts: which runs are due is stored
+   * together with how far the clock has been read, so that none can get lost between the two. Then
+   * starts what is due. Of the runs an automation has missed only the last one counts; it is made up
+   * for within `catchUpMinutes` and otherwise recorded as missed. Returns at once; probes run in the
+   * background.
    */
   runDue(): void {
     const minute = Math.floor(this.now().getTime() / 60_000);
-    const seen = (this.engine.one("select value from meta where key = 'schedule'")?.value as number | undefined) ?? minute - 1;
-    if (seen >= minute) return;
-    this.engine.run("insert into meta (key, value) values ('schedule', ?) on conflict (key) do update set value = excluded.value", minute);
-    const minutes = Array.from({ length: Math.min(minute - seen, LOOK_BACK_MINUTES) }, (_, i) => new Date((minute - i) * 60_000));
-    const inZone = new Map<string | null, ReturnType<typeof fieldsOf>[]>();
-    for (const a of this.list()) {
-      if (!a.enabled) continue;
-      try {
-        if (!inZone.has(a.timezone)) inZone.set(a.timezone, minutes.map((m) => fieldsOf(m, a.timezone)));
-        const schedule = parseCron(a.schedule);
-        const due = minutes.filter((m, i) => m.toISOString().slice(0, 16) > a.createdAt.slice(0, 16) && cronMatches(schedule, inZone.get(a.timezone)![i]!));
-        if (!due.length) continue;
-        const [last] = due as [Date];
-        const slot = last.toISOString().slice(0, 16);
-        if (minute * 60_000 - last.getTime() > a.catchUpMinutes * 60_000) this.missed(a, slot, due.length);
-        else this.start(a, slot, TJORCH).catch(() => {});
-      } catch {
-        // One automation that cannot be read or started must not keep the others, or the dispatcher, from working.
-      }
+    const seen = this.engine.one("select value from meta where key = 'schedule'")?.value as number | undefined;
+    if (seen !== minute) {
+      this.engine.tx(() => {
+        // Ahead of the clock means that it was set back. A minute that is read twice finds its run there already.
+        const from = seen === undefined || seen > minute ? minute : seen + 1;
+        for (const a of this.list()) if (a.enabled) this.noteDue(a, from, minute);
+        this.engine.run("insert into meta (key, value) values ('schedule', ?) on conflict (key) do update set value = excluded.value", minute);
+      });
+    }
+    this.startDue();
+  }
+
+  /** Records the last run of an automation that was due from one minute to another. */
+  private noteDue(a: Automation, from: number, to: number): void {
+    let schedule: ReturnType<typeof parseCron>;
+    try {
+      schedule = parseCron(a.schedule);
+    } catch {
+      return; // it was checked when it was stored; what cannot be read must not keep the others from their time
+    }
+    const created = Math.floor(Date.parse(a.createdAt) / 60_000);
+    let last: number | null = null;
+    let count = 0;
+    for (let m = to; m >= Math.max(from, created + 1, to - LOOK_BACK_MINUTES); m--) {
+      if (!isDue(schedule, new Date(m * 60_000), a.timezone)) continue;
+      last ??= m;
+      count++;
+    }
+    if (last === null) return;
+    const output = count > 1 ? `the server was not running; ${count} runs were missed, this one last` : "the server was not running";
+    this.engine.run("insert or ignore into automation_runs (automation_id, slot, at, outcome, output) values (?, ?, ?, 'due', ?)", a.id, new Date(last * 60_000).toISOString().slice(0, 16), this.engine.stamp(), output);
+  }
+
+  /** Starts the runs that are due. One that was cut off, by the end of the server or a database that took no writes, happens once more. */
+  private startDue(): void {
+    const going = [...this.active.values()].map((a) => a.id);
+    for (const r of this.engine.all("select id, automation_id, slot, attempts, outcome from automation_runs where outcome in ('due', 'running') order by id")) {
+      const id = r.id as number;
+      if (going.includes(id)) continue;
+      const a = this.get(r.automation_id as number);
+      const slot = r.slot as string;
+      const late = this.now().getTime() - Date.parse(`${slot}Z`) > a.catchUpMinutes * 60_000 + 60_000;
+      if (r.outcome === "running" && (slot.startsWith("manual:") || (r.attempts as number) > 1)) this.finish(a, id, TJORCH, "error", { output: "the server stopped during this run" });
+      else if (late) this.missed(a, id, slot);
+      else this.start(a, id, slot, TJORCH).catch(() => {}); // it is still there and is tried again
     }
   }
 
-  private missed(a: Automation, slot: string, count: number): void {
+  private missed(a: Automation, runId: number, slot: string): void {
     this.engine.tx(() => {
-      const output = count > 1 ? `the server was not running; ${count} runs were missed, this one last` : "the server was not running";
-      this.engine.run("insert or ignore into automation_runs (automation_id, slot, at, outcome, output) values (?, ?, ?, 'missed', ?)", a.id, slot, this.engine.stamp(), output);
-      this.engine.emit(null, null, TJORCH, "automation.missed", { automationId: a.id, slot, count });
+      this.engine.run("update automation_runs set outcome = 'missed', output = coalesce(output, 'the server was not running') where id = ?", runId);
+      this.engine.emit(null, null, TJORCH, "automation.missed", { automationId: a.id, slot });
     });
-  }
-
-  /** Runs that a stopped server left unfinished did not happen. Called once before the first tick. */
-  recover(): void {
-    this.engine.run("update automation_runs set outcome = 'error', output = 'the server stopped during this run' where outcome = 'running'");
   }
 
   /** Resolves when no run is in progress. For tests and shutdown. */
@@ -251,13 +273,11 @@ export class Automations {
   }
 
   /** One run per automation at a time: a slow probe that overlaps with the next run would report the same finding twice. */
-  private async start(a: Automation, slot: string, by: Actor): Promise<AutomationRun> {
-    const busy = this.active.get(a.id);
-    // The row comes first. From here on the slot is taken, whatever happens to the probe or the server.
-    const id = Number(this.engine.run("insert into automation_runs (automation_id, slot, at, outcome) values (?, ?, ?, 'running')", a.id, slot, this.engine.stamp()).lastInsertRowid);
-    if (busy) return this.finish(a, id, by, "skipped", { output: "the run before is still going on" });
+  private async start(a: Automation, id: number, slot: string, by: Actor): Promise<AutomationRun> {
+    if (this.active.has(a.id)) return this.finish(a, id, by, "skipped", { output: "the run before is still going on" });
+    this.engine.run("update automation_runs set outcome = 'running', attempts = attempts + 1, output = null where id = ?", id);
     const run = this.execute(a, id, by).finally(() => this.active.delete(a.id));
-    this.active.set(a.id, { slot, done: run.then(() => {}, () => {}) });
+    this.active.set(a.id, { id, slot, done: run.then(() => {}, () => {}) });
     return run;
   }
 
@@ -310,7 +330,7 @@ export class Automations {
         outcome = "error";
         output = `the task could not be created: ${(err as Error).message}`;
       }
-      const previous = engine.one("select outcome from automation_runs where automation_id = ? and outcome not in ('skipped', 'missed', 'running') order by id desc limit 1", a.id);
+      const previous = engine.one("select outcome from automation_runs where automation_id = ? and outcome not in ('skipped', 'missed', 'running', 'due') order by id desc limit 1", a.id);
       engine.run("update automation_runs set outcome = ?, reported = ?, output = ? where id = ?", outcome, r.reports?.length ?? null, output, runId);
       if (outcome === "error" && previous?.outcome === "error" && a.error === null) {
         // Once is a hiccup and stays in the history. Twice in a row is a broken automation, and a person hears of it.

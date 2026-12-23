@@ -23,5 +23,5 @@ export type { Argv, CheckProvider, CommandRequest, ContextProvider } from "@tjor
 export { Accounts, type AccountConfig, type Refusal } from "./accounts.js";
 export { Dispatcher, type DispatcherOptions } from "./dispatcher.js";
 export { gitCommitCheck } from "./git-check.js";
-export { cronMatches, fieldsOf, parseCron } from "./cron.js";
+export { cronMatches, fieldsOf, isDue, parseCron } from "./cron.js";
 export { Findings, parseReports } from "./findings.js";

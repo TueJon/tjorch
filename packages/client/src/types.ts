@@ -573,12 +573,12 @@ export type Entry = { seq: number; at: string } & (
 );
 
 /**
- * How one run of an automation went (or `running`): nothing needs a task (`quiet`), tasks were
+ * How one run of an automation went (or `due`, `running`): nothing needs a task (`quiet`), tasks were
  * created for findings (`finding`) or without a probe (`task`), the probe or the creation of a task
  * failed (`error`), the run was left out because an earlier one is still at work (`skipped`), or the
  * server was not running at the time (`missed`).
  */
-export type AutomationOutcome = "running" | "quiet" | "finding" | "task" | "error" | "skipped" | "missed";
+export type AutomationOutcome = "due" | "running" | "quiet" | "finding" | "task" | "error" | "skipped" | "missed";
 
 /** Something a probe reports, known by its key. */
 export interface Finding {

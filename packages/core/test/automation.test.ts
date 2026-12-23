@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Automations, cronMatches, Engine, fieldsOf, openDb, parseCron, parseReports, renderBrief, type EndTurn, type TaskEvent } from "../src/index.js";
+import { Automations, cronMatches, Engine, fieldsOf, isDue, openDb, parseCron, parseReports, renderBrief, type EndTurn, type TaskEvent } from "../src/index.js";
 import { jo, kim } from "./helpers.js";
 
 describe("cron", () => {
@@ -29,6 +29,15 @@ describe("cron", () => {
     expect(matches("0 8 * * *", new Date("2026-07-15T06:00:00Z"), "Europe/Vienna")).toBe(true);
     expect(matches("0 8 * * *", new Date("2026-07-15T07:00:00Z"), "Europe/Vienna")).toBe(false);
     expect(matches("0 0 * * 1", new Date("2026-03-01T23:00:00Z"), "Europe/Vienna")).toBe(true); // already Monday there
+  });
+  it("serves a time that daylight saving leaves out once, and one that comes twice once", () => {
+    const zone = "Europe/Vienna";
+    const served = (expression: string, day: string) => Array.from({ length: 1440 }, (_, i) => new Date(Date.parse(`${day}T00:00:00Z`) + i * 60_000)).filter((at) => isDue(parseCron(expression), at, zone)).map((at) => at.toISOString().slice(11, 16));
+    expect(served("30 2 * * *", "2026-03-29")).toEqual(["01:00"]); // from 01:59 it goes on with 03:00
+    expect(served("30 2 * * *", "2026-10-25")).toEqual(["00:30"]); // 02:30 in summer time, not once more in winter time
+    expect(served("30 * * * *", "2026-10-25")).toHaveLength(24); // every hour is every hour
+    expect(served("30 * * * *", "2026-03-29")).toHaveLength(24);
+    expect(served("30 2 * * *", "2026-06-01")).toEqual(["00:30"]);
   });
 });
 
@@ -139,6 +148,36 @@ describe("schedules the server slept through", () => {
     expect(engine.listTasks()).toHaveLength(0);
     expect(automations.runs(a.id, { limit: 10 }).items).toMatchObject([{ slot: new Date("2026-03-04T08:00:00").toISOString().slice(0, 16), outcome: "missed", output: "the server was not running; 3 runs were missed, this one last" }]);
     expect(events.filter((e) => e.kind === "automation.missed")).toHaveLength(1);
+  });
+
+  it("are all recorded before the time counts as served, whatever happens in between", async () => {
+    const { engine, automations, daily, setNow, due } = setup();
+    const [a, b] = [automations.create(daily, jo), automations.create({ ...daily, writes: [] }, jo)];
+    // The server dies between the first and the second automation of eight o'clock.
+    engine.db.exec(`create trigger crash before insert on automation_runs when new.automation_id = ${b.id} begin select raise(abort, 'killed'); end`);
+    setNow("2026-03-02T08:00:05");
+    expect(() => automations.runDue()).toThrow(/killed/);
+    engine.db.exec("drop trigger crash");
+    const restarted = new Automations(engine, { now: () => new Date("2026-03-02T08:00:40") });
+    restarted.runDue();
+    await restarted.idle();
+    expect([a, b].map((x) => automations.runs(x.id, { limit: 10 }).items.map((r) => r.outcome))).toEqual([["task"], ["task"]]);
+    await due();
+    expect(engine.listTasks()).toHaveLength(2);
+  });
+
+  it("are not lost to a clock that is set back, nor served twice", async () => {
+    const { engine, automations, daily, setNow, due } = setup();
+    automations.create({ ...daily, schedule: "0 * * * *", writes: [] }, jo);
+    const slots = () => automations.runs(1, { limit: 10 }).items.map((r) => new Date(`${r.slot}Z`).getHours());
+    setNow("2026-03-02T12:00:05"); // wrong by hours for a moment
+    await due();
+    setNow("2026-03-02T08:00:05");
+    await due();
+    setNow("2026-03-02T12:00:05");
+    await due();
+    expect(slots()).toEqual([8, 12]);
+    expect(engine.listTasks()).toHaveLength(1);
   });
 
   it("from before the automation existed are nobody's", async () => {
@@ -325,12 +364,20 @@ describe("overlapping runs", () => {
     expect(readFileSync(join(dir, "count"), "utf8")).toBe("x\n");
   });
 
-  it("cut off by a stopping server are recorded as failed", () => {
-    const { engine, automations, daily } = setup();
+  it("cut off by a stopping server happen once more; then, or when nobody waits for the time any more, they have failed", async () => {
+    const { engine, automations, daily, after, due, setNow } = setup();
     const a = automations.create(daily, jo);
-    engine.run("insert into automation_runs (automation_id, slot, at, outcome) values (?, 's', 'then', 'running')", a.id);
-    automations.recover();
-    expect(automations.runs(a.id, { limit: 1 }).items).toMatchObject([{ outcome: "error", output: "the server stopped during this run" }]);
+    const cutOff = (slot: string, attempts: number) => engine.run("insert into automation_runs (automation_id, slot, at, outcome, attempts) values (?, ?, 'then', 'running', ?)", a.id, slot, attempts);
+    const outcomes = () => Object.fromEntries(automations.runs(a.id, { limit: 10 }).items.map((r) => [r.slot, `${r.outcome}: ${r.output ?? ""}`]));
+    setNow("2026-03-02T09:00:05");
+    const slot = new Date("2026-03-02T08:30:00").toISOString().slice(0, 16);
+    cutOff(slot, 1);
+    cutOff("manual:x", 1);
+    await due();
+    expect(outcomes()).toMatchObject({ [slot]: "task: ", "manual:x": "error: the server stopped during this run" });
+    cutOff("2026-03-01T08:00", 1), cutOff("2026-03-01T08:01", 2);
+    await after(1);
+    expect(outcomes()).toMatchObject({ "2026-03-01T08:00": "missed: the server was not running", "2026-03-01T08:01": "error: the server stopped during this run" });
   });
 
   it("without a probe wait for each other's tasks, which nothing tells apart", async () => {

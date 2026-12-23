@@ -40,10 +40,15 @@ export function assertTimeZone(timeZone: string): void {
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
+/** Making one takes much longer than using it. */
+const formats = new Map<string, Intl.DateTimeFormat>();
+
 /** The calendar fields of a moment in a time zone, or in the server's local time. */
 export function fieldsOf(at: Date, timeZone?: string | null): { minute: number; hour: number; day: number; month: number; weekday: number } {
   if (!timeZone) return { minute: at.getMinutes(), hour: at.getHours(), day: at.getDate(), month: at.getMonth() + 1, weekday: at.getDay() };
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", minute: "numeric", hour: "numeric", day: "numeric", month: "numeric", weekday: "short" }).formatToParts(at).map((p) => [p.type, p.value]));
+  let format = formats.get(timeZone);
+  if (!format) formats.set(timeZone, (format = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", minute: "numeric", hour: "numeric", day: "numeric", month: "numeric", weekday: "short" })));
+  const parts = Object.fromEntries(format.formatToParts(at).map((p) => [p.type, p.value]));
   return { minute: Number(parts.minute), hour: Number(parts.hour), day: Number(parts.day), month: Number(parts.month), weekday: WEEKDAYS.indexOf(parts.weekday!) };
 }
 
@@ -56,4 +61,22 @@ export function cronMatches([minute, hour, day, month, weekday]: ReturnType<type
   const weekdayRestricted = weekday!.size < 7;
   const dateOk = dayRestricted && weekdayRestricted ? dayOk || weekdayOk : dayOk && weekdayOk;
   return minute!.has(now.minute) && hour!.has(now.hour) && month!.has(now.month) && dateOk;
+}
+
+/** The time of day on the clocks of a time zone, in minutes. */
+const timeOfDay = ({ hour, minute }: ReturnType<typeof fieldsOf>): number => hour * 60 + minute;
+
+/**
+ * Whether a schedule is due in a minute. When clocks are set forward, the times they leave out are
+ * due in the minute they go on with. When they are set back, a time of day that comes twice is due
+ * the first time only; a schedule for every hour goes on every hour.
+ */
+export function isDue(schedule: ReturnType<typeof parseCron>, at: Date, timeZone?: string | null): boolean {
+  const now = fieldsOf(at, timeZone);
+  const everyHour = schedule[1]!.size === 24;
+  if (cronMatches(schedule, now)) return everyHour || timeOfDay(fieldsOf(new Date(at.getTime() - 3_600_000), timeZone)) !== timeOfDay(now);
+  if (everyHour || now.minute % 30 !== 0) return false; // clocks go on with a full hour, on one island with a half
+  const before = fieldsOf(new Date(at.getTime() - 60_000), timeZone);
+  for (let minute = timeOfDay(before) + 1; minute < timeOfDay(now); minute++) if (cronMatches(schedule, { ...now, hour: Math.floor(minute / 60), minute: minute % 60 })) return true;
+  return false;
 }
