@@ -35,7 +35,7 @@ export class Spaces {
       engine.run("insert into meta (key, value) values ('dock', ?) on conflict (key) do update set value = excluded.value", dock);
       const { id } = this.own(engine.operator);
       engine.run("update tasks set dock = ? where dock = ''", dock);
-      for (const table of ["tasks", "automations"]) engine.run(`update ${table} set space_id = ? where space_id is null`, id);
+      for (const table of ["tasks", "automations", "refs"]) engine.run(`update ${table} set space_id = ? where space_id is null`, id);
     });
   }
 

@@ -1,14 +1,15 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { API_PREFIX, type Actor, type ErrorCode, type Identity } from "@tjorch/client";
+import { API_PREFIX, BODIES, type Actor, type Body, type ErrorCode, type Identity, type Schema } from "@tjorch/client";
 import { CommandError, type Engine } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import type { Authentication } from "./identity.js";
+import { wantsStream } from "./stream.js";
 
-export interface Request {
+export interface Request<B = unknown> {
   params: Record<string, string>;
   query: URLSearchParams;
-  // Checked where it is used: the commands of the engine refuse what they cannot take.
-  body: any;
+  /** Fits the schema of the route in `BODIES`. */
+  body: B;
   /** The body as it was sent, for a signature. */
   text: string;
   /** Who asks: verified by the server, never claimed by the caller. Where nobody has to be known it may be `NOBODY`. */
@@ -30,7 +31,9 @@ interface Route {
   method: string;
   pattern: RegExp;
   keys: string[];
-  handler: (request: Request) => unknown;
+  /** What the body has to be; null for a webhook, which reads `text`. */
+  body: Schema | null;
+  handler: (request: Request<never>) => unknown;
   /** Called by a running agent, which presents its turn, instead of by a person or service. */
   agent?: boolean;
   /**
@@ -55,7 +58,7 @@ interface Route {
 /** Somebody who is not known. A person without a name is a member of no space, so whatever forgets to ask shows them nothing. */
 const NOBODY: Actor = { kind: "person", id: "" };
 
-const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthorized: 401, forbidden: 403, not_found: 404, invalid_state: 409, conflict: 409, unfinished_children: 409 };
+const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthorized: 401, forbidden: 403, not_found: 404, invalid_state: 409, conflict: 409, cursor_ahead: 409, unfinished_children: 409 };
 
 /** Finds the route of a request, the caller and the body, and turns results and errors into responses. */
 export class Router {
@@ -63,11 +66,13 @@ export class Router {
 
   constructor(private readonly engine: Engine, private readonly authentication: Authentication, private readonly allowed: AllowedHosts) {}
 
-  /** `:id` stands for a number, `:command` for a word, `:name` for a word or the id of a space. The first route that matches is taken. */
-  add(method: string, path: string, handler: Route["handler"], options: Omit<Route, "method" | "pattern" | "keys" | "handler"> = {}): void {
+  /** `:id` stands for a number, `:name` for a word or the id of a space. The first route that matches is taken. */
+  add<M extends string, P extends string>(method: M, path: P, handler: (request: Request<Body<`${M} ${P}`>>) => unknown, options: Omit<Route, "method" | "pattern" | "keys" | "handler" | "body"> = {}): void {
     const keys: string[] = [];
-    const pattern = new RegExp(`^${API_PREFIX}${path.replace(/:(\w+)/g, (_, key: string) => (keys.push(key), ({ command: "([a-z-]+)", name: "([a-z0-9_-]+)" })[key] ?? "(\\d+)"))}$`);
-    this.routes.push({ method, pattern, keys, handler, ...options });
+    const pattern = new RegExp(`^${API_PREFIX}${path.replace(/:(\w+)/g, (_, key: string) => (keys.push(key), key === "name" ? "([a-z0-9_-]+)" : "(\\d+)"))}$`);
+    const body = (BODIES as Record<string, Schema>)[`${method} ${path}`] ?? null;
+    if (method !== "GET" && !options.webhook && !body) throw new Error(`nothing says what the body of ${method} ${path} holds`);
+    this.routes.push({ method, pattern, keys, body, handler, ...options });
   }
 
   async handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
@@ -89,6 +94,8 @@ export class Router {
       // Whoever sends slowly may have been signed out or removed in between.
       if (login && !this.authentication.people.has(login)) throw new CommandError("unauthorized", "you are signed out");
       const body = route.webhook ? {} : asJson(text);
+      const wrong = write && route.body?.check(body, "");
+      if (wrong) throw new CommandError("invalid_input", wrong);
       const key = req.headers["idempotency-key"];
       if (write && !route.webhook && (typeof key !== "string" || !key.trim())) throw new CommandError("invalid_input", "every write needs an Idempotency-Key header");
       const request: Request = {
@@ -107,7 +114,7 @@ export class Router {
       };
       if (login && wantsStream(req)) res.once("close", this.authentication.people.hold(login, () => res.destroy()));
       // A write and its receipt are one transaction: a repeat returns the first answer and changes nothing.
-      const result = write && !route.external && !route.webhook ? this.engine.once(request.by, request.key, request.fingerprint, () => route.handler(request)) : await route.handler(request);
+      const result = write && !route.external && !route.webhook ? this.engine.once(request.by, request.key, request.fingerprint, () => route.handler(request as Request<never>)) : await route.handler(request as Request<never>);
       if (result !== undefined) send(res, 200, result);
     } catch (err) {
       if (err instanceof CommandError) return send(res, STATUS[err.code], { error: err.message, code: err.code });
@@ -134,18 +141,22 @@ function turnOf(req: IncomingMessage): Request["turn"] {
   return { id: Number(id), token };
 }
 
-async function readText(req: IncomingMessage, max: number): Promise<string> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += (chunk as Buffer).length;
-    if (size > max) throw new CommandError("invalid_input", `the request body is larger than ${max / 1000} kB`);
-    chunks.push(chunk as Buffer);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
+/** Reads on beyond `max`, but keeps nothing of that: a browser sends its next request over the same connection, after the rest. */
+const readText = (req: IncomingMessage, max: number): Promise<string> =>
+  new Promise((resolve, reject) => {
+    let chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size <= max) return void chunks.push(chunk);
+      chunks = [];
+      reject(new CommandError("invalid_input", `the request body is larger than ${max / 1000} kB`));
+    });
+    req.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.once("error", reject);
+  });
 
-function asJson(text: string): any {
+function asJson(text: string): object {
   let body: unknown = {};
   try {
     if (text) body = JSON.parse(text);
@@ -154,31 +165,4 @@ function asJson(text: string): any {
   }
   if (body === null || typeof body !== "object" || Array.isArray(body)) throw new CommandError("invalid_input", "the request body must be a JSON object");
   return body;
-}
-
-export const wantsStream = (req: IncomingMessage): boolean => (req.headers.accept ?? "").includes("text/event-stream");
-
-/** A stream of server-sent events with a heartbeat, so that proxies and phones keep it open. */
-export function openStream({ req, res }: Pick<Request, "req" | "res">) {
-  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no" });
-  res.write(": connected\n\n");
-  const cleanups: Array<() => void> = [];
-  const heartbeat = setInterval(() => res.write(": ping\n\n"), 25_000);
-  heartbeat.unref();
-  req.on("close", () => {
-    clearInterval(heartbeat);
-    cleanups.forEach((fn) => fn());
-  });
-  return {
-    send: (data: unknown, id: number) => void res.write(`id: ${id}\ndata: ${JSON.stringify(data)}\n\n`),
-    open: () => !res.destroyed && !res.writableEnded,
-    /** Resolves when the client has taken what was sent so far, or is gone; never in the same moment. */
-    drained: () => new Promise<void>((resolve) => {
-      if (!res.writableNeedDrain || res.destroyed) return void setImmediate(resolve);
-      const done = () => (res.off("drain", done), res.off("close", done), resolve());
-      res.on("drain", done).on("close", done);
-    }),
-    end: () => void res.end("event: end\ndata: {}\n\n"),
-    onClose: (fn: () => void) => void cleanups.push(fn),
-  };
 }

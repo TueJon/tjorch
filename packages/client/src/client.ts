@@ -10,7 +10,6 @@ import {
   type DocksResponse,
   type SpaceResponse,
   type SpacesResponse,
-  type CreateTaskRequest,
   type DecisionQuery,
   type DecisionResponse,
   type EventsResponse,
@@ -24,7 +23,6 @@ import {
   type LocksResponse,
   type WorktreesResponse,
   type MessageResponse,
-  type NewAttachment,
   type OutputResponse,
   type PageQuery,
   type PauseResponse,
@@ -34,39 +32,28 @@ import {
   type QuotasResponse,
   type ReferenceResponse,
   type RemovedPersonResponse,
-  type ReviseDecisionRequest,
   type SentMessageResponse,
   type SessionResponse,
   type StatusResponse,
   type TakeBackResponse,
-  type TaskCommand,
   type TaskDetail,
   type TaskQuery,
   type TaskResponse,
   type TurnAuth,
-  type UpdateAutomationRequest,
   type UsageResponse,
 } from "./api.js";
 import type {
-  AnswerInput,
-  AnswerRef,
   AutomationRun,
   AutomationSummary,
   Decision,
   DecisionSummary,
-  EndTurn,
   Entry,
   ErrorCode,
   InstructionsText,
   Message,
-  NewAutomation,
-  NewSpace,
   Page,
   ReferenceGroup,
-  ReferenceInput,
   SearchHit,
-  SnoozeInput,
-  SpacePatch,
   TaskEvent,
   TaskSummary,
   Turn,
@@ -74,6 +61,13 @@ import type {
   Wait,
   WaitGroup,
 } from "./types.js";
+
+import type { AnswerInput, AnswerRef, ChildTask, EndTurn, NewAttachment, NewAutomation, NewSpace, NewTask, ReferenceInput, ReviseDecisionRequest, SnoozeInput, SpacePatch, TaskCommand, UpdateAutomationRequest } from "./requests.js";
+
+/** The server says something at least every 25 seconds. A connection that is silent for longer than this is none any more. */
+const SILENCE_MS = 60_000;
+/** How long to wait before a stream that broke is opened again: at first, and at most. */
+const PAUSE_MS = [250, 10_000] as const;
 
 /** A request the server refused, with its explanation. */
 export class TjorchError extends Error {
@@ -107,7 +101,12 @@ export interface HoldOptions {
  * call that is repeated after a lost connection has its effect once.
  */
 export class TjorchClient {
-  constructor(private readonly options: ClientOptions) {}
+  /** Where the API is. */
+  private readonly base: string;
+
+  constructor(private readonly options: ClientOptions) {
+    this.base = options.url.replace(/\/+$/, "") + API_PREFIX;
+  }
 
   status = () => this.get<StatusResponse>("/status");
   /** The configured agents, whether each can work now, and those that could be added. */
@@ -153,12 +152,12 @@ export class TjorchClient {
   docks = () => this.get<DocksResponse>("/docks");
 
   tasks = (query: TaskQuery = {}) => this.get<Page<TaskSummary>>("/tasks", query);
-  createTask = (task: CreateTaskRequest, o?: WriteOptions) => this.post<TaskResponse>("/tasks", task, o);
+  createTask = (task: NewTask, o?: WriteOptions) => this.post<TaskResponse>("/tasks", task, o);
   task = (id: number) => this.get<TaskDetail>(`/tasks/${id}`);
   turns = (taskId: number, query: PageQuery = {}) => this.get<Page<Turn>>(`/tasks/${taskId}/turns`, query);
   messages = (taskId: number, query: PageQuery = {}) => this.get<Page<Message>>(`/tasks/${taskId}/messages`, query);
   waitHistory = (taskId: number, query: PageQuery = {}) => this.get<Page<Wait>>(`/tasks/${taskId}/waits`, query);
-  taskCommand = (id: number, command: TaskCommand, o?: WriteOptions) => this.post<TaskResponse>(`/tasks/${id}/${command.command}`, command, o);
+  taskCommand = (id: number, { command, ...body }: TaskCommand, o?: WriteOptions) => this.post<TaskResponse>(`/tasks/${id}/${command}`, body, o);
   message = (taskId: number, text: string, o?: WriteOptions & HoldOptions & { attachments?: number[]; wake?: boolean }) => this.post<SentMessageResponse>(`/tasks/${taskId}/messages`, { text, holdSeconds: o?.holdSeconds, attachments: o?.attachments, wake: o?.wake }, o);
   cancelMessage = (id: number, o?: WriteOptions) => this.write<MessageResponse>("DELETE", `/messages/${id}`, undefined, o);
 
@@ -167,7 +166,7 @@ export class TjorchClient {
   references = (query: PageQuery & { space?: string; kind?: string; state?: string; finished?: boolean } = {}) => this.get<Page<ReferenceGroup>>("/references", query);
   updateReference = (reference: ReferenceInput, o?: WriteOptions) => this.post<ReferenceResponse>("/references", reference, o);
   link = (taskId: number, reference: ReferenceInput, o?: WriteOptions) => this.post<ReferenceResponse>(`/tasks/${taskId}/references`, reference, o);
-  unlink = (taskId: number, reference: Pick<ReferenceInput, "kind" | "id">, o?: WriteOptions) => this.write<TaskResponse>("DELETE", `/tasks/${taskId}/references`, reference, o);
+  unlink = (taskId: number, { kind, id }: Pick<ReferenceInput, "kind" | "id">, o?: WriteOptions) => this.write<TaskResponse>("DELETE", `/tasks/${taskId}/references`, { kind, id }, o);
 
   decisions = (query: DecisionQuery = {}) => this.get<Page<DecisionSummary>>("/decisions", query);
   decision = (id: number) => this.get<DecisionResponse>(`/decisions/${id}`);
@@ -185,7 +184,7 @@ export class TjorchClient {
   handBack = (sessionId: number, note: string, o?: WriteOptions) => this.post<TaskResponse>(`/sessions/${sessionId}/handback`, { note }, o);
   /** Where the terminal of a session is served, and the subprotocols that authenticate the WebSocket. */
   terminal(sessionId: number): { url: string; protocols: string[] } {
-    return { url: `${this.options.url.replace(/^http/, "ws")}${API_PREFIX}/sessions/${sessionId}/terminal`, protocols: this.options.token ? ["tjorch-terminal", `token.${this.options.token}`] : ["tjorch-terminal"] };
+    return { url: `${this.base.replace(/^http/, "ws")}/sessions/${sessionId}/terminal`, protocols: this.options.token ? ["tjorch-terminal", `token.${this.options.token}`] : ["tjorch-terminal"] };
   }
 
   automations = (query: PageQuery & { person?: string; space?: string } = {}) => this.get<Page<AutomationSummary>>("/automations", query);
@@ -203,11 +202,15 @@ export class TjorchClient {
   removeAutomation = (id: number, o?: WriteOptions) => this.post<{ ok: true }>(`/automations/${id}/remove`, {}, o);
 
   events = (filter: { after?: number; task?: number; limit?: number } = {}) => this.get<EventsResponse>("/events", filter);
-  /** The event log as a stream, after `after` or from now on. Ends when the connection does; call again with the last id. */
-  followEvents = (after?: number, signal?: AbortSignal) => this.stream<TaskEvent>(`/events${after === undefined ? "" : `?after=${after}`}`, signal);
+  /**
+   * The event log as a stream, after `after` or from now on, until `signal` ends it. A connection that breaks is opened again
+   * where it was, and nothing is skipped. Throws what the server refuses; `cursor_ahead` means that its log ends before
+   * `after`, because its database was brought back from a copy: load anew what you know, and follow without a cursor.
+   */
+  followEvents = (after?: number, signal?: AbortSignal) => this.follow<TaskEvent>("/events", after, signal);
   output = (turnId: number, after = 0) => this.get<OutputResponse>(`/turns/${turnId}/output`, { after });
-  /** A turn's output as a stream: what is stored, then live entries until the turn ends. */
-  followOutput = (turnId: number, after = 0, signal?: AbortSignal) => this.stream<Entry>(`/turns/${turnId}/output?after=${after}`, signal);
+  /** A turn's output as a stream: what is stored, then live entries until the turn ends. It goes on over connections that break. */
+  followOutput = (turnId: number, after = 0, signal?: AbortSignal) => this.follow<Entry>(`/turns/${turnId}/output`, after, signal);
 
   /** What a running agent may do. `turn` and `token` are in its environment. */
   turn({ turn, token }: TurnAuth) {
@@ -216,7 +219,7 @@ export class TjorchClient {
       end: (ending: EndTurn, o?: WriteOptions) => post<{ ok: true }>("end", { ending }, o),
       checkpoint: (notes: string, o?: WriteOptions) => post<{ ok: true }>("checkpoint", { notes }, o),
       tell: (task: number, text: string, o?: WriteOptions) => post<SentMessageResponse>("tell", { task, text }, o),
-      createTask: (task: Partial<CreateTaskRequest>, o?: WriteOptions) => post<TaskResponse>("tasks", { task }, o),
+      createTask: (task: ChildTask, o?: WriteOptions) => post<TaskResponse>("tasks", { task }, o),
       link: (reference: ReferenceInput, o?: WriteOptions) => post<ReferenceResponse>("references", { reference }, o),
       fetch: (id: number) => post<AttachmentResponse & { data: string }>("attachments/fetch", { id }),
       attach: (file: NewAttachment, o?: WriteOptions) => post<AttachmentResponse>("attachments", file, o),
@@ -230,7 +233,7 @@ export class TjorchClient {
   private async request(method: string, path: string, init: { body?: unknown; headers?: Record<string, string>; signal?: AbortSignal } = {}): Promise<Response> {
     let res: Response;
     try {
-      res = await (this.options.fetch ?? fetch)(this.options.url + API_PREFIX + path, {
+      res = await (this.options.fetch ?? fetch)(this.base + path, {
         method,
         headers: { ...this.headers(), ...(init.body === undefined ? {} : { "content-type": "application/json" }), ...init.headers },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
@@ -268,20 +271,68 @@ export class TjorchClient {
     return (await (await this.request(method, path, { body: body ?? {}, headers: { ...headers, "idempotency-key": o?.requestKey ?? crypto.randomUUID() } })).json()) as T;
   }
 
-  /** Reads a server-sent event stream as parsed `data` payloads. */
-  private async *stream<T>(path: string, signal?: AbortSignal): AsyncGenerator<T> {
-    const res = await this.request("GET", path, { headers: { accept: "text/event-stream" }, signal });
-    const decoder = new TextDecoder();
-    let buffer = "";
-    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-      buffer += decoder.decode(chunk, { stream: true });
-      for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
-        const message = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        if (/^event: end$/m.test(message)) return;
-        const data = message.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("\n");
-        if (data) yield JSON.parse(data) as T;
+  /** The messages of a stream, over as many connections as it takes. Only the first one has to succeed. */
+  private async *follow<T>(path: string, after?: number, signal?: AbortSignal): AsyncGenerator<T> {
+    let cursor = after;
+    let connected = false;
+    for (let pause: number = PAUSE_MS[0]; ; pause = Math.min(pause * 2, PAUSE_MS[1])) {
+      try {
+        for await (const { id, data, end } of this.stream(path + (cursor === undefined ? "" : `?after=${cursor}`), signal)) {
+          if (end) return;
+          connected = true;
+          pause = PAUSE_MS[0];
+          if (id !== undefined) cursor = id;
+          if (data) yield JSON.parse(data) as T;
+        }
+      } catch (err) {
+        if (!connected || signal?.aborted || (err instanceof TjorchError && err.status >= 400 && err.status < 500)) throw err;
       }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, pause);
+        signal?.addEventListener("abort", done);
+        function done() {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", done);
+          resolve();
+        }
+      });
+    }
+  }
+
+  /** The server-sent events of one connection: first an empty one, once it is there. */
+  private async *stream(path: string, signal?: AbortSignal): AsyncGenerator<{ id?: number; data?: string; end?: boolean }> {
+    const silence = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const heard = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => silence.abort(new TjorchError("the server has not said anything for a minute", 0, "unreachable")), SILENCE_MS);
+    };
+    heard();
+    try {
+      const res = await this.request("GET", path, { headers: { accept: "text/event-stream" }, signal: signal ? AbortSignal.any([signal, silence.signal]) : silence.signal });
+      yield {};
+      const decoder = new TextDecoder();
+      const reader = res.body!.getReader(); // not every browser can iterate over a body
+      let buffer = "";
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) return;
+          heard();
+          buffer += decoder.decode(value, { stream: true });
+          for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
+            const lines = buffer.slice(0, end).split("\n");
+            buffer = buffer.slice(end + 2);
+            const field = (name: string) => lines.filter((l) => l.startsWith(`${name}: `)).map((l) => l.slice(name.length + 2));
+            const [id] = field("id");
+            yield { id: id === undefined ? undefined : Number(id), data: field("data").join("\n"), end: field("event")[0] === "end" };
+          }
+        }
+      } finally {
+        void reader.cancel().catch(() => {});
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

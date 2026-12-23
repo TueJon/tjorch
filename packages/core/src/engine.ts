@@ -230,6 +230,7 @@ export class Engine extends Records {
       this.run("update tasks set space_id = ?, dock = ?, docks = ?, writes = ?, person = ?, fresh_next = 1, updated_at = ?, revision = revision + 1 where id = ?", space.id, space.dock, JSON.stringify(docks), JSON.stringify(writes), stays(task.person), this.stamp(), taskId);
       for (const { path } of this.all("select path from locks where task_id = ?", taskId)) if (!writes.some((w) => w.directory === path)) this.run("delete from locks where task_id = ? and path = ?", taskId, path as string);
       if (decision) this.run("update decisions set person = ? where id = ?", stays(decision.person), decision.id);
+      this.references.move(taskId, space.id);
       this.emit(taskId, null, by, "task.moved", { from: task.space, space: space.id, dock: space.dock, docks });
       return this.getTask(taskId);
     });
@@ -375,7 +376,7 @@ export class Engine extends Records {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (finished(task)) throw new CommandError("invalid_state", `task is already ${task.state}`);
-      this.askAboutChildren(taskId, children);
+      this.askAboutChildren(taskId, by, children);
       this.shut(task, reason, by);
       if (children === "close") this.closeChildren(taskId, reason ?? `task ${taskId} was closed`, by);
       this.settling.waits();
@@ -392,17 +393,24 @@ export class Engine extends Records {
     } else this.finish(task.id, { state: "closed", cause: "closed", by, reason: text });
   }
 
-  /** Refuses to end a task without a result until somebody has said what becomes of the unfinished tasks created from it. */
-  askAboutChildren(taskId: number, children?: "close" | "keep"): void {
+  /**
+   * Refuses to end a task without a result until somebody has said what becomes of the unfinished tasks created from
+   * it. Those they do not see, because a person moved them to another space, are not theirs to close.
+   */
+  askAboutChildren(taskId: number, by: Actor, children?: "close" | "keep"): void {
     if (children !== undefined && children !== "close" && children !== "keep") throw new CommandError("invalid_input", 'children is "close" or "keep"');
-    const below = this.unfinishedDescendants(taskId);
-    if (below.length && children === undefined) throw new CommandError("unfinished_children", `${unfinished(below, `task ${taskId}`)}. Are they closed too, or do they go on?`);
+    const all = this.unfinishedDescendants(taskId);
+    const below = all.filter((child) => this.spaces.sees(by, child.space));
+    const hidden = all.length - below.length;
+    const elsewhere = `${hidden === 1 ? "one task" : `${hidden} tasks`} created from task ${taskId} ${hidden === 1 ? "is" : "are"} in a space you are not a member of`;
+    if (all.length && children === undefined) throw new CommandError("unfinished_children", `${[below.length && unfinished(below, `task ${taskId}`), hidden && `${elsewhere} and can only go on`].filter(Boolean).join(". ")}. ${below.length ? "Are they closed too, or do they go on?" : `Say that ${hidden === 1 ? "it goes" : "they go"} on`}`);
+    if (hidden && children === "close") throw new CommandError("forbidden", `${elsewhere}, so you cannot close all of them; let them go on, and close those you see one by one`);
     const open = children === "close" && below.find((child) => this.currentSession(child.id)?.terminal);
     if (open) throw new CommandError("invalid_state", `the session of task ${open.id}, which was created from task ${taskId}, is open in a terminal; hand it back first`);
   }
 
   closeChildren(taskId: number, reason: string, by: Actor): void {
-    for (const child of this.unfinishedDescendants(taskId)) this.shut(child, reason, by);
+    for (const child of this.unfinishedDescendants(taskId)) if (this.spaces.sees(by, child.space)) this.shut(child, reason, by);
   }
 
   /** Continues a finished task with new instructions. */

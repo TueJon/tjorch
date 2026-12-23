@@ -50,7 +50,8 @@ export interface PluginApi {
   /**
    * Runs task commands once per key, all or nothing. A repeat with the same key changes nothing and
    * returns what the first run returned. Derive the key from the event (`created-for-${event.id}`),
-   * so an event that is delivered twice has its effect once.
+   * so an event that is delivered twice has its effect once. `commands` waits for nothing: an async
+   * function, or one that returns a promise, is refused and nothing of it has happened.
    */
   once<T>(key: string, commands: () => T): T;
   checks: {
@@ -155,7 +156,7 @@ export interface TaskCommands {
   close(id: number, reason: string, children?: "close" | "keep"): Task;
   /** Says which thing outside of tjorch a task is about, and what is known about that. */
   link(id: number, reference: ReferenceInput): Reference;
-  /** Says what has become of such a thing, for all tasks that are about it. */
+  /** Says what has become of such a thing, for all tasks that are about it. Throws if there is none. */
   updateReference(reference: ReferenceInput): Reference;
 }
 

@@ -28,12 +28,14 @@
   }
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; overflow-wrap: anywhere; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
-header { display: flex; align-items: center; gap: 20px; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1; }
 .brand { font-weight: 700; font-size: 18px; color: var(--text); letter-spacing: -0.02em; }
 nav { display: flex; gap: 16px; flex: 1; }
+#said { order: 2; flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+#said:empty { display: none; }
 nav a { color: var(--muted); }
 nav a.active { color: var(--text); font-weight: 600; }
 main { max-width: 980px; margin: 0 auto; padding: 24px; }
@@ -55,10 +57,11 @@ a.row:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); tex
 .button:hover, button:hover { border-color: var(--muted); text-decoration: none; }
 .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
 .danger { color: var(--bad); }
-button:disabled { opacity: 0.5; cursor: default; }
+button[aria-busy="true"] { opacity: 0.5; cursor: default; }
 input, textarea, select { font: inherit; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
 textarea { min-height: 96px; resize: vertical; }
-label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 4px; }
+label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 0; }
+label > * { margin-top: 4px; font-size: 15px; }
 form input + input { margin-top: 8px; }
 details { margin-top: 12px; }
 form.inline { display: flex; gap: 8px; margin-top: 10px; }
@@ -83,4 +86,13 @@ th, td { text-align: left; padding: 4px 16px 4px 0; border-bottom: 1px solid var
 .needs-box > .turn { margin-top: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 .needs-box .turn .text { padding: 0 14px 10px; }
 .grow { flex: 1; min-width: 0; }
-@media (max-width: 640px) { main { padding: 16px; } header { padding: 10px 16px; gap: 12px; } .row .sub { display: none; } }
+@media (max-width: 640px) {
+  main { padding: 16px; }
+  header { padding: 10px 16px; gap: 10px 12px; }
+  header .primary { margin-left: auto; }
+  nav { order: 1; flex-basis: 100%; }
+  .row .sub { display: none; }
+  .row.acts { flex-wrap: wrap; gap: 8px; }
+  .row.acts .title { flex-basis: 70%; }
+  .turn summary { flex-wrap: wrap; }
+}

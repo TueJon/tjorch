@@ -1,6 +1,6 @@
 // What whoever runs a server does from the command line: look before a start, copy the database, stop.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -58,6 +58,18 @@ describe("tjorch check", () => {
     const { tjorch } = installation('dock = "nowhere"');
     expect(await tjorch("check")).toMatchObject({ code: 1, text: expect.stringMatching(/^the first dock: there is no dock "nowhere".*\nthe server would not start$/s) });
     expect(await tjorch("serve")).toMatchObject({ code: 1, text: expect.stringContaining('tjorch: there is no dock "nowhere"') });
+  });
+
+  it("says of a database it cannot use what it is and what to do, as the start does, and leaves it as it is", async () => {
+    const { home, tjorch } = installation("agents = {}");
+    const db = new DatabaseSync(join(home, "tjorch.db"));
+    db.exec("create table tasks (id integer primary key, title text not null, workspace text not null); create table meta (key text, value text); pragma user_version = 1"); // as the first published source left it
+    db.close();
+    const before = readFileSync(join(home, "tjorch.db"));
+    const said = "it is from the first published source of tjorch or from another program, and nothing in it can be carried over. Keep the file if you want to look something up, and start with a new data directory (TJORCH_HOME)";
+    expect(await tjorch("check")).toEqual({ code: 1, text: `the database: ${said}\nthe server would not start` });
+    expect(await tjorch("serve")).toEqual({ code: 1, text: expect.stringContaining(`tjorch: cannot use ${join(home, "tjorch.db")}: ${said}`) });
+    expect(readFileSync(join(home, "tjorch.db"))).toEqual(before);
   });
 
   it("names broken plugins and agents, without which the server starts all the same", async () => {

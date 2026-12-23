@@ -65,7 +65,7 @@ export class Authentication {
     for (const hook of this.hooks) {
       try {
         const identity = await within(hook({ headers: req.headers, remoteAddress: req.socket.remoteAddress ?? null }), 10_000, "an authentication hook");
-        if (identity && (identity.kind === "person" || identity.kind === "service") && identity.id) return { identity, login: null };
+        if (identity && (identity.kind === "person" || identity.kind === "service") && typeof identity.id === "string" && identity.id) return { identity, login: null };
       } catch (err) {
         this.log(`authentication failed: ${err instanceof Error ? err.message : err}`); // and the caller stays unknown
       }

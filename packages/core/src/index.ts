@@ -1,6 +1,6 @@
 export * from "./types.js";
 export { checkText, cut, TEXT_LIMITS } from "./texts.js";
-export { MIGRATIONS, openDb } from "./db.js";
+export { MIGRATIONS, openDb, whyUnreadable } from "./db.js";
 export { copyDb, copyDbAside, copyDbFile } from "./backup.js";
 export { Store } from "./store.js";
 export { actorOf, actorText, describeActor, person, service, TJORCH } from "./actors.js";

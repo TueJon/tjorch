@@ -1,10 +1,10 @@
 import { blank } from "./store.js";
-import { CommandError, type Evidence } from "./types.js";
+import { CommandError, type Evidence, type EvidenceInput } from "./types.js";
 
 const MAX_BYTES = 400_000;
 
 /** Checks what an agent hands in to back its question. A shape no client could show is refused, not stored. */
-export function normalizeEvidence(input: Partial<Evidence>): Evidence {
+export function normalizeEvidence(input: EvidenceInput): Evidence {
   const fail = (message: string): never => {
     throw new CommandError("invalid_input", `evidence: ${message}`);
   };

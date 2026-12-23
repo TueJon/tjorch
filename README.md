@@ -29,7 +29,7 @@ not a wall. Agents also use up your subscription or cost money by themselves; `t
 
 You need
 
-- Linux, git, [Node.js](https://nodejs.org) 24 or newer and [pnpm](https://pnpm.io/installation) 10,
+- Linux, git, [Node.js](https://nodejs.org) 24 or newer and [pnpm](https://pnpm.io/installation) 10.26 or newer,
 - Python 3.9 or newer as `python3`, and `make` and a C++ compiler for the terminal,
 - an agent CLI you are logged in with, such as `claude` or `codex`. To look around first, see [without an agent](#without-an-agent).
 
@@ -271,7 +271,8 @@ A **probe** runs first, without an agent, and prints one JSON line per thing tha
 "…", "title": "…", "body": "…"}`. A new key gets a task. While that is at work, and for a week after it, the
 same key starts nothing; a key the probe stops reporting is over. A failing probe is reported after two
 failures in a row. Without a probe every run creates one task. A probe runs as the user and with the environment of the
-automation's agent (`passEnv` names what else it needs) and has five minutes.
+automation's agent (`passEnv` names what else it needs) and has five minutes. Only an operator
+can set one.
 
 An **event** starts one run, in the order of arrival. It carries a key, so that the same event starts nothing
 twice, and up to 16 KB of JSON that the agent gets as data:
@@ -296,8 +297,9 @@ tjorch plugin list
 ```
 
 A plugin runs inside the server and can do whatever it can. So it runs only after you added it, and only in the version you
-added. One that breaks is switched off with a reason and stops nothing else. [docs/plugins.md](docs/plugins.md) leads
-from an empty folder to a private plugin for a company.
+added. One that throws, also where nobody waits for it, is switched off with a reason, and everything else goes on. There is
+no wall around it, though: one that never returns from a loop or ends the process takes the server with it.
+[docs/plugins.md](docs/plugins.md) leads from an empty folder to a private plugin for a company.
 
 ## API
 
@@ -313,8 +315,11 @@ await tjorch.answer(items.map((d) => ({ decision: d.id, revision: d.revision, op
 for await (const event of tjorch.followEvents(cursor)) console.log(event.kind);
 ```
 
-`@tjorch/client` is not on npm yet; it lies in `packages/client`. Lists come in pages, and a stream that breaks off goes on where it was. Every write carries a request key, so
-a request repeated after a lost connection has its effect once.
+`@tjorch/client` is not on npm yet; it lies in `packages/client`. Lists come in pages. A stream that breaks off goes on
+where it was; if the server was restored from a copy meanwhile and knows less than the client has seen, it says
+`cursor_ahead`: load everything anew and follow from there. Every write carries a request key, so a request repeated
+after a lost connection has its effect once. What a write takes is in [docs/api.md](docs/api.md), and a field that is not
+there is refused.
 
 ## Access
 
@@ -342,6 +347,7 @@ keeps the list of docks in `~/.config/agentdock`. What tasks leave behind is kep
 
 | | |
 |---|---|
+| [docs/api.md](docs/api.md) | what every write of the API takes |
 | [docs/operation.md](docs/operation.md) | run it as a service, update, copy and restore, limits |
 | [docs/agents.md](docs/agents.md) | agents, logins, several accounts |
 | [docs/login.md](docs/login.md), [docs/separate-user.md](docs/separate-user.md) | other people, and a wall between agents and the server |

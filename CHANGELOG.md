@@ -4,7 +4,9 @@
 
 There is no release yet, and nothing is on npm. What is in the repository works and is tested, but commands, settings,
 the API and the plugin contract still change without a transition. The database is carried along: its schema is
-updated at the start, after a copy was made.
+updated at the start, after a copy was made. One exception: a database of the first published source (4 December 2026) has
+nothing in common with today's and is not read. `tjorch check` and the start say so; keep the file and start with a new data
+directory.
 
 What is there:
 
@@ -19,6 +21,7 @@ What is there:
   task is reopened, and go afterwards unless something in them is nowhere else (`tjorch locks`, `tjorch worktrees`).
 - Turns and probes that end with everything they started, whose output is limited, and whose time stands still while the
   machine sleeps.
+- Every write of the API is checked against one schema, from which the types of the client and [docs/api.md](docs/api.md) follow.
 - Copies of the database, a health address, a planned stop, limits for disk and memory, and for how long files are kept.
 
 What is missing or untested: a release, macOS (there is code for it, but nobody runs the tests there), Windows.

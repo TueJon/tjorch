@@ -182,7 +182,7 @@ describe("search", () => {
     await expect(api.search("bericht", { limit: 0 })).rejects.toThrow(/from 1 to 200/);
     await expect(api.search("bericht", { cursor: (await api.tasks({ limit: 1 })).next! })).rejects.toThrow(/another list/);
     await expect(api.tasks({ limit: 0 })).rejects.toThrow(/from 1 to 200/);
-    await expect(api.events({ after: 0, limit: -1 })).rejects.toThrow(/from 1 to 2000/);
+    await expect(api.events({ after: 0, limit: 3000 })).rejects.toThrow(/from 1 to 2000/);
   });
 
   it("takes what is typed as words, never as a query language, and follows changes", async () => {

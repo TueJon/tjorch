@@ -258,15 +258,17 @@ export async function serve(options: ServeOptions): Promise<Running> {
       inquiries.poll();
     },
   });
-  // What a plugin throws in a timer reaches nobody and would end the server. Anything else that nobody caught still does.
+  // What a plugin throws in a timer, or a promise of its own that nobody waits for, reaches nobody and would end the server.
+  // Anything else that nobody caught still does.
+  const mistakes = ["uncaughtException", "unhandledRejection"] as const;
   const uncaught = (err: unknown) => {
-    if (plugins.blame(err) || process.listenerCount("uncaughtException") > 1) return;
-    process.off("uncaughtException", uncaught);
+    if (plugins.blame(err) || mistakes.some((event) => process.listenerCount(event) > 1)) return;
+    for (const event of mistakes) process.off(event, uncaught);
     setImmediate(() => {
       throw err;
     });
   };
-  process.on("uncaughtException", uncaught);
+  for (const event of mistakes) process.on(event, uncaught);
   await plugins.start();
   if (!authentication.kind) log(`nobody but the operator can log in: config.toml names "${login}" as the login, and no plugin of that name provides one`);
   await dispatcher.start();
@@ -289,7 +291,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
       // Probes are ended like agents; checks and plugins get a moment to finish. A hanging one must not keep the server from stopping.
       await within(Promise.all([automations.stop(), checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));
       await plugins.close();
-      process.off("uncaughtException", uncaught);
+      for (const event of mistakes) process.off(event, uncaught);
       api.closeAllConnections();
       await new Promise<void>((resolve) => api.close(() => resolve()));
       db.close();

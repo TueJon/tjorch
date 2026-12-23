@@ -17,7 +17,7 @@ function h(tag, props, ...children) {
   const el = document.createElement(tag);
   for (const [key, value] of Object.entries(props ?? {})) {
     if (value === false || value == null) continue;
-    if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
+    if (key.startsWith("on")) el.addEventListener(key.slice(2), (event) => run(value, event));
     else if (key === "class") el.className = value;
     else if (key in el && key !== "list") el[key] = value;
     else el.setAttribute(key, value);
@@ -28,6 +28,31 @@ function h(tag, props, ...children) {
   }
   return el;
 }
+
+/** Tells what was refused, where it is seen wherever the page is scrolled to; it stays until the next click. */
+const say = (text) => (document.getElementById("said").textContent = text);
+
+/** What a button or form does. Nothing is refused in silence, and nothing is sent twice by a second click. */
+async function run(handler, event) {
+  const button = event.type === "submit" ? event.submitter : event.type === "click" ? event.currentTarget : null;
+  if (event.type === "submit") event.preventDefault();
+  if (button?.ariaBusy === "true") return;
+  if (button) say("");
+  try {
+    const done = handler(event);
+    if (!(done instanceof Promise)) return;
+    if (button) button.ariaBusy = "true"; // not disabled, which would take the focus away
+    await done;
+  } catch (err) {
+    say(err.unauthorized ? "You are not logged in any more." : err.message);
+    if (err.unauthorized) await render();
+  } finally {
+    if (button) button.ariaBusy = null;
+  }
+}
+
+/** A field with its name above it. */
+const field = (name, input) => h("label", null, name, input);
 
 /** Calls the API v1. Every write carries a request key, so a repeated request has its effect once. */
 async function api(method, path, body) {
@@ -133,7 +158,7 @@ function taskRow(task, wait) {
 }
 
 async function taskView(id) {
-  const { task, wait, decision, locks, references, attachments, turns: { items: turns }, children: { items: children }, messages: { items: messages }, session } = await api("GET", `/tasks/${id}`);
+  const { task, wait, decision, locks, references, attachments, turns: { items: turns, next: moreTurns }, children: { items: children, next: moreChildren }, messages: { items: messages }, session } = await api("GET", `/tasks/${id}`);
   const act = (path, body) => async () => {
     await api("POST", `/tasks/${id}/${path}`, body ?? {});
     render();
@@ -142,16 +167,17 @@ async function taskView(id) {
     await api("POST", `/sessions/${session.id}/${path}`, body ?? {});
     render();
   };
-  const textForm = (placeholder, label, send) => {
-    const input = h("input", { placeholder, required: true });
+  /** `key` tells what is typed there: the words around it may change while somebody is typing. */
+  const textForm = (key, placeholder, label, send) => {
+    const input = h("input", { "data-key": key, placeholder, "aria-label": placeholder, required: true });
     return h(
       "form",
       {
         class: "inline",
-        onsubmit: async (e) => {
-          e.preventDefault();
+        onsubmit: async () => {
           await send(input.value);
-          render();
+          input.value = "";
+          await render();
         },
       },
       input,
@@ -179,12 +205,12 @@ async function taskView(id) {
     };
     needs = h(
       "div",
-      { class: "needs-box" },
+      { class: "needs-box", "data-key": `decision ${d.id}` },
       d.changed && h("div", { class: "text" }, `You had answered this. Then something changed: ${JSON.stringify(d.changed.evidence)}`),
       h("strong", null, d.title),
       h("div", { class: "text" }, d.background),
       d.earlier && h("div", { class: "text" }, `The same was asked before. ${d.earlier.by.id} said ${ago(d.earlier.at)}: ${d.earlier.answer}`),
-      d.details && fold(`decision ${d.id}`, "Details", d.details),
+      d.details && fold("Details", d.details),
       d.evidence && evidenceBlock(d.evidence),
       d.answer
         ? [
@@ -193,7 +219,7 @@ async function taskView(id) {
           ]
         : [
             d.options.map((o) => h("div", { class: "options" }, h("button", { class: o.recommended ? "primary" : "", onclick: async () => (await answer({ option: o.id }), render()) }, o.recommended ? `${o.label} (recommended)` : o.label), h("span", null, o.effect))),
-            textForm(d.options.length ? "Or answer in your own words" : "Your answer", "Answer", (text) => answer({ text })),
+            textForm("answer", d.options.length ? "Or answer in your own words" : "Your answer", "Answer", (text) => answer({ text })),
             h("div", { class: "options" }, h("button", { class: "danger", onclick: () => endTask((more) => answer({ reject: true, ...more })) }, "Reject: do not do this")),
           ],
     );
@@ -203,7 +229,7 @@ async function taskView(id) {
       { class: "needs-box" },
       h("strong", null, wait.reason),
       h("div", { class: "text" }, "Open the terminal with ", h("code", null, `tjorch session attach ${task.id}`), ". The agent continues only after you hand the session back."),
-      textForm("What did you do, and what comes next?", "Hand back", (note) => api("POST", `/sessions/${session.id}/handback`, { note })),
+      textForm("handback", "What did you do, and what comes next?", "Hand back", (note) => api("POST", `/sessions/${session.id}/handback`, { note })),
     );
   } else if (task.state === "waiting" && wait?.kind === "person") {
     needs = h(
@@ -212,7 +238,7 @@ async function taskView(id) {
       h("strong", null, "This task is waiting for you"),
       h("div", { class: "text" }, wait.reason),
       rawOf(turns[0]),
-      textForm("Tell the agent what to do next", "Send and resume", (text) => api("POST", `/tasks/${id}/messages`, { text })),
+      textForm("message", "Tell the agent what to do next", "Send and resume", (text) => api("POST", `/tasks/${id}/messages`, { text })),
     );
   } else if (task.state === "waiting" && wait) {
     needs = h("div", { class: "panel box" }, h("strong", null, stateLabel(task, wait)), h("div", { class: "text" }, wait.reason), h("div", { class: "text" }, `Waits for ${wait.sentence}, since ${ago(wait.createdAt)}.`));
@@ -224,7 +250,7 @@ async function taskView(id) {
     h("h1", null, `#${task.id} ${task.title}`),
     h("div", { class: "meta" }, badge(task, wait), h("span", null, `agent ${task.agent}`), h("span", null, `space ${task.space}`), task.parentId && h("a", { href: `#/task/${task.parentId}` }, `child of #${task.parentId}`), h("span", null, `updated ${ago(task.updatedAt)}`)),
     needs,
-    task.result && h("div", { class: "panel box" }, h("strong", null, task.result.split("\n")[0]), task.result.includes("\n") && fold(`result ${task.id}`, "Details", task.result.split("\n").slice(1).join("\n").trim())),
+    task.result && h("div", { class: "panel box" }, h("strong", null, task.result.split("\n")[0]), task.result.includes("\n") && fold("Details", task.result.split("\n").slice(1).join("\n").trim())),
     h(
       "div",
       { class: "actions" },
@@ -236,8 +262,8 @@ async function taskView(id) {
       !task.finishedAt && session?.nativeId && wait?.kind !== "takeover" && h("button", { onclick: sessionAct("takeover", { when: task.state === "running" ? "after_turn" : "now" }) }, task.state === "running" ? "Take over after this turn" : "Take over"),
       !task.finishedAt && h("button", { onclick: act("urgent", { urgent: !task.urgent }) }, task.urgent ? "Not urgent" : "Urgent"),
     ),
-    !task.finishedAt && !(task.state === "waiting" && wait?.kind === "person") && textForm(decision ? "Send a message to the agent. It is no answer: it is read once the question is answered" : "Send a message to the agent", "Send", (text) => api("POST", `/tasks/${id}/messages`, { text })),
-    task.finishedAt && textForm("Continue this task with new instructions", "Reopen", (instructions) => api("POST", `/tasks/${id}/reopen`, { instructions })),
+    !task.finishedAt && !(task.state === "waiting" && wait?.kind === "person") && textForm("message", decision ? "Send a message to the agent. It is no answer: it is read once the question is answered" : "Send a message to the agent", "Send", (text) => api("POST", `/tasks/${id}/messages`, { text })),
+    task.finishedAt && textForm("message", "Continue this task with new instructions", "Reopen", (instructions) => api("POST", `/tasks/${id}/reopen`, { instructions })),
     messages.some((m) => m.state === "queued") && [
       h("h2", null, "Messages not yet delivered"),
       h("div", { class: "panel" }, messages.filter((m) => m.state === "queued").map((m) => h("div", { class: "row" }, h("span", { class: "title" }, m.text), h("button", { onclick: async () => (await api("DELETE", `/messages/${m.id}`), render()) }, "Cancel")))),
@@ -253,8 +279,8 @@ async function taskView(id) {
     h("h2", null, "Goal"),
     h("div", { class: "panel box text" }, task.goal),
     task.notes && [h("h2", null, "Notes"), h("div", { class: "panel box text" }, task.notes)],
-    children.length > 0 && [h("h2", null, `Children · ${children.length}`), h("div", { class: "panel" }, children.map((c) => taskRow(c, null)))],
-    turns.length > 0 && [h("h2", null, `Turns · ${turns.length}`), h("div", { class: "panel" }, turns.map((t, i) => turnBlock(t, i === 0)))],
+    children.length > 0 && [h("h2", null, `Children · ${children.length}`), h("div", { class: "panel" }, children.map((c) => taskRow(c, null))), moreChildren && h("div", { class: "meta" }, `Only ${children.length} of them are shown.`)],
+    turns.length > 0 && [h("h2", null, `Turns · ${turns.length}`), h("div", { class: "panel" }, turns.map((t, i) => turnBlock(t, i === 0))), moreTurns && h("div", { class: "meta" }, `Only the latest ${turns.length} turns are shown.`)],
   );
 }
 
@@ -264,12 +290,12 @@ const count = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 function evidenceBlock({ reasoning, checks, comparison, files }) {
   return h(
     "details",
-    { class: "turn" },
+    { class: "turn", "data-key": "evidence" },
     h("summary", null, h("span", { class: "grow" }, `Evidence: ${[checks.length && count(checks.length, "check"), comparison && "a comparison", files.length && count(files.length, "file")].filter(Boolean).join(", ") || "reasoning"}`)),
     reasoning && h("div", { class: "text" }, reasoning),
     checks.map((c) => h("div", { class: "row" }, h("span", { class: "title" }, c.name), h("span", { class: "sub" }, c.note ?? ""), h("span", { class: `badge ${{ ok: "done", failed: "failed", running: "running" }[c.state] ?? ""}` }, c.state))),
     comparison && h("table", null, h("caption", null, comparison.title), [comparison.columns, ...comparison.rows].map((row, i) => h("tr", null, row.map((cell) => h(i ? "td" : "th", null, cell))))),
-    files.map((f) => h("details", { class: "turn" }, h("summary", null, h("span", { class: "grow" }, f.path), h("span", { class: "sub" }, `+${f.added} −${f.removed}`)), h("pre", { class: "log" }, f.diff ?? "(the diff is not included)"))),
+    files.map((f) => h("details", { class: "turn", "data-key": f.path }, h("summary", null, h("span", { class: "grow" }, f.path), h("span", { class: "sub" }, `+${f.added} −${f.removed}`)), h("pre", { class: "log" }, f.diff ?? "(the diff is not included)"))),
   );
 }
 
@@ -282,14 +308,11 @@ function entryText(e) {
   return `tokens: ${e.usage.inputTokens} in (${e.usage.cachedTokens} cached), ${e.usage.outputTokens} out`;
 }
 
-const openTurns = new Set();
-/** A text shown only on request. The view is drawn anew every few seconds, and what was opened stays open. */
-const unfolded = new Set();
-const fold = (key, title, text) =>
-  h("details", { class: "turn", open: unfolded.has(key), ontoggle: (e) => (e.target.open ? unfolded.add(key) : unfolded.delete(key)) }, h("summary", null, title), h("div", { class: "text" }, text));
+/** A text shown only on request. */
+const fold = (title, text) => h("details", { class: "turn" }, h("summary", null, title), h("div", { class: "text" }, text));
 
 /** What an agent printed about its failure; the sentence made of it stands elsewhere. */
-const rawOf = (turn) => turn?.raw && fold(`raw ${turn.id}`, "What the agent printed", turn.raw);
+const rawOf = (turn) => turn?.raw && fold("What the agent printed", turn.raw);
 
 function turnBlock(turn, latest) {
   const running = turn.endedAt === null;
@@ -300,17 +323,9 @@ function turnBlock(turn, latest) {
     pre.textContent = entries.map(entryText).join("\n") || "(no output)";
     if (atBottom) pre.scrollTop = pre.scrollHeight;
   };
-  const open = openTurns.has(turn.id) || (latest && running);
-  const details = h(
+  return h(
     "details",
-    {
-      class: "turn",
-      open,
-      ontoggle: (e) => {
-        if (e.target.open) (openTurns.add(turn.id), load());
-        else openTurns.delete(turn.id);
-      },
-    },
+    { class: "turn", "data-key": `turn ${turn.id}`, open: latest && running, ontoggle: (e) => e.target.open && load() },
     h(
       "summary",
       null,
@@ -322,8 +337,6 @@ function turnBlock(turn, latest) {
     rawOf(turn),
     pre,
   );
-  if (open) load();
-  return details;
 }
 
 /** Where a task lives, what it writes and who does it; for tasks and automations alike. */
@@ -333,7 +346,7 @@ async function placeFields() {
   const directory = h("input", { placeholder: "/path/to/the/project; empty if it changes nothing", value: localStorage.getItem("tjorch.directory") ?? "" });
   const agent = h("select", null, h("option", { value: "" }, "the one of the space"), agents.map((a) => h("option", { value: a }, a)));
   return {
-    fields: [h("label", null, "Space"), space, h("label", null, "Directory the agent changes"), directory, h("label", null, "Agent"), agent],
+    fields: [field("Space", space), field("Directory the agent changes", directory), field("Agent", agent)],
     read: () => {
       localStorage.setItem("tjorch.directory", directory.value);
       return { space: space.value, writes: directory.value ? [{ directory: directory.value }] : [], agent: agent.value || undefined };
@@ -345,41 +358,32 @@ async function newTaskView() {
   const place = await placeFields();
   const goal = h("textarea", { required: true, placeholder: "What should the agent achieve? Be specific about what done looks like." });
   const title = h("input", { placeholder: "Optional — defaults to the first line of the goal" });
-  const error = h("div", { class: "error" });
   return h(
     "form",
     {
       class: "panel box",
-      onsubmit: async (e) => {
-        e.preventDefault();
-        try {
-          const { task } = await api("POST", "/tasks", { goal: goal.value, title: title.value || undefined, ...place.read() });
-          location.hash = `#/task/${task.id}`;
-        } catch (err) {
-          error.textContent = err.message;
-        }
+      onsubmit: async () => {
+        const { task } = await api("POST", "/tasks", { goal: goal.value, title: title.value || undefined, ...place.read() });
+        location.hash = `#/task/${task.id}`;
       },
     },
     h("h1", null, "New task"),
-    h("label", null, "Goal"),
-    goal,
+    field("Goal", goal),
     place.fields,
-    h("label", null, "Title"),
-    title,
-    error,
+    field("Title", title),
     h("div", { class: "actions" }, h("button", { class: "primary" }, "Create task"), h("a", { class: "button", href: "#/" }, "Cancel")),
   );
 }
 
+let automationPages = 1;
 async function automationsView() {
-  const [{ items: automations }, place] = await Promise.all([api("GET", "/automations"), placeFields()]);
+  const [{ items: automations, next }, place] = await Promise.all([pages("/automations?limit=100", automationPages), placeFields()]);
   const act = (id, path) => async () => {
     await api("POST", `/automations/${id}/${path}`, {});
     render();
   };
   const goal = h("textarea", { required: true, placeholder: "What should the agent do each time?" });
   const schedule = h("input", { placeholder: "0 7 * * 1-5   (minute hour day month weekday)" });
-  const error = h("div", { class: "error" });
   return h(
     "div",
     null,
@@ -392,7 +396,7 @@ async function automationsView() {
           automations.map((a) =>
             h(
               "div",
-              { class: "row" },
+              { class: "row acts", "data-key": `automation ${a.id}` },
               h("span", { class: "id" }, `#${a.id}`),
               h("span", { class: "title" }, a.title),
               h("span", { class: "sub" }, `${a.schedule ?? (a.trigger === "manual" ? "by hand" : a.event ?? "webhook")}${a.lastRun ? ` · ${a.lastRun.outcome} ${ago(a.lastRun.at)}` : ""}`),
@@ -406,27 +410,21 @@ async function automationsView() {
           ),
         )
       : h("div", { class: "panel empty" }, "No automations yet."),
+    next && h("div", { class: "actions" }, h("button", { onclick: () => (automationPages++, render()) }, "Show more")),
     h("h2", null, "New automation"),
     h(
       "form",
       {
         class: "panel box",
-        onsubmit: async (e) => {
-          e.preventDefault();
-          try {
-            await api("POST", "/automations", { goal: goal.value, schedule: schedule.value || undefined, ...place.read() });
-            render();
-          } catch (err) {
-            error.textContent = err.message;
-          }
+        onsubmit: async () => {
+          await api("POST", "/automations", { goal: goal.value, schedule: schedule.value || undefined, ...place.read() });
+          goal.value = schedule.value = "";
+          await render();
         },
       },
-      h("label", null, "Goal"),
-      goal,
-      h("label", null, "Schedule (cron, server local time); empty: started by hand"),
-      schedule,
+      field("Goal", goal),
+      field("Schedule (cron, server local time); empty: started by hand", schedule),
       place.fields,
-      error,
       h("div", { class: "actions" }, h("button", { class: "primary" }, "Create automation")),
     ),
   );
@@ -439,20 +437,15 @@ async function instructionsView(named) {
   const [{ parts, brief }, ...histories] = await Promise.all([api("GET", `/instructions?space=${space}`), ...["installation", "space"].map((part) => api("GET", `/instructions/${part}/versions?space=${space}`))]);
   const editor = (part, title, { items: versions }) => {
     const current = parts[part];
-    const input = h("textarea", { rows: 10 });
-    input.value = current.text;
-    const error = h("div", { class: "error" });
+    // Named after its revision: what was typed into another one must not replace what somebody has saved meanwhile.
+    const input = h("textarea", { rows: 10, "aria-label": title, "data-key": `${part} ${current.revision}`, value: current.text });
     const save = async (text) => {
-      try {
-        await api("POST", `/instructions/${part}`, { space, text, revision: current.revision });
-        render();
-      } catch (err) {
-        error.textContent = err.message;
-      }
+      await api("POST", `/instructions/${part}`, { space, text, revision: current.revision });
+      await render();
     };
     return [
       h("h2", null, title),
-      h("div", { class: "panel box" }, input, error, h("div", { class: "meta" }, current.by ? `Revision ${current.revision}, by ${current.by.id}, ${ago(current.at)}. ${current.bytes} bytes.` : "Nothing written yet."), h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => save(input.value) }, "Save"))),
+      h("div", { class: "panel box" }, input, h("div", { class: "meta" }, current.by ? `Revision ${current.revision}, by ${current.by.id}, ${ago(current.at)}. ${current.bytes} bytes.` : "Nothing written yet."), h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => save(input.value) }, "Save"))),
       versions.slice(1).map((v) => h("details", { class: "turn" }, h("summary", null, h("span", { class: "grow" }, `Revision ${v.revision}, by ${v.by.id}, ${ago(v.at)}`)), h("div", { class: "text" }, v.text), h("div", { class: "actions" }, h("button", { onclick: () => save(v.text) }, "Go back to this")))),
     ];
   };
@@ -461,31 +454,27 @@ async function instructionsView(named) {
     null,
     h("h1", null, "Instructions"),
     h("div", { class: "meta" }, "What tjorch itself tells every agent that starts. The instructions of a dock come on top and are files in the dock."),
-    spaces.length > 1 && h("select", { onchange: (e) => (location.hash = `#/instructions/${e.target.value}`) }, spaces.map((s) => h("option", { value: s.id, selected: s.id === space }, s.title))),
+    spaces.length > 1 && h("select", { "aria-label": "Space", onchange: (e) => (location.hash = `#/instructions/${e.target.value}`) }, spaces.map((s) => h("option", { value: s.id, selected: s.id === space }, s.title))),
     editor("installation", "For everybody", histories[0]),
     editor("space", `For the space ${spaces.find((s) => s.id === space)?.title ?? space}`, histories[1]),
     h("h2", null, "The rest"),
-    fold("protocol", `The protocol, part of tjorch: ${parts.protocol.bytes} bytes`, parts.protocol.text),
-    fold("brief", `A whole brief of a new task here: ${brief.bytes} bytes`, brief.text),
+    fold(`The protocol, part of tjorch: ${parts.protocol.bytes} bytes`, parts.protocol.text),
+    fold(`A whole brief of a new task here: ${brief.bytes} bytes`, brief.text),
   );
 }
 
 /** A form around passwords. What `send` returns is shown instead of it; otherwise the page is drawn anew. */
 function secretForm(heading, inputs, label, send, ...more) {
-  const error = h("p", { class: "error" });
-  const form = h("form", { class: "panel box", onsubmit: async (e) => {
-    e.preventDefault();
-    try {
-      const over = await send();
-      if (over) form.replaceWith(over);
-      else render();
-    } catch (err) {
-      error.textContent = err.unauthorized ? "The name or the password is wrong." : err.message;
-    }
-  } }, h("h1", null, heading), more, inputs, error, h("div", { class: "actions" }, h("button", { class: "primary" }, label)));
+  const form = h("form", { class: "panel box", onsubmit: async () => {
+    const over = await send().catch((err) => {
+      throw err.unauthorized ? new Error("The name or the password is wrong.") : err;
+    });
+    if (over) form.replaceWith(over);
+    else await render();
+  } }, h("h1", null, heading), more, inputs, h("div", { class: "actions" }, h("button", { class: "primary" }, label)));
   return form;
 }
-const password = (placeholder, autocomplete) => h("input", { type: "password", placeholder, autocomplete, required: true });
+const password = (placeholder, autocomplete) => h("input", { type: "password", placeholder, "aria-label": placeholder, autocomplete, required: true });
 /** The two fields of a new password, and what was typed into both. */
 function newPassword(person) {
   const [first, second] = [password("New password, at least 12 characters", "new-password"), password("The same again", "new-password")];
@@ -521,7 +510,7 @@ async function loginView() {
   const operator = h("details", null, h("summary", null, "I run this server"), secretForm("Connect", token, "Connect", async () => void localStorage.setItem(TOKEN_KEY, token.value.trim()),
     h("p", null, "Open the link printed by ", h("code", null, "tjorch open"), ", or paste the operator token from the file ", h("code", null, "operator-token"), " in the data directory.")));
   if (kind === "password") {
-    const [person, secret] = [h("input", { placeholder: "Name", autocomplete: "username", required: true }), password("Password", "current-password")];
+    const [person, secret] = [h("input", { placeholder: "Name", "aria-label": "Name", autocomplete: "username", required: true }), password("Password", "current-password")];
     return h("div", null, secretForm("Log in", [person, secret], "Log in", async () => void (await api("POST", "/login", { person: person.value, password: secret.value }))), operator);
   }
   const back = encodeURIComponent(`/${location.hash}`);
@@ -533,38 +522,90 @@ async function signOut(everywhere) {
   const { redirect } = await api("POST", "/logout", { everywhere });
   localStorage.removeItem(TOKEN_KEY);
   if (redirect) location.href = redirect;
-  else render();
+  else await render();
 }
 
 // ---------------------------------------------------------------- router
 
+/** The first `n` pages of a list. */
+async function pages(path, n) {
+  const items = [];
+  let next = null;
+  do {
+    const page = await api("GET", next ? `${path}&cursor=${encodeURIComponent(next)}` : path);
+    items.push(...page.items);
+    next = page.next;
+  } while (next && --n);
+  return { items, next };
+}
+
+/** What people type into, open or have the focus on, each by a name that is the same when the page is drawn anew: its own, within the things (`data-key`) it is part of. */
+function parts() {
+  const found = new Map();
+  for (const el of app.querySelectorAll("input, textarea, select, details, summary, button, a, pre.log")) {
+    const own = el.dataset.key || el.matches("pre") ? "" : el.matches("details") ? el.firstChild.textContent : (el.getAttribute("aria-label") ?? el.labels?.[0]?.firstChild.textContent ?? el.textContent);
+    let name = `${el.localName} ${own}`;
+    for (let at = el; at !== app; at = at.parentElement) if (at.dataset.key) name = `${at.dataset.key} > ${name}`;
+    let nth = name;
+    for (let n = 2; found.has(nth); n++) nth = `${name} (${n})`;
+    found.set(nth, el);
+  }
+  return found;
+}
+
+/** Shows a view. If it is the same page as before, nothing is lost that was typed, opened, scrolled to or chosen. */
+function show(view, same) {
+  const before = same ? [...parts()].map(([name, el]) => ({ name, el, scroll: el.scrollTop, focus: el === document.activeElement })) : [];
+  const scroll = window.scrollY;
+  app.replaceChildren(view);
+  const after = parts();
+  for (const { name, el, scroll, focus } of before) {
+    const now = after.get(name);
+    if (!now) continue;
+    if (el.localName === "details") now.open = el.open;
+    else if (el.localName === "pre") now.textContent = el.textContent;
+    else if (el.localName === "select" ? [...now.options].some((o) => o.value === el.value) : el.matches("input, textarea")) now.value = el.value;
+    now.scrollTop = scroll;
+    if (!focus) continue;
+    now.focus({ preventScroll: true });
+    if (el.matches("input, textarea")) now.setSelectionRange(el.selectionStart, el.selectionEnd);
+  }
+  window.scrollTo(0, scroll);
+}
+
+/** Whether drawing the page anew by itself would get in the way: somebody types, has marked text to copy it, or has a password filled in, which a page may not read. */
+const busy = () => (app.contains(document.activeElement) && document.activeElement.matches("input, textarea, select")) || !getSelection().isCollapsed || app.querySelector("input[type=password]") !== null;
+
 let renderSeq = 0;
-async function render({ keepForms = false } = {}) {
+let shown = null;
+async function render({ refresh = false } = {}) {
+  if (refresh && busy()) return;
   const seq = ++renderSeq;
   const route = location.hash.replace(/^#/, "") || "/";
-  // A background refresh must not wipe what the user is typing.
-  if (keepForms && app.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
-  if (keepForms && app.querySelector("input[type=password]")) return; // nor what is typed there while another field has the focus
   for (const link of document.querySelectorAll("[data-nav]")) link.classList.toggle("active", link.dataset.nav === (/^\/(automations|instructions)/.exec(route)?.[1] ?? "tasks"));
   let view;
   try {
     if (invitation) throw Object.assign(new Error(), { unauthorized: true });
     const task = /^\/task\/(\d+)$/.exec(route);
     if (task) view = await taskView(Number(task[1]));
-    else if (route === "/new") view = keepForms ? null : await newTaskView();
-    else if (route.startsWith("/instructions")) view = keepForms ? null : await instructionsView(route.split("/")[2]);
-    else if (route === "/password") view = keepForms ? null : await passwordView();
+    else if (route === "/new") view = refresh ? null : await newTaskView();
+    else if (route.startsWith("/instructions")) view = refresh ? null : await instructionsView(route.split("/")[2]);
+    else if (route === "/password") view = refresh ? null : await passwordView();
     else if (route === "/automations") view = await automationsView();
     else view = await tasksView();
   } catch (err) {
     view = err.unauthorized ? await loginView().catch((e) => h("div", { class: "panel box error" }, e.message)) : h("div", { class: "panel box error" }, err.message);
   }
-  if (seq !== renderSeq || view === null) return;
-  const scroll = window.scrollY;
-  app.replaceChildren(view);
-  window.scrollTo(0, scroll);
+  if (seq !== renderSeq || view === null || (refresh && busy())) return; // what began while it was loading counts as well
+  show(view, shown === route);
+  shown = route;
 }
 
-window.addEventListener("hashchange", () => (window.scrollTo(0, 0), render()));
-setInterval(() => document.visibilityState === "visible" && render({ keepForms: true }), 3000);
+window.addEventListener("hashchange", () => {
+  say("");
+  automationPages = 1;
+  window.scrollTo(0, 0);
+  render();
+});
+setInterval(() => document.visibilityState === "visible" && render({ refresh: true }), 3000);
 render();

@@ -200,7 +200,10 @@ the language its people read. Everybody has a space of their own from the first 
 - A dock outside of the list is refused, when a task is created and again before each turn. Only the operator
   can give a space any dock; others can only give what a space of theirs reaches already.
 - A child task stays in the space of its parent. Only a person moves a task. It starts with an empty context
-  in the entry dock of the new space; its notes go along, its children stay.
+  in the entry dock of the new space; its notes go along, its children stay. Whoever sees only one of the two spaces does
+  not see the other task, and cannot close it along with its parent.
+- What is known about a thing outside of TJorch is kept for each space, so linking the same pull request neither shows nor
+  changes what another space knows. A program that says what became of it says so in all of them.
 
 **This is a rule of the server and no file permission.** All agents of one OS user can read what that user can,
 other docks included. Where that matters, give agents a user of their own
@@ -377,7 +380,8 @@ lasted, and is over only once it has been missing as long. One run creates at mo
 has needed one the longest. Exit codes other
 than 0 are failed runs, reported after two in a row. A probe runs like an agent: as the user of its automation's agent,
 with the same environment and nothing else of the server's, marked, and over only when all it started is gone. After
-five minutes, or 4 MB of output, it is ended.
+five minutes, or 4 MB of output, it is ended. Without a
+`user` that is the server's own, which can read the operator token; so only an operator sets, changes, copies or moves one.
 
 An automation states its purpose and its scope: what its tasks may do without asking. That is a text for
 their brief; the server compares nothing with it. How many questions its tasks have asked this month is
@@ -388,8 +392,12 @@ readable.
 
 - **API v1** (`/api/v1`, described in `@tjorch/client`). Lists come in pages with a cursor; they and the search
   leave out what is finished or somebody else's unless asked. Writes carry an
-  `Idempotency-Key`: the same key returns the first answer, and is refused for another request. Events and
-  output are lists or streams that go on where they broke off.
+  `Idempotency-Key`: the same key returns the first answer, and is refused for another request. One schema for each
+  write gives the client its types, the server its check and [docs/api.md](docs/api.md) its text; what it does not know is refused.
+- **Streams** (events, output, terminals) are of one kind. Each asks before everything it sends, and with every ping, whether
+  its reader may still see it; it keeps a few MB for a slow reader and then lets go, because the reader can go on where it
+  was. A log is read only as fast as it is taken. A cursor beyond the last event is refused (`cursor_ahead`): after a restore,
+  silence would look like peace.
 - **Who is asking** is found out, never read from what the caller claims: the operator token, or the one way to
   log in that `login` names: the built-in password, or a plugin, which verifies every request or sends the browser
   to a login service and says who came back. Cookie, sessions and signing out are the server's in either case.
@@ -403,8 +411,9 @@ readable.
   plugin of a few lines, not a rule of the core. An event a plugin cannot handle is set aside after five tries and
   reported. They provide checks, events for automations, agents, a login and the choice of accounts.
 - **A plugin is a folder with a manifest** and runs inside the server. So it runs only after an operator added it,
-  from a copy whose digest is compared at every start; a dock can only offer one. Whatever goes wrong with it
-  switches it off with a reason and takes back what it had added ([docs/plugins.md](docs/plugins.md)).
+  from a copy whose digest is compared at every start; a dock can only offer one. Whatever it throws, also in work it left
+  behind, switches it off with a reason and takes back what it had added; the server knows by the asynchronous
+  context whose code it was. What cannot be blamed on a plugin ends the server ([docs/plugins.md](docs/plugins.md)).
 
 What an agent may not do is enforced by tokens at the API. An agent that runs as the server's own user can read
 the operator token and get around that; one with a `user` of its own cannot.

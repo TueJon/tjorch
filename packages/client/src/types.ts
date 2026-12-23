@@ -3,6 +3,8 @@
  * share these definitions; nothing here has behaviour.
  */
 
+import type { Ending } from "./requests.js";
+
 /**
  * Who did something. A `person` has been verified by the server's authentication; a `service` is a
  * plugin or a program with a login of its own; an `agent` is named by its task;
@@ -221,17 +223,6 @@ export interface Evidence {
 /** A decision as lists show it. `GET /decisions/:id` has the evidence. */
 export type DecisionSummary = Omit<Decision, "evidence"> & { hasEvidence: boolean; task: Pick<Task, "id" | "title" | "project" | "state"> };
 
-export interface DecisionInput {
-  title: string;
-  background: string;
-  details?: string | null;
-  options?: Array<{ id?: string; label: string; effect: string; recommended?: boolean }>;
-  evidence?: Partial<Evidence> | null;
-  premise?: { name: string; args?: Record<string, unknown> } | null;
-  /** Without it the server's default for waits on a person applies. */
-  until?: string;
-}
-
 export interface Answer {
   /** Id of the chosen option, or null. */
   option: string | null;
@@ -246,17 +237,6 @@ export interface Answer {
   effectiveAt: string;
 }
 
-/** One answer in a batch: an option, a text, both, or a rejection. `revision` is the one the person saw. */
-export interface AnswerInput {
-  decision: number;
-  revision: number;
-  option?: string;
-  text?: string;
-  reject?: boolean;
-  /** With a rejection, which closes the task: what becomes of unfinished tasks created from it; needed if there are any. */
-  children?: "close" | "keep";
-}
-
 /** `changed`: the decision was changed or withdrawn after it was shown; nothing was applied. */
 export interface AnswerResult {
   decision: number;
@@ -264,9 +244,6 @@ export interface AnswerResult {
   /** The decision as it is now, so a client can show it again. */
   current: Decision;
 }
-
-/** One answer: that to the question as it was at this revision. Taking it back begins a new revision, so there is never a second one. */
-export type AnswerRef = Pick<AnswerInput, "decision" | "revision">;
 
 /** `too_late`: the answer has taken effect. `changed`: the question has another answer by now, which stays. */
 export interface TakeBackResult {
@@ -287,33 +264,11 @@ export interface Snooze {
   at: string;
 }
 
-export interface SnoozeInput {
-  until?: string;
-  forTask?: number;
-  check?: { name: string; args?: Record<string, unknown> };
-  reason?: string;
-}
-
 /** A condition the server can look up, e.g. `github:ci`, provided by a plugin or built in. */
 export interface CheckRef {
   name: string;
   args: Record<string, unknown>;
 }
-
-/**
- * The explicit next action an agent chooses to end its turn. `notes` are for whoever continues: the
- * next turn often starts without this one's memory. Every ending but `done` needs them, either here
- * or from a checkpoint of the same turn.
- */
-export type EndTurn = { notes?: string } & Ending;
-
-export type Ending =
-  | { kind: "fresh" }
-  | { kind: "ask"; decision: DecisionInput }
-  | { kind: "wait"; reason: string; until?: string; forTask?: number; forChildren?: boolean; check?: { name: string; args?: Record<string, unknown> } }
-  | { kind: "stuck"; reason: string }
-  /** The first line of the result says what is different now; what follows is for who wants to know more. */
-  | { kind: "done"; result: string; /** Why child tasks that are not finished go on without it. Needed if there are any. */ childrenGoOn?: string };
 
 /**
  * Where tasks live. Its members see its tasks, questions and automations, and nobody else
@@ -356,23 +311,6 @@ export interface InstructionsText {
   at: string | null;
 }
 
-export interface NewSpace {
-  /** Default: made from the title. */
-  id?: string;
-  title: string;
-  /** Whoever creates it is one as well. */
-  members?: string[];
-  dock: string;
-  docks?: Array<Pick<SpaceDock, "id"> & Partial<SpaceDock>>;
-  agent?: string | null;
-  model?: string | null;
-  language?: string | null;
-  worktree?: boolean;
-}
-
-/** `revision` is the one the edit was based on. */
-export type SpacePatch = Partial<Omit<NewSpace, "id">> & { revision: number };
-
 /** A dock of this machine: a workspace with the instructions, skills and tools of an agent. */
 export interface DockInfo {
   id: string;
@@ -391,8 +329,6 @@ export interface Write {
   /** What the worktree's branch starts from. Default: the parent task's branch, else the default branch. */
   base: string | null;
 }
-
-export type WriteInput = Pick<Write, "directory"> & Partial<Write>;
 
 /** A checkout a task keeps for itself until it is finished. */
 export interface Lock {
@@ -491,9 +427,6 @@ export interface Reference {
   state: string | null;
   updatedAt: string;
 }
-
-/** What is not given stays as it was. */
-export type ReferenceInput = Pick<Reference, "kind" | "id"> & Partial<Pick<Reference, "url" | "title" | "state">>;
 
 export interface ReferenceGroup {
   reference: Reference;
@@ -697,26 +630,6 @@ export interface TaskEvent {
   at: string;
 }
 
-export interface NewTask {
-  goal: string;
-  /** Default: that of the space, else of the server. */
-  agent?: string;
-  /** Default: that of the parent task, else the own space of whoever creates it. */
-  space?: string;
-  /** Docks of the space it needs besides those every task has. */
-  docks?: string[];
-  /** Default: the checkout the entry dock lies in. */
-  writes?: WriteInput[];
-  title?: string;
-  parentId?: number;
-  urgent?: boolean;
-  budget?: { turns?: number | null; tokens?: number | null };
-  model?: string | null;
-  project?: string | null;
-  /** The person it works for. Default: whoever creates it, or the person its parent works for. */
-  person?: string;
-}
-
 /** One entry of a turn's output, parsed from what the agent CLI printed. */
 export type Entry = { seq: number; at: string } & (
   | { type: "text"; text: string; stream?: "stderr" }
@@ -811,33 +724,6 @@ export interface AutomationEvent {
 
 /** An automation as lists show it. */
 export type AutomationSummary = Automation & { lastRun: AutomationRun | null; questionsThisMonth: number };
-
-export interface NewAutomation {
-  /** Default: what `schedule` or `event` says, else `manual`. The trigger `event` without an `event` gives it a webhook. */
-  trigger?: AutomationTrigger;
-  schedule?: string | null;
-  event?: string | null;
-  goal: string;
-  /** Default: that of the space, else of the server. */
-  agent?: string;
-  /** Default: the own space of whoever creates it. */
-  space?: string;
-  docks?: string[];
-  writes?: WriteInput[];
-  timezone?: string | null;
-  title?: string;
-  probe?: string[] | null;
-  purpose?: string | null;
-  scope?: string | null;
-
-  /** Default 168, a week. */
-  remindAfterHours?: number;
-  /** Default 60. */
-  catchUpMinutes?: number;
-  project?: string | null;
-  /** Default: whoever creates it. */
-  person?: string;
-}
 
 export interface AutomationRun {
   id: number;
@@ -1004,4 +890,4 @@ export interface Pause {
   at: string;
 }
 
-export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict" | "unfinished_children";
+export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict" | "cursor_ahead" | "unfinished_children";

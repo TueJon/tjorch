@@ -47,18 +47,18 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
 
   // ---- with a password
   route("POST", "/login", async (r) => {
-    const id = String(r.body.person ?? "").trim();
-    await people.verify(id, String(r.body.password ?? ""), people.marked(id, cookieOf(allowed, r.req, "known")));
+    const id = r.body.person.trim();
+    await people.verify(id, r.body.password, people.marked(id, cookieOf(allowed, r.req, "known")));
     return enter(r, people.begin(id));
   }, anybody);
   route("POST", "/login/invitation", async (r): Promise<InvitationResponse> => {
-    const token = String(r.body.token ?? "");
+    const { token, password } = r.body;
     const { id, name } = people.invited(token);
-    if (r.body.password === undefined) return { person: id, name, you: null };
-    return { person: id, name, ...enter(r, people.begin(await people.accept(token, r.body.password, r.body.name))) };
+    if (password === undefined) return { person: id, name, you: null };
+    return { person: id, name, ...enter(r, people.begin(await people.accept(token, password, r.body.name))) };
   }, anybody);
   route("POST", "/login/password", async (r): Promise<LoggedInResponse> => {
-    await people.changePassword(r.by.id, String(r.body.old ?? ""), r.body.new, r.login ?? "operator token");
+    await people.changePassword(r.by.id, r.body.old ?? "", r.body.new, r.login ?? "operator token");
     return r.login ? enter(r, people.begin(r.by.id)) : { you: r.identity! };
   }, { external: true });
 
@@ -126,7 +126,7 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
     const { person, token } = people.invite(r.body, r.by);
     return { person, link: `${allowed.best(r.req.headers.host)}/#invitation=${token}` };
   }, operator);
-  route("POST", "/people/remove", (r): RemovedPersonResponse => ({ stopped: people.remove(String(r.body.id ?? ""), r.by), people: people.list() }), operator);
+  route("POST", "/people/remove", (r): RemovedPersonResponse => ({ stopped: people.remove(r.body.id, r.by), people: people.list() }), operator);
 }
 
 function goTo(res: ServerResponse, location: string): void {

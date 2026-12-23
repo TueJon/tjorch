@@ -180,6 +180,21 @@ describe("a broken plugin", () => {
     await expect(api.checkPlugins("nope")).rejects.toMatchObject({ status: 404 });
   });
 
+  it("cannot do something once that waits for anything, because the rest would not be part of it", async () => {
+    const { api, engine } = await start({ agents: { a: { command: "true" } } });
+    const said = join(temp("said"), "said");
+    await api.addPlugin(plugin("late", `
+      const { appendFileSync } = await import("node:fs");
+      const create = () => api.tasks.create({ goal: "g", writes: [] });
+      const later = () => new Promise((resolve) => setTimeout(resolve, 10));
+      for (const [key, commands] of Object.entries({ a: async () => (create(), await later(), create()), b: () => (create(), later()), c: () => create().id })) {
+        try { appendFileSync(${JSON.stringify(said)}, key + ": " + api.once(key, commands) + "\\n"); } catch (err) { appendFileSync(${JSON.stringify(said)}, key + ": " + err.message + "\\n"); }
+      }`, { provides: ["events"] }));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(readFileSync(said, "utf8")).toMatch(/^a: once\("a"\) takes a function that waits for nothing.*\nb: once\("b"\) takes .*\nc: \d+\n$/);
+    expect(engine.listTasks()).toHaveLength(1);
+  });
+
   it("can do nothing any more once it is off", async () => {
     const { api, dataDir } = await start();
     await api.addPlugin(plugin("ghost", `setTimeout(() => { try { api.tasks.list(); globalThis.ghost = "still works"; } catch (err) { globalThis.ghost = err.message; } }, 100); throw new Error("no luck");`));

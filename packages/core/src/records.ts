@@ -157,13 +157,12 @@ export class Records extends Store {
     const args: Array<number | string> = [filter.after ?? 0];
     if (filter.taskId !== undefined) (where.push("task_id = ?"), args.push(filter.taskId));
     if (filter.spaces !== undefined) {
-      // What belongs to no task names its space, or concerns everybody. A reference is as visible as the tasks about it.
+      // What belongs to no task names its space, or concerns everybody. That of a reference was not noted at first; those old ones are for nobody.
       const mine = (space: string) => `${space} in (select value from json_each(?))`;
-      const tasks = (ids: string) => `exists (select 1 from tasks t where t.id in (${ids}) and ${mine("t.space_id")})`;
-      where.push(`case when task_id is not null then ${tasks("events.task_id")}
-        when kind = 'reference.changed' then ${tasks("select x.task_id from task_refs x join refs r on r.id = x.ref where r.kind = payload ->> '$.reference.kind' and r.ref_id = payload ->> '$.reference.id'")}
-        else payload ->> '$.space' is null or ${mine("payload ->> '$.space'")} end`);
-      args.push(...Array<string>(3).fill(JSON.stringify(filter.spaces)));
+      where.push(`case when task_id is not null then exists (select 1 from tasks t where t.id = events.task_id and ${mine("t.space_id")})
+        when kind != 'reference.changed' and payload ->> '$.space' is null then 1
+        else ${mine("payload ->> '$.space'")} end`);
+      args.push(...Array<string>(2).fill(JSON.stringify(filter.spaces)));
     }
     return this.all(`select * from events where ${where.join(" and ")} order by id limit ?`, ...args, filter.limit ?? 500).map(rowToEvent);
   }

@@ -216,7 +216,7 @@ export class Automations {
     if (Buffer.byteLength(text) > MAX_EVENT) throw new CommandError("invalid_input", `the event is larger than ${MAX_EVENT / 1000} kB; send what the agent needs to begin, and where it finds the rest`);
     this.engine.run("insert or ignore into automation_runs (automation_id, slot, at, outcome, event) values (?, ?, ?, 'due', ?)", id, `event:${key}`, this.engine.stamp(), text);
     this.startDue();
-    return this.rowToRun(this.engine.one("select * from automation_runs where automation_id = ? and slot = ?", id, `event:${key}`)!);
+    return this.rowToRun(this.engine.one("select * from automation_runs where automation_id = ? and slot = ?", id, `event:${key}`)!, TJORCH);
   }
 
   /** An event of a plugin, for every automation that listens to it. */
@@ -237,31 +237,31 @@ export class Automations {
   }
 
   /** The automation with its latest runs, its findings and the questions its tasks asked this month. */
-  detail(id: number): { automation: Automation; runs: Page<AutomationRun>; findings: Finding[]; questionsThisMonth: number } {
+  detail(by: Actor, id: number): { automation: Automation; runs: Page<AutomationRun>; findings: Finding[]; questionsThisMonth: number } {
     const automation = this.get(id);
-    return { automation, runs: this.runs(id, { limit: 20 }), findings: this.findings.page(automation, { limit: 50 }).items, questionsThisMonth: this.engine.decisions.askedThisMonth(id) };
+    return { automation, runs: this.runs(by, id, { limit: 20 }), findings: this.findings.page(automation, { limit: 50 }).items, questionsThisMonth: this.engine.decisions.askedThisMonth(id) };
   }
 
-  /** The runs, newest first. */
-  runs(id: number, request: PageRequest = {}): Page<AutomationRun> {
-    return page(this.engine, { select: "select * from automation_runs", where: [["automation_id = ?", id]], order: ["id"], row: (r) => this.rowToRun(r) }, request);
+  /** The runs, newest first, with those of their tasks that somebody sees. */
+  runs(by: Actor, id: number, request: PageRequest = {}): Page<AutomationRun> {
+    return page(this.engine, { select: "select * from automation_runs", where: [["automation_id = ?", id]], order: ["id"], row: (r) => this.rowToRun(r, by) }, request);
   }
 
   /** Automations as clients list them, each with its last run. */
-  page(filter: { person?: string; spaces?: string[] }, request: PageRequest): Page<AutomationSummary> {
+  page(by: Actor, filter: { person?: string; spaces?: string[] }, request: PageRequest): Page<AutomationSummary> {
     return page(
       this.engine,
       {
         select: "select * from automations",
         where: [["removed_at is null"], filter.person !== undefined && ["person = ?", filter.person], inSpaces("space_id", filter.spaces)],
         order: ["id"],
-        row: (r) => ({ ...rowToAutomation(r), lastRun: this.runs(r.id as number, { limit: 1 }).items[0] ?? null, questionsThisMonth: this.engine.decisions.askedThisMonth(r.id as number) }),
+        row: (r) => ({ ...rowToAutomation(r), lastRun: this.runs(by, r.id as number, { limit: 1 }).items[0] ?? null, questionsThisMonth: this.engine.decisions.askedThisMonth(r.id as number) }),
       },
       request,
     );
   }
 
-  private rowToRun(r: Row): AutomationRun {
+  private rowToRun(r: Row, by: Actor): AutomationRun {
     const tasks = this.engine.all("select * from tasks where run_id = ? order by id", r.id as number).map(rowToTask);
     // What the run cost: the tasks it created and everything created from those.
     const cost = tasks.map((t) => this.engine.subtreeUsage(t.id)).reduce((sum, c) => ({ turns: sum.turns + c.turns, tokens: sum.tokens + c.tokens }), { turns: 0, tokens: 0 });
@@ -275,7 +275,8 @@ export class Automations {
       missedBefore: r.missed as number,
       reported: (r.reported as number | null) ?? null,
       output: (r.output as string | null) ?? null,
-      tasks: tasks.map(({ id, title, state, result }) => ({ id, title, state, result })),
+      // A person may have moved one to a space others do not see.
+      tasks: tasks.filter((t) => this.engine.spaces.sees(by, t.space)).map(({ id, title, state, result }) => ({ id, title, state, result })),
       cost,
     };
   }
@@ -292,7 +293,7 @@ export class Automations {
     if (!row) return this.start(automation, Number(this.engine.run("insert into automation_runs (automation_id, slot, at, outcome) values (?, ?, ?, 'due')", id, slot, this.engine.stamp()).lastInsertRowid), slot, by);
     const active = this.active.get(id);
     if (active?.slot === slot) await active.done;
-    return this.getRun(row.id as number);
+    return this.getRun(row.id as number, by);
   }
 
   /**
@@ -367,8 +368,8 @@ export class Automations {
     while (this.active.size) await Promise.all([...this.active.values()].map((a) => a.done));
   }
 
-  private getRun(id: number): AutomationRun {
-    return this.rowToRun(this.engine.one("select * from automation_runs where id = ?", id)!);
+  private getRun(id: number, by: Actor): AutomationRun {
+    return this.rowToRun(this.engine.one("select * from automation_runs where id = ?", id)!, by);
   }
 
   /** One run per automation at a time: a slow probe that overlaps with the next run would report the same finding twice. */
@@ -382,19 +383,19 @@ export class Automations {
   }
 
   private async execute(a: Automation, runId: number, by: Actor): Promise<AutomationRun> {
-    const event = this.getRun(runId).event;
+    const event = this.getRun(runId, by).event;
     if (!a.probe) {
       if (event) return this.finish(a, runId, by, "task", { event });
       // Without a probe nothing tells one run's work from the next one's. A run while the last task is still at work would only pile up.
-      const last = this.engine.one("select id from tasks where automation_id = ? and run_id is not null and finished_at is null limit 1", a.id);
+      const last = this.engine.one("select id, space_id from tasks where automation_id = ? and run_id is not null and finished_at is null limit 1", a.id);
       if (last) {
         const wait = this.engine.activeWait(last.id as number);
-        return this.finish(a, runId, by, "skipped", { output: `task ${last.id} of an earlier run is not finished yet${wait ? `; it waits for ${wait.sentence}` : ""}` });
+        return this.finish(a, runId, by, "skipped", { output: `task ${last.id} of an earlier run is not finished yet${wait && last.space_id === a.space ? `; it waits for ${wait.sentence}` : ""}` });
       }
       return this.finish(a, runId, by, "task", {});
     }
     const probe = await this.probe(a, runId, event).catch((err: Error) => ({ stdout: "", error: err.message }));
-    if (!probe) return this.getRun(runId);
+    if (!probe) return this.getRun(runId, by);
     if (probe.error !== null) return this.finish(a, runId, by, "error", { output: probe.error.slice(-MAX_OUTPUT) });
     let reports: Report[];
     try {
@@ -493,7 +494,7 @@ export class Automations {
         engine.run("update automations set error = null where id = ?", a.id);
       }
       engine.emit(null, null, by, "automation.run", { automationId: a.id, space: a.space, runId, outcome });
-      return this.getRun(runId);
+      return this.getRun(runId, by);
     });
   }
 }

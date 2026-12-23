@@ -6,6 +6,7 @@ import { API_PREFIX, type Identity, type TerminalClientMessage, type TerminalSer
 import { asUser, CommandError, MARKER, endMarked, insist, insistEnded, newMarker, signalMarked, type Argv, type Engine } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import type { Authentication } from "./identity.js";
+import { socketStream, type Stream } from "./stream.js";
 
 export interface TerminalsOptions {
   engine: Engine;
@@ -22,14 +23,16 @@ interface Terminal {
   process: IPty | null;
   /** The end of everything the terminal has printed, replayed to a client that connects. */
   replay: string;
-  /** Connected clients, each with whether it may control the terminal right now. */
-  clients: Map<WebSocket, () => boolean>;
+  /** Connected clients, each with the way to it and whether it may control the terminal right now. */
+  clients: Map<WebSocket, { stream: Stream; holds: () => boolean }>;
   controller: WebSocket | null;
   cols: number;
   rows: number;
   /** Marks the processes of the terminal, and says whose they are. */
   marker: string;
   exited: Promise<void>;
+  /** It is being ended here, so its clients hear why instead of that the CLI is gone. */
+  ending: boolean;
 }
 
 /**
@@ -57,12 +60,14 @@ export class Terminals {
 
   /**
    * Connects a client to the terminal of a session, starting the CLI if it is not running. Only the
-   * person who holds the session can control it; anybody else watches. That is looked up with every
-   * message, so a client that is left open types nothing after the session has changed hands.
+   * person who holds the session can control it; anybody else in the space watches. Both are looked up with every
+   * message, so a client that is left open types nothing after the session has changed hands, and sees nothing after leaving the space.
    */
   async attach(sessionId: number, socket: WebSocket, identity: Identity): Promise<void> {
-    const holds = () => identity.kind === "person" && this.options.engine.getSession(sessionId).heldBy === identity.id;
-    const send = (message: TerminalServerMessage) => socket.readyState === socket.OPEN && socket.send(JSON.stringify(message));
+    const { engine } = this.options;
+    const space = () => engine.getTask(engine.getSession(sessionId).taskId).space;
+    const sees = () => engine.spaces.sees(identity, space());
+    const holds = () => sees() && identity.kind === "person" && engine.getSession(sessionId).heldBy === identity.id;
     // Messages may arrive while the CLI is still starting; they are handled once the terminal exists.
     let terminal: Terminal | undefined;
     const early: TerminalClientMessage[] = [];
@@ -88,7 +93,7 @@ export class Terminals {
     };
     socket.on("message", receive);
     try {
-      this.options.engine.spaces.require(identity, "sessions", sessionId);
+      engine.spaces.require(identity, "sessions", sessionId);
     } catch (err) {
       return socket.close(4409, (err as Error).message);
     }
@@ -101,20 +106,21 @@ export class Terminals {
     // The client may have gone while the CLI was starting. The terminal runs on; the next client gets it.
     if (socket.readyState !== socket.OPEN) return;
     const t = terminal;
-    t.clients.set(socket, holds);
+    const stream = socketStream(socket, sees);
+    t.clients.set(socket, { stream, holds });
     if (!t.controller && holds()) t.controller = socket;
-    send({ type: "hello", replay: t.replay, controller: t.controller === socket, cols: t.cols, rows: t.rows, running: t.process !== null });
+    say(stream, { type: "hello", replay: t.replay, controller: t.controller === socket, cols: t.cols, rows: t.rows, running: t.process !== null });
     socket.on("close", () => {
       // Losing a client changes nothing for the terminal. It keeps running; control passes on.
       t.clients.delete(socket);
-      if (t.controller === socket) this.setController(t, [...t.clients].find(([, mayControl]) => mayControl())?.[0] ?? null);
+      if (t.controller === socket) this.setController(t, [...t.clients].find(([, client]) => client.holds())?.[0] ?? null);
     });
     early.forEach((message) => receive(JSON.stringify(message)));
   }
 
   private setController(terminal: Terminal, socket: WebSocket | null): void {
     terminal.controller = socket;
-    for (const client of terminal.clients.keys()) if (client.readyState === client.OPEN) client.send(JSON.stringify({ type: "control", controller: client === socket } satisfies TerminalServerMessage));
+    for (const [client, { stream }] of terminal.clients) say(stream, { type: "control", controller: client === socket });
   }
 
   /** The running terminal of the session, or a new one. Only a taken-over session has a terminal. */
@@ -142,7 +148,7 @@ export class Terminals {
     // Stored before anything is started, so that a crash leaves nothing the next server cannot find.
     const marker = newMarker(argv.user ?? null);
     engine.setTerminal(sessionId, marker);
-    const terminal: Terminal = previous ?? { process: null, replay: "", clients: new Map(), controller: null, cols: 120, rows: 40, marker, exited: Promise.resolve() };
+    const terminal: Terminal = previous ?? { process: null, replay: "", clients: new Map(), controller: null, cols: 120, rows: 40, marker, exited: Promise.resolve(), ending: false };
     let child: IPty;
     try {
       const program = asUser(argv.user ?? null, { ...argv, env: { ...argv.env, [MARKER]: marker } });
@@ -154,10 +160,8 @@ export class Terminals {
     terminal.process = child;
     terminal.marker = marker;
     const limit = this.options.replayBytes ?? 256 * 1024;
-    const broadcast = (message: TerminalServerMessage) => {
-      const text = JSON.stringify(message);
-      for (const client of terminal.clients.keys()) if (client.readyState === client.OPEN) client.send(text);
-    };
+    // Whoever does not read is let go, and gets the screen again when they come back.
+    const broadcast = (message: TerminalServerMessage) => terminal.clients.forEach(({ stream }) => say(stream, message));
     child.onData((data) => {
       terminal.replay = (terminal.replay + data).slice(-limit);
       broadcast({ type: "output", data });
@@ -168,7 +172,7 @@ export class Terminals {
         await insistEnded(marker, endMarked, (why) => this.options.log?.(`the terminal of session ${sessionId} has not ended yet: ${why}`));
         terminal.process = null;
         await insist(`the end of the terminal of session ${sessionId} could not be stored`, () => engine.setTerminal(sessionId, null));
-        broadcast({ type: "exit", code: exitCode });
+        if (!terminal.ending) broadcast({ type: "exit", code: exitCode });
         resolve();
       }),
     );
@@ -176,12 +180,13 @@ export class Terminals {
     return terminal;
   }
 
-  /** Ends the CLI of a session's terminal and waits until it is gone. Clients are disconnected. */
-  async end(sessionId: number): Promise<void> {
+  /** Ends the CLI of a session's terminal and waits until it is gone. Clients are disconnected and told why. */
+  async end(sessionId: number, [code, reason]: [number, string] = [1000, "the session was handed back"]): Promise<void> {
     await this.starting.get(sessionId)?.catch(() => {});
     const terminal = this.terminals.get(sessionId);
     if (!terminal) return;
     const child = terminal.process;
+    terminal.ending = true;
     if (child) {
       // The PTY's process leads its own session, so the negative pid reaches everything it started.
       const signal = (name: NodeJS.Signals) => {
@@ -197,7 +202,7 @@ export class Terminals {
       await terminal.exited;
       clearTimeout(force);
     }
-    for (const client of terminal.clients.keys()) client.close(1000, "the session was handed back");
+    for (const client of terminal.clients.keys()) client.close(code, reason);
     this.terminals.delete(sessionId);
   }
 
@@ -205,7 +210,7 @@ export class Terminals {
   async closeAll(): Promise<void> {
     this.accepting = false;
     await Promise.allSettled(this.starting.values());
-    await Promise.all([...this.terminals.keys()].map((id) => this.end(id)));
+    await Promise.all([...this.terminals.keys()].map((id) => this.end(id, [1001, "the server stops; the session stays taken over"])));
   }
 
   /** Whether the CLI of the session's terminal is running. */
@@ -214,14 +219,18 @@ export class Terminals {
   }
 }
 
+const say = (stream: Stream, message: TerminalServerMessage) => stream.send(JSON.stringify(message));
+
 /** Serves `GET /api/v1/sessions/:id/terminal` as a WebSocket with the subprotocol `tjorch-terminal`. */
 export function serveTerminals(server: Server, options: { terminals: Terminals; authentication: Authentication; allowed: AllowedHosts }): void {
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 1_000_000, handleProtocols: (protocols) => (protocols.has("tjorch-terminal") ? "tjorch-terminal" : false) });
+  // `closeTimeout`: whoever does not answer the end of a connection within a second is cut off; a server that stops would wait for them.
+  const settings = { noServer: true, maxPayload: 1_000_000, closeTimeout: 1000 };
+  const wss = new WebSocketServer({ ...settings, handleProtocols: (protocols) => (protocols.has("tjorch-terminal") ? "tjorch-terminal" : false) });
   const path = new RegExp(`^${API_PREFIX}/sessions/(\\d+)/terminal$`);
   server.on("upgrade", async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     // A connection that breaks is an event, not an exception, but Node ends the process if nobody listens.
     socket.on("error", () => socket.destroy());
-    const refuse = (status: string) => void socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+    const refuse = (status: string) => void socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`, () => socket.destroy());
     // Only pages the server itself or a configured public address serves may open the socket; clients that are no browser send no Origin.
     if (!options.allowed.host(req.headers.host) || !options.allowed.page(req.headers.origin)) return refuse("403 Forbidden");
     const match = path.exec((req.url ?? "").split("?")[0]!);

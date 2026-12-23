@@ -145,7 +145,7 @@ describe("task lifecycle", () => {
     const old = openDb(join(root, "old.db"));
     old.exec("pragma application_id = 0; pragma user_version = 1"); // as tjorch 0.1 left it
     old.close();
-    expect(() => openDb(join(root, "old.db"))).toThrow(/written by another version of tjorch/);
+    expect(() => openDb(join(root, "old.db"))).toThrow(/from the first published source of tjorch .* start with a new data directory/);
   });
 });
 
