@@ -465,6 +465,34 @@ describe("worktrees", () => {
     await expect(prepare(create({}, "nope"))).rejects.toThrow(/no branch or commit "nope"/);
   });
 
+  it("start from what is at the remote now; if it cannot be reached, the agent is told", async () => {
+    const { git, create, checkouts, repo, root, engine } = repository();
+    const remote = join(root, "remote.git");
+    git("clone", "-q", "--bare", repo, remote), git("remote", "add", "origin", remote), git("fetch", "-q", "origin");
+    git("commit", "-q", "--allow-empty", "-m", "news"), git("push", "-q", remote, "main"), git("reset", "-q", "--hard", "HEAD~1");
+    const subject = (task: Task) => git("log", "-1", "--format=%s", `tjorch/task-${task.id}`);
+    const brief = (task: Task, from = checkouts) => renderBrief(engine.briefData(engine.claim(task.id, { adapter: "a", account: "a", cwd: "/" })!.turn.id), from.of(task));
+    const [one, two] = [create(), create()];
+    await Promise.all([checkouts.prepare(one), checkouts.prepare(two)]);
+    expect([subject(one), subject(two)]).toEqual(["news", "news"]);
+    expect(brief(one)).not.toContain("could not be fetched");
+    git("remote", "set-url", "origin", join(root, "gone.git"));
+    const three = create();
+    await checkouts.prepare(three);
+    expect(subject(three)).toBe("news");
+    expect(brief(three)).toMatch(/What is new at origin could not be fetched \(fatal: .*gone\.git.*\), so it may start from an old state/);
+    // A remote that does not answer is not waited for.
+    git("remote", "set-url", "origin", "ext::sleep 60"), git("config", "protocol.ext.allow", "always");
+    const impatient = new Checkouts(join(root, "worktrees"), 200);
+    const four = create();
+    await impatient.prepare(four);
+    expect(brief(four, impatient)).toContain("could not be fetched (no answer within 0.2 seconds)");
+    // A child starts from its parent's branch, for which nothing has to be fetched.
+    const child = create({ parentId: one.id });
+    await impatient.prepare(child);
+    expect(impatient.of(child)[0]!.outdated).toBeNull();
+  });
+
   it("are not taken for a task's own just because the directory has the right name", async () => {
     const { create, prepare, root } = repository();
     const task = create();

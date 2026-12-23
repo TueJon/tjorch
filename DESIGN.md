@@ -201,7 +201,8 @@ lets those in and comes first again afterwards, but never beside a turn that run
 person at the terminal of a session. Who starts gets a checkout before anything is prepared and gives it back
 if nothing comes of it. With `worktree` a task gets a git worktree on the branch
 `tjorch/task-<id>` instead, starting from its parent's branch, the default branch or a named base; a worktree
-with uncommitted work is never removed.
+with uncommitted work is never removed. Before it is made, `origin` is fetched, for 20 seconds at most. If that fails,
+the task starts from what is there and its brief says so.
 
 ## What starts, and when
 

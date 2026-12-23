@@ -71,7 +71,7 @@ function docks({ task, docks, space }: BriefData): string[] {
 
 function places(checkouts: Checkout[]): string[] {
   if (!checkouts.length) return ["Nowhere: this task only reads. Other tasks may be changing what you see."];
-  return checkouts.map((c) => `- ${c.path}${c.branch ? `, your own worktree of ${c.checkout} on the branch ${c.branch}` : ", reserved for you until this task is finished"}`);
+  return checkouts.map((c) => `- ${c.path}${c.branch ? `, your own worktree of ${c.checkout} on the branch ${c.branch}${c.outdated ? `. What is new at origin could not be fetched (${c.outdated}), so it may start from an old state: try \`git fetch\`, and say in your result if you built on it` : ""}` : ", reserved for you until this task is finished"}`);
 }
 
 function reasons(data: BriefData): string[] {

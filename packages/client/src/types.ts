@@ -393,6 +393,8 @@ export interface Checkout {
   /** The worktree's branch; null when the task works in the checkout itself. */
   branch: string | null;
   base: string | null;
+  /** Why the repository could not be brought up to date when the worktree was made; it may start from an old state. */
+  outdated: string | null;
 }
 
 export interface Task {

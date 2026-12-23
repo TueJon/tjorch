@@ -75,7 +75,12 @@ const branchOf = (taskId: number): string => `tjorch/task-${taskId}`;
  * `tjorch/task-<id>`.
  */
 export class Checkouts {
-  constructor(private readonly root: string) {}
+  /** What went wrong when the worktrees at these paths were made; their agents have to know. */
+  private readonly outdated = new Map<string, string>();
+  private readonly fetches = new Map<string, Promise<string | null>>();
+
+  /** `fetchMs` is how long a remote may take. A start that waits for it keeps no other from starting. */
+  constructor(private readonly root: string, private readonly fetchMs = 20_000) {}
 
   /** Where a task writes. Creates nothing. */
   of(task: Pick<Task, "id" | "writes">): Checkout[] {
@@ -83,7 +88,7 @@ export class Checkouts {
       // Repositories may share a name; the number keeps their worktrees apart.
       const name = `${i ? `${i + 1}-` : ""}${basename(directory)}`;
       return worktree ? { checkout: directory, path: join(this.root, `task-${task.id}`, name), branch: branchOf(task.id), base } : { checkout: directory, path: directory, branch: null, base: null };
-    });
+    }).map((c) => ({ ...c, outdated: this.outdated.get(c.path) ?? null }));
   }
 
   /** Creates the worktrees that do not exist yet. Repeatable: called before every turn. */
@@ -100,7 +105,7 @@ export class Checkouts {
         continue;
       }
       // A reopened task finds its branch again.
-      const from = (await exists(git, checkout, `refs/heads/${branch}`)) ? [path, branch] : ["-b", branch, path, await this.startOf(git, task, checkout, base)];
+      const from = (await exists(git, checkout, `refs/heads/${branch}`)) ? [path, branch] : ["-b", branch, path, await this.startOf(git, task, checkout, base, () => this.fetch(user, checkout, path))];
       await git(checkout, "worktree", "add", "--no-track", ...from);
     }
   }
@@ -110,20 +115,50 @@ export class Checkouts {
    * created from, else the repository's default branch. Never what happens to be checked out in the
    * shared checkout: that may be somebody's half-done work.
    */
-  private async startOf(git: Git, task: Task, checkout: string, base: string | null): Promise<string> {
+  private async startOf(git: Git, task: Task, checkout: string, base: string | null, fetch: () => Promise<void>): Promise<string> {
     if (base) {
+      await fetch();
       if (!base.startsWith("-") && (await exists(git, checkout, base))) return base;
       throw new Error(`${checkout} has no branch or commit "${base}" to start from`);
     }
     if (task.parentId !== null && (await exists(git, checkout, `refs/heads/${branchOf(task.parentId)}`))) return branchOf(task.parentId);
-    for (const ref of ["refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"]) if (await exists(git, checkout, ref)) return ref;
+    await fetch();
+    for (const ref of ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"]) if (await exists(git, checkout, ref)) return ref;
     throw new Error(`${checkout} has no default branch (origin/HEAD, main or master); name the base of the worktree`);
+  }
+
+  /**
+   * Gets what is new at `origin`, so that a task does not start from what the repository knew last week. A remote that
+   * cannot be reached stops nobody: the worktree at `path` starts from what is there, and its agent is told.
+   */
+  private async fetch(user: string | null, checkout: string, path: string): Promise<void> {
+    // Two at a time in one repository get into each other's way; both want the same.
+    const running = this.fetches.get(checkout) ?? this.fetchOrigin(user, checkout).finally(() => this.fetches.delete(checkout));
+    this.fetches.set(checkout, running);
+    const problem = await running;
+    if (problem !== null) this.outdated.set(path, problem);
+  }
+
+  private async fetchOrigin(user: string | null, checkout: string): Promise<string | null> {
+    const git = (args: string[], timeout?: number) => outputOf(user, "env", ["GIT_TERMINAL_PROMPT=0", "git", "-C", checkout, ...args], { timeout });
+    if (!(await git(["remote"])).split("\n").includes("origin")) return null;
+    try {
+      await git(["fetch", "--quiet", "origin"], this.fetchMs);
+      return null;
+    } catch (err) {
+      const { killed, stderr, message } = err as { killed?: boolean; stderr?: string; message: string };
+      if (killed) return `no answer within ${this.fetchMs / 1000} seconds`;
+      return (stderr?.trim() || message).split("\n")[0]!.replace(/\/\/[^/@\s]*@/, "//").slice(0, 200); // no login that stands in the address
+    }
   }
 
   /** Removes the task's worktrees. Not by force: one with uncommitted work stays, and git says why. The branches always stay. */
   async release(task: Task, user: string | null = null): Promise<void> {
     const git = gitOf(user);
-    for (const { checkout, path, branch } of this.of(task)) if (branch !== null && existsSync(join(this.root, `task-${task.id}`))) await git(checkout, "worktree", "remove", path);
+    for (const { checkout, path, branch } of this.of(task)) {
+      if (branch !== null && existsSync(join(this.root, `task-${task.id}`))) await git(checkout, "worktree", "remove", path);
+      this.outdated.delete(path);
+    }
   }
 }
 
