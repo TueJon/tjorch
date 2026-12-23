@@ -659,6 +659,30 @@ export const MIGRATIONS: string[] = [
   create index attachments_hash on attachments(hash) where gone = 0;
   create index attachments_waiting on attachments(created_at) where task_id is null;
   `,
+
+  // How much was stored on each day, to say how fast it grows.
+  "create table storage_days (day text primary key, bytes integer not null) without rowid",
+
+  // Operators are told about the server itself, which is no matter of a task.
+  `
+  create table push_notes_of_any (
+    id integer primary key,
+    device integer not null references push_devices(id) on delete cascade,
+    kind text not null,
+    about integer not null,
+    round integer not null,
+    task_id integer references tasks(id),
+    state text not null,
+    tries integer not null default 0,
+    at text not null,
+    unique (device, kind, about, round)
+  );
+  insert into push_notes_of_any select id, device, kind, about, round, task_id, state, tries, at from push_notes;
+  drop table push_notes;
+  alter table push_notes_of_any rename to push_notes;
+  create index push_notes_task on push_notes(task_id) where state in ('queued', 'sent');
+  create index push_notes_due on push_notes(device) where state in ('queued', 'clearing');
+  `,
 ];
 
 /** Why this version cannot work with a database, null if it can. */

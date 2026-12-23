@@ -107,6 +107,44 @@ export interface LoginInfo {
   you: Identity | null;
 }
 
+/** Something about the server that gets tight, for operators. It is there as long as that lasts. */
+export interface Warning {
+  /** `storage`: what the server may store (`maxStorageGb`). `disk`: the disk of its data directory. `memory`: that of its container or service. `ended`: it was ended for lack of memory within the last day. */
+  kind: "storage" | "disk" | "memory" | "ended";
+  text: string;
+  since: string;
+}
+
+/** Megabytes, 1024 of them in a gigabyte as in `TJORCH_MEMORY=1g`: what the server and all it has started use, without the kernel's cache of files, and the limit of the container or service it runs in, null if there is none. */
+export interface MemoryUse {
+  usedMb: number;
+  limitMb: number | null;
+}
+
+/** What the server stores, in bytes. */
+export interface StorageUse {
+  /** The size of its file, and how much of that is room of deleted rows, which is used again. */
+  database: { bytes: number; free: number };
+  /** Equal files count once. */
+  attachments: number;
+  copies: number;
+  /** What counts for the limit: all three without what is free in the database. */
+  total: number;
+  /** `maxStorageGb`; null if there is none. */
+  limit: number | null;
+  /** The disk of the data directory, with whatever else is on it. */
+  disk: { bytes: number; free: number };
+}
+
+/** What belongs to a task or space, in bytes: of the database about, and an attachment that several tasks have counts for each. */
+export interface StoredFor {
+  database: number;
+  attachments: number;
+  /** On the machine its agents run on. */
+  output: number;
+  worktrees: number;
+}
+
 /** What somebody wants to be told on their devices. Everything is on until they say otherwise. */
 export interface PushSettings {
   /** A question for them, or a task of theirs that does not go on without a person. */
@@ -130,11 +168,13 @@ export interface PushDevice {
 
 /** What the service worker of a web UI gets, encrypted for that browser alone. The words are up to the web UI. */
 export interface PushMessage {
-  /** `question` and `stuck`: a task waits for the person, with a question or because it cannot go on. `done`: a task of theirs is. */
-  kind: "question" | "stuck" | "done" | "test";
+  /** `question` and `stuck`: a task waits for the person, with a question or because it cannot go on. `done`: a task of theirs is. `warning`: something about the server gets tight, for operators; `title` says what. */
+  kind: "question" | "stuck" | "done" | "warning" | "test";
   task?: number;
   /** With a question. */
   decision?: number;
+  /** Which one, with a warning. */
+  warning?: number;
   /** Of the question or the task. Left out with the name of the space if the person wants no content. */
   title?: string;
   space?: string;

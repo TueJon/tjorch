@@ -1,7 +1,7 @@
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TjorchError } from "@tjorch/client";
-import { BUILD, operatorToken, serve, type Running } from "@tjorch/server";
+import { BUILD, operatorToken, reportFullHeap, serve, type Running } from "@tjorch/server";
 import { TURN_HELP, turnCommand } from "./agent.js";
 import { dataDir, loadConfig } from "./config.js";
 import { personCommand, pluginCommand } from "./admin.js";
@@ -161,6 +161,7 @@ export async function main(argv: string[]): Promise<number> {
 async function serveCommand(): Promise<number> {
   const dir = dataDir();
   const config = loadConfig(dir);
+  reportFullHeap(dir);
   const binDir = resolve(dirname(fileURLToPath(import.meta.url)), "../bin");
   // The signal handlers are in place before the server recovers anything, so a stop during startup is orderly too.
   let running: Running | undefined;

@@ -14,10 +14,12 @@ import { firstDock } from "./first-dock.js";
 import { Gate } from "./gate.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
+import { Memory } from "./memory.js";
 import { People } from "./people.js";
 import { PluginHttp } from "./plugin-http.js";
 import { PLUGIN_DATA, Plugins } from "./plugins.js";
 import { Push, type PushOptions } from "./push/push.js";
+import { Storage } from "./storage.js";
 import { serveTerminals, Terminals } from "./terminal.js";
 import { createUi } from "./ui.js";
 
@@ -67,6 +69,8 @@ export interface ServeOptions {
   minFreeGb?: number;
   /** The database, attachments and copies together. At 80 percent there is a warning, at 95 no new files are taken. Default 0: no limit. */
   maxStorageGb?: number;
+  /** Opens `GET /metrics` for monitoring that presents it. Without it there is no such address. */
+  metricsToken?: string;
   /** How many daily copies of the database are kept in `<dataDir>/backups`, beside one of each of the four weeks before. Default 0: none are made. */
   keepBackups?: number;
   tickMs?: number;
@@ -207,6 +211,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
 
   const gate = new Gate({ engine, dataDir: options.dataDir, minFreeGb: options.minFreeGb ?? 0, running: () => dispatcher.activeTurns, log });
+  const storage = new Storage({ engine, dataDir: options.dataDir, maxGb: options.maxStorageGb ?? 0, copies: () => backups.bytes(), log });
+  const memory = new Memory(engine, options.dataDir, log);
   const environment = { passEnv: options.passEnv, binDirs: [options.binDir, docks.binDir].filter((dir) => dir !== undefined) };
   const running = (account: string) => dispatcher.running(account);
   const inquiries = new Inquiries({ agents, accounts, running, environment, log });
@@ -233,6 +239,9 @@ export async function serve(options: ServeOptions): Promise<Running> {
     defaultAgent: options.defaultAgent,
     gate,
     backups,
+    storage,
+    memory,
+    metricsToken: options.metricsToken,
     version: VERSION,
     build: BUILD,
     log,
@@ -268,6 +277,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
     hold: () => gate.reason,
     onTick: () => {
       gate.look();
+      storage.look();
+      memory.look();
       backups.daily(engine);
       push.tick();
       if (Date.now() - prunedAt > 3_600_000) {
@@ -299,6 +310,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   };
   for (const event of mistakes) process.on(event, uncaught);
   await plugins.start();
+  memory.begin();
   // So far there was time to wait for another program that writes. From now on everything would stand still meanwhile, and whatever is refused is tried again.
   db.exec("pragma busy_timeout = 250");
   if (!authentication.kind) log(`nobody but the operator can log in: config.toml names "${login}" as the login, and no plugin of that name provides one`);
@@ -316,6 +328,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     stopRequested: gate.stopNow,
     async close() {
       gate.close();
+      storage.close();
       await Promise.all([backups.close(), push.close()]);
       await Promise.all([dispatcher.stop(), inquiries.close()]);
       await terminals.closeAll();

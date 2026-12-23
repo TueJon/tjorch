@@ -39,6 +39,7 @@ import {
   type SentMessageResponse,
   type SessionResponse,
   type StatusResponse,
+  type StorageResponse,
   type TakeBackResponse,
   type TaskDetail,
   type TaskQuery,
@@ -133,6 +134,8 @@ export class TjorchClient {
   stop = (minutes: number) => this.post<StopResponse>("/stop", { minutes });
   unpause = (of?: string, o?: WriteOptions) => this.post<PauseResponse>("/unpause", { of }, o);
 
+  /** What is stored, for whom, and what would make room. Only for operators. */
+  storage = () => this.get<StorageResponse>("/storage");
   /** Tokens and turns by day, by something else, or both. Days are `2026-01-31`. */
   usage = (query: { from?: string; to?: string; by?: UsageBy[]; space?: string; limit?: number } = {}) => this.get<UsageResponse>("/usage", { ...query, by: query.by?.join(",") });
   /** What is known about the quota of every account. */

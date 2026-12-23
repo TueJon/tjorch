@@ -7,12 +7,15 @@ import type { Backups } from "./backups.js";
 import type { Gate } from "./gate.js";
 import type { AllowedHosts } from "./hosts.js";
 import { Router, send, type Request } from "./http.js";
-import type { Authentication } from "./identity.js";
+import { sameSecret, type Authentication } from "./identity.js";
 import { loginRoutes } from "./login.js";
 import type { PluginHttp } from "./plugin-http.js";
 import type { Plugins } from "./plugins.js";
 import type { Push } from "./push/push.js";
 import { pushRoutes } from "./push/routes.js";
+import type { Memory } from "./memory.js";
+import { metrics } from "./metrics.js";
+import type { Storage } from "./storage.js";
 import type { createUi } from "./ui.js";
 import { LogStream, OutputReader, wantsStream } from "./stream.js";
 
@@ -41,6 +44,10 @@ export interface ApiOptions {
   ui: ReturnType<typeof createUi>;
   gate: Gate;
   backups: Backups;
+  storage: Storage;
+  memory: Memory;
+  /** Opens /metrics to whoever has it. Without it there is no such address. */
+  metricsToken?: string;
   version: string;
   build: string;
   log: (message: string) => void;
@@ -78,7 +85,7 @@ export function createApi(options: ApiOptions): Server {
   const { engine, automations } = options;
   const { decisions, references, attachments, lists, spaces } = engine;
   const startedAt = new Date().toISOString();
-  const router = new Router(engine, options.authentication, options.allowed, () => null);
+  const router = new Router(engine, options.authentication, options.allowed, () => options.storage.full);
 
   const id = (r: Request) => Number(r.params.id);
   /** Adds a route. Whatever its path names by a number has to be in a space the caller sees; one place looks, so that no route can forget it. */
@@ -139,7 +146,7 @@ export function createApi(options: ApiOptions): Server {
   const running = (account: string) => options.dispatcher().running(account);
   /** The configured agents and those of plugins, each with the accounts it runs on. */
   const agentAccounts = () => Object.entries(options.agents).map(([name, config]) => ({ name, accounts: accountsOf(name, config) }));
-  route("GET", "/status", ({ by }): StatusResponse => ({
+  route("GET", "/status", ({ by, identity }): StatusResponse => ({
     you: by,
     version: options.version,
     build: options.build,
@@ -148,6 +155,7 @@ export function createApi(options: ApiOptions): Server {
     activeTurns: options.dispatcher().activeTurns,
     pause: engine.getPause(),
     blocked: options.gate.reason,
+    warnings: identity?.operator ? [...options.storage.warnings, ...options.memory.warnings] : [],
     agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", model: config.model ?? null, accounts: accountsOf(name, config), takeOver: opensTerminal(config) })),
     accounts: options.accounts.list(running, agentAccounts().flatMap((a) => a.accounts)),
     defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
@@ -170,6 +178,7 @@ export function createApi(options: ApiOptions): Server {
   // Receipts are for the database; what these do is done to files and to the running server. Each can be repeated without harm.
   const plugins = async (): Promise<PluginsResponse> => ({ plugins: options.plugins.list(), offered: await options.plugins.offered() });
   const operator = { external: true, operator: true };
+  route("GET", "/storage", ({ by }) => options.storage.report(by), operator);
   route("GET", "/plugins", plugins, operator);
   route("POST", "/plugins/add", async (r) => (await options.plugins.add(r.body.source, r.by), plugins()), operator);
   route("POST", "/plugins/remove", async (r) => (await options.plugins.remove(r.body.id, r.body.data === true, r.by), plugins()), operator);
@@ -508,6 +517,11 @@ export function createApi(options: ApiOptions): Server {
       const health = healthOf(options);
       return send(res, health.ready || url.pathname === "/alive" ? 200 : 503, health);
     }
+    if (req.method === "GET" && url.pathname === "/metrics" && options.metricsToken) {
+      const [, token = ""] = /^Bearer (.+)$/.exec(req.headers.authorization ?? "") ?? [];
+      if (!sameSecret(token, options.metricsToken)) return send(res, 401, { error: "present the metricsToken of config.toml as `Authorization: Bearer <token>`", code: "unauthorized" });
+      return void res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" }).end(metrics({ ...options, activeTurns: options.dispatcher().activeTurns, ready: healthOf(options).ready }));
+    }
     if (req.method === "GET" && !url.pathname.startsWith(`${API_PREFIX}/`) && options.ui(req, res, url.pathname)) return;
     void router.handle(req, res, url);
   });
@@ -517,10 +531,10 @@ export function createApi(options: ApiOptions): Server {
 }
 
 /** Whether turns can be started and their results be stored. Everybody may read it, so it names no path. */
-function healthOf({ dispatcher, gate, build }: ApiOptions): HealthResponse {
+function healthOf({ dispatcher, gate, memory, build }: ApiOptions): HealthResponse {
   const { tickedAt } = dispatcher();
   const tickAgeSeconds = tickedAt === null ? null : Math.round((Date.now() - tickedAt) / 1000);
   const late = tickAgeSeconds === null ? "the server is starting" : tickAgeSeconds >= 60 ? `the tasks could not be looked through for ${tickAgeSeconds} seconds; the log says why` : null;
   const reason = gate.trouble ?? late;
-  return { ready: reason === null, reason, build, tickAgeSeconds };
+  return { ready: reason === null, reason, build, tickAgeSeconds, memory: memory.use };
 }
