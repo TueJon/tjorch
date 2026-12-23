@@ -18,7 +18,7 @@ async function start(options: Partial<ServeOptions> = {}) {
   const home = mkdtempSync(join(tmpdir(), "tjorch-spaces-"));
   const [first, team, lab] = ["first", "team", "lab"].map((name) => mkdtempSync(join(tmpdir(), `tjorch-spaces-${name}-`))) as [string, string, string];
   writeFileSync(join(home, "login.mjs"), `export default { name: "login", apiVersion: 2, register(api) { api.identity.register(({ headers }) => (headers["x-login"] ? { kind: "person", id: String(headers["x-login"]) } : null)); } };`);
-  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, maxParallel: 0, login: "login", plugins: ["./login.mjs"], docks: directoryDocks({ first, list: () => [first, team, lab].map((id) => ({ id, title: id, directory: id, attachable: true })) }), agents: { a: { command: "true" } }, log: () => {}, ...options });
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, maxParallel: 0, login: "login", plugins: ["./login.mjs"], docks: directoryDocks({ first, list: () => [first, team, lab].map((id) => ({ id, title: id, directory: id, attachable: true })) }), agents: { a: { command: "true" }, b: { command: "true" } }, log: () => {}, ...options });
   const { url, engine } = server;
   const as = (who: string) => new TjorchClient({ url, fetch: (input, init) => fetch(input, { ...init, headers: { ...(init!.headers as Record<string, string>), "x-login": who } }) });
   await as("jo").createSpace({ id: "team", title: "Team", dock: team, docks: [{ id: lab, attach: "on_request" }], members: ["kim"] });
@@ -202,7 +202,7 @@ describe("spaces", () => {
 });
 
 describe("a probe", () => {
-  it("runs as the user of the server, so only operators say which", async () => {
+  it("can run as the user of the server, so only operators say which, for which agent and where", async () => {
     const { as, url } = await start();
     const [jo, kim] = [new TjorchClient({ url, token: server!.operatorToken }), as("kim")];
     const refused = { status: 403, message: expect.stringContaining("only an operator can say which probe runs") };
@@ -216,6 +216,7 @@ describe("a probe", () => {
     await expect(kim.duplicateAutomation(automation.id)).rejects.toMatchObject(refused);
     await expect(kim.updateAutomation(automation.id, { probe: ["false"], revision: automation.revision })).rejects.toMatchObject(refused);
     await expect(kim.updateAutomation(automation.id, { space: "kim", person: "kim", revision: automation.revision })).rejects.toMatchObject(refused); // there `./check.sh` is another file
+    await expect(kim.updateAutomation(automation.id, { agent: "b", revision: automation.revision })).rejects.toMatchObject(refused); // which may run as another user, who may do more
     const { automation: own } = await jo.createAutomation({ ...read, probe: null });
     // The rest is the members' as before, and so is taking the probe away.
     const { automation: changed } = await kim.updateAutomation(automation.id, { goal: "h", probe: ["true"], revision: automation.revision });

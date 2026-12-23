@@ -166,7 +166,7 @@ const newAutomation = object({
   writes: maybe(list(writeInput)),
   timezone: maybe(nullable(name)),
   title: maybe(text),
-  /** A program and its arguments. It runs as the user of the server, so only an operator can say which. */
+  /** A program and its arguments. It runs as the user of the agent, else of the server, so only an operator can say which. */
   probe: maybe(nullable(list(text))),
   purpose: maybe(nullable(text)),
   scope: maybe(nullable(text)),

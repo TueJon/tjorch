@@ -384,7 +384,8 @@ has needed one the longest. Exit codes other
 than 0 are failed runs, reported after two in a row. A probe runs like an agent: as the user of its automation's agent,
 with the same environment and nothing else of the server's, marked, and over only when all it started is gone. After
 five minutes, or 4 MB of output, it is ended. Without a
-`user` that is the server's own, which can read the operator token; so only an operator sets, changes, copies or moves one.
+`user` that is the server's own, which can read the operator token; so only an operator sets, changes, copies or moves one, or gives it to
+another agent.
 
 An automation states its purpose and its scope: what its tasks may do without asking. That is a text for
 their brief; the server compares nothing with it. How many questions its tasks have asked this month is
