@@ -1,5 +1,6 @@
 export * from "./types.js";
 export { openDb } from "./db.js";
+export { Store } from "./store.js";
 export { Engine, canonicalDirectory, normalizeDecision, type BriefData, type ClaimedTurn, type EngineOptions, type TurnOutcome } from "./engine.js";
 export { PROTOCOL, renderBrief, describeTurn } from "./brief.js";
 export { describeWait, waitKey, checkKey, canonical } from "./waits.js";

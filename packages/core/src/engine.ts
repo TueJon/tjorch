@@ -1,8 +1,9 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
-import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import type { Lease } from "@tjorch/plugin-api";
-import { rowToEvent, rowToMessage, rowToSession, rowToTask, rowToTurn, rowToWait, type Row } from "./rows.js";
+import { rowToEvent, rowToMessage, rowToSession, rowToTask, rowToTurn, rowToWait } from "./rows.js";
+import { blank, hash, Store } from "./store.js";
 import {
   CommandError,
   type Answer,
@@ -77,31 +78,20 @@ export interface BriefData {
   now: string;
 }
 
-const hash = (token: string) => createHash("sha256").update(token).digest("hex");
-const blank = (text: string | undefined | null): text is undefined | null | "" => !text?.trim();
-
 /**
  * The task state machine. Every change to a task goes through one of these commands, each in one
  * transaction, each leaving an event. Nothing outside this class writes task state.
  */
-export class Engine {
-  private readonly now: () => Date;
+export class Engine extends Store {
   private readonly resumeWithinMs: number;
   private readonly resumeBelowTokens: number;
-  private listeners: Array<(event: TaskEvent) => void> = [];
   /** Says whether a plugin provides a check; set by whoever owns the check registry. */
   checkExists: (name: string) => boolean = () => false;
 
-  constructor(readonly db: DatabaseSync, private readonly options: EngineOptions = {}) {
-    this.now = options.now ?? (() => new Date());
+  constructor(db: DatabaseSync, private readonly options: EngineOptions = {}) {
+    super(db, options.now);
     this.resumeWithinMs = (options.resumeWithinMinutes ?? 30) * 60_000;
     this.resumeBelowTokens = options.resumeBelowTokens ?? 60_000;
-  }
-
-  /** Called after each committed event. Listener errors never affect the command. Returns the function that removes the listener. */
-  onEvent(listener: (event: TaskEvent) => void): () => void {
-    this.listeners.push(listener);
-    return () => void (this.listeners = this.listeners.filter((l) => l !== listener));
   }
 
   // ---------------------------------------------------------------- commands (person / client)
@@ -334,31 +324,6 @@ export class Engine {
       this.wake(wait, actor, "handback");
       return this.getTask(taskId);
     });
-  }
-
-  /**
-   * Runs a write once per actor and request key. A repeat returns what the first call returned and
-   * changes nothing, also when the first call's effect has long moved on. `request` describes what is
-   * asked for; the same key with another request is a mistake of the caller and is refused.
-   */
-  once<T>(actor: string, requestKey: string, request: string, command: () => T): T {
-    return this.tx(() => {
-      const seen = this.receipt<T>(actor, requestKey, request);
-      if (seen) return seen.result;
-      const result = command();
-      this.run("insert into receipts (actor, request_id, fingerprint, result, at) values (?, ?, ?, ?, ?)", actor, requestKey, hash(request), JSON.stringify(result ?? null), this.stamp());
-      return result;
-    });
-  }
-
-  /**
-   * What an earlier request with this key returned, or null if there was none. For writes that
-   * have effects outside the database: they look here first, so a repeat causes none of them again.
-   */
-  receipt<T>(actor: string, requestKey: string, request: string): { result: T } | null {
-    const seen = this.one("select result, fingerprint from receipts where actor = ? and request_id = ?", actor, requestKey) as { result: string; fingerprint: string } | undefined;
-    if (seen && seen.fingerprint !== hash(request)) throw new CommandError("conflict", `request key "${requestKey}" was already used for another request`);
-    return seen ? { result: JSON.parse(seen.result) as T } : null;
   }
 
   // ---------------------------------------------------------------- commands (dispatcher / runner)
@@ -1017,66 +982,6 @@ export class Engine {
     return targets.some((target) => this.waitsFor(target, taskId));
   }
 
-  private pending: TaskEvent[] = [];
-
-  /** Writes an event in the current transaction. Also used by the automation scheduler, for events without a task. */
-  emit(taskId: number | null, turnId: number | null, actor: string, kind: string, payload: Record<string, unknown>): void {
-    const at = this.stamp();
-    const res = this.run("insert into events (task_id, turn_id, actor, kind, payload, at) values (?, ?, ?, ?, ?, ?)", taskId, turnId, actor, kind, JSON.stringify(payload), at);
-    this.pending.push({ id: Number(res.lastInsertRowid), taskId, turnId, actor, kind, payload, at });
-  }
-
-  private inTx = false;
-
-  /** Runs `fn` in one transaction and delivers its events to listeners only after commit. */
-  tx<T>(fn: () => T): T {
-    if (this.inTx) return fn();
-    this.db.exec("begin immediate"); // if this throws, nothing has changed, here or in the database
-    this.inTx = true;
-    let result: T;
-    try {
-      result = fn();
-      this.db.exec("commit");
-    } catch (err) {
-      this.pending = [];
-      try {
-        this.db.exec("rollback");
-      } catch {
-        // SQLite has already rolled back by itself (e.g. disk full); the first error is the one to report
-      }
-      throw err;
-    } finally {
-      this.inTx = false;
-    }
-    const events = this.pending;
-    this.pending = [];
-    for (const event of events) {
-      for (const listener of this.listeners) {
-        try {
-          listener(event);
-        } catch {
-          // A listener must never break a committed command.
-        }
-      }
-    }
-    return result;
-  }
-
-  stamp(): string {
-    return this.now().toISOString();
-  }
-
-  private run(sql: string, ...args: SQLInputValue[]) {
-    return this.db.prepare(sql).run(...args);
-  }
-
-  private one(sql: string, ...args: SQLInputValue[]): Row | undefined {
-    return this.db.prepare(sql).get(...args) as Row | undefined;
-  }
-
-  private all(sql: string, ...args: SQLInputValue[]): Row[] {
-    return this.db.prepare(sql).all(...args) as Row[];
-  }
 }
 
 /** The canonical path, so two spellings of one directory cannot run two agents in it at once. */
