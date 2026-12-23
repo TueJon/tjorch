@@ -10,7 +10,7 @@ import { endMarked } from "./process.js";
 import { finished } from "./records.js";
 import { runTurn, settle, type RunningTurn } from "./runner.js";
 import type { Task } from "./types.js";
-import { within } from "./patience.js";
+import { insist, within } from "./patience.js";
 
 export interface DispatcherOptions {
   agents: Record<string, AgentConfig>;
@@ -32,6 +32,8 @@ export interface DispatcherOptions {
   killGraceMs?: number;
   /** For tests. */
   endProcesses?: typeof endMarked;
+  /** For tests. */
+  runTurn?: typeof runTurn;
   /** How long a context provider, or git, may take to answer. Default 60 seconds. */
   providerTimeoutMs?: number;
   /** Called on every tick before tasks are started: checks, automations. */
@@ -45,9 +47,6 @@ type Account = { account: string; env: Record<string, string> };
 const PATIENCE_MS = 3_600_000;
 
 const isRefusal = (choice: Account | Refusal): choice is Refusal => "reason" in choice;
-
-/** When to ask the plugin that chooses accounts again. */
-const askAgain = ({ until }: Refusal): number => (until ? Date.parse(until) : Date.now() + 30_000);
 
 const describeRefusal = ({ reason, until }: Refusal): string => (until ? `${reason}, until ${until}` : reason);
 
@@ -87,14 +86,16 @@ export class Dispatcher {
 
   /** Cleans up after a previous process, then starts ticking. No turn starts before recovery is through. */
   async start(): Promise<void> {
+    let left: string[] = [];
+    // Read before anything new is started, or a turn of this server would be taken for a leftover.
+    await insist("the turns of the server before cannot be read", () => (this.engine.forgetStarts(), (left = this.engine.leftoverMarkers())), this.options.log);
     try {
-      const left = await this.cleanUp(this.engine.leftoverMarkers());
-      this.engine.forgetStarts();
-      if (left.length) void this.keepCleaning(left);
+      left = await this.cleanUp(left);
     } catch (err) {
-      // A failed recovery must not keep the server down; the open turns are tried again at the next start.
+      // A failed recovery must not keep the server down; it goes on in the background.
       this.options.log?.(`recovery failed: ${err instanceof Error ? err.message : err}`);
     }
+    if (left.length) void this.keepCleaning(left);
     if (this.stopping) return;
     this.timer = setInterval(() => this.tick(), this.options.tickMs ?? 1000);
     this.tick();
@@ -117,7 +118,7 @@ export class Dispatcher {
   }
 
   private async keepCleaning(left: string[]): Promise<void> {
-    for (let wait = this.options.tickMs ?? 1000; left.length && !this.stopping; wait = Math.min(wait * 2, 30_000)) {
+    for (let wait = Math.min(this.options.tickMs ?? 1000, 30_000); left.length && !this.stopping; wait = Math.min(wait * 2, 30_000)) {
       await new Promise((r) => setTimeout(r, wait).unref());
       if (!this.stopping) left = await this.cleanUp(left).catch((err: Error) => (this.options.log?.(`recovery failed: ${err.message}`), left));
     }
@@ -190,7 +191,7 @@ export class Dispatcher {
     let choice: Account | Refusal = { account: configured, env: accounts.env(configured) };
     if (accounts.chosenByPlugin) {
       const said = this.accounts.get(task.id);
-      if (said && (!said.choice || Date.now() < said.until)) {
+      if (said && (!said.choice || this.engine.now().getTime() < said.until)) {
         if (!said.choice || isRefusal(said.choice)) return null;
         choice = said.choice;
       } else return this.askForAccount(task, configured, adapter), null;
@@ -198,8 +199,13 @@ export class Dispatcher {
     const refusal = isRefusal(choice) ? choice : accounts.refusal(choice.account, this.running(choice.account));
     if (!refusal) return this.accounts.delete(task.id), choice as Account;
     this.engine.setBlocked(task.id, describeRefusal(refusal));
-    if (accounts.chosenByPlugin) this.accounts.set(task.id, { choice: refusal, until: askAgain(refusal) });
+    if (accounts.chosenByPlugin) this.accounts.set(task.id, { choice: refusal, until: this.askAgain(refusal) });
     return null;
+  }
+
+  /** When to ask the plugin that chooses accounts again. */
+  private askAgain({ until }: Refusal): number {
+    return until ? Date.parse(until) : this.engine.now().getTime() + 30_000;
   }
 
   private askForAccount(task: Task, account: string, adapter: AgentAdapter): void {
@@ -221,7 +227,7 @@ export class Dispatcher {
       (choice) =>
         answered(() => {
           if (isRefusal(choice)) this.engine.setBlocked(task.id, describeRefusal(choice));
-          this.accounts.set(task.id, { choice, until: isRefusal(choice) ? askAgain(choice) : Date.now() + 10_000 });
+          this.accounts.set(task.id, { choice, until: isRefusal(choice) ? this.askAgain(choice) : this.engine.now().getTime() + 10_000 });
         }),
       (err: unknown) => answered(() => this.engine.failStart(task.id, err instanceof Error ? err.message : String(err))),
     );
@@ -257,7 +263,7 @@ export class Dispatcher {
       }
       // The identity of the turn comes last: it replaces whatever the layers before it carried.
       const env = agentEnvironment(this.options, config.env, account.env, argv.env, { TJORCH_URL: this.options.url, TJORCH_TASK: String(task.id), TJORCH_TURN: String(claim.turn.id), TJORCH_TOKEN: claim.token });
-      slot.run = runTurn(
+      slot.run = (this.options.runTurn ?? runTurn)(
         this.engine,
         claim,
         { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env }), limits: config },

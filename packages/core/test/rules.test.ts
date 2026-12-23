@@ -260,6 +260,14 @@ describe("a rule whose answer still waits for its premise", () => {
     }
   });
 
+  it("is taken back by the person it speaks for", () => {
+    const { engine, decision, task, id } = pending();
+    expect(() => engine.decisions.takeBack([{ decision: decision.id, revision: 1 }], kim)).toThrow(/who alone can take that back/);
+    expect(engine.decisions.takeBack([{ decision: decision.id, revision: 1 }], jo)[0]).toMatchObject({ result: "taken_back", current: { state: "open", revision: 2, ruleNote: "jo took the answer of rule 1 back" } });
+    expect(engine.rules.get(id).uses).toBe(0);
+    expect(engine.getTask(task.id).state).toBe("waiting");
+  });
+
   it("that went with its automation allows nothing, and its history stays", async () => {
     const s = harness();
     const automations = new Automations(s.engine);

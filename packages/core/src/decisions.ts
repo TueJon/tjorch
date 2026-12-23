@@ -101,7 +101,7 @@ export class Decisions {
     this.engine.emit(d.taskId, null, given.by, "decision.held", { decisionId: d.id, answer });
   }
 
-  /** Takes answers back that have not taken effect. Only who gave an answer can do that. */
+  /** Takes answers back that have not taken effect. Only who gave an answer can do that; a rule's is taken back by the person it speaks for. */
   takeBack(answers: AnswerRef[], by: Actor): TakeBackResult[] {
     const { engine } = this;
     return engine.tx(() =>
@@ -110,6 +110,10 @@ export class Decisions {
         if (!d.answer) return { decision: d.id, result: "not_answered", current: d };
         if (d.revision !== Number(revision)) return { decision: d.id, result: "changed", current: d };
         if (d.closedAt !== null) return { decision: d.id, result: "too_late", current: d };
+        if (d.answer.by.kind === "rule" && by.kind === "person" && by.id === d.person) {
+          this.giveBack(d, null, `${by.id} took the answer of rule ${d.answer.by.id} back`);
+          return { decision: d.id, result: "taken_back", current: engine.getDecision(d.id) };
+        }
         if (d.answer.by.kind !== by.kind || d.answer.by.id !== by.id) throw new CommandError("forbidden", `decision ${d.id} was answered by ${d.answer.by.id}, who alone can take that back`);
         engine.run("update decisions set answer = null, effective_at = null, revision = revision + 1 where id = ?", d.id);
         engine.emit(d.taskId, null, by, "decision.taken_back", { decisionId: d.id });

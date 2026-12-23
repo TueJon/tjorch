@@ -449,9 +449,8 @@ export class Engine extends Records {
   /** A queued task that cannot start (unknown agent, missing context) goes to a person and leaves the queue. */
   failStart(taskId: number, diagnostic: string): void {
     this.tx(() => {
-      if (this.getTask(taskId).state !== "queued") return;
-      this.park(taskId, { kind: "person", reason: `could not start: ${diagnostic}` }, TJORCH);
       this.leaveCheckouts(taskId);
+      if (this.getTask(taskId).state === "queued") this.park(taskId, { kind: "person", reason: `could not start: ${diagnostic}` }, TJORCH);
     });
   }
 

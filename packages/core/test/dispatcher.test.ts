@@ -295,6 +295,19 @@ describe("a task that cannot start now", () => {
     expect(engine.getTask(refused.id)).toMatchObject({ state: "queued", blocked: expect.any(String) });
   });
 
+  it("keeps no checkout when it was stopped while its start was being prepared and that failed", async () => {
+    const { engine, ws, make, create } = setup();
+    let fail!: (err: Error) => void;
+    const failing = provider({ open: () => new Promise((_, reject) => (fail = reject)) });
+    const task = create("same", { context: { provider: "test", ref: "x" }, writes: [{ directory: ws("same") }] });
+    await make({ contexts: [failing] }).start();
+    await until(() => fail !== undefined, "the preparation");
+    engine.stop(task.id, jo);
+    fail(new Error("no such context"));
+    await until(() => engine.one("select 1 from locks") === undefined, "the checkout to be free");
+    expect(engine.activeWait(task.id)!.reason).toBe("stopped by jo");
+  });
+
   it("keeps no place: a spent budget is found before anything is prepared", async () => {
     const { engine, make, order, create } = setup({ maxParallel: 1 });
     const parent = create("a", { budget: { turns: 1 } });
