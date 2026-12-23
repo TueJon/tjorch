@@ -351,7 +351,7 @@ lines, without what is only moved.
 | 8 | What people see: offline, away, late; the runner of a space; web interface and CLI | 10 | 600 | 50 | 400 |
 | 9 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, the image, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs | 15 | 1,000 | 50 | 600 |
 | 10 | Changing the layout (section 11): export, import, moving a space to another runner | 8 | 450 | 0 | 450 |
-| 11 | Storage, memory and numbers (planned with the storage chapter); it needs none of the others and can come first | 11 | 800 | 100 | 500 |
+| 11 | Storage, memory and numbers (sections 15 and 16); it needs none of the others and can come first | 11 | 800 | 100 | 500 |
 | 12 | The other guides, SECURITY.md, the tests on a Mac | 8 | 250 | 50 | 50 |
 
 Together about 7,350 new lines, 2,100 that go, and 5,050 lines of tests. The first draft, without setup, layouts and
@@ -523,8 +523,8 @@ Worktrees, sessions and output are where they were.
 
 **On a host** `tjorch setup --url https://tjorch.example.com` asks one question: *"Do agents also work on this machine?
 [y/N]"*. It writes `config.toml`, installs the service if `--service` says so, starts, waits until `/health` is ready, and
-prints what comes next. Without agents on it, the host needs neither Python nor a login of an agent CLI. TLS is the work of
-the proxy in front, as today.
+prints what comes next. Without agents on it, the host needs neither Python nor a login of an agent CLI. In a container it
+is the same command, run once with `--json` in the image (section 15). TLS is the work of the proxy in front, as today.
 
 **On the machine with the agents** `tjorch runner pair <url> <code>` shows the server's address, its operator, and which
 agents, docks and users it will be able to use, and asks one question: *"Let this server start agents here? [y/N]"*. If the
@@ -651,3 +651,98 @@ long as there is one; with this choice it comes with step 3.
 
 It stays unbuilt, and should: choosing a machine by load, one space on two machines, a task that wanders by itself when a
 runner is away. Each of them needs to know that the first machine has stopped, and that is what nobody can know.
+
+## 15. The server in a small container
+
+In layout 2 the server starts no program for a task. Its load is SQLite and streams, and a small host with other services
+beside it is enough.
+
+**The image** has Node.js, the server, the CLI and the web interface. It has no git, no Python, no `node-pty` and no agent
+CLI, because `packages/runner` is not in it; `runner = false` is set there, and `--agents here` is refused with the reason.
+Data is in one volume. The example is `contrib/compose.yaml`.
+
+**What it needs**, measured with today's server and a hard limit of the kernel, without swap. The database had 1.5 GB:
+90,000 full turns, 9,000 tasks, 27,000 questions. "Own" is memory that cannot be given back; the kernel uses the rest for
+files and gives it back.
+
+| | Own memory, highest |
+|---|---|
+| Started; lists, search, usage of a year (each below 60 ms) | 77 MB |
+| and 20 people reading outputs of 30 MB, half of them slowly, with 20 event streams | 162 MB |
+| and one attachment of 25 MB arrives | 370 MB |
+| and twelve of them at once | 945 MB |
+| A copy of the database is made (3 s) | 15 MB more |
+
+Half a million short turns gave about the same numbers: memory follows what is asked for at once, not what is stored. The
+one thing that can break the limit is attachments, because each is held in memory several times as base64 in JSON. **So they
+are written to the disk as they arrive**, which leaves some hundred KB for each. Then about 200 MB should do, which step 11
+has to show. Terminals that pass through add at most 256 KB for each reader.
+
+**The limit is 1 GB**, in one place: `TJORCH_MEMORY=1g` in the `.env` beside the compose file. Node.js sees it and takes
+about half of it for its heap, so there is no second number to change with it.
+
+**A limit that is forgotten makes itself heard.**
+
+- `/health` and the metrics have the used memory and the limit: `"memory": {"usedMb": 160, "limitMb": 1000}`, without what
+  the kernel holds of files. Where there is no limit it says null.
+- Above 80 percent for five minutes there is the event `server.memory_high` and a line in the app for operators, with the
+  setting to change; below 70 percent it goes. `ready` stays true: a restart by a monitor would not help.
+- At the limit the kernel ends the server, and it is started again. In layout 2 no agent notices, and what had been
+  acknowledged is stored. The container's first process is a small script. It reads in `memory.events` that something was
+  ended for lack of memory, and leaves a note in the volume; with systemd `ExecStopPost` does that from `$SERVICE_RESULT`.
+  If the heap was full before the limit was reached, Node.js ends by itself, and its exit code and report say it. At the
+  next start the server says in the log, in the app and as an event: "The server was ended at 14:02 because it needed more
+  than its 1000 MB of memory. Raise TJORCH_MEMORY in .env and run `docker compose up -d`."
+
+Where agents run beside the server (layouts 1 and 3), the limit is for all of them together, and the kernel ends what an
+agent has started first, as today.
+
+## 16. Storage
+
+Goals, results, diffs and attachments of all spaces are on the server, and nothing of that disappears by itself. So
+everybody has to see how much it is, and nothing may fill the disk.
+
+**What grows, on the server.** Measured with the engine and ordinary text (goal 1.2 KB, notes 1.5 KB, every third turn a
+question with a diff of 8 KB):
+
+| | Size | For 50 turns a day, in a year |
+|---|---|---|
+| A turn with its events | about 6 KB | 110 MB |
+| A question with its diff | about 32 KB | 175 MB |
+| A task, with its text in the search | about 12 KB | 22 MB |
+| All of it, on average for a turn | 17 KB | 310 MB |
+| A copy of the database, compressed | about a third | 100 MB each |
+| Attachments | as they are, 25 MB each at most | the only thing that can become large quickly |
+
+**At the runner**: the output of a turn, up to 32 MB; its record, some KB for 30 days; and worktrees, which are the largest
+by far. They go when their task is over and nothing in them is nowhere else.
+
+**What exists today**: 25 MB for each file; `keepFilesDays` and `keepEventsDays`; seven daily copies, none of which is made
+if it would leave less than `minFreeGb`; no turn starts below that; events for a disk that is nearly full and a copy that
+failed. **What is missing:**
+
+- **Stored once.** An attachment is kept under the SHA-256 of its content, and equal files are one file. It goes with the
+  last attachment that names it. A question's diff is stored twice today, with the turn's ending and with the question, and
+  notes up to twice; each gets one place.
+- **A limit for the whole**, `maxStorageGb = 20`: database, attachments and copies together. The disk has its own rule,
+  `minFreeGb`, which stays.
+- **At 80 percent** one warning, in the app and as the event `server.storage_high`, which a plugin for chat or push delivers
+  like any other. The next comes only after it was below 75.
+- **At 95 percent** new attachments are refused: "The storage of this server is nearly full (19.1 of 20 GB), so it takes no
+  new files. An operator can make room or raise maxStorageGb." Everything else goes on, ends of turns above all.
+- **Never anything of an open task.** `keepEventsDays` deletes events of open tasks as well today. It will count from the
+  end of the task, as `keepFilesDays` does.
+- **Copies**: compressed with gzip, seven daily and four weekly. So there is always one from within the 30 days for which a
+  runner keeps its records, and usually one from before a mistake that was noticed late. Together they take at most a
+  quarter of `maxStorageGb`: the oldest go first, the latest always stays. While one is made it needs the room of the whole
+  database once more; if that is not there, none is made, and it is reported as today. They are on the same disk;
+  `docs/operation.md` says how to take them elsewhere.
+- **Numbers.** `GET /metrics` in the format of Prometheus: bytes for each kind, limit, free disk, memory and its limit, age
+  of the last copy, open turns, waiting tasks, runners connected. It needs a token of its own, `metricsToken`; without one
+  there is no such route. `/health` is public and gets only the memory.
+- **One page for operators**, "Storage", and `tjorch storage` with the same: what the database, attachments, copies and, for
+  each runner, output and worktrees take; the same by space; the twenty largest tasks; growth in the last 30 days, and when
+  the limit is reached if it goes on like that. Beside it stands what would make room, with the setting. Nothing is deleted
+  from there.
+
+What is deleted makes the file of the database no smaller, but its room is used again; the page shows both numbers.
