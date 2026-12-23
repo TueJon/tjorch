@@ -351,6 +351,18 @@ describe("runTurn with an adapter", () => {
     expect(engine.currentSession(task.id)!.contextTokens).toBe(5020);
   });
 
+  it("does not write the tokens of every message of a talkative agent, but the last ones in any case", async () => {
+    const { start, engine, result } = setup();
+    let written = 0;
+    const note = engine.noteProgress.bind(engine);
+    engine.noteProgress = (...args) => (written++, note(...args));
+    const messages = Array.from({ length: 300 }, (_, i) => ({ type: "assistant", message: { id: `m${i}`, content: [{ type: "text", text: "x" }], usage: { input_tokens: 1, output_tokens: 1 } } }));
+    const { claim, running } = start(withScript(fakeClaude([{ type: "system", subtype: "init", session_id: "s" }, ...messages])));
+    await running.done;
+    expect(result(claim.turn.id).turn.usage).toMatchObject({ inputTokens: 300, outputTokens: 300 });
+    expect(written).toBeLessThan(10);
+  });
+
   it("fails the turn with the reset time when the agent reports a spent quota", async () => {
     const { run, engine, task } = setup();
     const { turn } = await run(withScript(fakeClaude([{ type: "system", subtype: "init", session_id: "sess-2" }, { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 4102444800 } }], 1)));
