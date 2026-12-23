@@ -102,7 +102,7 @@ export interface Decision {
   premise: CheckRef | null;
   /** Until when an answer is of use; then the agent goes on without one. */
   until: string;
-  /** Grows whenever the question or its premise changes; an answer names the revision it was given to. */
+  /** Grows whenever the question changes and whenever an answer comes to nothing; an answer names the revision it was given to. */
   revision: number;
   /** Why the question came back although it had been answered. */
   changed: { at: string; evidence: unknown; answer: Answer } | null;
@@ -240,10 +240,13 @@ export interface AnswerResult {
   current: Decision;
 }
 
-/** `too_late`: the answer has taken effect. */
+/** One answer: that to the question as it was at this revision. Taking it back begins a new revision, so there is never a second one. */
+export type AnswerRef = Pick<AnswerInput, "decision" | "revision">;
+
+/** `too_late`: the answer has taken effect. `changed`: the question has another answer by now, which stays. */
 export interface TakeBackResult {
   decision: number;
-  result: "taken_back" | "not_answered" | "too_late";
+  result: "taken_back" | "not_answered" | "too_late" | "changed";
   current: Decision;
 }
 

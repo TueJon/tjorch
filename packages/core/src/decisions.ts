@@ -5,7 +5,7 @@ import { finished, NEEDS_PERSON } from "./records.js";
 import { rowToDecision } from "./rows.js";
 import { normalizeAction } from "./rules.js";
 import { blank } from "./store.js";
-import { CommandError, type Actor, type Answer, type AnswerInput, type AnswerResult, type CheckRef, type Decision, type DecisionInput, type DecisionOption, type Snooze, type SnoozeInput, type TakeBackResult, type Wait } from "./types.js";
+import { CommandError, type Actor, type Answer, type AnswerInput, type AnswerRef, type AnswerResult, type CheckRef, type Decision, type DecisionInput, type DecisionOption, type Snooze, type SnoozeInput, type TakeBackResult, type Wait } from "./types.js";
 
 /** The parts of a decision its asker writes. */
 type Question = Pick<Decision, "question" | "done" | "effect" | "risk" | "options" | "action" | "rule" | "group" | "evidence" | "premise"> & { until?: string };
@@ -18,8 +18,8 @@ const PREMISE_TRIES = 5;
  * and only at that moment its premise is checked and the task goes on.
  */
 export class Decisions {
-  /** How often the premise of a decision could not be checked. */
-  private tries = new Map<number, number>();
+  /** How often the premise of an answer could not be checked, per decision. */
+  private tries = new Map<number, { revision: number; count: number }>();
 
   constructor(private readonly engine: Engine, private readonly limits: { holdSeconds: number; holdLimitSeconds: number; personWaitHours: number }) {}
 
@@ -102,15 +102,16 @@ export class Decisions {
   }
 
   /** Takes answers back that have not taken effect. Only who gave an answer can do that. */
-  takeBack(ids: number[], by: Actor): TakeBackResult[] {
+  takeBack(answers: AnswerRef[], by: Actor): TakeBackResult[] {
     const { engine } = this;
     return engine.tx(() =>
-      ids.map((id): TakeBackResult => {
-        const d = engine.getDecision(Number(id));
+      answers.map(({ decision, revision }): TakeBackResult => {
+        const d = engine.getDecision(Number(decision));
         if (!d.answer) return { decision: d.id, result: "not_answered", current: d };
+        if (d.revision !== Number(revision)) return { decision: d.id, result: "changed", current: d };
         if (d.closedAt !== null) return { decision: d.id, result: "too_late", current: d };
         if (d.answer.by.kind !== by.kind || d.answer.by.id !== by.id) throw new CommandError("forbidden", `decision ${d.id} was answered by ${d.answer.by.id}, who alone can take that back`);
-        engine.run("update decisions set answer = null, effective_at = null where id = ?", d.id);
+        engine.run("update decisions set answer = null, effective_at = null, revision = revision + 1 where id = ?", d.id);
         engine.emit(d.taskId, null, by, "decision.taken_back", { decisionId: d.id });
         return { decision: d.id, result: "taken_back", current: engine.getDecision(d.id) };
       }),
@@ -136,11 +137,11 @@ export class Decisions {
   }
 
   /** Answers whose hold is over and whose premise has to be checked now. */
-  duePremises(): Array<{ decision: number; check: CheckRef; effectiveAt: string }> {
+  duePremises(): Array<AnswerRef & { check: CheckRef }> {
     return this.engine
       .all("select * from decisions where closed_at is null and effective_at <= ? and premise is not null order by id", this.engine.stamp())
       .map(rowToDecision)
-      .map((d) => ({ decision: d.id, check: d.premise!, effectiveAt: d.answer!.effectiveAt }));
+      .map((d) => ({ decision: d.id, check: d.premise!, revision: d.revision }));
   }
 
   /**
@@ -148,14 +149,15 @@ export class Decisions {
    * question comes back as changed. A check that fails says neither; after a few tries the question
    * comes back as well, because an answer must not hang unseen.
    */
-  recordPremise(asked: { decision: number; effectiveAt: string }, result: { done: boolean; evidence?: unknown; error?: string }): void {
+  recordPremise(asked: AnswerRef, result: { done: boolean; evidence?: unknown; error?: string }): void {
     const { engine } = this;
     engine.tx(() => {
       const d = engine.getDecision(asked.decision);
-      if (d.closedAt !== null || d.answer?.effectiveAt !== asked.effectiveAt) return; // taken back or withdrawn while the check ran
+      if (d.closedAt !== null || !d.answer || d.revision !== asked.revision) return; // taken back or withdrawn while the check ran
       if (result.done) return this.apply(d, result.evidence ?? null);
-      const tries = (this.tries.get(d.id) ?? 0) + 1;
-      if (result.error !== undefined && tries < PREMISE_TRIES) return void this.tries.set(d.id, tries);
+      const before = this.tries.get(d.id);
+      const tries = (before?.revision === d.revision ? before.count : 0) + 1;
+      if (result.error !== undefined && tries < PREMISE_TRIES) return void this.tries.set(d.id, { revision: d.revision, count: tries });
       this.tries.delete(d.id);
       this.giveBack(d, { at: engine.stamp(), evidence: result.error !== undefined ? { error: result.error } : (result.evidence ?? null), answer: d.answer }, d.ruleNote);
     });

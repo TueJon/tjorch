@@ -181,7 +181,7 @@ export interface AnswersResponse {
   results: AnswerResult[];
 }
 
-/** POST /decisions/answers/take-back { decisions } */
+/** POST /decisions/answers/take-back { answers: AnswerRef[] } */
 export interface TakeBackResponse {
   results: TakeBackResult[];
 }
@@ -197,7 +197,7 @@ export interface RuleDraftResponse {
   draft: RuleDraft;
 }
 
-/** GET /rules/:id; POST /rules (NewRule); POST /rules/:id/update (RulePatch) | pause | activate | revoke */
+/** GET /rules/:id; POST /rules (NewRule); POST /rules/:id/update (RulePatch) | pause | activate { revision } | revoke */
 export interface RuleResponse {
   rule: Rule;
   /** What it has allowed lately, newest first. */

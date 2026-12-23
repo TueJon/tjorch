@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Checks, gitCommitCheck, renderBrief, type EndTurn } from "../src/index.js";
+import { Checks, Engine, gitCommitCheck, openDb, renderBrief, type EndTurn } from "../src/index.js";
 import { ci, jo, kim, setup } from "./helpers.js";
 
 const ask = (question = "Merge now?", extra: object = {}): EndTurn => ({
@@ -184,21 +184,57 @@ describe("the hold of an answer", () => {
   it("keeps the task waiting until it is over; until then the answers can be taken back, several in one call", () => {
     const { engine, decisions, state, clock } = asked([["a"], ["b"]], { holdSeconds: 8 });
     const ids = decisions.map((d) => d.id);
-    const give = () => engine.decisions.answer(ids.map((decision) => ({ decision, revision: 1, option: "1" })), jo);
+    const give = (revision = 1) => engine.decisions.answer(ids.map((decision) => ({ decision, revision, option: "1" })), jo);
+    const back = (by = jo, revision = 1) => engine.decisions.takeBack(ids.map((decision) => ({ decision, revision })), by).map((r) => r.result);
     expect(give().map((r) => r.current.state)).toEqual(["held", "held"]);
     engine.tick();
     expect(state(0)).toBe("waiting");
-    expect(() => engine.decisions.takeBack(ids, kim)).toThrow(/who alone can take that back/);
-    expect(engine.decisions.takeBack(ids, jo).map((r) => r.result)).toEqual(["taken_back", "taken_back"]);
-    expect(engine.decisions.takeBack(ids, jo).map((r) => r.result)).toEqual(["not_answered", "not_answered"]);
+    expect(() => back(kim)).toThrow(/who alone can take that back/);
+    expect(back()).toEqual(["taken_back", "taken_back"]);
+    expect(back()).toEqual(["not_answered", "not_answered"]);
     clock.advance(20_000);
     engine.tick();
     expect(state(0)).toBe("waiting"); // the old answer has no effect any more
-    give();
+    give(2);
     clock.advance(8_000);
     engine.tick();
     expect([0, 1].map(state)).toEqual(["queued", "queued"]);
-    expect(engine.decisions.takeBack(ids, jo).map((r) => r.result)).toEqual(["too_late", "too_late"]);
+    expect(back(jo, 2)).toEqual(["too_late", "too_late"]);
+  });
+
+  it("belongs to one answer: what comes late from a second window touches neither a newer answer nor an open question", () => {
+    const { engine, decisions } = asked([["Merge now?"]], { holdSeconds: 60 });
+    const { id } = decisions[0]!;
+    const give = (revision: number, option: string) => engine.decisions.answer([{ decision: id, revision, option }], jo)[0]!.result;
+    const back = (revision: number) => engine.decisions.takeBack([{ decision: id, revision }], jo)[0]!.result;
+    expect(give(1, "1")).toBe("answered");
+    expect(back(1)).toBe("taken_back");
+    expect(give(1, "1")).toBe("changed"); // sent before the take-back, arrived after it
+    expect(engine.getDecision(id)).toMatchObject({ state: "open", revision: 2 });
+    expect(give(2, "2")).toBe("answered");
+    expect(back(1)).toBe("changed");
+    expect(engine.getDecision(id)).toMatchObject({ state: "held", answer: { option: "2" } });
+  });
+
+  it("keeps what a check said about the premise of one answer from the next one, also within one millisecond", () => {
+    let t = Date.parse("2026-01-01T00:00:00Z");
+    const engine = new Engine(openDb(":memory:"), { holdSeconds: 0, now: () => new Date(t) });
+    engine.checkExists = () => true;
+    const task = engine.createTask({ goal: "g", agent: "a", context: { ref: tmpdir() }, writes: [] }, jo);
+    const { turn, token } = engine.claim(task.id, { adapter: "fake", account: "acc", cwd: "/" })!;
+    engine.endWith(turn.id, token, { ...ask("Merge?", { premise: { name: "test:head" } }), notes: "n" } as EndTurn);
+    engine.endTurn(turn.id, { exit: "ok" });
+    const give = (revision: number) => engine.decisions.answer([{ decision: 1, revision, option: "1" }], jo);
+    give(1);
+    const [first] = engine.decisions.duePremises();
+    // Four tries fail; the fifth would give the question back. None of that is the second answer's fault.
+    for (let i = 0; i < 4; i++) engine.decisions.recordPremise(first!, { done: false, error: "no network" });
+    engine.decisions.takeBack([{ decision: 1, revision: 1 }], jo);
+    give(2);
+    engine.decisions.recordPremise(first!, { done: true });
+    expect(engine.getDecision(1).state).toBe("held");
+    engine.decisions.recordPremise(engine.decisions.duePremises()[0]!, { done: false, error: "no network" });
+    expect(engine.getDecision(1).state).toBe("held");
   });
 
   it("is chosen by the client and survives a restart, because it is stored", () => {

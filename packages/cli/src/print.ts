@@ -42,7 +42,7 @@ export function printDecision(d: Omit<Decision, "evidence"> & { evidence?: Decis
   if (d.rule) out(`  proposed rule: ${d.rule}`);
   if (d.evidence) printEvidence(d.evidence);
   for (const o of d.options) out(`    ${o.id}) ${o.label}${o.recommended ? "  (recommended)" : ""}`);
-  if (d.answer) out(`  answered by ${describeActor(d.answer.by)}; takes effect at ${d.answer.effectiveAt} (take it back with: tjorch decision take-back ${d.id})`);
+  if (d.answer) out(`  answered by ${describeActor(d.answer.by)}; takes effect at ${d.answer.effectiveAt} (take it back with: tjorch decision take-back ${d.id}@${d.revision})`);
 }
 
 function printEvidence({ reasoning, checks, comparison, files, attachments }: NonNullable<Decision["evidence"]>): void {

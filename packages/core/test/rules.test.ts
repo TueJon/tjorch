@@ -106,13 +106,14 @@ describe("a rule", () => {
     expect(() => engine.rules.setState(id, "pause", kim)).toThrow(/jo, who alone can change it/);
     engine.rules.setState(id, "pause", jo);
     expect(ask().decision.ruleNote).toContain("it is paused");
-    engine.rules.setState(id, "activate", jo);
+    expect(() => engine.rules.setState(id, "activate", jo, 1)).toThrow(/changed meanwhile/); // clicked before it was paused, arrived after
+    engine.rules.setState(id, "activate", jo, 2);
     expect(ask().task.state).toBe("queued");
     expect(() => engine.rules.update(id, { targets: ["acme/*"], revision: 1 }, jo)).toThrow(/changed meanwhile/);
     expect(engine.rules.update(id, { targets: ["acme/api#*"], revision: 3 }, jo)).toMatchObject({ targets: ["acme/api#*"], conditions: RULE.conditions, revision: 4 });
     expect(ask().task.state).toBe("waiting");
     engine.rules.setState(id, "revoke", jo);
-    expect(() => engine.rules.setState(id, "activate", jo)).toThrow(/has been revoked/);
+    expect(() => engine.rules.setState(id, "activate", jo, 5)).toThrow(/has been revoked/);
   });
 
   it("is given by a person, for something, and never for a class the configuration keeps for people", () => {

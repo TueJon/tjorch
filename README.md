@@ -43,7 +43,7 @@ When a task needs you, it says so:
 ```sh
 tjorch decision list                       # every open question, answerable without reading more
 tjorch decision answer 4@1=Merge 7@1=Keep  # one or many: <id>@<revision>=<option or text>
-tjorch decision take-back 7                # within a few seconds, before anything has started
+tjorch decision take-back 7@1              # within a few seconds, before anything has started
 tjorch decision later 9 --until +1d
 tjorch task message 1 "Also update the README"
 tjorch waits                               # what tasks hang on, and since when

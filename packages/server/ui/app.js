@@ -160,7 +160,7 @@ async function taskView(id) {
       d.answer
         ? [
             h("div", { class: "text" }, `Answered${d.answer.reject ? ": rejected" : ""}. It takes effect at ${new Date(d.answer.effectiveAt).toLocaleTimeString()}.`),
-            h("div", { class: "options" }, h("button", { onclick: async () => (await api("POST", "/decisions/answers/take-back", { decisions: [d.id] }), render()) }, "Take it back")),
+            h("div", { class: "options" }, h("button", { onclick: async () => (await api("POST", "/decisions/answers/take-back", { answers: [{ decision: d.id, revision: d.revision }] }), render()) }, "Take it back")),
           ]
         : [
             d.options.length > 0 && h("div", { class: "options" }, d.options.map((o) => h("button", { class: o.recommended ? "primary" : "", onclick: async () => (await answer({ option: o.id }), render()) }, o.recommended ? `${o.label} (recommended)` : o.label))),

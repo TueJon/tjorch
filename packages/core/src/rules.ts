@@ -63,7 +63,7 @@ export class Rules {
   /** Changes a rule. `revision` is the one the edit was based on. */
   update(id: number, patch: RulePatch, by: Actor): Rule {
     return this.change(id, by, "updated", (current) => {
-      if (patch.revision !== current.revision) throw new CommandError("conflict", `rule ${id} was changed meanwhile (it is at revision ${current.revision}); load it again`);
+      this.sameRevision(current, patch.revision);
       const { revision: _revision, ...fields } = patch;
       checkFields(fields);
       const { fromDecision: _, ...rule } = current;
@@ -75,9 +75,16 @@ export class Rules {
     });
   }
 
-  /** `pause` can be undone with `activate`; `revoke` cannot. */
-  setState(id: number, command: "pause" | "activate" | "revoke", by: Actor): Rule {
-    return this.change(id, by, command, () => void this.engine.run("update rules set state = ? where id = ?", { pause: "paused", activate: "active", revoke: "revoked" }[command], id));
+  /** `pause` can be undone with `activate`, which names the revision it is about: it must not undo a later pause. `revoke` is for good. */
+  setState(id: number, command: "pause" | "activate" | "revoke", by: Actor, revision?: number): Rule {
+    return this.change(id, by, command, (current) => {
+      if (command === "activate") this.sameRevision(current, revision);
+      this.engine.run("update rules set state = ? where id = ?", { pause: "paused", activate: "active", revoke: "revoked" }[command], id);
+    });
+  }
+
+  private sameRevision(rule: Rule, seen: number | undefined): void {
+    if (seen !== rule.revision) throw new CommandError("conflict", `rule ${rule.id} was changed meanwhile (it is at revision ${rule.revision}); load it again`);
   }
 
   /** A rule speaks for one person, so nobody else changes it. */

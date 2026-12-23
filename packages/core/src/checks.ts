@@ -92,7 +92,7 @@ export class Checks {
   private asked(): Asked[] {
     try {
       const waited = this.engine.openChecks().map((open): Asked => ({ key: open.key, check: open.check, store: (r) => void this.engine.recordCheck(open, r) }));
-      const premises = this.engine.decisions.duePremises().map((p): Asked => ({ key: `${checkKey(p.check)} for decision ${p.decision} at ${p.effectiveAt}`, check: p.check, store: (r) => this.engine.decisions.recordPremise(p, r) }));
+      const premises = this.engine.decisions.duePremises().map((p): Asked => ({ key: `${checkKey(p.check)} for decision ${p.decision}@${p.revision}`, check: p.check, store: (r) => this.engine.decisions.recordPremise(p, r) }));
       return [...waited, ...premises];
     } catch {
       return []; // the database does not answer now; the next tick asks again

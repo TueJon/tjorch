@@ -99,7 +99,7 @@ export async function ruleCommand(command: string, args: string[]): Promise<numb
     case "pause":
     case "activate":
     case "revoke":
-      print(await api.ruleCommand(id(), command));
+      print(await api.ruleCommand(id(), command, (await api.rule(id())).rule.revision));
       return 0;
     default:
       process.stderr.write(`tjorch: unknown command "rule ${command}"\n`);

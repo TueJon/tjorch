@@ -194,7 +194,10 @@ export function createApi(options: ApiOptions): Server {
     if (!Array.isArray(body.answers) || body.answers.length === 0) throw new CommandError("invalid_input", "answers must be a list with at least one answer");
     return { results: decisions.answer(body.answers, by, body.holdSeconds) };
   });
-  route("POST", "/decisions/answers/take-back", ({ body, by }) => ({ results: decisions.takeBack(named(body), by) }));
+  route("POST", "/decisions/answers/take-back", ({ body, by }) => {
+    if (!Array.isArray(body.answers) || body.answers.length === 0) throw new CommandError("invalid_input", "answers must be a list with at least one decision and its revision");
+    return { results: decisions.takeBack(body.answers, by) };
+  });
   route("POST", "/decisions/snooze", ({ body, by }) => ({ decisions: decisions.snooze(named(body), body, by) }));
   route("POST", "/decisions/unsnooze", ({ body, by }) => ({ decisions: named(body).map((d) => decisions.unsnooze(d, by, "brought back")) }));
   route("POST", "/decisions/:id/revise", (r) => ({ decision: decisions.revise(id(r), r.body, r.by) }));
@@ -209,7 +212,7 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/rules/:id/:command", (r) => {
     const { command } = r.params;
     if (command === "update") rules.update(id(r), r.body, r.by);
-    else if (command === "pause" || command === "activate" || command === "revoke") rules.setState(id(r), command, r.by);
+    else if (command === "pause" || command === "activate" || command === "revoke") rules.setState(id(r), command, r.by, r.body.revision);
     else throw new CommandError("not_found", `unknown rule command "${command}"`);
     return rule(id(r));
   });

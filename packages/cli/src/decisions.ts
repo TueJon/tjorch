@@ -22,7 +22,7 @@ async function send(answers: AnswerInput[]): Promise<number> {
     out(`decision ${decision}: ${result === "changed" ? changed : RESULTS[result]}`);
   }
   const held = results.filter((r) => r.result === "answered" && r.current.state === "held");
-  if (held.length) out(`takes effect at ${held[0]!.current.answer!.effectiveAt}; until then: tjorch decision take-back ${held.map((r) => r.decision).join(" ")}`);
+  if (held.length) out(`takes effect at ${held[0]!.current.answer!.effectiveAt}; until then: tjorch decision take-back ${held.map((r) => `${r.decision}@${r.current.revision}`).join(" ")}`);
   return results.every((r) => r.result === "answered") ? 0 : 1;
 }
 
@@ -70,8 +70,9 @@ export async function decisionCommand(command: string, args: string[]): Promise<
       return send([{ decision, revision, reject: true, text: positionals[1] }]);
     }
     case "take-back": {
-      const { results } = await api.takeBack(ids());
-      for (const r of results) out(`decision ${r.decision}: ${{ taken_back: "answer taken back; the question is open again", not_answered: "has no answer", too_late: "too late, the answer has taken effect" }[r.result]}`);
+      if (!positionals.length) throw new UsageError("expected one or more <decision id>@<revision>");
+      const { results } = await api.takeBack(positionals.map((p) => readRef(p, "<decision id>@<revision>")));
+      for (const r of results) out(`decision ${r.decision}: ${{ taken_back: "answer taken back; the question is open again", not_answered: "has no answer", too_late: "too late, the answer has taken effect", changed: "has another answer by now, which stays" }[r.result]}`);
       return results.every((r) => r.result === "taken_back") ? 0 : 1;
     }
     case "later": {

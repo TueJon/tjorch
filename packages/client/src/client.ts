@@ -29,6 +29,7 @@ import {
 } from "./api.js";
 import type {
   AnswerInput,
+  AnswerRef,
   AutomationRun,
   AutomationSummary,
   Decision,
@@ -113,7 +114,7 @@ export class TjorchClient {
   decisions = (query: DecisionQuery = {}) => this.get<Page<DecisionSummary>>("/decisions", query);
   decision = (id: number) => this.get<DecisionResponse>(`/decisions/${id}`);
   answer = (answers: AnswerInput[], o?: WriteOptions & HoldOptions) => this.post<AnswersResponse>("/decisions/answers", { answers, holdSeconds: o?.holdSeconds }, o);
-  takeBack = (decisions: number[], o?: WriteOptions) => this.post<TakeBackResponse>("/decisions/answers/take-back", { decisions }, o);
+  takeBack = (answers: AnswerRef[], o?: WriteOptions) => this.post<TakeBackResponse>("/decisions/answers/take-back", { answers }, o);
   snooze = (decisions: number[], until: SnoozeInput, o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/snooze", { ...until, decisions }, o);
   unsnooze = (decisions: number[], o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/unsnooze", { decisions }, o);
   reviseDecision = (id: number, patch: ReviseDecisionRequest, o?: WriteOptions) => this.post<{ decision: Decision }>(`/decisions/${id}/revise`, patch, o);
@@ -122,7 +123,7 @@ export class TjorchClient {
   draftRule = (rule: NewRule, o?: WriteOptions) => this.post<RuleDraftResponse>("/rules/draft", rule, o);
   createRule = (rule: NewRule, o?: WriteOptions) => this.post<RuleResponse>("/rules", rule, o);
   updateRule = (id: number, patch: RulePatch, o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/update`, patch, o);
-  ruleCommand = (id: number, command: "pause" | "activate" | "revoke", o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/${command}`, {}, o);
+  ruleCommand = (id: number, command: "pause" | "activate" | "revoke", revision: number, o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/${command}`, { revision }, o);
   waits = () => this.get<Page<WaitGroup>>("/waits");
 
   session = (id: number) => this.get<SessionResponse>(`/sessions/${id}`);
