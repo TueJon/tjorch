@@ -227,7 +227,9 @@ or when a person says so.
 
 **Proof.** `node docs/design/runner-model.mjs` goes through *all* orders of these events, with one task, two turns, up to
 two breaks and one kill beside each other fault, in about 20 seconds. It shows that the rules hold, and that without each
-single one of nine of them something breaks, with the shortest way to it. It is the start of the simulator (section 8).
+single one of nine of them something breaks, with the shortest way to it. It is the start of the simulator (section 8). It
+does not cover refused starts, worktrees, calls other than an ending, the search for processes, or several runners: those
+wait for the simulator and the tests with real processes.
 
 ## 4. What an agent's command does without the server
 
