@@ -31,6 +31,8 @@ function h(tag, props, ...children) {
 
 /** Calls the API v1. Every write carries a request key, so a repeated request has its effect once. */
 async function api(method, path, body) {
+  // Without that, whoever is on the way could read the password and the login.
+  if (method !== "GET" && !window.isSecureContext) throw new Error("This needs an address with https://, or localhost on the machine tjorch runs on.");
   const headers = { "content-type": "application/json" };
   const token = localStorage.getItem(TOKEN_KEY); // none behind a login of its own
   if (token) headers.authorization = `Bearer ${token}`;
