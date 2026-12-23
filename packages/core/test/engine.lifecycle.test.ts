@@ -272,7 +272,7 @@ describe("a task with unfinished children", () => {
   it("is done only with a reason why they go on", () => {
     const { engine, c, parent, one, two } = family();
     const done = (childrenGoOn?: string) => engine.endWith(c.turn.id, c.token, { kind: "done", result: "The plan stands.", childrenGoOn });
-    expect(() => done()).toThrow(`2 tasks are not finished that were (${one.id} "one", ${two.id} "two") created from this one. Wait with: tjorch turn wait`);
+    expect(() => done()).toThrow(`2 tasks created from this one are not finished (${one.id} "one", ${two.id} "two"). Wait with: tjorch turn wait`);
     done("they only tidy up");
     engine.endTurn(c.turn.id, { exit: "ok" });
     expect(engine.getTask(parent.id)).toMatchObject({ state: "done", result: "The plan stands.\n\nChild tasks go on: they only tidy up" });
@@ -282,7 +282,7 @@ describe("a task with unfinished children", () => {
     const { engine, c, parent, deep, states, inner } = family();
     engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "both", forChildren: true, notes: "n" });
     engine.endTurn(c.turn.id, { exit: "ok" });
-    expect(() => engine.close(parent.id, null, jo)).toThrow(/^3 tasks are not finished that were .* created from it\. Are they closed too, or do they go on\?$/);
+    expect(() => engine.close(parent.id, null, jo)).toThrow(/^3 tasks created from it are not finished \(.*\)\. Are they closed too, or do they go on\?$/);
     expect(states()).toEqual(["waiting", "running", "queued", "queued"]);
     engine.close(parent.id, "not needed", jo, "close");
     engine.endTurn(inner.turn.id, { exit: "stopped" }); // the turn of one ran

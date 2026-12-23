@@ -72,8 +72,8 @@ process has exited cleanly. A `done` or `stuck` is set aside when a message arri
 
 The limits count since the last clean turn. To continue by itself a task needs a session the CLI can resume,
 because a fresh agent would repeat work it knows nothing about. Only an account that is held is no reason to wait for
-a person: the next agent is told that the turn before was cut off, and looks at what is there. An ending of a turn that did not end cleanly
-does not take effect; the next brief names it. Why a turn failed is told in one sentence, also where the CLI wraps it in
+a person: the next agent is told that the turn before was cut off, and looks at what is there. An ending of a turn
+that did not end cleanly does not take effect; the next brief names it. Why a turn failed is told in one sentence, also where the CLI wraps it in
 JSON; what it printed is kept beside it (`raw`) and shown on request.
 
 Each process gets a random marker in its environment, stored before the start. A turn is settled only when no
@@ -162,7 +162,7 @@ resumed, unless its account is held and another one takes over.
 
 The brief is made from stored state only. A fresh agent gets the goal, the saved notes, the docks it has, the
 instructions of the installation and of the space, the scope of its automation, and the protocol: how a turn
-ends (1.5 KB; the rest comes from `tjorch turn --help` and from refusals). A resumed agent has all that and gets
+ends (1.6 KB; the rest comes from `tjorch turn --help` and from refusals). A resumed agent has all that and gets
 only what is new: the answer, the evidence, messages, how the last turn failed. What a turn was told counts as
 delivered only when it ended cleanly.
 
@@ -173,7 +173,7 @@ tjorch, the text of the installation, which its operator writes, the text of the
 write, and the brief they make, with sizes in bytes. A text is saved on the revision it is based on, every
 version is kept, and going back saves an old one again. Agents cannot change them. A session that is resumed
 keeps what it was told when it began; a restart of the task gives it the new text. An empty installation adds
-nothing: the brief of a new task is then about 1.6 KB plus its goal.
+nothing: the brief of a new task is then about 1.8 KB plus its goal.
 
 ## Spaces and docks
 
@@ -347,8 +347,8 @@ readable.
   pages of these.
 - **Plugins** get every event in order from a cursor of their own, at least once; `once(key, …)` makes an
   effect happen once. A plugin may give a task to another agent, and restart one whose turn failed: a fallback is a
-  plugin of a few lines, not a rule of the core. An event a plugin cannot handle is set aside after five tries and reported. They provide
-  checks, events for automations, agents, a login and the choice of accounts.
+  plugin of a few lines, not a rule of the core. An event a plugin cannot handle is set aside after five tries and
+  reported. They provide checks, events for automations, agents, a login and the choice of accounts.
 - **A plugin is a folder with a manifest** and runs inside the server. So it runs only after an operator added it,
   from a copy whose digest is compared at every start; a dock can only offer one. Whatever goes wrong with it
   switches it off with a reason and takes back what it had added ([docs/plugins.md](docs/plugins.md)).

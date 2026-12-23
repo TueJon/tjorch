@@ -376,7 +376,7 @@ export class Engine extends Records {
       if (finished(task)) throw new CommandError("invalid_state", `task is already ${task.state}`);
       if (children !== undefined && children !== "close" && children !== "keep") throw new CommandError("invalid_input", 'children is "close" or "keep"');
       const below = this.unfinishedDescendants(taskId);
-      if (below.length && children === undefined) throw new CommandError("unfinished_children", `${named(below)} created from it. Are they closed too, or do they go on?`);
+      if (below.length && children === undefined) throw new CommandError("unfinished_children", `${unfinished(below, "it")}. Are they closed too, or do they go on?`);
       // The parent first: it must not be woken by the end of what it waits for.
       if (children === "close") return this.close(taskId, reason, by, "keep"), below.forEach((child) => this.close(child.id, reason ?? `task ${taskId} was closed`, by, "keep")), this.getTask(taskId);
       const session = this.currentSession(taskId);
@@ -1128,7 +1128,7 @@ export class Engine extends Records {
       case "done":
         need(d.result, "result");
         const children = this.unfinishedChildren(taskId);
-        if (children.length && blank(d.childrenGoOn)) throw new CommandError("invalid_input", `${named(children)} created from this one. Wait with: tjorch turn wait "<reason>" --for-children. Or say why the goal is reached all the same: --children-go-on "<why>"`);
+        if (children.length && blank(d.childrenGoOn)) throw new CommandError("invalid_input", `${unfinished(children, "this one")}. Wait with: tjorch turn wait "<reason>" --for-children. Or say why the goal is reached all the same: --children-go-on "<why>"`);
         return { kind: "done", result: checkResult(d.result, this.texts), ...(blank(d.childrenGoOn) ? {} : { childrenGoOn: d.childrenGoOn.trim() }) };
       case "stuck":
         need(d.reason, "reason");
@@ -1386,8 +1386,8 @@ export class Engine extends Records {
   }
 }
 
-/** Unfinished tasks in a refusal. */
-const named = (tasks: Task[]): string => `${tasks.length === 1 ? "a task is not finished that was" : `${tasks.length} tasks are not finished that were`} (${tasks.slice(0, 5).map((t) => `${t.id} "${t.title}"`).join(", ")}${tasks.length > 5 ? ", …" : ""})`;
+/** What a refusal says about the unfinished tasks created from another one. */
+const unfinished = (tasks: Task[], from: string): string => `${tasks.length === 1 ? `a task created from ${from} is` : `${tasks.length} tasks created from ${from} are`} not finished (${tasks.slice(0, 5).map((t) => `${t.id} "${t.title}"`).join(", ")}${tasks.length > 5 ? ", …" : ""})`;
 
 /** The checkouts a task works in itself, which only one task may do at a time. */
 export const lockedPaths = (task: Pick<Task, "writes">): string[] => task.writes.filter((w) => !w.worktree).map((w) => w.directory);
