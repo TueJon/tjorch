@@ -1,6 +1,6 @@
 // What a person leaves behind does not go on by itself, and somebody sees it.
 import { describe, expect, it } from "vitest";
-import { Automations } from "../src/index.js";
+import { Automations } from "@tjorch/core";
 import { createTask, spaceAt } from "./docks.js";
 import { jo, kim, setup } from "./helpers.js";
 

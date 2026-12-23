@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTask, directoryDocks, spaceAt } from "./docks.js";
-import { Engine, openDb, person, service, turnOutputFile, type ClaimedTurn, type EndTurn, type EngineOptions, type Entry, type NewTask, type TurnOutcome } from "../src/index.js";
+import { Engine, openDb, person, service, type ClaimedTurn, type EndTurn, type EngineOptions, type NewTask, type TurnOutcome } from "@tjorch/core";
 
 export const jo = person("jo");
 export const kim = person("kim");
@@ -46,9 +46,3 @@ export function setup(options: EngineOptions = {}) {
 }
 
 export const usage = (inputTokens: number, outputTokens = 0, contextTokens: number | null = inputTokens) => ({ inputTokens, cachedTokens: 0, outputTokens, contextTokens });
-
-/** What is stored of the output of a turn. */
-export const readEntries = (dataDir: string, turnId: number): Entry[] => {
-  const file = turnOutputFile(dataDir, turnId);
-  return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Entry) : [];
-};

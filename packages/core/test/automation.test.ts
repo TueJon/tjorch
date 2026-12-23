@@ -4,8 +4,9 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { starter } from "../../runner/src/here.js";
 import { directoryDocks, spaceAt } from "./docks.js";
-import { Automations, cronMatches, Engine, fieldsOf, isDue, lastDue, nextDue, openDb, parseCron, parseReports, renderBrief, type EndTurn, type TaskEvent } from "../src/index.js";
+import { Automations, cronMatches, Engine, fieldsOf, isDue, lastDue, nextDue, openDb, parseCron, parseReports, renderBrief, type EndTurn, type Probes, type TaskEvent } from "@tjorch/core";
 import { jo, kim } from "./helpers.js";
 
 describe("cron", () => {
@@ -72,11 +73,13 @@ describe("cron", () => {
   });
 });
 
+const probes: Probes = { as: async () => ({ user: null, start: starter({}) }) };
+
 function setup() {
   let now = new Date("2026-03-02T07:59:05");
   const dir = mkdtempSync(join(tmpdir(), "tjorch-auto-"));
   const engine = new Engine(openDb(":memory:"), { docks: directoryDocks(), holdSeconds: 0, now: () => now });
-  const automations = new Automations(engine, { now: () => now, probeTimeoutSeconds: 5, tasksPerRun: 3 });
+  const automations = new Automations(engine, { now: () => now, probeTimeoutSeconds: 5, tasksPerRun: 3, probes });
   automations.runDue(); // the server has been running
   const events: TaskEvent[] = [];
   engine.onEvent((e) => events.push(e));
@@ -387,7 +390,7 @@ describe("failing probes", () => {
     const { automations, daily, probe } = setup();
     const missing = automations.create({ ...daily, probe: ["/nonexistent/probe"] }, jo);
     expect(await automations.run(missing.id, jo)).toMatchObject({ outcome: "error", output: expect.stringContaining("ENOENT") });
-    const slow = new Automations(setup().engine, { probeTimeoutSeconds: 0.2 });
+    const slow = new Automations(setup().engine, { probeTimeoutSeconds: 0.2, probes });
     const b = slow.create({ ...daily, probe: probe("slow.sh", "sleep 5") }, jo);
     expect(await slow.run(b.id, jo)).toMatchObject({ outcome: "error", output: expect.stringContaining("ran too long") });
   });
@@ -396,7 +399,7 @@ describe("failing probes", () => {
 describe("the program of a probe", () => {
   it("is ended for good when it runs too long, also if it does not want to, and with all it started", async () => {
     const { engine, dir, daily, probe } = setup();
-    const automations = new Automations(engine, { probeTimeoutSeconds: 0.2 });
+    const automations = new Automations(engine, { probeTimeoutSeconds: 0.2, probes });
     const a = automations.create({ ...daily, probe: probe("stubborn.sh", `trap '' TERM; setsid sleep 77 & echo $! > ${dir}/pid; while :; do sleep 0.1; done`) }, jo);
     const began = Date.now();
     expect(await automations.run(a.id, jo)).toMatchObject({ outcome: "error", output: "the probe was stopped: it ran too long" });
@@ -413,7 +416,7 @@ describe("the program of a probe", () => {
 
   it("gets the environment of the agent, and nothing else of the server's", async () => {
     const { engine, daily, probe } = setup();
-    const automations = new Automations(engine, { environmentOf: async (agent) => (expect(agent).toBe("fake"), { passEnv: ["TJORCH_TEST_PASSED"] }) });
+    const automations = new Automations(engine, { probes: { as: async (agent) => (expect(agent).toBe("fake"), { user: null, start: starter({ passEnv: ["TJORCH_TEST_PASSED"] }) }) } });
     const a = automations.create({ ...daily, probe: probe("env.sh", `echo "{\\"key\\":\\"$TJORCH_TEST_SECRET-$TJORCH_TEST_PASSED\\",\\"title\\":\\"t\\"}"`) }, jo);
     Object.assign(process.env, { TJORCH_TEST_SECRET: "token", TJORCH_TEST_PASSED: "yes" });
     await automations.run(a.id, jo);
@@ -423,7 +426,7 @@ describe("the program of a probe", () => {
 
   it("does not run at all if the user of its agent is not to be trusted with it", async () => {
     const { engine, daily, probe, dir } = setup();
-    const automations = new Automations(engine, { environmentOf: () => Promise.reject(new Error("the user can read the secrets")) });
+    const automations = new Automations(engine, { probes: { as: () => Promise.reject(new Error("the user can read the secrets")) } });
     const a = automations.create({ ...daily, probe: probe("never.sh", `touch ${dir}/ran`) }, jo);
     expect(await automations.run(a.id, jo)).toMatchObject({ outcome: "error", output: "the user can read the secrets" });
     expect(existsSync(join(dir, "ran"))).toBe(false);
@@ -436,7 +439,7 @@ describe("the program of a probe", () => {
     automations.runDue();
     while (!existsSync(join(dir, "again"))) await new Promise((r) => setTimeout(r, 10));
     await automations.stop();
-    const next = new Automations(engine, { now: () => new Date("2026-03-02T08:00:10") });
+    const next = new Automations(engine, { now: () => new Date("2026-03-02T08:00:10"), probes });
     next.runDue();
     await next.idle();
     expect(next.runs(jo, a.id, { limit: 10 }).items.map((r) => r.outcome)).toEqual(["quiet"]);

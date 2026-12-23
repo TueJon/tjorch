@@ -3,8 +3,9 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync }
 import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { adapterOf, checkAgent, CommandError, databaseFails, person, service, TJORCH, untilStored, within, type Accounts, type AgentConfig, type Automations, type Checks, type Engine } from "@tjorch/core";
+import { CommandError, databaseFails, person, service, TJORCH, untilStored, within, type Accounts, type Automations, type Checks, type Engine } from "@tjorch/core";
 import { PLUGIN_API_VERSION, type Actor, type LoginProvider, type OfferedPlugin, type PersonCommands, type PluginApi, type PluginPart, type PluginState, type ReferenceGroup, type Task, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
+import { adapterOf, checkAgent, type AgentConfig } from "@tjorch/runner";
 import type { Authentication } from "./identity.js";
 import type { PluginHttp } from "./plugin-http.js";
 import { copyFolder, digestOf, foldersIn, MANIFEST, missing, NAME, readManifest, removeFolder } from "./manifest.js";

@@ -1,6 +1,6 @@
 import { createTask, move } from "./docks.js";
 import { describe, expect, it } from "vitest";
-import { Checks, person, renderBrief } from "../src/index.js";
+import { Checks, person, renderBrief } from "@tjorch/core";
 import { jo, setup } from "./helpers.js";
 
 function harness() {

@@ -3,6 +3,7 @@ export { checkText, cut, TEXT_LIMITS } from "./texts.js";
 export { MIGRATIONS, openDb, whyUnreadable } from "./db.js";
 export { copyDb, copyDbAside, copyDbFile } from "./backup.js";
 export { Store } from "./store.js";
+export type { Row } from "./rows.js";
 export { actorOf, actorText, describeActor, person, service, TJORCH } from "./actors.js";
 export { Attachments } from "./attachments.js";
 export { Lists, pageLimit, type PageRequest, type TaskFilter } from "./lists.js";

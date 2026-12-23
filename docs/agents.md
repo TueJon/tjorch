@@ -41,7 +41,7 @@ OpenCode has to be version 2, on npm `@opencode/cli`. The package `opencode-ai` 
 the options TJorch needs; `tjorch agents` says so. The free models of OpenCode need no login: they work although
 `tjorch agents` says that nobody is logged in.
 
-The catalogue itself is one list in `packages/core/src/catalogue.ts`.
+The catalogue itself is one list in `packages/runner/src/catalogue.ts`.
 
 ## Several accounts
 

@@ -1,6 +1,6 @@
 import { createTask } from "./docks.js";
 import { describe, expect, it } from "vitest";
-import { checkText, cut, TEXT_LIMITS } from "../src/index.js";
+import { checkText, cut, TEXT_LIMITS } from "@tjorch/core";
 import { ci, setup } from "./helpers.js";
 
 const check = (text: string, limit = 280) => checkText("the title", text, limit);
