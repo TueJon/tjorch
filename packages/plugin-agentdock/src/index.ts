@@ -38,6 +38,12 @@ function runArgs({ ref, options }: ContextRef): string[] {
   return ["run", ref, ...attached.flatMap((id: string) => ["--with", id]), ...(attached.length && options.mcp !== false ? ["--with-mcp"] : [])];
 }
 
+/** Where the dock lies: `dock run --dry-run` prints `cd <path> && …`, quoted for a shell if it has to be. */
+function placeIn(command: string): string | null {
+  const quoted = /^cd ((?:'[^']*'|"[^"]*"|[^\s'"])+) &&/m.exec(command)?.[1];
+  return quoted?.replace(/'([^']*)'|"([^"]*)"/g, (_, single?: string, double?: string) => single ?? double ?? "") ?? null;
+}
+
 export function agentdockProvider({ dock = "dock", docks = [] }: AgentdockOptions = {}): ContextProvider {
   return {
     id: "agentdock",
@@ -46,10 +52,10 @@ export function agentdockProvider({ dock = "dock", docks = [] }: AgentdockOption
     },
     /** `dock run --dry-run` starts nothing; its exit code says whether the dock can be used here, and stderr why not. */
     async open(context) {
-      await exec(dock, [...runArgs(context), "--dry-run"]).catch((err: { stderr?: string; message: string }) => {
+      const { stdout } = await exec(dock, [...runArgs(context), "--dry-run"]).catch((err: { stderr?: string; message: string }) => {
         throw new Error(err.stderr?.trim() || err.message);
       });
-      return { directory: null }; // only agentdock knows where the dock lies, and only it needs to
+      return { directory: placeIn(stdout) };
     },
     async command(_cwd, request) {
       const args = runArgs(request.context);

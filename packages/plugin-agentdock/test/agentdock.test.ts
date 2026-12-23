@@ -79,9 +79,9 @@ describe.skipIf(!installed)("with the real agentdock", () => {
   }
 
   it("knows which docks there are, and passes on why one cannot be used", async () => {
-    docks();
+    const { paths } = docks();
     const provider = agentdockProvider();
-    expect(await provider.open(context("work", { with: ["lab"] }))).toEqual({ directory: null });
+    expect(await provider.open(context("work", { with: ["lab"] }))).toEqual({ directory: paths.work });
     await expect(provider.open(context("nope"))).rejects.toThrow(/unknown dock 'nope'/);
   });
 
