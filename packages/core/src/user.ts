@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { promisify } from "node:util";
 
 /**
@@ -16,8 +17,27 @@ export interface Program {
   env: Record<string, string>;
 }
 
+const own = (() => {
+  try {
+    return Number(readFileSync("/proc/self/oom_score_adj", "utf8"));
+  } catch {
+    return 0; // not Linux
+  }
+})();
+/** When memory runs out, the kernel ends the process with the highest score. That has to be something an agent has started, never the server with all the turns it looks after. */
+const FIRST_TO_GO = Math.min(1000, own + 500);
+
+/** Lets the kernel end a process, and all it starts from now on, before the server. One of another user says so itself, in `START`. */
+export function expendable(pid: number | undefined): void {
+  try {
+    writeFileSync(`/proc/${pid}/oom_score_adj`, String(FIRST_TO_GO), { flag: "r+" });
+  } catch {
+    // not Linux, or it has already ended
+  }
+}
+
 /** sudo sets a PATH of its own, and the server may not even be allowed into the directory. So the user's shell does both, and then becomes the program. */
-const START = 'PATH=$TJORCH_PATH; export PATH; unset TJORCH_PATH; cd "$1" || exit 126; shift; exec "$@"';
+const START = `{ echo ${FIRST_TO_GO} > /proc/self/oom_score_adj; } 2>/dev/null; ` + 'PATH=$TJORCH_PATH; export PATH; unset TJORCH_PATH; cd "$1" || exit 126; shift; exec "$@"';
 
 /** The same program, run by another user. Its environment is what `env` says, and what sudo says about the user. No value gets into the arguments, which everybody on the machine can read. sudo itself is found by the server's PATH, not by the agent's. */
 export function asUser(user: string | null, program: Program): Program & { cwd: string } {

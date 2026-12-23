@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { constants } from "node:os";
-import { asUser, outputOf } from "./user.js";
+import { asUser, expendable, outputOf } from "./user.js";
 
 /** Environment variable that marks every process started for a turn or a terminal. */
 export const MARKER = "TJORCH_RUN";
@@ -66,6 +66,7 @@ export function supervise(options: ProcessOptions): Supervised {
     // spawn can throw before a process exists, e.g. when the arguments are too long
     return { send() {}, hangUp() {}, stop() {}, ended: Promise.resolve({ code: null, signal: null, error: (err as Error).message }) };
   }
+  expendable(child.pid);
   const readers = (["stdout", "stderr"] as const).map((name) => {
     const stream = child[name]!.setEncoding("utf8");
     // The beginning of a line that has not ended yet, in the pieces it came in: a long one is put together only once.

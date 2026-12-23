@@ -34,6 +34,6 @@ export { Dispatcher, type DispatcherOptions } from "./dispatcher.js";
 export { Agents } from "./agents.js";
 export { CATALOGUE } from "./catalogue.js";
 export { gitCommitCheck } from "./git-check.js";
-export { asUser, checkUser, type Program } from "./user.js";
+export { asUser, checkUser, expendable, type Program } from "./user.js";
 export { cronMatches, fieldsOf, isDue, lastDue, nextDue, parseCron } from "./cron.js";
 export { Findings, parseReports } from "./findings.js";

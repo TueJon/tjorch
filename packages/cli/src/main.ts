@@ -147,7 +147,7 @@ export async function main(argv: string[]): Promise<number> {
     process.stdout.write(HELP);
     return group === undefined || group === "help" || group === "--help" ? 0 : 2;
   } catch (err) {
-    if (err instanceof UsageError || err instanceof TjorchError || (err instanceof Error && "code" in err && String(err.code).startsWith("ERR_PARSE_ARGS"))) {
+    if (err instanceof UsageError || err instanceof TjorchError || (err instanceof Error && ("syscall" in err || ("code" in err && String(err.code).startsWith("ERR_PARSE_ARGS"))))) {
       const hint = err instanceof TjorchError && err.code === "unreachable" ? ". Is `tjorch serve` running?" : "";
       process.stderr.write(`tjorch: ${err.message}${hint}\n`);
       return 1;
