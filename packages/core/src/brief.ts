@@ -1,5 +1,6 @@
+import { describeActor } from "./actors.js";
 import type { BriefData } from "./engine.js";
-import type { Task, Turn, Wait } from "./types.js";
+import type { Task, Turn } from "./types.js";
 
 /**
  * The core instructions: everything an agent has to know to work on a task. Kept below 2 KB; the
@@ -34,7 +35,7 @@ export function renderBrief(data: BriefData): string {
 
   const why = reasons(data);
   if (why.length) parts.push("", "## Why you are running", ...why);
-  if (data.messages.length) parts.push("", "## New messages", ...data.messages.map((m) => `- ${m.actor}, ${m.createdAt}: ${m.text}`));
+  if (data.messages.length) parts.push("", "## New messages", ...data.messages.map((m) => `- ${describeActor(m.from)}, ${m.createdAt}: ${m.text}`));
 
   parts.push("", "## State");
   if (!fresh) parts.push("You continue your own session; your notes are as you left them.");
@@ -63,33 +64,36 @@ function reasons(data: BriefData): string[] {
   return lines;
 }
 
-function wakeReason(wait: Wait, awaited: Task[]): string[] {
-  const tasks = () => awaited.map((t) => `- Task ${t.id} "${t.title}" is ${t.state}${t.result ? `: ${t.result}` : ""}`);
+function wakeReason(wait: BriefData["waits"][number], awaited: Task[]): string[] {
+  const tasks = () => awaited.map((t) => `- Task ${t.id} "${t.title}" is ${t.state}${t.result ? `: ${t.result}` : t.closed?.reason ? `: ${t.closed.reason}` : ""}`);
+  const waited = `You waited: ${wait.reason}`;
   switch (wait.closedCause) {
-    case "answered": {
-      const answer = wait.answer!;
-      const label = wait.decision!.options.find((o) => o.id === answer.option)?.label;
-      return [`${answer.by} answered your question.`, `Question: ${wait.decision!.question}`, `Answer: ${[label, answer.text].filter(Boolean).join(" — ")}`];
-    }
+    case "answered":
+      return [`${describeActor(wait.outcome!.by)} answered your question.`, `Question: ${wait.outcome!.question}`, `Answer: ${wait.outcome!.answer}`];
     case "check":
-      return [`The check ${wait.check!.name} is true. You waited: ${wait.reason}`, `Evidence: ${JSON.stringify(wait.evidence?.evidence ?? null)}`];
+      return [`The check ${wait.check!.name} is true. ${waited}`, `Evidence: ${JSON.stringify(wait.evidence?.evidence ?? null)}`];
+    case "stuck":
+      return [`What you waited for cannot finish by itself. ${waited}`, ...wait.note!.split("\n").map((line) => `- ${line}`), "Go on without it, or wait again if a person has to act first."];
     case "deadline":
-      if (wait.kind === "check") {
-        return [
-          `The deadline of your wait passed and the check ${wait.check!.name} has not become true. That is not a success: look yourself, then decide. You waited: ${wait.reason}`,
-          `Last evidence: ${wait.evidence ? JSON.stringify(wait.evidence.error ?? wait.evidence.evidence) : "the check never ran"}`,
-        ];
+      switch (wait.kind) {
+        case "check":
+          return [
+            `The deadline of your wait passed and the check ${wait.check!.name} has not become true. That is not a success: look yourself, then decide. ${waited}`,
+            `Last evidence: ${wait.evidence ? JSON.stringify(wait.evidence.error ?? wait.evidence.evidence) : "the check never ran"}`,
+          ];
+        case "decision":
+          return [`Nobody answered your question until ${wait.until}, so nothing has been decided: ${wait.reason}`, "Look whether it still matters. Go on without what it was about, or ask again."];
+        default:
+          return [`The deadline of your wait passed before the tasks were done. ${waited}`, ...tasks()];
       }
-      return [`The deadline of your wait passed before the tasks were done. You waited: ${wait.reason}`, ...tasks()];
     case "due":
-      if (wait.kind === "time") return [`The time you waited for has come. You waited: ${wait.reason}`];
-      return [`What you waited for is done. You waited: ${wait.reason}`, ...tasks()];
+      return wait.kind === "time" ? [`The time you waited for has come. ${waited}`] : [`What you waited for is done. ${waited}`, ...tasks()];
     case "handback":
-      return [`A person took over your session in a terminal and handed it back with this note:`, wait.note ?? ""];
+      return ["A person took over your session in a terminal and handed it back with this note:", wait.note ?? ""];
     case "resumed":
       return [`A person sent the task back to work. It had been waiting for ${wait.sentence}.`];
     case "message":
-      return ["A person replied; see the messages below."];
+      return ["Somebody replied; see the messages below. If there is none, it was taken back."];
     default:
       return [];
   }

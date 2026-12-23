@@ -2,12 +2,15 @@ import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { person } from "@tjorch/core";
 import { TjorchClient, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
 import { readEntries } from "@tjorch/core";
 import { EventEmitter } from "node:events";
 import WS from "ws";
 import { serve, Terminals, type Running } from "../src/index.js";
 
+
+const jo = person("jo");
 let server: Running | undefined;
 let sockets: WebSocket[] = [];
 afterEach(async () => {
@@ -52,8 +55,8 @@ async function start() {
   const cli = join(home, "fake-cli");
   writeFileSync(cli, FAKE_CLI);
   chmodSync(cli, 0o755);
-  server = await serve({ dataDir: home, port: 0, agents: { fake: { adapter: "claude", command: cli, terminalArgs: ["--fast"] } }, tickMs: 20, run: { killGraceMs: 200 }, log: () => {} });
-  const api = new TjorchClient({ url: server.url, token: server.operatorToken, actor: "jo" });
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, agents: { fake: { adapter: "claude", command: cli, terminalArgs: ["--fast"] } }, tickMs: 20, run: { killGraceMs: 200 }, log: () => {} });
+  const api = new TjorchClient({ url: server.url, token: server.operatorToken });
   const { task } = await api.createTask({ goal: "fix it", agent: "fake", workspace });
   const engine = server.engine;
   await until(() => !!engine.currentSession(task.id)?.nativeId, "the session to be named");
@@ -104,7 +107,7 @@ describe("terminal of a taken-over session", () => {
     expect(terminal.screen()).toContain(`interactive --fast --resume sess-${task.id} in ${workspace} turn-token=none task=${task.id}`);
     terminal.type("hello there");
     await until(() => terminal.screen().includes("you said: hello there"), "the echo");
-    expect(engine.currentSession(task.id)).toMatchObject({ owner: "person:jo", terminal: true });
+    expect(engine.currentSession(task.id)).toMatchObject({ heldBy: "jo", terminal: true });
   });
 
   it("survives a lost connection and replays the screen on reconnect", async () => {
@@ -167,7 +170,7 @@ describe("terminal of a taken-over session", () => {
     const terminal = await connect();
     await until(() => terminal.screen().includes("interactive"), "the CLI");
     expect(engine.leftoverMarkers()).toHaveLength(1);
-    expect(() => engine.handBack(task.id, "note", "jo")).toThrow(/terminal is still running/);
+    expect(() => engine.handBack(task.id, "note", jo)).toThrow(/terminal is still running/);
     await expect(api.handBack(session.id, " ")).rejects.toThrow(/with a note/);
     expect(engine.currentSession(task.id)!.terminal).toBe(true); // an empty note ends nothing
     const detail = await api.handBack(session.id, "Rebased by hand. Run the tests, then finish.");
@@ -261,7 +264,7 @@ describe("terminal lifecycle", () => {
   }
   const attach = (terminals: Terminals, sessionId: number) => {
     const socket = fakeSocket();
-    return { socket, attached: terminals.attach(sessionId, socket as never) };
+    return { socket, attached: terminals.attach(sessionId, socket as never, jo) };
   };
 
   it("does not start before the server has cleaned up after its predecessor", async () => {

@@ -2,7 +2,7 @@ import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CommandError, openDb, renderBrief } from "../src/index.js";
-import { setup } from "./helpers.js";
+import { jo, kim, setup } from "./helpers.js";
 
 describe("task lifecycle", () => {
   it("runs a task to done through an explicit ending", () => {
@@ -75,7 +75,7 @@ describe("task lifecycle", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
     engine.endWith(c.turn.id, c.token, { kind: "done", result: "x" });
-    engine.stop(c.task.id, "jo");
+    engine.stop(c.task.id, jo);
     const after = engine.endTurn(c.turn.id, { exit: "ok" });
     expect(engine.getTurn(c.turn.id).exit).toBe("stopped");
     expect(after.state).toBe("waiting");
@@ -84,12 +84,12 @@ describe("task lifecycle", () => {
   it("takes a queued task out of the queue on stop, and reopens a done one with instructions", () => {
     const { engine, create, turn, claim } = setup();
     const task = create();
-    engine.stop(task.id, "jo");
+    engine.stop(task.id, jo);
     expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "stopped by jo" });
-    engine.resume(task.id);
+    engine.resume(task.id, jo);
     turn(task.id, { kind: "done", result: "v1" });
-    expect(() => engine.message(task.id, "more")).toThrow(/reopen/);
-    engine.reopen(task.id, "also do v2");
+    expect(() => engine.message(task.id, "more", jo)).toThrow(/reopen/);
+    engine.reopen(task.id, "also do v2", jo);
     const c = claim(task.id);
     expect(renderBrief(engine.briefData(c.turn.id))).toContain("also do v2");
   });
@@ -98,9 +98,9 @@ describe("task lifecycle", () => {
     const { engine, ws, root } = setup();
     const real = ws("real");
     symlinkSync(real, join(root, "link"));
-    expect(engine.createTask({ goal: "g", agent: "fake", workspace: join(root, "link") }).workspace).toBe(real);
-    expect(() => engine.createTask({ goal: "g", agent: "fake", workspace: join(root, "nope") })).toThrow(CommandError);
-    expect(engine.createTask({ goal: "g", agent: "fake", provider: "dock", workspace: "anything" }).workspace).toBe("anything");
+    expect(engine.createTask({ goal: "g", agent: "fake", workspace: join(root, "link") }, jo).workspace).toBe(real);
+    expect(() => engine.createTask({ goal: "g", agent: "fake", workspace: join(root, "nope") }, jo)).toThrow(CommandError);
+    expect(engine.createTask({ goal: "g", agent: "fake", provider: "dock", workspace: "anything" }, jo).workspace).toBe("anything");
   });
 
   it("makes a child of the calling turn's task, in the same workspace", () => {
@@ -108,18 +108,18 @@ describe("task lifecycle", () => {
     const parent = create("parent", { urgent: true });
     const c = claim(parent.id);
     const child = engine.createChildTask(c.turn.id, c.token, { goal: "part one" });
-    expect(child).toMatchObject({ parentId: parent.id, workspace: parent.workspace, agent: "fake", urgent: true, createdBy: `task ${parent.id}` });
+    expect(child).toMatchObject({ parentId: parent.id, workspace: parent.workspace, agent: "fake", urgent: true, createdBy: { kind: "agent", id: String(parent.id) }, person: "jo" });
     expect(() => engine.createChildTask(c.turn.id, "wrong", { goal: "x" })).toThrow(/wrong turn token/);
   });
 
   it("runs a write once per actor and request key", () => {
     const { engine, create } = setup();
     const task = create();
-    const first = engine.once("jo", "k1", "m", () => engine.message(task.id, "hello", "jo"));
-    const again = engine.once("jo", "k1", "m", () => engine.message(task.id, "hello", "jo"));
+    const first = engine.once(jo, "k1", "m", () => engine.message(task.id, "hello", jo));
+    const again = engine.once(jo, "k1", "m", () => engine.message(task.id, "hello", jo));
     expect(again).toEqual(first);
     expect(engine.listMessages(task.id)).toHaveLength(1);
-    engine.once("other", "k1", "m", () => engine.message(task.id, "hello", "other"));
+    engine.once(kim, "k1", "m", () => engine.message(task.id, "hello", kim));
     expect(engine.listMessages(task.id)).toHaveLength(2);
   });
 
@@ -129,7 +129,7 @@ describe("task lifecycle", () => {
     engine.onEvent((e) => seen.push(e.kind));
     const task = create();
     expect(seen).toEqual(["task.created"]);
-    expect(() => engine.once("jo", "k", "m", () => (engine.message(task.id, "kept?"), engine.resume(task.id)))).toThrow(/not waiting/);
+    expect(() => engine.once(jo, "k", "m", () => (engine.message(task.id, "kept?", jo), engine.resume(task.id, jo)))).toThrow(/not waiting/);
     expect(engine.listMessages(task.id)).toEqual([]);
     expect(seen).toEqual(["task.created"]);
   });
@@ -138,13 +138,32 @@ describe("task lifecycle", () => {
     const { engine } = setup();
     expect(() => engine.db.prepare("insert into turns (task_id, seq, agent, token_hash, marker, started_at) values (999, 1, 'a', 'h', 'm', 'now')").run()).toThrow(/FOREIGN KEY/);
     const { root } = setup();
-    for (const version of [1, 11]) {
-      // 1: tjorch 0.1. 11: a database from while this version was being built, with another shape under the same number.
-      const old = openDb(join(root, `old-${version}.db`));
-      old.exec(`pragma user_version = ${version}`);
-      old.close();
-      expect(() => openDb(join(root, `old-${version}.db`))).toThrow(/written by an earlier version of tjorch/);
-    }
+    const old = openDb(join(root, "old.db"));
+    old.exec("pragma application_id = 0; pragma user_version = 1"); // as tjorch 0.1 left it
+    old.close();
+    expect(() => openDb(join(root, "old.db"))).toThrow(/written by another version of tjorch/);
+  });
+});
+
+describe("closing", () => {
+  it("ends a task without a result, whatever it was doing, and tells who did it and why", () => {
+    const { engine, create, turn, claim } = setup();
+    const asked = create("asked", { workspace: "a" });
+    turn(asked.id, { kind: "ask", decision: { question: "Go on?" } });
+    const decision = engine.activeDecision(asked.id)!;
+    engine.close(asked.id, "not needed any more", jo);
+    expect(engine.getTask(asked.id)).toMatchObject({ state: "closed", result: null, closed: { cause: "closed", by: jo, reason: "not needed any more" } });
+    expect(engine.getDecision(decision.id).state).toBe("withdrawn");
+    expect(engine.activeWait(asked.id)).toBeNull();
+    const running = create("running", { workspace: "b" });
+    const c = claim(running.id);
+    engine.close(running.id, null, jo);
+    expect(engine.getTurn(c.turn.id).stopRequested).toBe(true);
+    engine.endWith(c.turn.id, c.token, { kind: "done", result: "too late" });
+    expect(engine.endTurn(c.turn.id, { exit: "ok" })).toMatchObject({ state: "closed", result: null });
+    expect(() => engine.close(running.id, null, jo)).toThrow(/already closed/);
+    engine.reopen(running.id, "after all", jo);
+    expect(engine.getTask(running.id)).toMatchObject({ state: "queued", closed: null, finishedAt: null });
   });
 });
 
@@ -193,7 +212,7 @@ describe("notes for whoever continues", () => {
     const task = create();
     turn(task.id, { kind: "ask", decision: { question: "Merge?" }, notes: "PR 12 is ready, only the merge is left" });
     clock.advance(62 * 60_000);
-    engine.answer([{ decision: engine.activeWait(task.id)!.id, revision: 1, text: "yes" }]);
+    engine.decisions.answer([{ decision: engine.activeDecision(task.id)!.id, revision: 1, text: "yes" }], jo);
     const next = claim(task.id);
     expect(next.turn.mode).toBe("fresh");
     expect(renderBrief(engine.briefData(next.turn.id))).toContain("PR 12 is ready, only the merge is left");
@@ -220,7 +239,7 @@ describe("checkpoint", () => {
     const c = claim(task.id, null);
     engine.checkpoint(c.turn.id, c.token, "migration written, not yet applied");
     engine.endTurn(c.turn.id, { exit: "failed", diagnostic: "exit code 1" });
-    engine.resume(task.id);
+    engine.resume(task.id, jo);
     const brief = renderBrief(engine.briefData(claim(task.id).turn.id));
     expect(brief).toContain("migration written, not yet applied");
     expect(brief).toContain("Your previous turn failed: exit code 1");

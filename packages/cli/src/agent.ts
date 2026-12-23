@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { EndTurn, RiskLevel } from "@tjorch/client";
-import { client, inTurn, needId, needText, out, parseTime, UsageError } from "./context.js";
+import { client, inTurn, needId, needText, out, parseTime, readArgs, UsageError } from "./context.js";
 
 export const TURN_HELP = `Inside a turn. End it with exactly one of these; the first one counts. All but \`done\` also need
 --notes "<what is done, what is left>", unless you saved a checkpoint in this turn:
@@ -9,7 +9,8 @@ export const TURN_HELP = `Inside a turn. End it with exactly one of these; the f
   tjorch turn ask "<question>" [--recommend "<option>" --option "<other>" …]
         [--done "<what you did>"] [--effect "<what the answer starts>"]
         [--risk low|medium|high --risk-text "<what could go wrong>"]
-        [--rule "<standing rule you propose>"] [--group <key>]
+        [--rule "<standing rule you propose>"] [--group <key>] [--until <time after which an answer is useless>]
+        [--premise <check> --arg key=value …]  what must still be true when the answer takes effect
                                                a person decides; without options the answer is free text
   tjorch turn wait "<reason>" --check <name> [--arg key=value …] --until <time>
                                                the server checks the condition and wakes you with the evidence
@@ -23,18 +24,6 @@ While you work:
 
 Times are ISO 8601 (2026-01-31T09:00:00Z) or from now (+30m, +2h, +1d).
 `;
-
-/** `--arg key=value`: numbers, true, false and null are read as such, everything else as text. */
-function checkArgs(pairs: string[]): Record<string, unknown> {
-  return Object.fromEntries(
-    pairs.map((pair) => {
-      const at = pair.indexOf("=");
-      if (at < 1) throw new UsageError(`--arg needs key=value, got "${pair}"`);
-      const value = pair.slice(at + 1);
-      return [pair.slice(0, at), /^(-?\d+(\.\d+)?|true|false|null)$/.test(value) ? JSON.parse(value) : value];
-    }),
-  );
-}
 
 export async function turnCommand(command: string, args: string[]): Promise<number> {
   if (command === "help" || command === "--help") return out(TURN_HELP), 0;
@@ -54,6 +43,7 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       "for-task": { type: "string" },
       "for-children": { type: "boolean" },
       check: { type: "string" },
+      premise: { type: "string" },
       notes: { type: "string" },
       arg: { type: "string", multiple: true },
     },
@@ -83,6 +73,8 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
           risk: values.risk ? { level: values.risk as RiskLevel, text: values["risk-text"] ?? "" } : undefined,
           rule: values.rule,
           group: values.group,
+          premise: values.premise ? { name: values.premise, args: readArgs(values.arg) } : undefined,
+          until: values.until ? parseTime(values.until) : undefined,
         },
       };
       break;
@@ -93,7 +85,7 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
         until: values.until ? parseTime(values.until) : undefined,
         forTask: values["for-task"] ? needId(values["for-task"]) : undefined,
         forChildren: values["for-children"] || undefined,
-        check: values.check ? { name: values.check, args: checkArgs(values.arg ?? []) } : undefined,
+        check: values.check ? { name: values.check, args: readArgs(values.arg) } : undefined,
       };
       break;
     case "stuck":

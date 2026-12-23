@@ -5,7 +5,7 @@
  * under `plugins` and runs inside the server process, so it is trusted code. Plugins import this
  * package only — never tjorch's internals — which is what keeps the core free to change.
  */
-import type { AnswerInput, AnswerResult, DecisionInput, Message, NewTask, Task, TaskEvent, TaskState, Wait, WorkspaceInfo } from "@tjorch/client";
+import type { AnswerInput, AnswerResult, Decision, DecisionInput, Identity, Message, NewTask, Task, TaskEvent, TaskState, Wait, WorkspaceInfo } from "@tjorch/client";
 
 export type * from "@tjorch/client";
 
@@ -26,8 +26,20 @@ export interface PluginApi {
    * again later. Use `event.id` to make side effects idempotent.
    */
   onEvent(handler: (event: TaskEvent) => void | Promise<void>): void;
-  /** The same task commands the CLI and UI use. They act as the plugin (`plugin:<name>`). */
+  /** The same task commands the CLI and UI use. They act as the plugin, a service. */
   tasks: TaskCommands;
+  /**
+   * The same commands on behalf of a person. Only for a plugin that has verified who they are, such as
+   * a chat bot that knows whose chat a message came from: what is done here counts as done by them.
+   */
+  as(person: string): TaskCommands;
+  identity: {
+    /**
+     * Adds a way to find out whom a request comes from, for example the signed header of a login in
+     * front of the server. Asked for every request that does not carry the operator token.
+     */
+    register(authenticate: Authenticate): void;
+  };
   /**
    * Runs task commands once per key, all or nothing. A repeat with the same key changes nothing and
    * returns what the first run returned. Derive the key from the event (`created-for-${event.id}`),
@@ -37,8 +49,12 @@ export interface PluginApi {
   checks: {
     /** Provides the condition `<plugin>:<name>` that tasks can wait on. */
     register(name: string, check: CheckProvider): void;
-    /** Says that a condition may have changed (a webhook arrived): it is polled now instead of at its next interval. */
-    signal(name: string): void;
+    /**
+     * Says that a condition may have changed (a webhook arrived): it is polled now instead of at its
+     * next interval. `args` narrows this to waits whose arguments contain these. With a `result`
+     * nothing is polled, because the plugin already knows.
+     */
+    signal(name: string, args?: Record<string, unknown>, result?: { done: boolean; evidence?: unknown }): void;
   };
   workspaces: {
     /** Adds a place where tasks can run, next to the built-in `directory`. */
@@ -50,21 +66,34 @@ export interface PluginApi {
 }
 
 export interface TaskCommands {
-  create(input: Omit<NewTask, "createdBy">): Task;
+  create(input: NewTask): Task;
   get(id: number): Task;
   list(filter?: { state?: TaskState; parentId?: number }): Task[];
-  /** The open wait of a task: what it hangs on, and the decision if it needs one. */
+  /** What a task hangs on right now. An event may be older than that; it carries what it was about. */
   wait(id: number): Wait | null;
+  decision(id: number): Decision;
   message(id: number, text: string): Message;
   /** Answers one or many decisions; each item gets its own result. */
-  answer(items: AnswerInput[]): AnswerResult[];
+  answer(items: AnswerInput[], options?: { holdSeconds?: number }): AnswerResult[];
   /** Changes an open decision, e.g. when what it was about has moved on. */
-  reviseDecision(waitId: number, patch: Partial<DecisionInput>): Wait;
+  reviseDecision(id: number, patch: Partial<DecisionInput> & { person?: string }): Decision;
   resume(id: number): Task;
   stop(id: number): Task;
   reopen(id: number, instructions: string): Task;
   setUrgent(id: number, urgent: boolean): Task;
+  /** Ends a task without a result. */
+  close(id: number, reason: string): Task;
 }
+
+/** What an authentication hook gets to see of a request. */
+export interface AuthRequest {
+  headers: Record<string, string | string[] | undefined>;
+  /** The address the connection comes from. */
+  remoteAddress: string | null;
+}
+
+/** Says who makes a request, or null when it cannot tell. It must verify, never just read a name. */
+export type Authenticate = (request: AuthRequest) => Promise<Identity | null> | Identity | null;
 
 /**
  * A condition the server checks so that no agent has to: CI finished, a pull request merged, a
@@ -115,7 +144,7 @@ export interface Argv {
 export interface WorkspaceProvider {
   id: string;
   /** The workspaces a person can choose from. */
-  list(actor: string): Promise<WorkspaceInfo[]>;
+  list(person: string): Promise<WorkspaceInfo[]>;
   /** The place for this task. Called before a turn of a task that holds no lease, so it must be repeatable. */
   acquire(ref: string, task: Task): Promise<Lease>;
   /** Headless turns and terminals both go through here, so both get the same rules and environment. */

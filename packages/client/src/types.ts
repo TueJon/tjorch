@@ -3,14 +3,35 @@
  * share these definitions; nothing here has behaviour.
  */
 
-/** Where a task is in its life. `waiting` always has exactly one open Wait explaining why. */
-export type TaskState = "queued" | "running" | "waiting" | "done";
+/**
+ * Who did something. A `person` has been verified by the server's authentication; a `service` is a
+ * plugin or a program with a login of its own; an `agent` is named by its task, a `rule` by its
+ * number; `tjorch` is the server itself. Only a person may be shown as one.
+ */
+export interface Actor {
+  kind: "person" | "service" | "agent" | "rule" | "tjorch";
+  id: string;
+}
+
+/** Whom a request comes from, as the server's authentication found out. */
+export interface Identity {
+  kind: "person" | "service";
+  id: string;
+  /** For display; `id` is what is stored. */
+  name?: string;
+}
+
+/**
+ * Where a task is in its life. `waiting` always has exactly one open Wait explaining why. `done` has
+ * a result; `closed` ended without one, because a person closed the task or rejected what it asked.
+ */
+export type TaskState = "queued" | "running" | "waiting" | "done" | "closed";
 
 /**
  * Why a task is waiting and what ends the wait.
  * - `decision`: a person answers the question.
  * - `time`, `task`, `children`, `check`: a condition the server checks by itself.
- * - `person`: a person owns the next move (hand-back, failure, used-up budget).
+ * - `person`: a person owns the next move (the agent is stuck, a failure, a used-up budget).
  * - `takeover`: a person holds the agent's session in a terminal until they hand it back.
  */
 export type WaitKind = "decision" | "time" | "task" | "children" | "check" | "person" | "takeover";
@@ -47,6 +68,15 @@ export interface DecisionOption {
 
 /** A question to a person, as structured data, so it can be answered cold and in a batch. */
 export interface Decision {
+  id: number;
+  taskId: number;
+  /** The person it is addressed to. */
+  person: string;
+  /**
+   * `open`: to be answered. `snoozed`: put off by the person. `held`: answered, but the answer can
+   * still be taken back. `answered`: the answer has taken effect. `withdrawn`: ended without one.
+   */
+  state: "open" | "snoozed" | "held" | "answered" | "withdrawn";
   question: string;
   /** What has been done so far. */
   done: string | null;
@@ -55,12 +85,25 @@ export interface Decision {
   risk: { level: RiskLevel; text: string } | null;
   /** Empty for a free-text question; otherwise exactly one option is recommended. */
   options: DecisionOption[];
-  /** A standing rule the asker proposes so the question need not come again. Stored and shown, never applied by the core. */
+  /** A standing rule the asker proposes so the question need not come again. */
   rule: string | null;
   /** Decisions with the same key belong together and are presented as one. */
   group: string | null;
-  /** Grows whenever the decision is changed; an answer names the revision it was given to. */
+  /**
+   * What must still be true when the answer takes effect, for example that a branch is at the commit
+   * the question is about. If it is not, nothing is sent and the question comes back.
+   */
+  premise: CheckRef | null;
+  /** Until when an answer is of use; then the agent goes on without one. */
+  until: string;
+  /** Grows whenever the question or its premise changes; an answer names the revision it was given to. */
   revision: number;
+  /** Why the question came back although it had been answered. */
+  changed: { at: string; evidence: unknown; answer: Answer } | null;
+  snooze: Snooze | null;
+  answer: Answer | null;
+  askedAt: string;
+  closedAt: string | null;
 }
 
 export interface DecisionInput {
@@ -71,34 +114,67 @@ export interface DecisionInput {
   options?: Array<{ id?: string; label: string; recommended?: boolean }>;
   rule?: string | null;
   group?: string | null;
+  premise?: { name: string; args?: Record<string, unknown> } | null;
+  /** Without it the server's default for waits on a person applies. */
+  until?: string;
 }
 
 export interface Answer {
-  /** Id of the chosen option, or null for a free-text answer. */
+  /** Id of the chosen option, or null. */
   option: string | null;
   text: string | null;
-  by: string;
+  /** The person does not want this done: the task is closed, and whoever waits for it learns that. */
+  reject: boolean;
+  by: Actor;
   at: string;
+  /** From then on it cannot be taken back. */
+  effectiveAt: string;
 }
 
-/** One answer in a batch. `revision` is the one the person saw. */
+/** One answer in a batch: an option, a text, both, or a rejection. `revision` is the one the person saw. */
 export interface AnswerInput {
   decision: number;
   revision: number;
   option?: string;
   text?: string;
+  reject?: boolean;
 }
 
-/** `changed`: the decision was revised or withdrawn after it was shown; nothing was applied. */
+/** `changed`: the decision was changed or withdrawn after it was shown; nothing was applied. */
 export interface AnswerResult {
   decision: number;
   result: "answered" | "already_answered" | "changed";
-  /** The decision as it is now, so a client can show it again after `changed`. */
+  /** The decision as it is now, so a client can show it again. */
   current: Decision;
-  open: boolean;
 }
 
-/** A condition provided by a plugin, e.g. `github:ci`. */
+/** `too_late`: the answer has taken effect. */
+export interface TakeBackResult {
+  decision: number;
+  result: "taken_back" | "not_answered" | "too_late";
+  current: Decision;
+}
+
+/** A person's own wait: the question comes back at a time, or earlier when something has happened. */
+export interface Snooze {
+  until: string;
+  /** Comes back when this task is finished or needs a person. */
+  forTask: number | null;
+  /** Comes back when this check is true. */
+  check: CheckRef | null;
+  reason: string;
+  by: Actor;
+  at: string;
+}
+
+export interface SnoozeInput {
+  until?: string;
+  forTask?: number;
+  check?: { name: string; args?: Record<string, unknown> };
+  reason?: string;
+}
+
+/** A condition the server can look up, e.g. `github:ci`, provided by a plugin or built in. */
 export interface CheckRef {
   name: string;
   args: Record<string, unknown>;
@@ -128,7 +204,6 @@ export interface Task {
   workspace: string;
   workspaceOptions: Record<string, unknown>;
   agent: string;
-  agentOptions: Record<string, unknown>;
   parentId: number | null;
   automationId: number | null;
   state: TaskState;
@@ -141,7 +216,12 @@ export interface Task {
   result: string | null;
   /** Limits for this task and every task created from it; null means no limit. */
   budget: { turns: number | null; tokens: number | null };
-  createdBy: string;
+  /** The person the task works for: its questions go to them. */
+  person: string;
+  createdBy: Actor;
+  /** How and why a `closed` task ended. */
+  closed: { cause: "closed" | "rejected"; by: Actor; reason: string | null } | null;
+  finishedAt: string | null;
   createdAt: string;
   updatedAt: string;
   revision: number;
@@ -188,25 +268,28 @@ export interface Wait {
   taskId: number;
   kind: WaitKind;
   reason: string;
-  /** For `time` the moment it ends; for the others the deadline, if any. */
-  wakeAt: string | null;
+  /**
+   * For `time` the moment it ends. For everything else the deadline: the agent wakes and decides
+   * anew, or, where only a person can go on, the person is reminded and the deadline moves on.
+   */
+  until: string;
   forTask: number | null;
   check: CheckRef | null;
   /** What the server last learned about the condition. */
   evidence: CheckEvidence | null;
-  decision: Decision | null;
-  answer: Answer | null;
+  decisionId: number | null;
   createdAt: string;
   closedAt: string | null;
   /** How the wait ended. */
   closedCause: WakeCause | null;
-  /** The note a person left when handing a session back. */
+  /** The note a person left when handing a session back; for `stuck` what became of the tasks waited for. */
   note: string | null;
   /** One sentence: what the task hangs on. */
   sentence: string;
 }
 
-export type WakeCause = "answered" | "due" | "deadline" | "check" | "resumed" | "message" | "takeover" | "handback" | "budget";
+/** `stuck`: a task it waited for needs a person or was closed without a result. */
+export type WakeCause = "answered" | "due" | "stuck" | "deadline" | "check" | "resumed" | "message" | "takeover" | "handback" | "budget" | "closed";
 
 export interface CheckEvidence {
   at: string;
@@ -230,9 +313,11 @@ export type MessageState = "queued" | "delivered" | "cancelled";
 export interface Message {
   id: number;
   taskId: number;
-  actor: string;
+  from: Actor;
   text: string;
   state: MessageState;
+  /** Until then it is held back, so that it can be taken back before it has any effect. */
+  effectiveAt: string;
   /** The turn whose brief carried the message. */
   turnId: number | null;
   createdAt: string;
@@ -247,8 +332,8 @@ export interface Session {
   /** The id the agent CLI gave the conversation; null until it reports one. */
   nativeId: string | null;
   cwd: string;
-  /** `agent`, or `person:<name>` while taken over. */
-  owner: string;
+  /** The person who has taken the session over; null while it is the agent's. */
+  heldBy: string | null;
   lastUsedAt: string;
   contextTokens: number | null;
   createdAt: string;
@@ -261,7 +346,7 @@ export interface TaskEvent {
   /** Null for events that belong to no task (automations). */
   taskId: number | null;
   turnId: number | null;
-  actor: string;
+  actor: Actor;
   kind: string;
   payload: Record<string, unknown>;
   at: string;
@@ -274,11 +359,11 @@ export interface NewTask {
   provider?: string;
   workspaceOptions?: Record<string, unknown>;
   title?: string;
-  agentOptions?: Record<string, unknown>;
   parentId?: number;
   urgent?: boolean;
   budget?: { turns?: number | null; tokens?: number | null };
-  createdBy?: string;
+  /** The person it works for. Default: whoever creates it, or the person its parent works for. */
+  person?: string;
 }
 
 /** One entry of a turn's output, parsed from what the agent CLI printed. */
@@ -317,6 +402,8 @@ export interface Automation {
   scope: string | null;
   /** Questions a month it may put to a person one by one; beyond that they are grouped per day. */
   questionsPerMonth: number | null;
+  /** Whom its tasks work for. */
+  person: string;
   enabled: boolean;
   /** Set after two failed runs in a row; cleared by the next good one. */
   error: { since: string; text: string } | null;
@@ -337,6 +424,8 @@ export interface NewAutomation {
   purpose?: string | null;
   scope?: string | null;
   questionsPerMonth?: number | null;
+  /** Default: whoever creates it. */
+  person?: string;
 }
 
 export interface AutomationRun {

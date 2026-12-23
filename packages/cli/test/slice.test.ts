@@ -88,16 +88,16 @@ function setup() {
   writeFileSync(join(home, "ci.mjs"), PLUGIN);
   writeFileSync(
     join(home, "config.toml"),
-    `port = 0\nmaxParallel = 3\ndefaultAgent = "fake"\nplugins = ["./ci.mjs"]\n[limits]\nperWorkspace = 3\n[agents.fake]\nadapter = "claude"\ncommand = "${join(home, "fake-claude")}"\n[plugin.ci]\ndir = "${home}"\n`,
+    `port = 0\nperson = "jo"\nholdSeconds = 0\nmaxParallel = 3\ndefaultAgent = "fake"\nplugins = ["./ci.mjs"]\n[limits]\nperWorkspace = 3\n[agents.fake]\nadapter = "claude"\ncommand = "${join(home, "fake-claude")}"\n[plugin.ci]\ndir = "${home}"\n`,
   );
-  const env = { ...process.env, TJORCH_HOME: home, TJORCH_ACTOR: "jo", TJORCH_URL: "", TJORCH_TASK: "", TJORCH_TURN: "", TJORCH_TOKEN: "" };
+  const env = { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "", TJORCH_TURN: "", TJORCH_TOKEN: "" };
   const tjorch = async (...args: string[]) => (await run(bin, args, { cwd: workspace, env })).stdout;
   /** Starts `tjorch serve` as its own process and waits until it answers. */
   const serve = async () => {
     child = spawn(bin, ["serve"], { env, stdio: "ignore" });
     await until(async () => existsSync(join(home, "url")) && (await api().status().then(() => true, () => false)), "the server");
   };
-  const api = () => new TjorchClient({ url: readFileSync(join(home, "url"), "utf8").trim(), token: readFileSync(join(home, "operator-token"), "utf8").trim(), actor: "jo" });
+  const api = () => new TjorchClient({ url: readFileSync(join(home, "url"), "utf8").trim(), token: readFileSync(join(home, "operator-token"), "utf8").trim() });
   const alive = (pid: number) => {
     try {
       return process.kill(pid, 0);
@@ -136,7 +136,7 @@ async function slice(killServerInTheMiddle: boolean) {
   expect(listed).toContain("it starts:    PR 12 lands on main");
   expect(listed).toContain("1) Merge  (recommended)");
   const { decisions } = await api.decisions();
-  const idOf = (taskId: number) => decisions.find((d) => d.task.id === taskId)!.wait.id;
+  const idOf = (taskId: number) => decisions.find((d) => d.task.id === taskId)!.decision.id;
   const answered = await s.tjorch("decision", "answer", `${idOf(1)}@1=Merge`, `${idOf(2)}@1=Keep`, `${idOf(3)}@1=call it v2`);
   expect(answered.trim().split("\n")).toEqual([`decision ${idOf(1)}: answered`, `decision ${idOf(2)}: answered`, `decision ${idOf(3)}: answered`]);
   await until(async () => (await api.task(2)).task.state === "done" && (await api.task(3)).task.state === "done", "the two small tasks");
@@ -167,7 +167,7 @@ async function slice(killServerInTheMiddle: boolean) {
   await until(async () => (await live.task(1)).wait?.kind === "takeover", "the take-over");
   await until(() => s.mergingPids().every((pid) => !s.alive(pid)), "the agent to be stopped");
   const session = (await live.task(1)).session!;
-  expect(session).toMatchObject({ owner: "person:jo", nativeId: "sess-1" });
+  expect(session).toMatchObject({ heldBy: "jo", nativeId: "sess-1" });
   const { url, protocols } = live.terminal(session.id);
   const socket = new WebSocket(url, protocols);
   sockets.push(socket);

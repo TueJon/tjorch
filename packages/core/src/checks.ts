@@ -1,6 +1,8 @@
 import type { CheckProvider } from "@tjorch/plugin-api";
 import type { Engine } from "./engine.js";
 import { within } from "./patience.js";
+import type { CheckRef } from "./types.js";
+import { canonical, checkKey } from "./waits.js";
 
 export interface ChecksOptions {
   /** Seconds between polls of a check that names no interval. Default 30. */
@@ -10,9 +12,23 @@ export interface ChecksOptions {
   now?: () => number;
 }
 
+export interface CheckResult {
+  done: boolean;
+  evidence?: unknown;
+  error?: string;
+}
+
+/** Something that hangs on a check, and what to do with a result. */
+interface Asked {
+  key: string;
+  check: CheckRef;
+  store(result: CheckResult): void;
+}
+
 /**
- * Polls the conditions tasks wait on, so that waiting costs no agent turn. Each distinct check and
- * arguments is polled once, however many tasks hang on it, and never twice at the same time.
+ * Looks up the conditions tasks and people wait for, and the premises of answers, so that waiting
+ * costs no agent turn. Each distinct check and arguments is polled once, however many hang on it,
+ * and never twice at the same time.
  */
 export class Checks {
   private providers = new Map<string, CheckProvider>();
@@ -36,40 +52,70 @@ export class Checks {
     return [...this.providers.keys()].sort();
   }
 
-  /** Something happened that may have changed the check: poll it now, or again when the running poll ends. */
-  signal(name: string): void {
-    const prefix = `check:${name}:`;
-    for (const key of this.nextAt.keys()) if (key.startsWith(prefix)) this.nextAt.delete(key);
-    for (const key of this.inFlight.keys()) if (key.startsWith(prefix)) this.signalled.add(key);
+  /**
+   * Something happened that may have changed a check: poll it now, or again when the running poll
+   * ends. `args` narrows it to the waits whose arguments contain these. With a `result` nothing is
+   * polled: whoever signals already knows.
+   */
+  signal(name: string, args: Record<string, unknown> = {}, result?: CheckResult): void {
+    const meant = this.asked().filter(({ check }) => check.name === name && Object.entries(args).every(([key, value]) => canonical(check.args[key]) === canonical(value)));
+    for (const asked of meant) {
+      if (result) this.store(asked, result);
+      else {
+        this.nextAt.delete(asked.key);
+        if (this.inFlight.has(asked.key)) this.signalled.add(asked.key);
+      }
+    }
     this.poll();
   }
 
   /** Starts the polls that are due. Returns at once; the results are stored when they arrive. Never throws. */
   poll(): void {
-    let open: ReturnType<Engine["openChecks"]>;
-    try {
-      open = this.engine.openChecks();
-    } catch {
-      return; // the database does not answer now; the next tick asks again
-    }
+    const open = this.asked();
     const keys = new Set(open.map((o) => o.key));
     for (const key of this.nextAt.keys()) if (!keys.has(key)) this.nextAt.delete(key);
-    for (const { key, check, waits } of open) {
+    for (const asked of open) {
+      const { key, check } = asked;
       if (this.inFlight.has(key) || this.now() < (this.nextAt.get(key) ?? 0)) continue;
-      const provider = this.providers.get(check.name);
-      const interval = (provider?.intervalSeconds ?? this.options.intervalSeconds ?? 30) * 1000;
-      // A check whose plugin is gone is recorded as such; the wait's deadline still brings the task back.
-      const result = provider ? within(Promise.resolve().then(() => provider.poll(check.args)), (this.options.timeoutSeconds ?? 60) * 1000, `the check "${check.name}"`) : Promise.reject(new Error(`no plugin provides the check "${check.name}"`));
-      const done = result
-        .then((r) => ({ done: r?.done === true, evidence: r?.evidence }), (err) => ({ done: false, error: err instanceof Error ? err.message : String(err) }))
-        .then((r) => void this.engine.recordCheck(check, waits, r))
-        .catch(() => {}) // the database refused the write; the next poll tries again
+      const interval = (this.providers.get(check.name)?.intervalSeconds ?? this.options.intervalSeconds ?? 30) * 1000;
+      const done = this.look(check)
+        .then((result) => this.store(asked, result))
         .then(() => {
           this.inFlight.delete(key);
           if (this.signalled.delete(key)) setImmediate(() => this.poll());
           else this.nextAt.set(key, this.now() + interval);
         });
       this.inFlight.set(key, done);
+    }
+  }
+
+  private asked(): Asked[] {
+    try {
+      const waited = this.engine.openChecks().map((open): Asked => ({ key: open.key, check: open.check, store: (r) => void this.engine.recordCheck(open, r) }));
+      const premises = this.engine.decisions.duePremises().map((p): Asked => ({ key: `${checkKey(p.check)} for decision ${p.decision} at ${p.effectiveAt}`, check: p.check, store: (r) => this.engine.decisions.recordPremise(p, r) }));
+      return [...waited, ...premises];
+    } catch {
+      return []; // the database does not answer now; the next tick asks again
+    }
+  }
+
+  private store(asked: Asked, result: CheckResult): void {
+    try {
+      asked.store(result);
+    } catch {
+      // the database refused the write; the next poll tries again
+    }
+  }
+
+  private async look(check: CheckRef): Promise<CheckResult> {
+    try {
+      const provider = this.providers.get(check.name);
+      // A check whose plugin is gone is recorded as such; the wait's deadline still brings the task back.
+      if (!provider) throw new Error(`no plugin provides the check "${check.name}"`);
+      const result = await within(provider.poll(check.args), (this.options.timeoutSeconds ?? 60) * 1000, `the check "${check.name}"`);
+      return { done: result?.done === true, evidence: result?.evidence };
+    } catch (err) {
+      return { done: false, error: err instanceof Error ? err.message : String(err) };
     }
   }
 

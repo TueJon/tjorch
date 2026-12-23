@@ -21,7 +21,7 @@ export const inTurn = () => (process.env.TJORCH_TURN && process.env.TJORCH_TOKEN
 export function client(): TjorchClient {
   const tokenFile = join(dataDir(), "operator-token");
   const token = !inTurn() && existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : "";
-  return new TjorchClient({ url: serverUrl(), token, actor: process.env.TJORCH_ACTOR ?? process.env.USER ?? "local" });
+  return new TjorchClient({ url: serverUrl(), token });
 }
 
 export const out = (text: string) => void process.stdout.write(text + "\n");
@@ -44,4 +44,16 @@ export function parseTime(value: string): string {
   const time = Date.parse(value);
   if (Number.isNaN(time)) throw new UsageError(`cannot read the time "${value}"; use ISO 8601 (2026-01-31T09:00:00Z) or a time from now (+30m, +2h, +1d)`);
   return new Date(time).toISOString();
+}
+
+/** `--arg key=value`: numbers, true, false and null are read as such, everything else as text. */
+export function readArgs(pairs: string[] = []): Record<string, unknown> {
+  return Object.fromEntries(
+    pairs.map((pair) => {
+      const at = pair.indexOf("=");
+      if (at < 1) throw new UsageError(`--arg needs key=value, got "${pair}"`);
+      const value = pair.slice(at + 1);
+      return [pair.slice(0, at), /^(-?\d+(\.\d+)?|true|false|null)$/.test(value) ? JSON.parse(value) : value];
+    }),
+  );
 }

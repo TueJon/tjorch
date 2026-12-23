@@ -9,8 +9,10 @@ import {
   type EventsResponse,
   type MessageResponse,
   type OutputResponse,
+  type ReviseDecisionRequest,
   type SessionResponse,
   type StatusResponse,
+  type TakeBackResponse,
   type TaskCommand,
   type TaskDetail,
   type TaskListResponse,
@@ -18,7 +20,7 @@ import {
   type WaitsResponse,
   type WorkspacesResponse,
 } from "./api.js";
-import type { AnswerInput, DecisionInput, EndTurn, Entry, ErrorCode, NewAutomation, TaskEvent, TaskState, Wait } from "./types.js";
+import type { AnswerInput, Decision, EndTurn, Entry, ErrorCode, NewAutomation, SnoozeInput, TaskEvent, TaskState } from "./types.js";
 
 /** A request the server refused, with its explanation. */
 export class TjorchError extends Error {
@@ -31,10 +33,8 @@ export class TjorchError extends Error {
 export interface ClientOptions {
   /** Base URL of the server, e.g. `http://127.0.0.1:4580`. */
   url: string;
-  /** The operator token. Leave empty for a client that only uses the `turn` calls. */
+  /** The operator token. Leave empty behind a login of your own, and for a client that only uses the `turn` calls. */
   token?: string;
-  /** Who acts; recorded with every change. */
-  actor?: string;
   fetch?: typeof fetch;
 }
 
@@ -42,6 +42,11 @@ export interface ClientOptions {
 export interface WriteOptions {
   /** Reuse the key to repeat a request whose answer was lost; by default every call gets a new one. */
   requestKey?: string;
+}
+
+export interface HoldOptions {
+  /** How long the answer or message can be taken back before it takes effect. */
+  holdSeconds?: number;
 }
 
 /**
@@ -57,20 +62,23 @@ export class TjorchClient {
   createTask = (task: CreateTaskRequest, o?: WriteOptions) => this.post<TaskDetail>("/tasks", task, o);
   task = (id: number) => this.get<TaskDetail>(`/tasks/${id}`);
   taskCommand = (id: number, command: TaskCommand, o?: WriteOptions) => this.post<TaskDetail>(`/tasks/${id}/${command.command}`, command, o);
-  message = (taskId: number, text: string, o?: WriteOptions) => this.post<MessageResponse>(`/tasks/${taskId}/messages`, { text }, o);
+  message = (taskId: number, text: string, o?: WriteOptions & HoldOptions) => this.post<MessageResponse>(`/tasks/${taskId}/messages`, { text, holdSeconds: o?.holdSeconds }, o);
   cancelMessage = (id: number, o?: WriteOptions) => this.write<MessageResponse>("DELETE", `/messages/${id}`, undefined, o);
 
   decisions = () => this.get<DecisionListResponse>("/decisions");
-  answer = (answers: AnswerInput[], o?: WriteOptions) => this.post<AnswersResponse>("/decisions/answers", { answers }, o);
-  reviseDecision = (id: number, patch: Partial<DecisionInput>, o?: WriteOptions) => this.post<{ wait: Wait }>(`/decisions/${id}/revise`, patch, o);
+  answer = (answers: AnswerInput[], o?: WriteOptions & HoldOptions) => this.post<AnswersResponse>("/decisions/answers", { answers, holdSeconds: o?.holdSeconds }, o);
+  takeBack = (decisions: number[], o?: WriteOptions) => this.post<TakeBackResponse>("/decisions/answers/take-back", { decisions }, o);
+  snooze = (decisions: number[], until: SnoozeInput, o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/snooze", { ...until, decisions }, o);
+  unsnooze = (decisions: number[], o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/unsnooze", { decisions }, o);
+  reviseDecision = (id: number, patch: ReviseDecisionRequest, o?: WriteOptions) => this.post<{ decision: Decision }>(`/decisions/${id}/revise`, patch, o);
   waits = () => this.get<WaitsResponse>("/waits");
 
   session = (id: number) => this.get<SessionResponse>(`/sessions/${id}`);
-  takeOver = (sessionId: number, when: "now" | "after_turn" = "after_turn", o?: WriteOptions) => this.post<TaskDetail>(`/sessions/${sessionId}/takeover`, { when }, o);
+  takeOver = (sessionId: number, when: "now" | "after_turn" = "after_turn", o?: WriteOptions & { from?: string }) => this.post<TaskDetail>(`/sessions/${sessionId}/takeover`, { when, from: o?.from }, o);
   handBack = (sessionId: number, note: string, o?: WriteOptions) => this.post<TaskDetail>(`/sessions/${sessionId}/handback`, { note }, o);
   /** Where the terminal of a session is served, and the subprotocols that authenticate the WebSocket. */
   terminal(sessionId: number): { url: string; protocols: string[] } {
-    return { url: `${this.options.url.replace(/^http/, "ws")}${API_PREFIX}/sessions/${sessionId}/terminal`, protocols: ["tjorch-terminal", `token.${this.options.token ?? ""}`] };
+    return { url: `${this.options.url.replace(/^http/, "ws")}${API_PREFIX}/sessions/${sessionId}/terminal`, protocols: this.options.token ? ["tjorch-terminal", `token.${this.options.token}`] : ["tjorch-terminal"] };
   }
 
   workspaces = () => this.get<WorkspacesResponse>("/workspaces");
@@ -100,7 +108,7 @@ export class TjorchClient {
   }
 
   private headers(): Record<string, string> {
-    return { ...(this.options.token ? { authorization: `Bearer ${this.options.token}` } : {}), "x-tjorch-actor": this.options.actor ?? "local" };
+    return this.options.token ? { authorization: `Bearer ${this.options.token}` } : {};
   }
 
   private async request(method: string, path: string, init: { body?: unknown; headers?: Record<string, string>; signal?: AbortSignal } = {}): Promise<Response> {

@@ -1,11 +1,11 @@
-import { createHash, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { API_PREFIX, type StatusResponse, type TaskDetail } from "@tjorch/client";
+import { API_PREFIX, type Actor, type StatusResponse, type TaskDetail } from "@tjorch/client";
 import { CommandError, adapterOf, readEntries, type AgentConfig, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type TaskEvent, type WorkspaceProvider } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
+import type { Authentication } from "./identity.js";
 
 export interface ApiOptions {
   engine: Engine;
@@ -17,8 +17,7 @@ export interface ApiOptions {
   hub: OutputHub;
   providers: () => WorkspaceProvider[];
   dataDir: string;
-  /** Secret for everything a person or client may do. Agents never get it. */
-  operatorToken: string;
+  authentication: Authentication;
   allowed: AllowedHosts;
   agents: Record<string, AgentConfig>;
   defaultAgent?: string;
@@ -37,7 +36,8 @@ interface Context {
   params: Record<string, string>;
   query: URLSearchParams;
   body: any;
-  actor: string;
+  /** Who asks: verified by the server, never claimed by the caller. */
+  by: Actor;
   /** The request key and what identifies the request, for writes. */
   key: string;
   request: string;
@@ -60,12 +60,9 @@ interface Route {
   handler: (ctx: Context) => unknown;
 }
 
-/** Compares secrets without telling by timing how much of one was right. */
-export const sameSecret = (a: string, b: string): boolean => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
-
 /**
  * The HTTP API, version 1 (the routes are described in `@tjorch/client`). Two kinds of caller:
- * - operators (CLI, UI, apps) present the operator token and may use every route;
+ * - people and services (CLI, UI, apps) are identified by the server's authentication and may use every route;
  * - a running agent presents its turn token and may only use `/turn/*`.
  */
 export function createApi(options: ApiOptions): Server {
@@ -78,12 +75,18 @@ export function createApi(options: ApiOptions): Server {
     routes.push({ method, pattern, keys, handler, agent: false, external: false, ...extra });
   };
   const id = (ctx: Context, key = "id") => Number(ctx.params[key]);
+  /** The decisions a request names. */
+  const ids = (body: { decisions?: unknown }): number[] => {
+    if (!Array.isArray(body.decisions) || body.decisions.length === 0) throw new CommandError("invalid_input", "decisions must be a list with at least one id");
+    return body.decisions.map(Number);
+  };
 
   const detail = (taskId: number): TaskDetail => {
     const task = engine.getTask(taskId);
     return {
       task,
       wait: engine.activeWait(taskId),
+      decision: engine.activeDecision(taskId),
       turns: engine.listTurns(taskId),
       children: engine.listTasks({ parentId: taskId }),
       messages: engine.listMessages(taskId),
@@ -99,7 +102,8 @@ export function createApi(options: ApiOptions): Server {
     return engine.getTask(session.taskId);
   };
 
-  route("GET", "/status", (): StatusResponse => ({
+  route("GET", "/status", ({ by }): StatusResponse => ({
+    you: by,
     version: options.version,
     apiVersion: 1,
     startedAt,
@@ -117,42 +121,48 @@ export function createApi(options: ApiOptions): Server {
     const tasks = engine.listTasks({ state: (query.get("state") as never) ?? undefined, parentId: number("parent"), automationId: number("automation") });
     return { tasks: tasks.map((t) => ({ ...t, wait: t.state === "waiting" ? engine.activeWait(t.id) : null })) };
   });
-  route("POST", "/tasks", ({ body, actor }) => {
+  route("POST", "/tasks", ({ body, by }) => {
     const provider = body.provider ?? "directory";
     if (!options.providers().some((p) => p.id === provider)) throw new CommandError("invalid_input", `no workspace provider named "${provider}"; available: ${options.providers().map((p) => p.id).join(", ")}`);
     if (!options.agents[body.agent]) throw new CommandError("invalid_input", `no agent named "${body.agent}"; configured: ${Object.keys(options.agents).join(", ") || "none"}`);
-    return detail(engine.createTask({ ...body, automationId: undefined, createdBy: actor }).id);
+    return detail(engine.createTask({ ...body, automationId: undefined }, by).id);
   });
   route("GET", "/tasks/:id", (ctx) => detail(id(ctx)));
-  route("POST", "/tasks/:id/messages", (ctx) => ({ message: engine.message(id(ctx), String(ctx.body.text ?? ""), ctx.actor) }));
+  route("POST", "/tasks/:id/messages", (ctx) => ({ message: engine.message(id(ctx), String(ctx.body.text ?? ""), ctx.by, ctx.body.holdSeconds) }));
   route("POST", "/tasks/:id/:command", (ctx) => {
     switch (ctx.params.command) {
       case "resume":
-        engine.resume(id(ctx), ctx.actor);
+        engine.resume(id(ctx), ctx.by);
         break;
       case "stop":
-        engine.stop(id(ctx), ctx.actor);
+        engine.stop(id(ctx), ctx.by);
         break;
       case "reopen":
-        engine.reopen(id(ctx), String(ctx.body.instructions ?? ""), ctx.actor);
+        engine.reopen(id(ctx), String(ctx.body.instructions ?? ""), ctx.by);
         break;
       case "urgent":
-        engine.setUrgent(id(ctx), ctx.body.urgent !== false, ctx.actor);
+        engine.setUrgent(id(ctx), ctx.body.urgent !== false, ctx.by);
+        break;
+      case "close":
+        engine.close(id(ctx), ctx.body.reason ?? null, ctx.by);
         break;
       default:
         throw new CommandError("not_found", `unknown task command "${ctx.params.command}"`);
     }
     return detail(id(ctx));
   });
-  route("DELETE", "/messages/:id", (ctx) => ({ message: engine.cancelMessage(id(ctx), ctx.actor) }));
+  route("DELETE", "/messages/:id", (ctx) => ({ message: engine.cancelMessage(id(ctx), ctx.by) }));
 
   // ---- decisions and waits
-  route("GET", "/decisions", () => ({ decisions: engine.openDecisions().map((wait) => ({ wait, task: engine.getTask(wait.taskId) })) }));
-  route("POST", "/decisions/answers", ({ body, actor }) => {
+  route("GET", "/decisions", () => ({ decisions: engine.openDecisions().map((decision) => ({ decision, task: engine.getTask(decision.taskId) })) }));
+  route("POST", "/decisions/answers", ({ body, by }) => {
     if (!Array.isArray(body.answers) || body.answers.length === 0) throw new CommandError("invalid_input", "answers must be a list with at least one answer");
-    return { results: engine.answer(body.answers, actor) };
+    return { results: engine.decisions.answer(body.answers, by, body.holdSeconds) };
   });
-  route("POST", "/decisions/:id/revise", (ctx) => ({ wait: engine.reviseDecision(id(ctx), ctx.body, ctx.actor) }));
+  route("POST", "/decisions/answers/take-back", ({ body, by }) => ({ results: engine.decisions.takeBack(ids(body), by) }));
+  route("POST", "/decisions/snooze", ({ body, by }) => ({ decisions: engine.decisions.snooze(ids(body), body, by) }));
+  route("POST", "/decisions/unsnooze", ({ body, by }) => ({ decisions: ids(body).map((d) => engine.decisions.unsnooze(d, by, "brought back")) }));
+  route("POST", "/decisions/:id/revise", (ctx) => ({ decision: engine.decisions.revise(id(ctx), ctx.body, ctx.by) }));
   route("GET", "/waits", () => ({ waits: engine.waitGroups() }));
 
   // ---- sessions
@@ -163,7 +173,7 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/sessions/:id/takeover", (ctx) => {
     const task = sessionTask(id(ctx));
     if (!options.dispatcher().canTakeOver(task)) throw new CommandError("invalid_state", `the agent "${task.agent}" has no session a person could open in a terminal`);
-    engine.takeOver(task.id, ctx.body.when === "now" ? "now" : "after_turn", ctx.actor);
+    engine.takeOver(task.id, ctx.body.when === "now" ? "now" : "after_turn", ctx.by, ctx.body.from);
     return detail(task.id);
   });
   route(
@@ -171,45 +181,46 @@ export function createApi(options: ApiOptions): Server {
     "/sessions/:id/handback",
     async (ctx) => {
       // A repeat of a hand-back that already happened must not touch the terminal of a later take-over.
-      const seen = engine.receipt<TaskDetail>(ctx.actor, ctx.key, ctx.request);
+      const seen = engine.receipt<TaskDetail>(ctx.by, ctx.key, ctx.request);
       if (seen) return seen.result;
       const task = sessionTask(id(ctx));
       const note = String(ctx.body.note ?? "");
       if (engine.activeWait(task.id)?.kind !== "takeover") throw new CommandError("invalid_state", "this task's session is not taken over");
+      engine.requireHolder(engine.getSession(id(ctx)), ctx.by);
       if (!note.trim()) throw new CommandError("invalid_input", "hand back with a note that says what you did and what comes next");
       // Never two writers on one session: the terminal is gone before the agent may continue.
       await options.terminals.end(id(ctx));
-      return engine.once(ctx.actor, ctx.key, ctx.request, () => (engine.handBack(task.id, note, ctx.actor), detail(task.id)));
+      return engine.once(ctx.by, ctx.key, ctx.request, () => (engine.handBack(task.id, note, ctx.by), detail(task.id)));
     },
     { external: true },
   );
 
-  route("GET", "/workspaces", async ({ actor }) => {
-    const results = await Promise.all(options.providers().map((p) => p.list(actor).then((list) => ({ list }), (err: Error) => ({ error: { provider: p.id, error: err.message } }))));
+  route("GET", "/workspaces", async ({ by }) => {
+    const results = await Promise.all(options.providers().map((p) => p.list(by.id).then((list) => ({ list }), (err: Error) => ({ error: { provider: p.id, error: err.message } }))));
     return { workspaces: results.flatMap((r) => ("list" in r ? r.list : [])), errors: results.flatMap((r) => ("error" in r ? [r.error] : [])) };
   });
 
   // ---- automations
   route("GET", "/automations", () => ({ automations: automations.list() }));
-  route("POST", "/automations", ({ body }) => {
+  route("POST", "/automations", ({ body, by }) => {
     if (!options.agents[body.agent]) throw new CommandError("invalid_input", `no agent named "${body.agent}"; configured: ${Object.keys(options.agents).join(", ") || "none"}`);
-    return automations.detail(automations.create(body).id);
+    return automations.detail(automations.create(body, by).id);
   });
   route("GET", "/automations/:id", (ctx) => automations.detail(id(ctx)));
   // A run may start a probe, which takes time. The request key names the run: asking again with the
   // same key returns the run that exists.
-  route("POST", "/automations/:id/run", async (ctx) => ({ run: await automations.run(id(ctx), ctx.actor, `manual:${ctx.key}`) }), { external: true });
+  route("POST", "/automations/:id/run", async (ctx) => ({ run: await automations.run(id(ctx), ctx.by, `manual:${ctx.key}`) }), { external: true });
   route("POST", "/automations/:id/:command", (ctx) => {
     switch (ctx.params.command) {
       case "enable":
       case "disable":
-        automations.setEnabled(id(ctx), ctx.params.command === "enable");
+        automations.setEnabled(id(ctx), ctx.params.command === "enable", ctx.by);
         return automations.detail(id(ctx));
       case "update":
-        automations.update(id(ctx), ctx.body);
+        automations.update(id(ctx), ctx.body, ctx.by);
         return automations.detail(id(ctx));
       case "remove":
-        automations.remove(id(ctx));
+        automations.remove(id(ctx), ctx.by);
         return { ok: true };
       default:
         throw new CommandError("not_found", `unknown automation command "${ctx.params.command}"`);
@@ -298,18 +309,18 @@ export function createApi(options: ApiOptions): Server {
       }
       const match = routes.map((r) => ({ r, m: r.method === req.method ? r.pattern.exec(url.pathname) : null })).find((x) => x.m);
       if (!match) return send(res, 404, { error: "not found", code: "not_found" });
-      const bearer = (req.headers.authorization ?? "").replace(/^Bearer /, "");
-      if (!match.r.agent && !sameSecret(bearer, options.operatorToken)) return send(res, 401, { error: "operator token required" });
       const write = req.method !== "GET";
+      const identity = match.r.agent ? null : await options.authentication.identify(req);
+      if (!match.r.agent && !identity) return send(res, 401, { error: "the server does not know who you are; present the operator token or log in", code: "unauthorized" });
       const params = Object.fromEntries(match.r.keys.map((k, i) => [k, match.m![i + 1]!]));
       const body = write ? await readJson(req) : {};
-      // An agent acts as its turn; its token is checked by the command itself.
-      const actor = match.r.agent ? `turn:${Number(body.turn)}` : String(req.headers["x-tjorch-actor"] ?? "local");
+      // An agent acts for its turn; its token is checked by the command itself.
+      const by: Actor = identity ? { kind: identity.kind, id: identity.id } : { kind: "agent", id: `turn ${Number(body.turn)}` };
       const key = req.headers["idempotency-key"];
       if (write && (typeof key !== "string" || !key.trim())) throw new CommandError("invalid_input", "every write needs an Idempotency-Key header");
-      const ctx: Context = { params, query: url.searchParams, body, actor, req, res, key: String(key ?? ""), request: `${req.method} ${url.pathname} ${JSON.stringify(body)}` };
+      const ctx: Context = { params, query: url.searchParams, body, by, req, res, key: String(key ?? ""), request: `${req.method} ${url.pathname} ${JSON.stringify(body)}` };
       // A write and its receipt are one transaction: a repeat returns the first answer and changes nothing.
-      const result = write && !match.r.external ? engine.once(actor, ctx.key, ctx.request, () => match.r.handler(ctx)) : await match.r.handler(ctx);
+      const result = write && !match.r.external ? engine.once(by, ctx.key, ctx.request, () => match.r.handler(ctx)) : await match.r.handler(ctx);
       if (result !== undefined) send(res, 200, result);
     } catch (err) {
       if (err instanceof CommandError) {

@@ -16,7 +16,7 @@ const HELP = `tjorch — run coding agents on tasks
 
   tjorch task new "<goal>" [--agent <name>] [--workspace <dir>] [--worktree] [--title <text>]
         [--provider <id> --workspace <name>] [--parent <id>] [--urgent] [--turns <n>] [--tokens <n>]
-  tjorch task list [--state queued|running|waiting|done]
+  tjorch task list [--state queued|running|waiting|done|closed]
   tjorch task show <id>
   tjorch task log <id> [--turn <seq>] [--follow]  output of the latest (or given) turn
   tjorch task message <id> "<text>"              goes into the next brief; resumes a task waiting for you
@@ -24,11 +24,16 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch task resume <id>                        send a waiting task back to work
   tjorch task stop <id>                          stop the running turn
   tjorch task urgent <id> [--off]                start it before all others
+  tjorch task close <id> ["<why>"]                end it without a result
   tjorch task reopen <id> "<instructions>"       continue a finished task
 
   tjorch decision list                           every open question, with what it needs to be answered cold
   tjorch decision answer <id>@<revision>=<option or text> […]   answer one or many in one go; the revision
                                                  is the one the list showed, so an answer never lands on a changed question
+  tjorch decision reject <id>@<revision> ["<why>"]   you do not want this done: the task is closed
+  tjorch decision take-back <id> […]             take answers back within the seconds before they take effect
+  tjorch decision later <id> […] --until <time> | --for-task <id> | --check <name> [--arg key=value] [--reason <text>]
+  tjorch decision now <id> […]                   bring questions back that you put off
   tjorch waits                                   what tasks hang on, and since when
   tjorch workspaces                              where tasks can run
   tjorch events [--after <id>] [--follow]        the event log

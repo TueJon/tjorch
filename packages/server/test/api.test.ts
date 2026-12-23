@@ -3,9 +3,12 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { person } from "@tjorch/core";
 import { TjorchClient, TjorchError, type Entry, type TaskEvent } from "@tjorch/client";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
 
+
+const jo = person("jo");
 let server: Running | undefined;
 afterEach(async () => {
   await server?.close();
@@ -27,8 +30,8 @@ async function start(options: Partial<ServeOptions> = {}) {
   const agent = join(home, "agent.sh");
   writeFileSync(agent, "#!/bin/sh\ncat >/dev/null\necho working\nwhile [ ! -e go ]; do sleep 0.02; done\necho finished\n");
   chmodSync(agent, 0o755);
-  server = await serve({ dataDir: home, port: 0, agents: { slow: { command: agent } }, tickMs: 20, run: { killGraceMs: 100 }, log: () => {}, ...options });
-  const api = new TjorchClient({ url: server.url, token: server.operatorToken, actor: "jo" });
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, agents: { slow: { command: agent } }, tickMs: 20, run: { killGraceMs: 100 }, log: () => {}, ...options });
+  const api = new TjorchClient({ url: server.url, token: server.operatorToken });
   const raw = (method: string, path: string, init: { headers?: Record<string, string>; body?: unknown; token?: string } = {}) =>
     fetch(`${server!.url}/api/v1${path}`, { method, headers: { authorization: `Bearer ${init.token ?? server!.operatorToken}`, ...init.headers }, body: init.body === undefined ? undefined : JSON.stringify(init.body) });
   const go = () => writeFileSync(join(workspace, "go"), "");
@@ -37,7 +40,7 @@ async function start(options: Partial<ServeOptions> = {}) {
   const ask = async (taskId: number, question: string) => {
     await until(() => server!.engine.activeTurn(taskId) !== null, "the turn");
     const turn = server!.engine.activeTurn(taskId)!;
-    server!.engine.db.prepare("update turns set ending = ? where id = ?").run(JSON.stringify({ kind: "ask", decision: { question, done: null, effect: null, risk: null, options: [{ id: "1", label: "yes", recommended: true }, { id: "2", label: "no", recommended: false }], rule: null, group: null, revision: 1 } }), turn.id);
+    server!.engine.db.prepare("update turns set ending = ? where id = ?").run(JSON.stringify({ kind: "ask", decision: { question, options: [{ id: "1", label: "yes", recommended: true }, { id: "2", label: "no", recommended: false }] } }), turn.id);
   };
   return { server: server!, api, raw, go, create, ask, workspace, home };
 }
@@ -72,11 +75,6 @@ describe("API v1", () => {
     expect(again).toEqual(first); // the first answer, although the task has moved on since
     expect(server.engine.listTasks()).toHaveLength(1);
     await expect(api.createTask({ goal: "something else", agent: "slow", workspace }, { requestKey: "create-1" })).rejects.toMatchObject({ status: 409, code: "conflict" });
-    // The same key from another actor is another request.
-    const other = new TjorchClient({ url: server.url, token: server.operatorToken, actor: "kim" });
-    expect((await other.createTask({ goal: "only once", agent: "slow", workspace }, { requestKey: "create-1" })).task.id).not.toBe(first.task.id);
-    const message = await api.message(first.task.id, "hello", { requestKey: "m-1" }).catch(() => null);
-    void message;
   });
 
   it("accepts a message once, also after it has left the queue", async () => {
@@ -105,13 +103,13 @@ describe("API v1", () => {
     await until(async () => (await api.decisions()).decisions.length === 3, "three open decisions");
     const { decisions } = await api.decisions();
     const of = (title: string) => decisions.find((d) => d.task.title === title)!;
-    expect(of("a")).toMatchObject({ task: { id: tasks[0]!.id }, wait: { decision: { question: "Question a?", revision: 1 } } });
-    const [a, b, c] = ["a", "b", "c"].map((title) => of(title).wait.id);
+    expect(of("a")).toMatchObject({ task: { id: tasks[0]!.id }, decision: { question: "Question a?", revision: 1, person: "jo", state: "open" } });
+    const [a, b, c] = ["a", "b", "c"].map((title) => of(title).decision.id);
     await api.reviseDecision(c!, { effect: "changed meanwhile" });
     const { results } = await api.answer([{ decision: a!, revision: 1, option: "1" }, { decision: b!, revision: 1, text: "neither" }, { decision: c!, revision: 1, option: "1" }]);
     expect(results.map((r) => r.result)).toEqual(["answered", "answered", "changed"]);
     expect((await api.answer([{ decision: a!, revision: 1, option: "2" }])).results[0]!.result).toBe("already_answered");
-    expect((await api.decisions()).decisions.map((d) => d.wait.id)).toEqual([c]);
+    expect((await api.decisions()).decisions.map((d) => d.decision.id)).toEqual([c]);
     await expect(api.answer([])).rejects.toThrow(/at least one answer/);
     void server;
   });
@@ -126,7 +124,7 @@ describe("API v1", () => {
     await until(() => server.engine.getTask(task.id).state === "waiting", "the task to come to a person");
     const { waits } = await api.waits();
     expect(waits).toHaveLength(1);
-    expect(waits[0]).toMatchObject({ tasks: [task.id], sentence: "a person: the agent ended twice without choosing a next action" });
+    expect(waits[0]).toMatchObject({ tasks: [task.id], sentence: "a person: the agent ended twice without choosing how to end its turn" });
     const detail = await api.taskCommand(task.id, { command: "urgent", urgent: true });
     expect(detail.task.urgent).toBe(true);
     await expect(api.taskCommand(task.id, { command: "explode" } as never)).rejects.toMatchObject({ status: 404 });
@@ -197,7 +195,7 @@ describe("API v1", () => {
     await until(() => server.engine.activeTurn(task.id) !== null, "the turn");
     expect((await api.task(task.id)).takeOverRequestedBy).toBeNull();
     server.engine.noteProgress(server.engine.activeTurn(task.id)!.id, { nativeId: "n-1", usage: null });
-    server.engine.takeOver(task.id, "after_turn", "jo");
+    server.engine.takeOver(task.id, "after_turn", jo);
     expect((await api.task(task.id)).takeOverRequestedBy).toBe("jo");
     go();
   });

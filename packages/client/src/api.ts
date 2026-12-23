@@ -1,19 +1,21 @@
 /**
  * The tjorch HTTP API, version 1: every route with what it takes and returns.
  *
- * - Every request carries `Authorization: Bearer <operator token>`, except the `/turn/*` routes,
- *   which a running agent calls with its turn token in the body.
+ * - The server finds out who makes a request: by the operator token in `Authorization: Bearer …`, or
+ *   by a login a plugin verifies. Only the `/turn/*` routes are different: a running agent calls them
+ *   with its turn token in the body.
  * - Every write (POST, DELETE) carries an `Idempotency-Key` header. Sending the same key again
  *   returns the first response and changes nothing; the same key with another request is a 409.
- * - `X-Tjorch-Actor` names who acts (default `local`).
- * - Errors are `{ error, code }` with status 400 (invalid_input), 401, 403 (forbidden),
+ * - Errors are `{ error, code }` with status 400 (invalid_input), 401 (unauthorized), 403 (forbidden),
  *   404 (not_found) or 409 (invalid_state, conflict).
  */
 import type {
+  Actor,
   AnswerInput,
   AnswerResult,
   Automation,
   AutomationRun,
+  Decision,
   DecisionInput,
   EndTurn,
   Entry,
@@ -21,6 +23,8 @@ import type {
   NewAutomation,
   NewTask,
   Session,
+  SnoozeInput,
+  TakeBackResult,
   Task,
   TaskEvent,
   TaskState,
@@ -35,6 +39,8 @@ export const API_PREFIX = "/api/v1";
 
 /** GET /status */
 export interface StatusResponse {
+  /** Who the server says you are. */
+  you: Actor;
   version: string;
   apiVersion: 1;
   startedAt: string;
@@ -56,12 +62,14 @@ export interface TaskListResponse {
 }
 
 /** POST /tasks */
-export type CreateTaskRequest = Omit<NewTask, "createdBy">;
+export type CreateTaskRequest = NewTask;
 
 /** GET /tasks/:id, and the answer to every task command */
 export interface TaskDetail {
   task: Task;
   wait: Wait | null;
+  /** The question the task waits for, also while its answer is held. */
+  decision: Decision | null;
   turns: Turn[];
   children: Task[];
   messages: Message[];
@@ -73,29 +81,39 @@ export interface TaskDetail {
   usage: { turns: number; tokens: number };
 }
 
-/** POST /tasks/:id/resume | stop | reopen | urgent */
-export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean };
+/** POST /tasks/:id/resume | stop | reopen | urgent | close */
+export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean } | { command: "close"; reason?: string };
 
-/** POST /tasks/:id/messages → { message }; DELETE /messages/:id → { message } */
+/** POST /tasks/:id/messages { text, holdSeconds? } → { message }; DELETE /messages/:id → { message } */
 export interface MessageResponse {
   message: Message;
 }
 
-/** GET /decisions: every open decision with its task, oldest first */
+/** GET /decisions: every decision that is not closed, with its task, oldest first */
 export interface DecisionListResponse {
-  decisions: Array<{ wait: Wait; task: Task }>;
+  decisions: Array<{ decision: Decision; task: Task }>;
 }
 
-/** POST /decisions/answers: one or many; each item gets its own result */
+/** POST /decisions/answers: one or many; each gets its own result, all take effect after the same hold */
 export interface AnswersRequest {
   answers: AnswerInput[];
+  /** How long the answers can be taken back. Default 8, at most 300 unless configured otherwise. */
+  holdSeconds?: number;
 }
 export interface AnswersResponse {
   results: AnswerResult[];
 }
 
-/** POST /decisions/:id/revise → { wait } */
-export type ReviseDecisionRequest = Partial<DecisionInput>;
+/** POST /decisions/answers/take-back { decisions } */
+export interface TakeBackResponse {
+  results: TakeBackResult[];
+}
+
+/** POST /decisions/snooze: put questions off; POST /decisions/unsnooze { decisions } brings them back → { decisions } */
+export type SnoozeRequest = SnoozeInput & { decisions: number[] };
+
+/** POST /decisions/:id/revise → { decision }. `person` hands the question to somebody else. */
+export type ReviseDecisionRequest = Partial<DecisionInput> & { person?: string };
 
 /** GET /waits: what tasks hang on, one entry per condition */
 export interface WaitsResponse {
@@ -111,6 +129,8 @@ export interface SessionResponse {
 /** POST /sessions/:id/takeover → TaskDetail. `after_turn` (default) lets a running turn end first. */
 export interface TakeOverRequest {
   when?: "now" | "after_turn";
+  /** Takes the session from the person who holds it, who has to be named. */
+  from?: string;
 }
 
 /** POST /sessions/:id/handback → TaskDetail. Ends the terminal; the note goes into the agent's next brief. */
@@ -177,7 +197,8 @@ export type TurnCheckpointRequest = TurnAuth & { notes: string };
 export type TurnTaskRequest = TurnAuth & { task: Partial<Pick<NewTask, "goal" | "title" | "agent" | "workspace" | "provider" | "workspaceOptions" | "urgent">> };
 
 /**
- * GET /sessions/:id/terminal (WebSocket, subprotocols `tjorch-terminal` and `token.<operator token>`).
+ * GET /sessions/:id/terminal (WebSocket, subprotocol `tjorch-terminal`, and `token.<operator token>` for the operator).
+ * Only the person who holds the session can control the terminal; others can watch.
  * The terminal lives on the server: it starts with the first connection after a take-over and stays
  * until the hand-back, whatever happens to connections.
  */

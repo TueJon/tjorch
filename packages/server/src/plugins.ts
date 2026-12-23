@@ -1,7 +1,8 @@
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { within, type Checks, type Engine } from "@tjorch/core";
-import { PLUGIN_API_VERSION, type PluginApi, type TaskEvent, type TjorchPlugin, type WorkspaceProvider } from "@tjorch/plugin-api";
+import { person, service, TJORCH, within, type Checks, type Engine } from "@tjorch/core";
+import { PLUGIN_API_VERSION, type Actor, type PluginApi, type TaskCommands, type TaskEvent, type TjorchPlugin, type WorkspaceProvider } from "@tjorch/plugin-api";
+import type { Authentication } from "./identity.js";
 
 export interface PluginHost {
   names: string[];
@@ -11,6 +12,23 @@ export interface PluginHost {
   idle(): Promise<void>;
   close(): void;
 }
+
+/** The task commands a plugin gets, all done in the name of `by`. */
+const commands = (engine: Engine, by: Actor): TaskCommands => ({
+  create: (input) => engine.createTask(input, by),
+  get: (id) => engine.getTask(id),
+  list: (filter) => engine.listTasks(filter),
+  wait: (id) => engine.activeWait(id),
+  decision: (id) => engine.getDecision(id),
+  message: (id, text) => engine.message(id, text, by),
+  answer: (items, options) => engine.decisions.answer(items, by, options?.holdSeconds),
+  reviseDecision: (id, patch) => engine.decisions.revise(id, patch, by),
+  resume: (id) => engine.resume(id, by),
+  stop: (id) => engine.stop(id, by),
+  reopen: (id, instructions) => engine.reopen(id, instructions, by),
+  setUrgent: (id, urgent) => engine.setUrgent(id, urgent, by),
+  close: (id, reason) => engine.close(id, reason, by),
+});
 
 /** How often an event is delivered to a plugin that fails on it. */
 const MAX_TRIES = 5;
@@ -22,6 +40,7 @@ const MAX_TRIES = 5;
 export async function loadPlugins(options: {
   engine: Engine;
   checks: Checks;
+  authentication: Authentication;
   specifiers: string[];
   baseDir: string;
   config: Record<string, Record<string, unknown>>;
@@ -46,16 +65,16 @@ export async function loadPlugins(options: {
     if (names.includes(plugin.name)) throw new Error(`two plugins are named "${plugin.name}"`);
     names.push(plugin.name);
 
-    const actor = `plugin:${plugin.name}`;
+    const self = service(plugin.name);
     const handlers: Array<(event: TaskEvent) => void | Promise<void>> = [];
     const api: PluginApi = {
       onEvent: (handler) => void handlers.push(handler),
       config: options.config[plugin.name] ?? {},
       log: (message) => log(`[${plugin.name}] ${message}`),
-      once: (key, commands) => engine.once(actor, key, "plugin", commands),
+      once: (key, commands) => engine.once(self, key, "plugin", commands),
       checks: {
         register: (name, check) => options.checks.register(`${plugin.name}:${name}`, check),
-        signal: (name) => options.checks.signal(`${plugin.name}:${name}`),
+        signal: (name, args, result) => options.checks.signal(`${plugin.name}:${name}`, args, result),
       },
       workspaces: {
         register: (provider) => {
@@ -63,19 +82,9 @@ export async function loadPlugins(options: {
           providers.push(provider);
         },
       },
-      tasks: {
-        create: (input) => engine.createTask({ ...input, createdBy: actor }),
-        get: (id) => engine.getTask(id),
-        list: (filter) => engine.listTasks(filter),
-        wait: (id) => engine.activeWait(id),
-        message: (id, text) => engine.message(id, text, actor),
-        answer: (items) => engine.answer(items, actor),
-        reviseDecision: (waitId, patch) => engine.reviseDecision(waitId, patch, actor),
-        resume: (id) => engine.resume(id, actor),
-        stop: (id) => engine.stop(id, actor),
-        reopen: (id, instructions) => engine.reopen(id, instructions, actor),
-        setUrgent: (id, urgent) => engine.setUrgent(id, urgent, actor),
-      },
+      tasks: commands(engine, self),
+      as: (id) => commands(engine, person(id)),
+      identity: { register: (authenticate) => options.authentication.register(authenticate) },
     };
     await plugin.register(api);
 
@@ -100,7 +109,7 @@ export async function loadPlugins(options: {
             }
             log(`[${plugin.name}] failed ${failures} times on ${reason}. The event is set aside.`);
             // The plugin itself is not told about its own failure, or it would fail on that as well.
-            if (event.kind !== "plugin.failed") engine.tx(() => engine.emit(event.taskId, null, "tjorch", "plugin.failed", { plugin: plugin.name, eventId: event.id, error: String(err) }));
+            if (event.kind !== "plugin.failed") engine.tx(() => engine.emit(event.taskId, null, TJORCH, "plugin.failed", { plugin: plugin.name, eventId: event.id, error: String(err) }));
           }
           failures = 0;
           engine.setPluginCursor(plugin.name, event.id);

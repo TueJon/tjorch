@@ -13,6 +13,10 @@ export interface Config {
   tokenBudget: number | null;
   resumeWithinMinutes: number;
   resumeBelowTokens: number;
+  person: string | undefined;
+  holdSeconds: number;
+  waitHours: number;
+  personWaitHours: number;
   directories: string[];
   checkIntervalSeconds: number;
   defaultAgent: string;
@@ -32,6 +36,10 @@ turnBudget = 50            # turns a task may use, with the tasks created from i
 tokenBudget = 0            # the same in tokens (input plus output); 0 = no limit
 resumeWithinMinutes = 30   # a turn continues the agent's session only this soon after the last one …
 resumeBelowTokens = 60000  # … and only while the session's context is smaller than this; otherwise it starts fresh
+holdSeconds = 8            # an answer can be taken back this long before it takes effect
+waitHours = 24             # deadline of a wait that names none
+personWaitHours = 168      # an unanswered question goes back to the agent, and other things that wait for you are brought up again, after this long
+# person = "jo"            # who you are in the records; default: your user name on this machine
 defaultAgent = "claude"
 directories = []           # directories listed as workspaces; any existing directory works without being listed
 checkIntervalSeconds = 30  # how often a condition tasks wait on is checked, unless its plugin says otherwise
@@ -88,6 +96,10 @@ export function loadConfig(dir = dataDir()): Config {
     tokenBudget: limit(raw.tokenBudget, null),
     resumeWithinMinutes: raw.resumeWithinMinutes ?? 30,
     resumeBelowTokens: raw.resumeBelowTokens ?? 60_000,
+    person: raw.person,
+    holdSeconds: raw.holdSeconds ?? 8,
+    waitHours: raw.waitHours ?? 24,
+    personWaitHours: raw.personWaitHours ?? 168,
     directories: raw.directories ?? [],
     checkIntervalSeconds: raw.checkIntervalSeconds ?? 30,
     defaultAgent: raw.defaultAgent ?? Object.keys(agents)[0] ?? "claude",

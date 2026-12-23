@@ -62,7 +62,7 @@ export class Dispatcher {
     engine.onEvent((event) => {
       if (event.taskId === null) return;
       if (event.kind === "turn.stop_requested") this.slots.get(event.taskId)?.run?.interrupt({ exit: "stopped", why: "stopped on request" });
-      if (event.kind === "task.done") void this.release(event.taskId);
+      if (event.kind === "task.done" || event.kind === "task.closed") void this.release(event.taskId);
       // New work does not wait for the next tick.
       if ((event.kind === "task.created" || event.kind === "task.woken" || event.kind === "task.reopened") && !this.soon) {
         this.soon = setImmediate(() => {

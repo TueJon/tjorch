@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
+import { actorText } from "./actors.js";
 import type { Row } from "./rows.js";
-import { CommandError, type TaskEvent } from "./types.js";
+import { CommandError, type Actor, type TaskEvent } from "./types.js";
 
 export const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
 export const blank = (text: string | undefined | null): text is undefined | null | "" => !text?.trim();
@@ -36,9 +37,9 @@ export class Store {
   }
 
   /** Writes an event in the current transaction. */
-  emit(taskId: number | null, turnId: number | null, actor: string, kind: string, payload: Record<string, unknown>): void {
+  emit(taskId: number | null, turnId: number | null, actor: Actor, kind: string, payload: Record<string, unknown>): void {
     const at = this.stamp();
-    const res = this.run("insert into events (task_id, turn_id, actor, kind, payload, at) values (?, ?, ?, ?, ?, ?)", taskId, turnId, actor, kind, JSON.stringify(payload), at);
+    const res = this.run("insert into events (task_id, turn_id, actor, kind, payload, at) values (?, ?, ?, ?, ?, ?)", taskId, turnId, actorText(actor), kind, JSON.stringify(payload), at);
     this.pending.push({ id: Number(res.lastInsertRowid), taskId, turnId, actor, kind, payload, at });
   }
 
@@ -81,12 +82,12 @@ export class Store {
    * changes nothing, also when the first call's effect has long moved on. `request` describes what is
    * asked for; the same key with another request is a mistake of the caller and is refused.
    */
-  once<T>(actor: string, requestKey: string, request: string, command: () => T): T {
+  once<T>(actor: Actor, requestKey: string, request: string, command: () => T): T {
     return this.tx(() => {
       const seen = this.receipt<T>(actor, requestKey, request);
       if (seen) return seen.result;
       const result = command();
-      this.run("insert into receipts (actor, request_id, fingerprint, result, at) values (?, ?, ?, ?, ?)", actor, requestKey, hash(request), JSON.stringify(result ?? null), this.stamp());
+      this.run("insert into receipts (actor, request_id, fingerprint, result, at) values (?, ?, ?, ?, ?)", actorText(actor), requestKey, hash(request), JSON.stringify(result ?? null), this.stamp());
       return result;
     });
   }
@@ -95,8 +96,8 @@ export class Store {
    * What an earlier request with this key returned, or null if there was none. For writes that
    * have effects outside the database: they look here first, so a repeat causes none of them again.
    */
-  receipt<T>(actor: string, requestKey: string, request: string): { result: T } | null {
-    const seen = this.one("select result, fingerprint from receipts where actor = ? and request_id = ?", actor, requestKey);
+  receipt<T>(actor: Actor, requestKey: string, request: string): { result: T } | null {
+    const seen = this.one("select result, fingerprint from receipts where actor = ? and request_id = ?", actorText(actor), requestKey);
     if (seen && seen.fingerprint !== hash(request)) throw new CommandError("conflict", `request key "${requestKey}" was already used for another request`);
     return seen ? { result: JSON.parse(seen.result as string) as T } : null;
   }

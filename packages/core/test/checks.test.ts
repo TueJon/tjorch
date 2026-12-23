@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Checks, renderBrief } from "../src/index.js";
-import { setup } from "./helpers.js";
+import { jo, setup } from "./helpers.js";
 
 function harness() {
   const s = setup();
@@ -95,7 +95,7 @@ describe("checks", () => {
     expect(engine.activeWait(task.id)!.evidence!.error).toBe('no plugin provides the check "ci:run"');
     clock.advance(3_600_000);
     engine.tick();
-    expect(engine.findWait(1)!.closedCause).toBe("deadline");
+    expect(engine.getWait(1).closedCause).toBe("deadline");
   });
 
   it("does not lose a signal that arrives while the check is being polled", async () => {
@@ -132,5 +132,24 @@ describe("checks", () => {
     checks.poll();
     await checks.idle();
     expect(engine.getTask(task.id).state).toBe("queued");
+  });
+
+  it("polls only the waits a signal is about, and none when the signal brings the result", async () => {
+    const { engine, checks, park } = harness();
+    const polled: unknown[] = [];
+    checks.register("ci:run", { poll: async (args) => (polled.push(args.pr), { done: false }), intervalSeconds: 3600 });
+    const [one, two] = [park("a", { repo: "x", pr: 1 }), park("b", { repo: "x", pr: 2 })];
+    checks.poll();
+    await checks.idle();
+    polled.length = 0;
+    checks.signal("ci:run", { pr: 2 });
+    await checks.idle();
+    expect(polled).toEqual([2]);
+    checks.signal("ci:run", { repo: "x", pr: 1 }, { done: true, evidence: { conclusion: "success" } });
+    await checks.idle();
+    expect(polled).toEqual([2]);
+    expect(engine.getTask(one.id).state).toBe("queued");
+    expect(engine.getWait(1).evidence).toMatchObject({ evidence: { conclusion: "success" } });
+    expect(engine.getTask(two.id).state).toBe("waiting");
   });
 });

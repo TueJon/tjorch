@@ -23,37 +23,34 @@ export function waitKey(wait: Omit<Wait, "sentence">): string {
       return checkKey(wait.check!);
     case "task":
       return `task:${wait.forTask}`;
-    case "children":
-      return `children:${wait.taskId}`;
     case "time":
-      return `time:${wait.wakeAt}`;
+      return `time:${wait.until}`;
     case "decision":
-      return wait.decision?.group ? `decisions:${wait.decision.group}` : `decision:${wait.id}`;
+      return `decision:${wait.decisionId}`;
     default:
       return `${wait.kind}:${wait.id}`;
   }
 }
 
-const args = (check: CheckRef): string =>
-  Object.entries(check.args)
-    .map(([key, value]) => `${key}=${typeof value === "string" ? value : JSON.stringify(value)}`)
-    .join(", ");
+export const describeCheck = (check: CheckRef): string => {
+  const args = Object.entries(check.args).map(([key, value]) => `${key}=${typeof value === "string" ? value : JSON.stringify(value)}`);
+  return `${check.name}${args.length ? ` (${args.join(", ")})` : ""}`;
+};
 
 /** One sentence that says what a task hangs on. "Since when" is the wait's `createdAt`. */
 export function describeWait(wait: Omit<Wait, "sentence">): string {
-  const deadline = wait.wakeAt ? `, at the latest until ${wait.wakeAt}` : "";
   switch (wait.kind) {
     case "decision":
-      return `a person's answer to: ${wait.decision?.question ?? wait.reason}`;
+      return `a person's answer to: ${wait.reason}`;
     case "time":
-      return `the time ${wait.wakeAt}`;
+      return `the time ${wait.until}`;
     case "task":
-      return `task ${wait.forTask} to be done${deadline}`;
+      return `task ${wait.forTask} to be done, at the latest until ${wait.until}`;
     case "children":
-      return `its child tasks to be done${deadline}`;
+      return `its child tasks to be done, at the latest until ${wait.until}`;
     case "check": {
       const seen = wait.evidence ? ` (checked ${wait.evidence.polls} times, last ${wait.evidence.at}${wait.evidence.error ? `: ${wait.evidence.error}` : ""})` : " (not checked yet)";
-      return `the check ${wait.check!.name}${Object.keys(wait.check!.args).length ? ` (${args(wait.check!)})` : ""}${deadline}${seen}`;
+      return `the check ${describeCheck(wait.check!)}, at the latest until ${wait.until}${seen}`;
     }
     case "person":
       return `a person: ${wait.reason}`;

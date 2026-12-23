@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PROTOCOL, renderBrief } from "../src/index.js";
-import { setup, usage } from "./helpers.js";
+import { jo, kim, setup, usage } from "./helpers.js";
 
 const fresh = { kind: "fresh", notes: "more to do" } as const;
 
@@ -9,7 +9,7 @@ describe("sessions", () => {
     const { engine, create, claim } = setup();
     const task = create();
     const c = claim(task.id, null);
-    expect(c.session).toMatchObject({ adapter: "fake", nativeId: null, cwd: task.workspace, owner: "agent", contextTokens: null });
+    expect(c.session).toMatchObject({ adapter: "fake", nativeId: null, cwd: task.workspace, heldBy: null, contextTokens: null });
     engine.noteProgress(c.turn.id, { nativeId: "abc-123", usage: null }); // stored at once, long before the turn ends
     expect(engine.currentSession(task.id)!.nativeId).toBe("abc-123");
     engine.endWith(c.turn.id, c.token, fresh);
@@ -61,13 +61,13 @@ describe("sessions", () => {
     const c = claim(task.id, null);
     engine.endWith(c.turn.id, c.token, { notes: "n", kind: "stuck", reason: "r" });
     engine.endTurn(c.turn.id, { exit: "ok", usage: usage(100) });
-    engine.resume(task.id);
+    engine.resume(task.id, jo);
     expect(claim(task.id, null).turn.mode).toBe("fresh");
     const other = create("other", { workspace: "o" });
     const o = claim(other.id);
     engine.endWith(o.turn.id, o.token, { notes: "n", kind: "stuck", reason: "r" });
     engine.endTurn(o.turn.id, { exit: "ok", usage: usage(100) });
-    engine.resume(other.id);
+    engine.resume(other.id, jo);
     expect(engine.claim(other.id, { adapter: "another", cwd: other.workspace })!.turn.mode).toBe("fresh");
   });
 });
@@ -93,11 +93,11 @@ describe("brief", () => {
     const { engine, create, turn, claim } = setup();
     const task = create("Fix the flaky login test");
     turn(task.id, { kind: "stuck", reason: "need the staging password" }, { exit: "ok", usage: usage(9000) });
-    engine.message(task.id, "it is in the vault under staging/login", "jo");
+    engine.message(task.id, "it is in the vault under staging/login", jo);
     const c = claim(task.id);
     expect(c.turn.mode).toBe("resume");
     const brief = renderBrief(engine.briefData(c.turn.id));
-    expect(brief).toContain("## Why you are running\nA person replied; see the messages below.");
+    expect(brief).toContain("## Why you are running\nSomebody replied; see the messages below.");
     expect(brief).toContain("it is in the vault under staging/login");
     expect(brief).not.toContain("## Goal");
     expect(brief).not.toContain(PROTOCOL);
@@ -154,7 +154,7 @@ describe("budgets", () => {
     for (const child of children) expect(start(child.id)).toBeNull();
     expect(engine.listTasks({ state: "waiting" }).map((t) => t.id)).toEqual([parent.id]);
     expect(engine.getTask(children[0]!.id)).toMatchObject({ state: "queued", blocked: `the budget of task ${parent.id} is used up` });
-    engine.resume(parent.id, "jo");
+    engine.resume(parent.id, jo);
     expect(engine.activeWait(parent.id)).toMatchObject({ kind: "children", reason: "the parts" });
     expect(start(children[0]!.id)).not.toBeNull();
     expect(engine.getTask(children[0]!.id).blocked).toBeNull();
@@ -165,11 +165,11 @@ describe("budgets", () => {
     const task = create();
     turn(task.id, fresh);
     expect(engine.claim(task.id, { adapter: "fake", cwd: task.workspace })).toBeNull();
-    engine.message(task.id, "yes, go on", "jo");
+    engine.message(task.id, "yes, go on", jo);
     const c = claim(task.id);
     engine.endWith(c.turn.id, c.token, { kind: "done", result: "r" });
     engine.endTurn(c.turn.id, { exit: "ok" });
-    engine.reopen(task.id, "one more thing", "jo");
+    engine.reopen(task.id, "one more thing", jo);
     expect(claim(task.id).turn.seq).toBe(3);
   });
 
@@ -182,7 +182,7 @@ describe("budgets", () => {
     expect(progress(1200)).toBe("the budget of 1000 tokens is used up");
     engine.endTurn(c.turn.id, { exit: "failed", diagnostic: "the budget of 1000 tokens is used up", failure: { kind: "budget" } });
     expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "the budget of 1000 tokens is used up" });
-    engine.resume(task.id, "jo");
+    engine.resume(task.id, jo);
     const next = claim(task.id);
     engine.endWith(next.turn.id, next.token, { kind: "done", result: "r" });
     expect(engine.noteProgress(next.turn.id, { nativeId: "n", usage: usage(5000) }).overBudget).toBeNull();
@@ -192,10 +192,10 @@ describe("budgets", () => {
     const { engine, create, turn, claim } = setup({ turnBudget: 1 });
     const task = create();
     turn(task.id, { kind: "ask", decision: { question: "go on?" } });
-    engine.answer([{ decision: engine.activeWait(task.id)!.id, revision: 1, text: "yes" }], "jo");
+    engine.decisions.answer([{ decision: engine.activeDecision(task.id)!.id, revision: 1, text: "yes" }], jo);
     // An answer is no refill: the next start still stops at the budget.
     expect(engine.claim(task.id, { adapter: "fake", cwd: task.workspace })).toBeNull();
-    engine.resume(task.id, "jo");
+    engine.resume(task.id, jo);
     expect(claim(task.id).turn.seq).toBe(2);
   });
 
@@ -204,7 +204,7 @@ describe("budgets", () => {
     const task = create();
     const unknown = turn(task.id, { kind: "stuck", reason: "r" });
     expect(engine.getTurn(unknown.turn.id).usage).toBeNull();
-    engine.resume(task.id);
+    engine.resume(task.id, jo);
     const known = turn(task.id, { kind: "stuck", reason: "r" }, { exit: "ok", usage: usage(0, 0) });
     expect(engine.getTurn(known.turn.id).usage).toEqual({ inputTokens: 0, cachedTokens: 0, outputTokens: 0, contextTokens: 0 });
     expect(engine.subtreeUsage(task.id)).toEqual({ turns: 2, tokens: 0 });
@@ -228,9 +228,9 @@ describe("urgent", () => {
     const { engine, create } = setup();
     const [a, b, c] = [create("a"), create("b", { urgent: true }), create("c")];
     expect(engine.queue().map((t) => t.id)).toEqual([b!.id, a!.id, c!.id]);
-    engine.setUrgent(c!.id, true);
+    engine.setUrgent(c!.id, true, jo);
     expect(engine.queue().map((t) => t.id)).toEqual([b!.id, c!.id, a!.id]);
-    engine.setUrgent(b!.id, false);
+    engine.setUrgent(b!.id, false, jo);
     expect(engine.queue().map((t) => t.id)).toEqual([c!.id, a!.id, b!.id]);
   });
 });
@@ -278,7 +278,7 @@ describe("failures that are not the task's fault", () => {
       engine.endTurn(claim(task.id).turn.id, { exit: "failed", failure: { kind: "transient" }, diagnostic: "overloaded" });
       const wait = engine.activeWait(task.id)!;
       expect(wait.kind).toBe("time");
-      expect(Math.round((Date.parse(wait.wakeAt!) - Date.parse(wait.createdAt)) / 60_000)).toBe(minutes);
+      expect(Math.round((Date.parse(wait.until!) - Date.parse(wait.createdAt)) / 60_000)).toBe(minutes);
       clock.advance(minutes * 60_000);
       engine.tick();
     }
@@ -292,7 +292,7 @@ describe("failures that are not the task's fault", () => {
     const resetAt = later(2 * 3_600_000);
     const c = claim(task.id);
     engine.endTurn(c.turn.id, { exit: "failed", failure: { kind: "quota", resetAt }, diagnostic: "usage limit reached" });
-    expect(engine.activeWait(task.id)).toMatchObject({ kind: "time", wakeAt: resetAt });
+    expect(engine.activeWait(task.id)).toMatchObject({ kind: "time", until: resetAt });
     expect(engine.tick()).toBe(0); // no retry against a spent quota
     clock.advance(2 * 3_600_000);
     engine.tick();
@@ -312,7 +312,7 @@ describe("failures that are not the task's fault", () => {
     expect(engine.endTurn(claim(killed.id).turn.id, { exit: "failed", failure: { kind: "killed", signal: "SIGKILL" }, diagnostic: "killed by SIGKILL" }).state).toBe("queued");
     const stopped = create("stopped", { workspace: "b" });
     const c = claim(stopped.id);
-    engine.stop(stopped.id, "jo");
+    engine.stop(stopped.id, jo);
     engine.endTurn(c.turn.id, { exit: "failed", failure: { kind: "killed", signal: "SIGTERM" } });
     expect(engine.activeWait(stopped.id)).toMatchObject({ kind: "person" });
     expect(engine.getTurn(c.turn.id)).toMatchObject({ exit: "stopped", failure: null });
@@ -341,7 +341,7 @@ describe("failures that are not the task's fault", () => {
     const waiting = create("c", { workspace: "c" });
     claim(a.id);
     claim(b.id, null);
-    engine.stop(waiting.id);
+    engine.stop(waiting.id, jo);
     expect(engine.recover()).toBe(2); // only turns still open, not every task
     expect(engine.recover()).toBe(0);
     expect(engine.getTask(a.id).state).toBe("queued");
@@ -355,12 +355,12 @@ describe("take over and hand back", () => {
     const { engine, create, claim } = setup();
     const task = create();
     const c = claim(task.id);
-    engine.takeOver(task.id, "after_turn", "jo");
+    engine.takeOver(task.id, "after_turn", jo);
     expect(engine.getTurn(c.turn.id).stopRequested).toBe(false);
     engine.endWith(c.turn.id, c.token, fresh);
     engine.endTurn(c.turn.id, { exit: "ok", usage: usage(1000) });
     expect(engine.activeWait(task.id)).toMatchObject({ kind: "takeover", reason: "session taken over by jo" });
-    expect(engine.currentSession(task.id)!.owner).toBe("person:jo");
+    expect(engine.currentSession(task.id)!.heldBy).toBe("jo");
     expect(engine.queue()).toEqual([]);
   });
 
@@ -368,19 +368,19 @@ describe("take over and hand back", () => {
     const { engine, create, claim } = setup();
     const task = create();
     const c = claim(task.id);
-    engine.takeOver(task.id, "after_turn", "jo");
-    expect(() => engine.takeOver(task.id, "now", "kim")).toThrow(/jo has already asked to take this session over/);
-    engine.takeOver(task.id, "now", "jo"); // the same person may make it urgent
+    engine.takeOver(task.id, "after_turn", jo);
+    expect(() => engine.takeOver(task.id, "now", kim)).toThrow(/jo has already asked to take this session over/);
+    engine.takeOver(task.id, "now", jo); // the same person may make it urgent
     expect(engine.getTurn(c.turn.id).stopRequested).toBe(true);
     engine.endTurn(c.turn.id, { exit: "stopped" });
-    expect(engine.currentSession(task.id)!.owner).toBe("person:jo");
+    expect(engine.currentSession(task.id)!.heldBy).toBe("jo");
   });
 
   it("takes over now: the running turn is asked to stop", () => {
     const { engine, create, claim } = setup();
     const task = create();
     const c = claim(task.id);
-    engine.takeOver(task.id, "now", "jo");
+    engine.takeOver(task.id, "now", jo);
     expect(engine.getTurn(c.turn.id).stopRequested).toBe(true);
     engine.endTurn(c.turn.id, { exit: "stopped" });
     expect(engine.activeWait(task.id)!.kind).toBe("takeover");
@@ -391,32 +391,32 @@ describe("take over and hand back", () => {
     const task = create();
     turn(task.id, { kind: "ask", decision: { question: "which?" } });
     const decision = engine.activeWait(task.id)!;
-    engine.takeOver(task.id, "after_turn", "jo");
+    engine.takeOver(task.id, "after_turn", jo);
     expect(engine.activeWait(task.id)!.kind).toBe("takeover");
-    expect(engine.answer([{ decision: decision.id, revision: 1, text: "late" }])[0]!.result).toBe("changed");
+    expect(engine.decisions.answer([{ decision: decision.id, revision: 1, text: "late" }], jo)[0]!.result).toBe("changed");
   });
 
   it("lets nothing but a hand-back continue the agent", () => {
     const { engine, create, turn } = setup();
     const task = create();
     turn(task.id, fresh);
-    engine.takeOver(task.id, "now", "jo");
-    expect(() => engine.resume(task.id)).toThrow(/hand it back/);
-    engine.message(task.id, "note to self");
+    engine.takeOver(task.id, "now", jo);
+    expect(() => engine.resume(task.id, jo)).toThrow(/hand it back/);
+    engine.message(task.id, "note to self", jo);
     engine.tick();
     expect(engine.getTask(task.id).state).toBe("waiting");
-    expect(() => engine.takeOver(task.id, "now", "kim")).toThrow(/already taken over \(person:jo\)/);
+    expect(() => engine.takeOver(task.id, "now", kim)).toThrow(/jo holds the session/);
   });
 
   it("hands back with a note that goes into the next brief, and continues the same session", () => {
     const { engine, create, turn, claim, clock } = setup();
     const task = create();
     const first = turn(task.id, fresh, { exit: "ok", usage: usage(1000, 0, null) });
-    engine.takeOver(task.id, "now", "jo");
+    engine.takeOver(task.id, "now", jo);
     clock.advance(2 * 3_600_000);
-    expect(() => engine.handBack(task.id, " ", "jo")).toThrow(/with a note/);
-    engine.handBack(task.id, "I fixed the merge conflict by hand; run the tests again", "jo");
-    expect(engine.currentSession(task.id)!.owner).toBe("agent");
+    expect(() => engine.handBack(task.id, " ", jo)).toThrow(/with a note/);
+    engine.handBack(task.id, "I fixed the merge conflict by hand; run the tests again", jo);
+    expect(engine.currentSession(task.id)!.heldBy).toBeNull();
     const c = claim(task.id);
     expect(c.turn.mode).toBe("resume");
     expect(c.session.id).toBe(first.session.id);
@@ -427,34 +427,34 @@ describe("take over and hand back", () => {
     const { engine, create, again } = setup();
     const task = create();
     again(task.id);
-    engine.takeOver(task.id, "now", "jo");
+    engine.takeOver(task.id, "now", jo);
     engine.setTerminal(engine.currentSession(task.id)!.id, "marker-1");
     expect(engine.recover()).toBe(0);
     expect(engine.activeWait(task.id)!.kind).toBe("takeover");
-    expect(engine.currentSession(task.id)).toMatchObject({ owner: "person:jo", terminal: false });
-    expect(engine.handBack(task.id, "after the restart", "jo").state).toBe("queued");
+    expect(engine.currentSession(task.id)).toMatchObject({ heldBy: "jo", terminal: false });
+    expect(engine.handBack(task.id, "after the restart", jo).state).toBe("queued");
   });
 
   it("refuses the hand-back while the terminal still runs", () => {
     const { engine, create, turn } = setup();
     const task = create();
     turn(task.id, fresh);
-    engine.takeOver(task.id, "now", "jo");
+    engine.takeOver(task.id, "now", jo);
     const session = engine.currentSession(task.id)!;
     engine.setTerminal(session.id, "marker-1");
     expect(engine.leftoverMarkers()).toEqual(["marker-1"]);
-    expect(() => engine.handBack(task.id, "done", "jo")).toThrow(/terminal is still running/);
+    expect(() => engine.handBack(task.id, "done", jo)).toThrow(/terminal is still running/);
     engine.setTerminal(session.id, null);
-    expect(engine.handBack(task.id, "done", "jo").state).toBe("queued");
+    expect(engine.handBack(task.id, "done", jo).state).toBe("queued");
   });
 
   it("does not send the reminder for a missing ending after a person has worked on the task", () => {
     const { engine, create, claim } = setup();
     const task = create();
     const c = claim(task.id);
-    engine.takeOver(task.id, "after_turn", "jo");
+    engine.takeOver(task.id, "after_turn", jo);
     engine.endTurn(c.turn.id, { exit: "ok" }); // without an ending
-    engine.handBack(task.id, "rebased; now implement step 2", "jo");
+    engine.handBack(task.id, "rebased; now implement step 2", jo);
     const next = claim(task.id);
     expect(next.turn.reminder).toBe(false);
     expect(renderBrief(engine.briefData(next.turn.id))).not.toContain("Do not redo the work");
@@ -463,10 +463,10 @@ describe("take over and hand back", () => {
   it("needs a session the agent CLI has named", () => {
     const { engine, create, claim } = setup();
     const never = create("never ran", { workspace: "a" });
-    expect(() => engine.takeOver(never.id, "now")).toThrow(/no agent session/);
+    expect(() => engine.takeOver(never.id, "now", jo)).toThrow(/no agent session/);
     const generic = create("generic", { workspace: "b" });
     claim(generic.id, null);
-    expect(() => engine.takeOver(generic.id, "now")).toThrow(/no agent session/);
-    expect(() => engine.handBack(generic.id, "x")).toThrow(/not taken over/);
+    expect(() => engine.takeOver(generic.id, "now", jo)).toThrow(/no agent session/);
+    expect(() => engine.handBack(generic.id, "x", jo)).toThrow(/not taken over/);
   });
 });

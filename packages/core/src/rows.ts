@@ -1,5 +1,6 @@
 // Maps SQLite rows to the records in @tjorch/client. The only place that knows column names of results.
-import type { Answer, Automation, CheckEvidence, Decision, Ending, Failure, Message, Session, Task, TaskEvent, Turn, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
+import type { Answer, Automation, CheckEvidence, Decision, Ending, Failure, Message, Session, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
+import { actorOf } from "./actors.js";
 import { describeWait } from "./waits.js";
 
 export type Row = Record<string, unknown>;
@@ -17,7 +18,6 @@ export function rowToTask(r: Row): Task {
     workspace: r.workspace as string,
     workspaceOptions: json(r.workspace_options) ?? {},
     agent: r.agent as string,
-    agentOptions: json(r.agent_options) ?? {},
     parentId: num(r.parent_id),
     automationId: num(r.automation_id),
     state: r.state as Task["state"],
@@ -26,7 +26,10 @@ export function rowToTask(r: Row): Task {
     notes: text(r.notes),
     result: text(r.result),
     budget: { turns: num(r.budget_turns), tokens: num(r.budget_tokens) },
-    createdBy: r.created_by as string,
+    person: r.person as string,
+    createdBy: actorOf(r.created_by as string),
+    closed: json(r.closed),
+    finishedAt: text(r.finished_at),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
     revision: r.revision as number,
@@ -61,12 +64,11 @@ export function rowToWait(r: Row): Wait {
     taskId: r.task_id as number,
     kind: r.kind as WaitKind,
     reason: r.reason as string,
-    wakeAt: text(r.wake_at),
+    until: r.until as string,
     forTask: num(r.for_task),
     check: r.check_name ? { name: r.check_name as string, args: json(r.check_args) ?? {} } : null,
     evidence: json<CheckEvidence>(r.evidence),
-    decision: json<Decision>(r.decision),
-    answer: json<Answer>(r.answer),
+    decisionId: num(r.decision_id),
     createdAt: r.created_at as string,
     closedAt: text(r.closed_at),
     closedCause: (r.closed_cause as WakeCause | null) ?? null,
@@ -75,13 +77,40 @@ export function rowToWait(r: Row): Wait {
   return { ...wait, sentence: describeWait(wait) };
 }
 
+export function rowToDecision(r: Row): Decision {
+  const answer = json<Answer>(r.answer);
+  const snooze = json<Snooze>(r.snooze);
+  return {
+    id: r.id as number,
+    taskId: r.task_id as number,
+    person: r.person as string,
+    state: r.closed_at !== null ? (answer ? "answered" : "withdrawn") : answer ? "held" : snooze ? "snoozed" : "open",
+    question: r.question as string,
+    done: text(r.done),
+    effect: text(r.effect),
+    risk: json(r.risk),
+    options: json(r.options) ?? [],
+    rule: text(r.rule),
+    group: text(r.group_key),
+    premise: json(r.premise),
+    until: r.until as string,
+    revision: r.revision as number,
+    changed: json(r.changed),
+    snooze,
+    answer,
+    askedAt: r.asked_at as string,
+    closedAt: text(r.closed_at),
+  };
+}
+
 export function rowToMessage(r: Row): Message {
   return {
     id: r.id as number,
     taskId: r.task_id as number,
-    actor: r.actor as string,
+    from: actorOf(r.actor as string),
     text: r.text as string,
     state: r.state as Message["state"],
+    effectiveAt: r.effective_at as string,
     turnId: num(r.turn_id),
     createdAt: r.created_at as string,
     deliveredAt: text(r.delivered_at),
@@ -95,7 +124,7 @@ export function rowToSession(r: Row): Session {
     adapter: r.adapter as string,
     nativeId: text(r.native_id),
     cwd: r.cwd as string,
-    owner: r.owner as string,
+    heldBy: text(r.held_by),
     lastUsedAt: r.last_used_at as string,
     contextTokens: num(r.context_tokens),
     createdAt: r.created_at as string,
@@ -108,7 +137,7 @@ export function rowToEvent(r: Row): TaskEvent {
     id: r.id as number,
     taskId: num(r.task_id),
     turnId: num(r.turn_id),
-    actor: r.actor as string,
+    actor: actorOf(r.actor as string),
     kind: r.kind as string,
     payload: json(r.payload) ?? {},
     at: r.at as string,
@@ -129,6 +158,7 @@ export function rowToAutomation(r: Row): Automation {
     purpose: text(r.purpose),
     scope: text(r.scope),
     questionsPerMonth: num(r.questions_per_month),
+    person: r.person as string,
     enabled: r.enabled === 1,
     error: json(r.error),
     lastSlot: text(r.last_slot),

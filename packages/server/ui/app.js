@@ -77,7 +77,7 @@ async function tasksView() {
     ["Running", tasks.filter((t) => t.state === "running")],
     ["Queued", tasks.filter((t) => t.state === "queued")],
     ["Waiting", tasks.filter((t) => t.state === "waiting" && !(t.wait && t.wait.kind in NEEDS))],
-    ["Done", tasks.filter((t) => t.state === "done").slice(0, 30)],
+    ["Done", tasks.filter((t) => t.state === "done" || t.state === "closed").slice(0, 30)],
   ].filter(([, list]) => list.length);
   if (!groups.length) {
     return h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), ".");
@@ -93,12 +93,12 @@ async function tasksView() {
 }
 
 function taskRow(task, wait) {
-  const sub = task.state === "waiting" && wait ? (wait.decision?.question ?? wait.reason) : task.state === "done" ? task.result : ago(task.updatedAt);
+  const sub = task.state === "waiting" && wait ? (wait.reason) : task.state === "done" ? task.result : task.closed ? task.closed.reason : ago(task.updatedAt);
   return h("a", { class: "row", href: `#/task/${task.id}` }, h("span", { class: "id" }, `#${task.id}`), h("span", { class: "title" }, task.title), h("span", { class: "sub" }, sub ?? ""), badge(task, wait));
 }
 
 async function taskView(id) {
-  const { task, wait, turns, children, messages, session } = await api("GET", `/tasks/${id}`);
+  const { task, wait, decision, turns, children, messages, session } = await api("GET", `/tasks/${id}`);
   const act = (path, body) => async () => {
     await api("POST", `/tasks/${id}/${path}`, body ?? {});
     render();
@@ -125,24 +125,32 @@ async function taskView(id) {
   };
 
   let needs = null;
-  if (task.state === "waiting" && wait?.kind === "decision") {
-    const d = wait.decision;
+  if (decision) {
+    const d = decision;
     // The answer names the revision that is on screen; if the decision changed meanwhile, the server says so.
     const answer = async (given) => {
-      const { results } = await api("POST", "/decisions/answers", { answers: [{ decision: wait.id, revision: d.revision, ...given }] });
+      const { results } = await api("POST", "/decisions/answers", { answers: [{ decision: d.id, revision: d.revision, ...given }] });
       if (results[0].result === "changed") alert("The question changed while you were reading it. Please look again.");
     };
     needs = h(
       "div",
       { class: "needs-box" },
       h("strong", null, "The agent needs a decision"),
+      d.changed && h("div", { class: "text" }, `You had answered this. Then something changed: ${JSON.stringify(d.changed.evidence)}`),
       h("div", { class: "text" }, d.question),
       d.done && h("div", { class: "text" }, `Done so far: ${d.done}`),
       d.effect && h("div", { class: "text" }, `Your answer starts: ${d.effect}`),
       d.risk && h("div", { class: "text" }, `Risk (${d.risk.level}): ${d.risk.text}`),
-      d.rule && h("div", { class: "text" }, `Proposed rule: ${d.rule}`),
-      d.options.length > 0 && h("div", { class: "options" }, d.options.map((o) => h("button", { class: o.recommended ? "primary" : "", onclick: async () => (await answer({ option: o.id }), render()) }, o.recommended ? `${o.label} (recommended)` : o.label))),
-      textForm(d.options.length ? "Or answer in your own words" : "Your answer", "Answer", (text) => answer({ text })),
+      d.answer
+        ? [
+            h("div", { class: "text" }, `Answered${d.answer.reject ? ": rejected" : ""}. It takes effect at ${new Date(d.answer.effectiveAt).toLocaleTimeString()}.`),
+            h("div", { class: "options" }, h("button", { onclick: async () => (await api("POST", "/decisions/answers/take-back", { decisions: [d.id] }), render()) }, "Take it back")),
+          ]
+        : [
+            d.options.length > 0 && h("div", { class: "options" }, d.options.map((o) => h("button", { class: o.recommended ? "primary" : "", onclick: async () => (await answer({ option: o.id }), render()) }, o.recommended ? `${o.label} (recommended)` : o.label))),
+            textForm(d.options.length ? "Or answer in your own words" : "Your answer", "Answer", (text) => answer({ text })),
+            h("div", { class: "options" }, h("button", { class: "danger", onclick: async () => (await answer({ reject: true }), render()) }, "Reject: do not do this")),
+          ],
     );
   } else if (task.state === "waiting" && wait?.kind === "takeover") {
     needs = h(
@@ -177,11 +185,11 @@ async function taskView(id) {
       task.state === "running" && h("button", { class: "danger", onclick: act("stop") }, "Stop turn"),
       task.state === "queued" && h("button", { onclick: act("stop") }, "Take out of the queue"),
       task.state === "waiting" && wait && !(wait.kind in NEEDS) && h("button", { onclick: act("resume") }, "Resume now"),
-      task.state !== "done" && session?.nativeId && wait?.kind !== "takeover" && h("button", { onclick: sessionAct("takeover", { when: task.state === "running" ? "after_turn" : "now" }) }, task.state === "running" ? "Take over after this turn" : "Take over"),
-      task.state !== "done" && h("button", { onclick: act("urgent", { urgent: !task.urgent }) }, task.urgent ? "Not urgent" : "Urgent"),
+      !task.finishedAt && session?.nativeId && wait?.kind !== "takeover" && h("button", { onclick: sessionAct("takeover", { when: task.state === "running" ? "after_turn" : "now" }) }, task.state === "running" ? "Take over after this turn" : "Take over"),
+      !task.finishedAt && h("button", { onclick: act("urgent", { urgent: !task.urgent }) }, task.urgent ? "Not urgent" : "Urgent"),
     ),
-    task.state !== "done" && !(task.state === "waiting" && wait?.kind === "person") && textForm("Send a message to the agent (delivered in its next turn)", "Send", (text) => api("POST", `/tasks/${id}/messages`, { text })),
-    task.state === "done" && textForm("Continue this task with new instructions", "Reopen", (instructions) => api("POST", `/tasks/${id}/reopen`, { instructions })),
+    !task.finishedAt && !(task.state === "waiting" && wait?.kind === "person") && textForm("Send a message to the agent (delivered in its next turn)", "Send", (text) => api("POST", `/tasks/${id}/messages`, { text })),
+    task.finishedAt && textForm("Continue this task with new instructions", "Reopen", (instructions) => api("POST", `/tasks/${id}/reopen`, { instructions })),
     messages.some((m) => m.state === "queued") && [
       h("h2", null, "Messages not yet delivered"),
       h("div", { class: "panel" }, messages.filter((m) => m.state === "queued").map((m) => h("div", { class: "row" }, h("span", { class: "title" }, m.text), h("button", { onclick: async () => (await api("DELETE", `/messages/${m.id}`), render()) }, "Cancel")))),

@@ -1,0 +1,166 @@
+import type { Lease } from "@tjorch/plugin-api";
+import { rowToDecision, rowToEvent, rowToMessage, rowToSession, rowToTask, rowToTurn, rowToWait, type Row } from "./rows.js";
+import { Store } from "./store.js";
+import { CommandError, type CheckRef, type Decision, type Message, type Session, type Task, type TaskEvent, type TaskState, type Turn, type Wait, type WaitGroup } from "./types.js";
+import { checkKey, waitKey } from "./waits.js";
+
+/** SQL for the tasks that are not finished. */
+const UNFINISHED = "state not in ('done', 'closed')";
+/** Waits that only a person can end. */
+export const NEEDS_PERSON = ["decision", "person", "takeover"];
+
+export const finished = (task: Pick<Task, "state">): boolean => task.state === "done" || task.state === "closed";
+
+/** Reads the records. Nothing here changes anything. */
+export class Records extends Store {
+  protected row(table: "tasks" | "turns" | "waits" | "decisions" | "sessions" | "messages", id: number): Row {
+    const row = this.one(`select * from ${table} where id = ?`, id);
+    if (!row) throw new CommandError("not_found", `${table.slice(0, -1)} ${id} does not exist`);
+    return row;
+  }
+
+  getTask(id: number): Task {
+    return rowToTask(this.row("tasks", id));
+  }
+
+  /** Tasks, newest first. For the lists of clients see `Lists`, which hands them out in pages. */
+  listTasks(filter: { state?: TaskState; parentId?: number; automationId?: number } = {}): Task[] {
+    const where: string[] = ["1"];
+    const args: Array<string | number> = [];
+    if (filter.state) (where.push("state = ?"), args.push(filter.state));
+    if (filter.parentId !== undefined) (where.push("parent_id = ?"), args.push(filter.parentId));
+    if (filter.automationId !== undefined) (where.push("automation_id = ?"), args.push(filter.automationId));
+    return this.all(`select * from tasks where ${where.join(" and ")} order by id desc`, ...args).map(rowToTask);
+  }
+
+  unfinishedChildren(taskId: number): Task[] {
+    return this.all(`select * from tasks where parent_id = ? and ${UNFINISHED} order by id`, taskId).map(rowToTask);
+  }
+
+  /** Queued tasks in the order they should start: urgent ones first, then first in, first out. */
+  queue(): Task[] {
+    return this.all("select * from tasks where state = 'queued' order by urgent desc, queued_at, id").map(rowToTask);
+  }
+
+  getTurn(id: number): Turn {
+    return rowToTurn(this.row("turns", id));
+  }
+
+  listTurns(taskId: number): Turn[] {
+    return this.all("select * from turns where task_id = ? order by seq", taskId).map(rowToTurn);
+  }
+
+  activeTurn(taskId: number): Turn | null {
+    const row = this.one("select * from turns where task_id = ? and ended_at is null", taskId);
+    return row ? rowToTurn(row) : null;
+  }
+
+  lastTurn(taskId: number): Turn | null {
+    const row = this.one("select * from turns where task_id = ? order by seq desc limit 1", taskId);
+    return row ? rowToTurn(row) : null;
+  }
+
+  activeWait(taskId: number): Wait | null {
+    const row = this.one("select * from waits where task_id = ? and closed_at is null", taskId);
+    return row ? rowToWait(row) : null;
+  }
+
+  getWait(id: number): Wait {
+    return rowToWait(this.row("waits", id));
+  }
+
+  getDecision(id: number): Decision {
+    return rowToDecision(this.row("decisions", id));
+  }
+
+  /** The decision a task waits for, answered ones included until the answer takes effect. */
+  activeDecision(taskId: number): Decision | null {
+    const row = this.one("select * from decisions where task_id = ? and closed_at is null", taskId);
+    return row ? rowToDecision(row) : null;
+  }
+
+  /** Decisions that are not closed, oldest first. */
+  openDecisions(): Decision[] {
+    return this.all("select * from decisions where closed_at is null order by id").map(rowToDecision);
+  }
+
+  /** What tasks hang on right now: one entry per condition, with every task that waits for it. */
+  waitGroups(): WaitGroup[] {
+    const groups = new Map<string, WaitGroup>();
+    for (const wait of this.all("select * from waits where closed_at is null order by id").map(rowToWait)) {
+      const key = waitKey(wait);
+      const group = groups.get(key) ?? { key, sentence: wait.sentence, since: wait.createdAt, tasks: [] };
+      group.tasks.push(wait.taskId);
+      groups.set(key, group);
+    }
+    return [...groups.values()];
+  }
+
+  /**
+   * The conditions somebody waits for: tasks through their check waits, people through questions they
+   * put off. One entry per distinct check and arguments, however many hang on it.
+   */
+  openChecks(): Array<{ key: string; check: CheckRef; waits: number[]; decisions: number[] }> {
+    const byKey = new Map<string, { key: string; check: CheckRef; waits: number[]; decisions: number[] }>();
+    const entry = (check: CheckRef) => {
+      const key = checkKey(check);
+      if (!byKey.has(key)) byKey.set(key, { key, check, waits: [], decisions: [] });
+      return byKey.get(key)!;
+    };
+    for (const wait of this.all("select * from waits where closed_at is null and kind = 'check'").map(rowToWait)) entry(wait.check!).waits.push(wait.id);
+    for (const d of this.all("select * from decisions where closed_at is null and snooze is not null and answer is null").map(rowToDecision)) {
+      if (d.snooze?.check) entry(d.snooze.check).decisions.push(d.id);
+    }
+    return [...byKey.values()];
+  }
+
+  getMessage(id: number): Message {
+    return rowToMessage(this.row("messages", id));
+  }
+
+  listMessages(taskId: number): Message[] {
+    return this.all("select * from messages where task_id = ? order by id", taskId).map(rowToMessage);
+  }
+
+  getSession(id: number): Session {
+    return rowToSession(this.row("sessions", id));
+  }
+
+  /** The session the task's next turn would continue, if any. */
+  currentSession(taskId: number): Session | null {
+    const row = this.one("select * from sessions where task_id = ? order by id desc limit 1", taskId);
+    return row ? rowToSession(row) : null;
+  }
+
+  getLease(taskId: number): Lease | null {
+    const { lease } = this.row("tasks", taskId);
+    return lease ? (JSON.parse(lease as string) as Lease) : null;
+  }
+
+  /** Turns and tokens used by a task and every task created from it. */
+  subtreeUsage(taskId: number): { turns: number; tokens: number } {
+    return this.one(
+      `with recursive tree(id) as (select ? union all select t.id from tasks t join tree on t.parent_id = tree.id)
+       select count(*) turns, coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0) tokens from turns where task_id in (select id from tree)`,
+      taskId,
+    ) as { turns: number; tokens: number };
+  }
+
+  /** The newest event; what comes after it is new. */
+  lastEventId(): number {
+    return this.one("select coalesce(max(id), 0) id from events")!.id as number;
+  }
+
+  /** Events after `after`, oldest first. Clients and plugins keep the last id they handled as their cursor. */
+  events(filter: { after?: number; taskId?: number; limit?: number } = {}): TaskEvent[] {
+    const where = ["id > ?"];
+    const args: number[] = [filter.after ?? 0];
+    if (filter.taskId !== undefined) (where.push("task_id = ?"), args.push(filter.taskId));
+    return this.all(`select * from events where ${where.join(" and ")} order by id limit ?`, ...args, filter.limit ?? 500).map(rowToEvent);
+  }
+
+  /** The last event a plugin has dealt with; null for a plugin that was never here. */
+  pluginCursor(plugin: string): number | null {
+    return (this.one("select last_event_id from plugin_cursors where plugin = ?", plugin)?.last_event_id as number | undefined) ?? null;
+  }
+}

@@ -1,11 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 
-/**
- * `pragma user_version` before the first schema below. Databases with a smaller number were written
- * by tjorch 0.1, or while this version was being built, and have another shape; they are refused,
- * not converted.
- */
-const BASE_VERSION = 30;
+/** `pragma application_id` of a tjorch database: "tjor" as a number. */
+const APPLICATION_ID = 0x746a6f72;
 
 /** Schema versions, applied in order. Never edit a published entry; append a new one. */
 const MIGRATIONS: string[] = [
@@ -19,10 +15,10 @@ const MIGRATIONS: string[] = [
     workspace_options text not null default '{}',
     lease text,
     agent text not null,
-    agent_options text not null default '{}',
+    person text not null,
     parent_id integer references tasks(id),
     automation_id integer references automations(id) on delete set null,
-    state text not null check (state in ('queued','running','waiting','done')),
+    state text not null,
     urgent integer not null default 0,
     notes text,
     result text,
@@ -30,15 +26,17 @@ const MIGRATIONS: string[] = [
     budget_tokens integer,
     budget_turns_base integer not null default 0,
     budget_tokens_base integer not null default 0,
-    takeover text,
+    closed text,
+    pending text,
     created_by text not null,
     created_at text not null,
     updated_at text not null,
     queued_at text,
+    finished_at text,
     blocked text,
     revision integer not null default 1
   );
-  create index tasks_state on tasks(state, urgent, queued_at);
+  create index tasks_state on tasks(state, id);
   create index tasks_parent on tasks(parent_id);
   create index tasks_automation on tasks(automation_id);
 
@@ -48,7 +46,7 @@ const MIGRATIONS: string[] = [
     adapter text not null,
     native_id text,
     cwd text not null,
-    owner text not null default 'agent',
+    held_by text,
     context_tokens integer,
     resume_next integer not null default 0,
     terminal_marker text,
@@ -63,16 +61,17 @@ const MIGRATIONS: string[] = [
     seq integer not null,
     agent text not null,
     session_id integer references sessions(id),
-    mode text not null default 'fresh' check (mode in ('fresh','resume')),
+    mode text not null default 'fresh',
     token_hash text not null,
     started_at text not null,
     ended_at text,
-    exit text check (exit in ('ok','failed','stopped','interrupted')),
+    exit text,
     failure text,
     ending text,
     diagnostic text,
     reminder integer not null default 0,
     notes_saved integer not null default 0,
+    superseded integer not null default 0,
     stop_requested integer not null default 0,
     auto_resumed integer not null default 0,
     brief_wait integer not null default 0,
@@ -86,18 +85,41 @@ const MIGRATIONS: string[] = [
   );
   create unique index turns_one_active on turns(task_id) where ended_at is null;
 
+  create table decisions (
+    id integer primary key autoincrement,
+    task_id integer not null references tasks(id),
+    person text not null,
+    question text not null,
+    done text,
+    effect text,
+    risk text,
+    options text not null,
+    rule text,
+    group_key text,
+    premise text,
+    until text not null,
+    revision integer not null default 1,
+    changed text,
+    snooze text,
+    answer text,
+    effective_at text,
+    asked_at text not null,
+    closed_at text
+  );
+  create index decisions_open on decisions(id) where closed_at is null;
+  create index decisions_task on decisions(task_id, id);
+
   create table waits (
     id integer primary key autoincrement,
     task_id integer not null references tasks(id),
-    kind text not null check (kind in ('decision','time','task','children','check','person','takeover')),
+    kind text not null,
     reason text not null,
-    wake_at text,
+    until text not null,
     for_task integer references tasks(id),
     check_name text,
     check_args text,
     evidence text,
-    decision text,
-    answer text,
+    decision_id integer references decisions(id),
     budget_of integer references tasks(id),
     replaces integer references waits(id),
     created_at text not null,
@@ -113,13 +135,15 @@ const MIGRATIONS: string[] = [
     task_id integer not null references tasks(id),
     actor text not null,
     text text not null,
-    state text not null default 'queued' check (state in ('queued','delivered','cancelled')),
+    state text not null default 'queued',
     turn_id integer references turns(id),
     created_at text not null,
+    effective_at text not null,
     delivered_at text
   );
   create index messages_task on messages(task_id, id);
   create index messages_turn on messages(turn_id);
+  create index messages_queued on messages(task_id) where state = 'queued';
 
   create table events (
     id integer primary key autoincrement,
@@ -155,6 +179,7 @@ const MIGRATIONS: string[] = [
     purpose text,
     scope text,
     questions_per_month integer,
+    person text not null,
     enabled integer not null default 1,
     error text,
     last_slot text,
@@ -186,16 +211,17 @@ export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
   // Foreign keys are a per-connection setting in SQLite; without this line they are not enforced.
   db.exec("pragma journal_mode = WAL; pragma foreign_keys = ON; pragma busy_timeout = 5000;");
-  const { user_version: found } = db.prepare("pragma user_version").get() as { user_version: number };
-  if (found !== 0 && found < BASE_VERSION) {
+  const pragma = (name: string) => Object.values(db.prepare(`pragma ${name}`).get() as Record<string, number>)[0]!;
+  const found = pragma("user_version");
+  if (found > MIGRATIONS.length || (found > 0 && pragma("application_id") !== APPLICATION_ID)) {
     db.close();
-    throw new Error(`${path} was written by an earlier version of tjorch. This version does not convert it; start with a new data directory.`);
+    throw new Error(`${path} was written by another version of tjorch, which this one does not read; start with a new data directory`);
   }
-  for (let v = Math.max(found, BASE_VERSION); v < BASE_VERSION + MIGRATIONS.length; v++) {
+  for (let v = found; v < MIGRATIONS.length; v++) {
     db.exec("begin immediate");
     try {
-      db.exec(MIGRATIONS[v - BASE_VERSION]!);
-      db.exec(`pragma user_version = ${v + 1}`);
+      db.exec(MIGRATIONS[v]!);
+      db.exec(`pragma application_id = ${APPLICATION_ID}; pragma user_version = ${v + 1}`);
       db.exec("commit");
     } catch (err) {
       db.exec("rollback");

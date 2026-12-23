@@ -2,14 +2,14 @@
 // crosses with the end of a turn.
 import { describe, expect, it } from "vitest";
 import { renderBrief } from "../src/index.js";
-import { setup } from "./helpers.js";
+import { ci, jo, setup } from "./helpers.js";
 
 describe("between commands", () => {
   it("briefs an answer again when the turn that got it did not end cleanly", () => {
     const { engine, create, turn, claim } = setup();
     const task = create();
     turn(task.id, { kind: "ask", decision: { question: "Publish?" } });
-    engine.answer([{ decision: engine.activeWait(task.id)!.id, revision: 1, text: "do not publish" }], "jo");
+    engine.decisions.answer([{ decision: engine.activeDecision(task.id)!.id, revision: 1, text: "do not publish" }], jo);
     const crashed = claim(task.id); // the server dies before the agent has read anything
     engine.endTurn(crashed.turn.id, { exit: "interrupted", failure: { kind: "restart", planned: false }, diagnostic: "the server stopped during the turn" });
     const brief = renderBrief(engine.briefData(claim(task.id).turn.id));
@@ -32,9 +32,9 @@ describe("between commands", () => {
       }
       return exec(sql);
     };
-    expect(() => engine.message(task.id, "lost")).toThrow(/database is locked/);
+    expect(() => engine.message(task.id, "lost", jo)).toThrow(/database is locked/);
     // The next compound command is still all or nothing.
-    expect(() => engine.once("jo", "k", "op", () => (engine.message(task.id, "kept?"), engine.resume(task.id)))).toThrow(/not waiting/);
+    expect(() => engine.once(jo, "k", "op", () => (engine.message(task.id, "kept?", jo), engine.resume(task.id, jo)))).toThrow(/not waiting/);
     expect(engine.listMessages(task.id)).toEqual([]);
   });
 
@@ -44,9 +44,9 @@ describe("between commands", () => {
     const wait = () => s.turn(task.id, { kind: "wait", reason: "CI", check: { name: "test:ci", args: { pr: 1 } }, until: s.later(3_600_000) });
     wait();
     const [polled] = s.engine.openChecks(); // a poll starts …
-    s.engine.resume(task.id, "jo"); // … the task is sent back to work, pushes a fix, and waits on the same check again
+    s.engine.resume(task.id, jo); // … the task is sent back to work, pushes a fix, and waits on the same check again
     wait();
-    expect(s.engine.recordCheck(polled!.check, polled!.waits, { done: true, evidence: "green, but for the old commit" })).toBe(0);
+    expect(s.engine.recordCheck(polled!, { done: true, evidence: "green, but for the old commit" })).toBe(0);
     expect(s.engine.getTask(task.id).state).toBe("waiting");
     expect(s.engine.activeWait(task.id)!.evidence).toBeNull();
   });
@@ -55,7 +55,7 @@ describe("between commands", () => {
     const { engine, create, claim } = setup();
     const task = create();
     const c = claim(task.id);
-    engine.message(task.id, "the password is in the vault", "jo"); // sent while the agent was about to give up
+    engine.message(task.id, "the password is in the vault", jo); // sent while the agent was about to give up
     engine.endWith(c.turn.id, c.token, { notes: "n", kind: "stuck", reason: "I need the password" });
     expect(engine.endTurn(c.turn.id, { exit: "ok" }).state).toBe("queued");
     const brief = renderBrief(engine.briefData(claim(task.id).turn.id));
@@ -63,33 +63,29 @@ describe("between commands", () => {
     expect(brief).toContain("the password is in the vault");
   });
 
-  it("puts a task back to waiting when the message that woke it is cancelled", () => {
-    const { engine, create, turn } = setup();
+  it("wakes nothing with a message that is taken back within its hold", () => {
+    const { engine, create, turn, clock } = setup({ holdSeconds: 8 });
     const task = create();
     turn(task.id, { kind: "stuck", reason: "need input" });
-    const waitId = engine.activeWait(task.id)!.id;
-    const message = engine.message(task.id, "wrong chat, sorry");
-    expect(engine.getTask(task.id).state).toBe("queued");
-    engine.cancelMessage(message.id);
+    const message = engine.message(task.id, "wrong chat, sorry", jo);
     expect(engine.getTask(task.id).state).toBe("waiting");
-    expect(engine.activeWait(task.id)).toMatchObject({ id: waitId, kind: "person", closedAt: null });
-    // With a second message still queued the task stays in the queue.
-    const [a] = [engine.message(task.id, "one"), engine.message(task.id, "two")];
-    engine.cancelMessage(a!.id);
+    engine.cancelMessage(message.id, jo);
+    clock.advance(10_000);
+    engine.tick();
+    expect(engine.getTask(task.id).state).toBe("waiting");
+    engine.message(task.id, "the password is in the vault", jo);
+    clock.advance(10_000);
+    engine.tick();
     expect(engine.getTask(task.id).state).toBe("queued");
   });
 
-  it("does not bring an old wait back when a later message is cancelled after the task has moved on", () => {
-    const { engine, create, turn, again } = setup();
+  it("does not deliver a message before its hold is over", () => {
+    const { engine, create, claim } = setup({ holdSeconds: 60 });
     const task = create();
-    turn(task.id, { kind: "stuck", reason: "need input" });
-    engine.message(task.id, "here it is"); // wakes the task
-    turn(task.id, { kind: "fresh", notes: "got it, more to do" }); // the task has moved on
-    const later = engine.message(task.id, "one more thing");
-    engine.cancelMessage(later.id);
-    expect(engine.getTask(task.id).state).toBe("queued");
-    expect(engine.activeWait(task.id)).toBeNull();
-    void again;
+    const message = engine.message(task.id, "maybe", jo);
+    claim(task.id);
+    expect(engine.getMessage(message.id).state).toBe("queued");
+    expect(engine.cancelMessage(message.id, jo).state).toBe("cancelled");
   });
 
   it("answers the rest of a batch when one decision lost the chosen option", () => {
@@ -99,8 +95,8 @@ describe("between commands", () => {
     turn(a.id, ask("A?"));
     turn(b.id, ask("B?"));
     const [wa, wb] = [engine.activeWait(a.id)!, engine.activeWait(b.id)!];
-    engine.reviseDecision(wb.id, { options: [{ label: "yes", recommended: true }, { label: "no" }] }); // "later" is gone
-    const results = engine.answer([{ decision: wa.id, revision: 1, option: "1" }, { decision: wb.id, revision: 1, option: "3" }]);
+    engine.decisions.revise(wb.id, { options: [{ label: "yes", recommended: true }, { label: "no" }] }, jo); // "later" is gone
+    const results = engine.decisions.answer([{ decision: wa.id, revision: 1, option: "1" }, { decision: wb.id, revision: 1, option: "3" }], jo);
     expect(results.map((r) => r.result)).toEqual(["answered", "changed"]);
   });
 
@@ -117,9 +113,9 @@ describe("between commands", () => {
   it("refuses a request key that is used again for something else", () => {
     const { engine, create } = setup();
     const task = create();
-    const first = engine.once("jo", "k1", "message:hello", () => engine.message(task.id, "hello", "jo"));
-    expect(engine.once("jo", "k1", "message:hello", () => engine.message(task.id, "hello", "jo"))).toEqual(first);
-    expect(() => engine.once("jo", "k1", "message:something else", () => engine.message(task.id, "something else", "jo"))).toThrow(/request key "k1" was already used for another request/);
+    const first = engine.once(jo, "k1", "message:hello", () => engine.message(task.id, "hello", jo));
+    expect(engine.once(jo, "k1", "message:hello", () => engine.message(task.id, "hello", jo))).toEqual(first);
+    expect(() => engine.once(jo, "k1", "message:something else", () => engine.message(task.id, "something else", jo))).toThrow(/request key "k1" was already used for another request/);
     expect(engine.listMessages(task.id)).toHaveLength(1);
   });
 });

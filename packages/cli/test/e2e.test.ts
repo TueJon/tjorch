@@ -53,8 +53,8 @@ export default {
       if (event.kind === "task.done" && !failedOnce) { failedOnce = true; throw new Error("flaky network"); }
       appendFileSync(api.config.file, event.id + " " + event.kind + "\\n");
       if (event.kind === "task.waiting" && event.payload.kind === "decision") {
-        const wait = api.tasks.wait(event.taskId);
-        api.tasks.answer([{ decision: wait.id, revision: wait.decision.revision, text: "blue" }]);
+        const decision = api.tasks.decision(api.tasks.wait(event.taskId).decisionId);
+        api.tasks.answer([{ decision: decision.id, revision: decision.revision, text: "blue" }]);
       }
     });
   },
@@ -71,6 +71,8 @@ async function start(withPlugin = false) {
   server = await serve({
     dataDir: home,
     port: 0,
+    person: "jo",
+    holdSeconds: 0,
     binDir,
     agents: { fake: { command: agent } },
     maxParallel: 3,

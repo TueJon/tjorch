@@ -1,9 +1,10 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { AnswerInput, AutomationRun, Entry, Task, TaskSummary, Turn, Wait } from "@tjorch/client";
+import type { Actor, AnswerInput, AutomationRun, Decision, Entry, Task, TaskSummary, Turn, Wait } from "@tjorch/client";
+import { describeActor } from "@tjorch/core";
 import { childTask } from "./agent.js";
 import { loadConfig } from "./config.js";
-import { client, inTurn, needId, needText, out, UsageError } from "./context.js";
+import { client, inTurn, needId, needText, out, parseTime, readArgs, UsageError } from "./context.js";
 
 const AGENT_ONLY = "inside a turn you can save checkpoints (tjorch turn checkpoint), create child tasks (tjorch task new) and end the turn (tjorch turn …)";
 
@@ -31,15 +32,17 @@ export function entryText(e: Entry): string {
   }
 }
 
-function printDecision(wait: Wait, task: Task): void {
-  const d = wait.decision!;
-  out(`decision ${wait.id} (revision ${d.revision}) · task ${task.id}: ${task.title}${d.group ? ` · group ${d.group}` : ""}`);
+function printDecision(d: Decision, task: Task): void {
+  out(`decision ${d.id} (revision ${d.revision}) · task ${task.id}: ${task.title}${d.group ? ` · group ${d.group}` : ""}${d.state === "open" ? "" : ` · ${d.state}`}`);
+  if (d.changed) out(`  CHANGED since it was answered at ${d.changed.answer.at}: ${JSON.stringify(d.changed.evidence)}`);
+  if (d.snooze) out(`  put off ${d.snooze.reason}, at the latest until ${d.snooze.until}`);
   out(`  ${d.question}`);
   if (d.done) out(`  done so far:  ${d.done}`);
   if (d.effect) out(`  it starts:    ${d.effect}`);
   if (d.risk) out(`  risk (${d.risk.level}): ${d.risk.text}`);
   if (d.rule) out(`  proposed rule: ${d.rule}`);
   for (const o of d.options) out(`    ${o.id}) ${o.label}${o.recommended ? "  (recommended)" : ""}`);
+  if (d.answer) out(`  answered by ${describeActor(d.answer.by)}; takes effect at ${d.answer.effectiveAt} (take it back with: tjorch decision take-back ${d.id})`);
 }
 
 export async function taskCommand(command: string, args: string[]): Promise<number> {
@@ -92,18 +95,19 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       return 0;
     }
     case "show": {
-      const { task, wait, turns, children, messages, session, usage } = await api.task(needId(first));
+      const { task, wait, decision, turns, children, messages, session, usage } = await api.task(needId(first));
       out(`task ${task.id}: ${task.title}`);
       out(`state:     ${describeState(task, wait)}`);
       out(`agent:     ${task.agent}   workspace: ${task.provider === "directory" ? "" : task.provider + ":"}${task.workspace}`);
       if (task.parentId) out(`parent:    task ${task.parentId}`);
       if (wait) out(`waits for: ${wait.sentence} (since ${wait.createdAt})`);
       out(`used:      ${usage.turns} turns, ${usage.tokens} tokens${task.budget.turns || task.budget.tokens ? ` of ${[task.budget.turns && `${task.budget.turns} turns`, task.budget.tokens && `${task.budget.tokens} tokens`].filter(Boolean).join(", ")}` : ""}`);
-      if (session) out(`session:   ${session.id} (${session.adapter}${session.nativeId ? " " + session.nativeId : ", not named yet"}), owner ${session.owner}, context ${session.contextTokens ?? "unknown"}`);
+      if (session) out(`session:   ${session.id} (${session.adapter}${session.nativeId ? " " + session.nativeId : ", not named yet"}), ${session.heldBy ? `held by ${session.heldBy}` : "the agent's"}, context ${session.contextTokens ?? "unknown"}`);
       if (task.notes) out(`notes:     ${task.notes}`);
       if (task.result) out(`result:    ${task.result}`);
+      if (task.closed) out(`${(task.closed.cause + ":").padEnd(11)}by ${describeActor(task.closed.by)}${task.closed.reason ? `: ${task.closed.reason}` : ""}`);
       out(`\ngoal:\n${task.goal}`);
-      if (wait?.kind === "decision") (out(""), printDecision(wait, task));
+      if (decision) (out(""), printDecision(decision, task));
       const queued = messages.filter((m) => m.state === "queued");
       if (queued.length) out(`\nmessages not yet delivered:\n${queued.map((m) => `  ${m.id}  ${m.text}`).join("\n")}`);
       if (children.length) out(`\nchildren:\n${children.map((c) => `  ${c.id}  ${c.state}  ${c.title}`).join("\n")}`);
@@ -136,6 +140,10 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       await api.taskCommand(needId(first), { command: "urgent", urgent: !values.off });
       out(values.off ? "task is no longer urgent" : "task is urgent: it starts before all others");
       return 0;
+    case "close":
+      await api.taskCommand(needId(first), { command: "close", reason: second });
+      out("task closed without a result");
+      return 0;
     case "reopen":
       await api.taskCommand(needId(first), { command: "reopen", instructions: needText(second, "instructions") });
       out("task reopened");
@@ -146,40 +154,78 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
   }
 }
 
+/** `<id>@<revision>`, as `decision list` shows it, and what follows after `=`. */
+function readRef(text: string, example: string): { decision: number; revision: number; rest: string } {
+  const match = /^(\d+)@(\d+)(?:=([\s\S]+))?$/.exec(text);
+  if (!match) throw new UsageError(`cannot read "${text}"; write ${example}, with the revision that \`tjorch decision list\` showed`);
+  return { decision: Number(match[1]), revision: Number(match[2]), rest: match[3] ?? "" };
+}
+
+const RESULTS = { answered: "answered", already_answered: "was already answered; nothing changed" };
+
 /**
- * Answers decisions given as `<id>@<revision>=<answer>`. The revision is the one `decision list`
- * showed: if the question has changed since, the answer is not applied. An answer that names an
- * option chooses it; anything else is free text.
+ * Sends answers. The revision is the one `decision list` showed: if the question has changed since,
+ * the answer is not applied.
  */
-async function answer(pairs: string[]): Promise<number> {
-  const api = client();
-  const { decisions } = await api.decisions();
-  const answers = pairs.map((pair): AnswerInput => {
-    const match = /^(\d+)@(\d+)=([\s\S]+)$/.exec(pair);
-    if (!match) throw new UsageError(`cannot read "${pair}"; write <decision id>@<revision>=<option or text>, with the revision that \`tjorch decision list\` showed`);
-    const open = decisions.find((d) => d.wait.id === Number(match[1]))?.wait.decision;
-    const option = open?.options.find((o) => o.id === match[3] || o.label.toLowerCase() === match[3]!.toLowerCase());
-    return { decision: Number(match[1]), revision: Number(match[2]), ...(option ? { option: option.id } : { text: match[3]! }) };
-  });
-  const { results } = await api.answer(answers);
-  for (const r of results) {
-    out(`decision ${r.decision}: ${{ answered: "answered", already_answered: "was already answered; nothing changed", changed: r.open ? `has changed (it is at revision ${r.current.revision} now); look again with \`tjorch decision list\`` : "is no longer open" }[r.result]}`);
+async function send(answers: AnswerInput[]): Promise<number> {
+  const { results } = await client().answer(answers);
+  for (const { decision, result, current } of results) {
+    const changed = current.closedAt === null ? `has changed (it is at revision ${current.revision} now); look again with \`tjorch decision list\`` : "is no longer open";
+    out(`decision ${decision}: ${result === "changed" ? changed : RESULTS[result]}`);
   }
+  const held = results.filter((r) => r.result === "answered" && r.current.state === "held");
+  if (held.length) out(`takes effect at ${held[0]!.current.answer!.effectiveAt}; until then: tjorch decision take-back ${held.map((r) => r.decision).join(" ")}`);
   return results.every((r) => r.result === "answered") ? 0 : 1;
 }
 
 export async function decisionCommand(command: string, args: string[]): Promise<number> {
   if (inTurn()) throw new UsageError(`${AGENT_ONLY}; decisions are answered by a person`);
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { until: { type: "string" }, "for-task": { type: "string" }, check: { type: "string" }, arg: { type: "string", multiple: true }, reason: { type: "string" } } });
+  const api = client();
+  const ids = () => (positionals.length ? positionals.map((p) => needId(p, "a decision id")) : [needId(undefined, "one or more decision ids")]);
   switch (command) {
     case "list": {
-      const { decisions } = await client().decisions();
+      const { decisions } = await api.decisions();
       if (!decisions.length) out("no open decisions");
-      decisions.forEach(({ wait, task }, i) => (i && out(""), printDecision(wait, task)));
+      decisions.forEach(({ decision, task }, i) => (i && out(""), printDecision(decision, task)));
       return 0;
     }
-    case "answer":
-      if (!args.length) throw new UsageError("expected one or more <decision id>@<revision>=<option or text>");
-      return answer(args);
+    case "answer": {
+      if (!positionals.length) throw new UsageError("expected one or more <decision id>@<revision>=<option or text>");
+      const { decisions } = await api.decisions();
+      return send(
+        positionals.map((pair) => {
+          const { decision, revision, rest } = readRef(pair, "<decision id>@<revision>=<option or text>");
+          if (!rest) throw new UsageError(`"${pair}" has no answer; write <decision id>@<revision>=<option or text>`);
+          // An answer that names an option chooses it; anything else is free text.
+          const option = decisions.find((d) => d.decision.id === decision)?.decision.options.find((o) => o.id === rest || o.label.toLowerCase() === rest.toLowerCase());
+          return { decision, revision, ...(option ? { option: option.id } : { text: rest }) };
+        }),
+      );
+    }
+    case "reject": {
+      const { decision, revision } = readRef(positionals[0] ?? "", "<decision id>@<revision>");
+      return send([{ decision, revision, reject: true, text: positionals[1] }]);
+    }
+    case "take-back": {
+      const { results } = await api.takeBack(ids());
+      for (const r of results) out(`decision ${r.decision}: ${{ taken_back: "answer taken back; the question is open again", not_answered: "has no answer", too_late: "too late, the answer has taken effect" }[r.result]}`);
+      return results.every((r) => r.result === "taken_back") ? 0 : 1;
+    }
+    case "later": {
+      const { decisions } = await api.snooze(ids(), {
+        until: values.until && parseTime(values.until),
+        forTask: values["for-task"] ? needId(values["for-task"]) : undefined,
+        check: values.check ? { name: values.check, args: readArgs(values.arg) } : undefined,
+        reason: values.reason,
+      });
+      for (const d of decisions) out(`decision ${d.id}: put off ${d.snooze!.reason}`);
+      return 0;
+    }
+    case "now":
+      await api.unsnooze(ids());
+      out("back in the list");
+      return 0;
     default:
       process.stderr.write(`tjorch: unknown command "decision ${command}"\n`);
       return 2;
@@ -311,7 +357,7 @@ export async function overviewCommand(command: string, args: string[]): Promise<
     }
     case "events": {
       const { values } = parseArgs({ args, options: { follow: { type: "boolean" }, after: { type: "string" }, task: { type: "string" } } });
-      const print = (e: { id: number; at: string; taskId: number | null; kind: string; actor: string; payload: unknown }) => out(`${e.id}  ${e.at}  ${e.taskId === null ? "-" : "task " + e.taskId}  ${e.kind}  ${e.actor}  ${JSON.stringify(e.payload)}`);
+      const print = (e: { id: number; at: string; taskId: number | null; kind: string; actor: Actor; payload: unknown }) => out(`${e.id}  ${e.at}  ${e.taskId === null ? "-" : "task " + e.taskId}  ${e.kind}  ${describeActor(e.actor)}  ${JSON.stringify(e.payload)}`);
       const after = values.after === undefined ? undefined : Number(values.after);
       if (values.follow) for await (const event of api.followEvents(after)) print(event);
       else for (const event of (await api.events({ after, task: values.task ? Number(values.task) : undefined })).events) print(event);

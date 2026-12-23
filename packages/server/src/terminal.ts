@@ -2,11 +2,11 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import pty, { type IPty } from "node-pty";
 import { WebSocketServer, type WebSocket } from "ws";
-import { API_PREFIX, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
+import { API_PREFIX, type Identity, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
 import { randomUUID } from "node:crypto";
 import { CommandError, MARKER, endMarked, insist, type Argv, type Engine } from "@tjorch/core";
-import { sameSecret } from "./api.js";
 import type { AllowedHosts } from "./hosts.js";
+import type { Authentication } from "./identity.js";
 
 export interface TerminalsOptions {
   engine: Engine;
@@ -22,7 +22,8 @@ interface Terminal {
   process: IPty | null;
   /** The end of everything the terminal has printed, replayed to a client that connects. */
   replay: string;
-  clients: Set<WebSocket>;
+  /** Connected clients, each with whether it may control the terminal right now. */
+  clients: Map<WebSocket, () => boolean>;
   controller: WebSocket | null;
   cols: number;
   rows: number;
@@ -52,14 +53,20 @@ export class Terminals {
     this.accepting = true;
   }
 
-  /** Connects a client to the terminal of a session, starting the CLI if it is not running. */
-  async attach(sessionId: number, socket: WebSocket): Promise<void> {
+  /**
+   * Connects a client to the terminal of a session, starting the CLI if it is not running. Only the
+   * person who holds the session can control it; anybody else watches. That is looked up with every
+   * message, so a client that is left open types nothing after the session has changed hands.
+   */
+  async attach(sessionId: number, socket: WebSocket, identity: Identity): Promise<void> {
+    const holds = () => identity.kind === "person" && this.options.engine.getSession(sessionId).heldBy === identity.id;
     const send = (message: TerminalServerMessage) => socket.readyState === socket.OPEN && socket.send(JSON.stringify(message));
     // Messages may arrive while the CLI is still starting; they are handled once the terminal exists.
     let terminal: Terminal | undefined;
     const early: TerminalClientMessage[] = [];
     const handle = (message: TerminalClientMessage) => {
       if (!terminal) return void (early.length < 1000 && early.push(message));
+      if (!holds()) return;
       if (message.type === "control") return this.setController(terminal, socket);
       if (terminal.controller !== socket || !terminal.process) return; // watchers cannot type
       if (message.type === "input" && typeof message.data === "string") terminal.process.write(message.data);
@@ -86,20 +93,20 @@ export class Terminals {
     // The client may have gone while the CLI was starting. The terminal runs on; the next client gets it.
     if (socket.readyState !== socket.OPEN) return;
     const t = terminal;
-    t.clients.add(socket);
-    if (!t.controller) t.controller = socket;
+    t.clients.set(socket, holds);
+    if (!t.controller && holds()) t.controller = socket;
     send({ type: "hello", replay: t.replay, controller: t.controller === socket, cols: t.cols, rows: t.rows, running: t.process !== null });
     socket.on("close", () => {
       // Losing a client changes nothing for the terminal. It keeps running; control passes on.
       t.clients.delete(socket);
-      if (t.controller === socket) this.setController(t, [...t.clients][0] ?? null);
+      if (t.controller === socket) this.setController(t, [...t.clients].find(([, mayControl]) => mayControl())?.[0] ?? null);
     });
     early.forEach((message) => receive(JSON.stringify(message)));
   }
 
   private setController(terminal: Terminal, socket: WebSocket | null): void {
     terminal.controller = socket;
-    for (const client of terminal.clients) client.send(JSON.stringify({ type: "control", controller: client === socket } satisfies TerminalServerMessage));
+    for (const client of terminal.clients.keys()) if (client.readyState === client.OPEN) client.send(JSON.stringify({ type: "control", controller: client === socket } satisfies TerminalServerMessage));
   }
 
   /** The running terminal of the session, or a new one. Only a taken-over session has a terminal. */
@@ -126,7 +133,7 @@ export class Terminals {
     // Stored before anything is started, so that a crash leaves nothing the next server cannot find.
     const marker = randomUUID();
     engine.setTerminal(sessionId, marker);
-    const terminal: Terminal = previous ?? { process: null, replay: "", clients: new Set(), controller: null, cols: 120, rows: 40, exited: Promise.resolve() };
+    const terminal: Terminal = previous ?? { process: null, replay: "", clients: new Map(), controller: null, cols: 120, rows: 40, exited: Promise.resolve() };
     let child: IPty;
     try {
       child = pty.spawn(argv.command, argv.args, { name: "xterm-256color", cwd: argv.cwd, env: { ...argv.env, [MARKER]: marker }, cols: terminal.cols, rows: terminal.rows });
@@ -138,7 +145,7 @@ export class Terminals {
     const limit = this.options.replayBytes ?? 256 * 1024;
     const broadcast = (message: TerminalServerMessage) => {
       const text = JSON.stringify(message);
-      for (const client of terminal.clients) if (client.readyState === client.OPEN) client.send(text);
+      for (const client of terminal.clients.keys()) if (client.readyState === client.OPEN) client.send(text);
     };
     child.onData((data) => {
       terminal.replay = (terminal.replay + data).slice(-limit);
@@ -178,7 +185,7 @@ export class Terminals {
       await terminal.exited;
       clearTimeout(force);
     }
-    for (const client of terminal.clients) client.close(1000, "the session was handed back");
+    for (const client of terminal.clients.keys()) client.close(1000, "the session was handed back");
     this.terminals.delete(sessionId);
   }
 
@@ -195,15 +202,11 @@ export class Terminals {
   }
 }
 
-/**
- * Serves `GET /api/v1/sessions/:id/terminal` as a WebSocket. Browsers cannot set headers on a
- * WebSocket, so the operator token travels as a subprotocol (`token.<token>`) next to
- * `tjorch-terminal`; an Authorization header works too.
- */
-export function serveTerminals(server: Server, options: { terminals: Terminals; operatorToken: string; allowed: AllowedHosts }): void {
+/** Serves `GET /api/v1/sessions/:id/terminal` as a WebSocket with the subprotocol `tjorch-terminal`. */
+export function serveTerminals(server: Server, options: { terminals: Terminals; authentication: Authentication; allowed: AllowedHosts }): void {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1_000_000, handleProtocols: (protocols) => (protocols.has("tjorch-terminal") ? "tjorch-terminal" : false) });
   const path = new RegExp(`^${API_PREFIX}/sessions/(\\d+)/terminal$`);
-  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+  server.on("upgrade", async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     // A connection that breaks is an event, not an exception, but Node ends the process if nobody listens.
     socket.on("error", () => socket.destroy());
     const refuse = (status: string) => void socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
@@ -211,12 +214,12 @@ export function serveTerminals(server: Server, options: { terminals: Terminals; 
     if (!options.allowed.host(req.headers.host) || !options.allowed.origin(req.headers.origin)) return refuse("403 Forbidden");
     const match = path.exec((req.url ?? "").split("?")[0]!);
     if (!match) return refuse("404 Not Found");
-    const offered = String(req.headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim());
-    const token = offered.find((p) => p.startsWith("token."))?.slice(6) ?? (req.headers.authorization ?? "").replace(/^Bearer /, "");
-    if (!sameSecret(token, options.operatorToken)) return refuse("401 Unauthorized");
+    const identity = await options.authentication.identify(req);
+    if (!identity) return refuse("401 Unauthorized");
+    if (socket.destroyed) return;
     wss.handleUpgrade(req, socket, head, (ws) => {
       ws.on("error", () => ws.terminate());
-      options.terminals.attach(Number(match[1]), ws).catch(() => ws.terminate());
+      options.terminals.attach(Number(match[1]), ws, identity).catch(() => ws.terminate());
     });
   });
 }

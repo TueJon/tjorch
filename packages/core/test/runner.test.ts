@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Engine, OutputHub, adapterOf, agentEnvironment, endMarked, openDb, readEntries, renderBrief, runTurn, type AgentConfig, type Entry, type RunningTurn } from "../src/index.js";
+import { jo } from "./helpers.js";
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-runner-"));
   const engine = new Engine(openDb(":memory:"));
-  const task = engine.createTask({ goal: "say hello", workspace: dir, agent: "sh" });
+  const task = engine.createTask({ goal: "say hello", workspace: dir, agent: "sh" }, jo);
   const hub = new OutputHub();
   const logs: string[] = [];
   const start = (agent: AgentConfig) => {
@@ -95,7 +96,7 @@ describe("runTurn", () => {
     await sleep(150);
     const child = Number(/child=(\d+)/.exec(result(claim.turn.id).text)![1]);
     expect(alive(child)).toBe(true);
-    engine.stop(task.id, "jo");
+    engine.stop(task.id, jo);
     const began = Date.now();
     running.interrupt({ exit: "stopped", why: "stopped on request" });
     await running.done;
@@ -262,6 +263,6 @@ describe("runTurn with an adapter", () => {
     const { run, engine, task } = setup();
     const { turn } = await run(withScript(fakeClaude([{ type: "system", subtype: "init", session_id: "sess-2" }, { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 4102444800 } }], 1)));
     expect(turn).toMatchObject({ exit: "failed", failure: { kind: "quota", resetAt: "2100-01-01T00:00:00.000Z" }, autoResumed: true });
-    expect(engine.activeWait(task.id)).toMatchObject({ kind: "time", wakeAt: "2100-01-01T00:00:00.000Z" });
+    expect(engine.activeWait(task.id)).toMatchObject({ kind: "time", until: "2100-01-01T00:00:00.000Z" });
   });
 });

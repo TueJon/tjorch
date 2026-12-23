@@ -1,17 +1,21 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Automations, Checks, Dispatcher, Engine, OutputHub, directoryProvider, openDb, within, type AgentConfig, type Limits, type WorkspaceProvider } from "@tjorch/core";
 import { createApi } from "./api.js";
 import { AllowedHosts } from "./hosts.js";
+import { Authentication } from "./identity.js";
 import { loadPlugins, type PluginHost } from "./plugins.js";
 import { serveTerminals, Terminals } from "./terminal.js";
 
 export interface ServeOptions {
   dataDir: string;
+  /** Who the holder of the operator token is, and whom tasks work for when nobody else is named. Default: the OS user. */
+  person?: string;
   agents: Record<string, AgentConfig>;
   port?: number;
   host?: string;
@@ -25,6 +29,11 @@ export interface ServeOptions {
   /** A turn continues its session only this soon after the last one, and only below this context size. Defaults 30 and 60,000. */
   resumeWithinMinutes?: number;
   resumeBelowTokens?: number;
+  /** How long an answer or a message is held, so that it can be taken back. Default 8. */
+  holdSeconds?: number;
+  /** Deadline of a wait that names none: 24 hours, and a week where a person has to act. */
+  waitHours?: number;
+  personWaitHours?: number;
   /** Directories offered as workspaces. Any existing directory can be used, listed or not. */
   directories?: string[];
   /** Directory with the `tjorch` executable, put on every agent's PATH. */
@@ -97,8 +106,9 @@ export async function serve(options: ServeOptions): Promise<Running> {
   mkdirSync(options.dataDir, { recursive: true });
   const unlock = lockDataDir(options.dataDir);
   const db = openDb(join(options.dataDir, "tjorch.db"));
-  const engine = new Engine(db, { turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  const engine = new Engine(db, { operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   const token = operatorToken(options.dataDir);
+  const authentication = new Authentication({ token, person: engine.operator }, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
   const automations = new Automations(engine);
   const hub = new OutputHub();
@@ -118,13 +128,13 @@ export async function serve(options: ServeOptions): Promise<Running> {
     providers: () => providers,
     plugins: () => pluginNames,
     dataDir: options.dataDir,
-    operatorToken: token,
+    authentication,
     allowed,
     agents: options.agents,
     defaultAgent: options.defaultAgent,
     version: VERSION,
   });
-  serveTerminals(api, { terminals, operatorToken: token, allowed });
+  serveTerminals(api, { terminals, authentication, allowed });
   await new Promise<void>((resolve, reject) => {
     api.once("error", reject);
     api.listen(options.port ?? 4580, host, resolve);
@@ -153,7 +163,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
       automations.runDue();
     },
   });
-  const plugins = await loadPlugins({ engine, checks, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
+  const plugins = await loadPlugins({ engine, checks, authentication, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   providers.push(...plugins.providers);
   pluginNames.push(...plugins.names);
   automations.recover();

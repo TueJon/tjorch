@@ -1,18 +1,22 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, openDb, type ClaimedTurn, type EndTurn, type EngineOptions, type NewTask, type TurnOutcome } from "../src/index.js";
+import { Engine, openDb, person, service, type ClaimedTurn, type EndTurn, type EngineOptions, type NewTask, type TurnOutcome } from "../src/index.js";
+
+export const jo = person("jo");
+export const kim = person("kim");
+export const ci = service("ci");
 
 /** An engine on an in-memory database with a clock that moves one second per reading. */
 export function setup(options: EngineOptions = {}) {
   let t = Date.parse("2026-01-01T00:00:00Z");
   const clock = { advance: (ms: number) => (t += ms), now: () => new Date(t) };
-  const engine = new Engine(openDb(":memory:"), { ...options, now: () => new Date((t += 1000)) });
+  const engine = new Engine(openDb(":memory:"), { holdSeconds: 0, ...options, now: () => new Date((t += 1000)) });
   engine.checkExists = (name) => name.startsWith("test:");
   const root = mkdtempSync(join(tmpdir(), "tjorch-engine-"));
   /** A real directory per name, because workspaces must exist. */
   const ws = (name = "ws") => (mkdirSync(join(root, name), { recursive: true }), join(root, name));
-  const create = (goal = "do the thing", extra: Partial<NewTask> = {}) => engine.createTask({ goal, agent: "fake", ...extra, workspace: ws(extra.workspace ?? "ws") });
+  const create = (goal = "do the thing", extra: Partial<NewTask> = {}) => engine.createTask({ goal, agent: "fake", ...extra, workspace: ws(extra.workspace ?? "ws") }, jo);
   /** Opens a turn the way the dispatcher does; `native` gives the session an id, as a real adapter would. */
   const claim = (taskId: number, native: string | null = "native-1"): ClaimedTurn => {
     const claimed = engine.claim(taskId, { adapter: "fake", cwd: engine.getTask(taskId).workspace });
@@ -30,7 +34,7 @@ export function setup(options: EngineOptions = {}) {
   /** One clean turn after which the task is queued again and may continue its session: a hand-back a person waves through. */
   const again = (taskId: number, outcome: TurnOutcome = { exit: "ok" }) => {
     const claimed = turn(taskId, { kind: "stuck", reason: "check with a person" }, outcome);
-    engine.resume(taskId, "jo");
+    engine.resume(taskId, jo);
     return claimed;
   };
   const later = (ms: number) => new Date(clock.now().getTime() + ms).toISOString();
