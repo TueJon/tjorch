@@ -79,6 +79,7 @@ export class Terminals {
       }
     };
     const receive = (data: unknown) => {
+      if (socket.readyState !== socket.OPEN) return; // it was closed here, for example by signing out, and the other side goes on sending
       try {
         handle(JSON.parse(String(data)) as TerminalClientMessage);
       } catch {

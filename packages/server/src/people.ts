@@ -125,8 +125,8 @@ export class People {
     return (this.engine.one("select password from people where id = ?", id)?.password as string | null | undefined) ?? null;
   }
 
-  /** Checks a password. Wrong ones make the next try wait, longer each time. `known` names a browser, or a login, that is no stranger. */
-  async verify(id: string, password: string, known: string | null = null): Promise<void> {
+  /** Checks a password. Wrong ones make the next try wait, longer each time. `known` names a browser, or a login, that is no stranger. Returns what is stored. */
+  async verify(id: string, password: string, known: string | null = null): Promise<string> {
     if (this.active !== "password") throw new CommandError("invalid_state", `people log in through "${this.active}" here`);
     const now = this.engine.now().getTime();
     if (id.length > 100) throw new CommandError("unauthorized", WRONG); // nobody has such an id, and what was tried is remembered
@@ -141,15 +141,17 @@ export class People {
     this.failures.delete(who);
     this.failures.set(who, { count, until: count < 5 ? 0 : now + Math.min(2 ** (count - 5), 60) * 1000 });
     if (this.failures.size > 10_000) this.failures.delete(this.failures.keys().next().value!);
-    if (!(await right) || !stored) throw new CommandError("unauthorized", WRONG);
+    // Waiting takes a while. If the password was changed or the person removed by now, the old one opens nothing any more.
+    if (!(await right) || !stored || this.passwordOf(id) !== stored) throw new CommandError("unauthorized", WRONG);
     this.failures.delete(who);
+    return stored;
   }
 
   async changePassword(id: string, old: string, password: unknown, login: string): Promise<void> {
-    await this.verify(id, old, login);
+    const before = await this.verify(id, old, login);
     const stored = await this.turn("known", () => hashPassword(this.goodPassword(password)));
     this.engine.tx(() => {
-      this.engine.run("update people set password = ? where id = ?", stored, id);
+      if (!this.engine.one("update people set password = ? where id = ? and password = ? returning id", stored, id, before)) throw new CommandError("unauthorized", WRONG);
       this.endAll(id);
     });
   }
@@ -190,6 +192,11 @@ export class People {
     // To the hour is enough, and spares a write with every request.
     if ((row.seen_at as string) < this.after(-1 / 24)) this.engine.run("update logins set seen_at = ? where token = ?", now, row.token as string);
     return { id: row.token as string, identity: { kind: "person", id: row.id as string, ...(row.name ? { name: row.name as string } : {}), ...(row.operator === 1 ? { operator: true } : {}) } };
+  }
+
+  /** Whether a login that was found a moment ago is still there. */
+  has(login: string): boolean {
+    return !!this.engine.one("select 1 from logins where token = ?", login);
   }
 
   /** Ends a login and everything that is open for it. Returns what the plugin wanted to keep. */

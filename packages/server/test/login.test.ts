@@ -172,6 +172,26 @@ describe("people with a password", () => {
     expect((await there.post("/login", { person: "kim", password: PASSWORD })).status).toBe(401);
   });
 
+  it("are not let in by a password that was replaced, or whose owner was removed, while it was being checked", async () => {
+    const { url, operator } = await start();
+    const kim = await joined(url, operator, "kim");
+    await joined(url, operator, "lee");
+    const token = secretOf((await operator.invite("kim")).link);
+    const thief = new Browser(url);
+    const crowd = Array.from({ length: 8 }, (_, i) => thief.post("/login", { person: `x${i}`, password: PASSWORD }));
+    const late = ["kim", "lee"].map((person) => new Browser(url).post("/login", { person, password: PASSWORD }));
+    await new Promise((r) => setTimeout(r, 50));
+    await operator.removePerson("lee");
+    expect(await kim.post("/login/invitation", { token, password: "another password" })).toMatchObject({ status: 200 });
+    expect((await Promise.all(late)).map((l) => l.status)).toEqual([401, 401]);
+    await Promise.all(crowd);
+    // Two changes at once: the second began with a password that is not the one any more.
+    const { People } = await import("../src/people.js");
+    const [one, two] = [new People(server!.engine, "password"), new People(server!.engine, "password")];
+    const results = await Promise.allSettled([one, two].map((p, i) => p.changePassword("kim", "another password", `and one more, ${i}`, "a login")));
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+  });
+
   it("get a new password by a new invitation, which replaces the old link", async () => {
     const { url, operator } = await start();
     const old = await joined(url, operator, "kim");
@@ -233,9 +253,20 @@ describe("a login", () => {
     const socket = new WS(`${url.replace("http", "ws")}${API_PREFIX}/sessions/${id}/terminal`, ["tjorch-terminal"], { headers: { cookie: kim.cookie, origin: url } });
     const closed = new Promise((resolve) => socket.on("close", resolve));
     expect(String(await new Promise((resolve) => socket.once("message", resolve)))).toContain('"controller":true');
+    const { terminals } = server!;
+    const written: string[] = [];
+    const pty = (terminals as unknown as { terminals: Map<number, { process: { write(data: string): void } }> }).terminals.get(id)!.process;
+    pty.write = (data) => void written.push(data);
+    socket.send(JSON.stringify({ type: "input", data: "before" }));
+    await until(() => written.length === 1);
+    socket.pause(); // a client that does not want to hear that it is over
     await kim.post("/logout");
+    socket.send(JSON.stringify({ type: "input", data: "after" }));
+    await new Promise((r) => setTimeout(r, 200));
+    expect(written).toEqual(["before"]);
+    socket.resume();
     expect(await closed).toBe(4401);
-    expect(server!.terminals.running(id)).toBe(true);
+    expect(terminals.running(id)).toBe(true);
   });
 
   it("ends when the person is removed; the operator of the machine cannot be", async () => {
@@ -249,6 +280,19 @@ describe("a login", () => {
     await joined(url, operator, "jo");
     await expect(operator.removePerson("jo")).rejects.toMatchObject({ status: 409 });
     expect((await operator.events()).events.map((e) => [e.kind, e.payload.person])).toEqual([["person.invited", "kim"], ["person.joined", "kim"], ["person.removed", "kim"], ["person.invited", "jo"], ["person.joined", "jo"]]);
+  });
+
+  it("ends for a request as well that has begun and not been sent to its end", async () => {
+    const { url, operator } = await start();
+    const kim = await joined(url, operator, "kim");
+    const { request } = await import("node:http");
+    const status = new Promise((resolve) => {
+      const req = request(`${url}${API_PREFIX}/pause`, { method: "POST", headers: { cookie: kim.cookie, "idempotency-key": "k" } }, (res) => (res.resume(), resolve(res.statusCode)));
+      req.write('{"reason":');
+      setTimeout(async () => (await operator.removePerson("kim"), req.end('"x"}')), 100);
+    });
+    expect(await status).toBe(401);
+    expect((await operator.status()).pause).toBeNull();
   });
 
   it("ends after 30 days without use, not while it is used", async () => {

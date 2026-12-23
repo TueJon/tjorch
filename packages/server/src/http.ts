@@ -73,6 +73,8 @@ export class Router {
       if (!route.agent && !route.open && !identity) throw new CommandError("unauthorized", "the server does not know who you are; present the operator token or log in");
       if (route.operator && !identity?.operator) throw new CommandError("forbidden", "only an operator can do this");
       const text = write ? await readText(req, route.maxBody ?? 1_000_000) : "";
+      // Whoever sends slowly may have been signed out or removed in between.
+      if (login && !this.authentication.people.has(login)) throw new CommandError("unauthorized", "you are signed out");
       const body = route.raw ? text : asJson(text);
       const key = req.headers["idempotency-key"];
       if (write && !route.raw && (typeof key !== "string" || !key.trim())) throw new CommandError("invalid_input", "every write needs an Idempotency-Key header");
