@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { API_PREFIX, type Actor, type StatusResponse, type TaskDetail } from "@tjorch/client";
-import { CommandError, adapterOf, readEntries, type AgentConfig, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type TaskEvent, type ContextProvider } from "@tjorch/core";
+import { CommandError, adapterOf, readEntries, type AgentConfig, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type TaskEvent, type ContextProvider } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import type { Authentication } from "./identity.js";
 
@@ -11,6 +11,7 @@ export interface ApiOptions {
   engine: Engine;
   automations: Automations;
   checks: Checks;
+  accounts: Accounts;
   dispatcher: () => Dispatcher;
   /** Ends the terminal of a session, if one runs. */
   terminals: { end(sessionId: number): Promise<void> };
@@ -109,13 +110,24 @@ export function createApi(options: ApiOptions): Server {
     startedAt,
     activeTurns: options.dispatcher().activeTurns,
     agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", account: config.account ?? name, takeOver: !!adapterOf(config)?.terminal })),
+    accounts: options.accounts.list((account) => options.dispatcher().running(account), Object.entries(options.agents).map(([name, config]) => config.account ?? name)),
+    pause: engine.getPause(),
     defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
     contexts: options.contexts().map((c) => c.id),
     checks: options.checks.names(),
     plugins: options.plugins(),
   }));
 
+  route("POST", "/pause", ({ body, by }) => ({ pause: engine.pause(String(body.reason ?? ""), by) }));
+  route("POST", "/unpause", ({ body, by }) => (engine.unpause(by, body.of), { pause: engine.getPause() }));
+
   // ---- tasks
+  /** Refuses an agent nobody configured, and a model for an agent that cannot be told one. */
+  const checkAgent = (agent: string, model?: string | null) => {
+    const config = options.agents[agent];
+    if (!config) throw new CommandError("invalid_input", `no agent named "${agent}"; configured: ${Object.keys(options.agents).join(", ") || "none"}`);
+    if (model && !adapterOf(config)?.models) throw new CommandError("invalid_input", `the agent "${agent}" cannot be told which model to use`);
+  };
   route("GET", "/tasks", ({ query }) => {
     const number = (key: string) => (query.get(key) ? Number(query.get(key)) : undefined);
     const tasks = engine.listTasks({ state: (query.get("state") as never) ?? undefined, parentId: number("parent"), automationId: number("automation") });
@@ -124,7 +136,7 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/tasks", ({ body, by }) => {
     const provider = body.context?.provider ?? "directory";
     if (!options.contexts().some((c) => c.id === provider)) throw new CommandError("invalid_input", `no plugin provides contexts of the kind "${provider}"; available: ${options.contexts().map((c) => c.id).join(", ")}`);
-    if (!options.agents[body.agent]) throw new CommandError("invalid_input", `no agent named "${body.agent}"; configured: ${Object.keys(options.agents).join(", ") || "none"}`);
+    checkAgent(body.agent, body.model);
     return detail(engine.createTask({ ...body, automationId: undefined }, by).id);
   });
   route("GET", "/tasks/:id", (ctx) => detail(id(ctx)));
@@ -142,6 +154,13 @@ export function createApi(options: ApiOptions): Server {
         break;
       case "urgent":
         engine.setUrgent(id(ctx), ctx.body.urgent !== false, ctx.by);
+        break;
+      case "restart":
+        engine.restart(id(ctx), ctx.by);
+        break;
+      case "assign":
+        checkAgent(ctx.body.agent ?? engine.getTask(id(ctx)).agent, ctx.body.model);
+        engine.assign(id(ctx), ctx.body, ctx.by);
         break;
       case "close":
         engine.close(id(ctx), ctx.body.reason ?? null, ctx.by);
@@ -215,7 +234,7 @@ export function createApi(options: ApiOptions): Server {
   // ---- automations
   route("GET", "/automations", () => ({ automations: automations.list() }));
   route("POST", "/automations", ({ body, by }) => {
-    if (!options.agents[body.agent]) throw new CommandError("invalid_input", `no agent named "${body.agent}"; configured: ${Object.keys(options.agents).join(", ") || "none"}`);
+    checkAgent(body.agent);
     return automations.detail(automations.create(body, by).id);
   });
   route("GET", "/automations/:id", (ctx) => automations.detail(id(ctx)));

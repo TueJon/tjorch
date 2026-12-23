@@ -12,9 +12,11 @@ const HELP = `tjorch — run coding agents on tasks
 
   tjorch serve                                   start the server (API, dispatcher, web UI)
   tjorch open                                    print the link to the web UI
-  tjorch status                                  agents, kinds of contexts, checks, plugins
+  tjorch status                                  agents, accounts, kinds of contexts, checks, plugins
+  tjorch pause "<reason>"                        let no turn start; running ones go on
+  tjorch unpause [<whose>]                       somebody else's pause is lifted by naming them
 
-  tjorch task new "<goal>" [--agent <name>] [--title <text>] [--parent <id>] [--project <name>] [--urgent] [--turns <n>] [--tokens <n>]
+  tjorch task new "<goal>" [--agent <name>] [--model <name>] [--title <text>] [--parent <id>] [--project <name>] [--urgent] [--turns <n>] [--tokens <n>]
         [--context <dir>]                        where its instructions come from; default: this directory
         [--provider <id> --context <name>]       the same from a plugin
         [--writes <dir> …] [--worktree [--base <branch>]] [--read-only]
@@ -27,6 +29,8 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch task unsend <message id>                take a message back before a turn got it
   tjorch task resume <id>                        send a waiting task back to work
   tjorch task stop <id>                          stop the running turn
+  tjorch task restart <id>                       stop it and start again with an empty context and its notes
+  tjorch task assign <id> [--agent <name>] [--model <name>]   from its next turn on
   tjorch task urgent <id> [--off]                start it before all others
   tjorch task close <id> ["<why>"]                end it without a result
   tjorch task reopen <id> "<instructions>"       continue a finished task
@@ -80,7 +84,7 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "rule" && command) return await ruleCommand(command, rest);
     if (group === "session" && command) return await sessionCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);
-    if (group && ["waits", "contexts", "status", "events"].includes(group)) return await overviewCommand(group, argv.slice(1));
+    if (group && ["waits", "contexts", "status", "events", "pause", "unpause"].includes(group)) return await overviewCommand(group, argv.slice(1));
     process.stdout.write(HELP);
     return group === undefined || group === "help" || group === "--help" ? 0 : 2;
   } catch (err) {

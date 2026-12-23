@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, directoryContext, gitCommitCheck, openDb, within, type AgentConfig, type Limits, type ContextProvider } from "@tjorch/core";
+import { Accounts, Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, directoryContext, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type ContextProvider } from "@tjorch/core";
 import { createApi } from "./api.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
@@ -21,8 +21,8 @@ export interface ServeOptions {
   host?: string;
   /** Turns running at the same time. Default 2. */
   maxParallel?: number;
-  /** Limits per agent account. */
-  limits?: Limits;
+  /** Limits, reserve and environment per agent account. */
+  accounts?: Record<string, AccountConfig>;
   /** Turns, and tokens, a task started by a person or an automation may use together with the tasks created from it. */
   turnBudget?: number | null;
   tokenBudget?: number | null;
@@ -114,6 +114,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
   checks.register("git:commit", gitCommitCheck);
   const automations = new Automations(engine);
+  const accounts = new Accounts(engine, options.accounts);
   const hub = new OutputHub();
   const contexts: ContextProvider[] = [directoryContext(options.directories)];
   const pluginNames: string[] = [];
@@ -125,6 +126,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     engine,
     automations,
     checks,
+    accounts,
     hub,
     dispatcher: () => dispatcher,
     terminals,
@@ -153,7 +155,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     contexts,
     checkouts: new Checkouts(join(options.dataDir, "worktrees")),
     maxParallel: options.maxParallel,
-    limits: options.limits,
+    accounts,
     dataDir: options.dataDir,
     url,
     binDir: options.binDir,
@@ -167,7 +169,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
       automations.runDue();
     },
   });
-  const plugins = await loadPlugins({ engine, checks, authentication, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
+  const plugins = await loadPlugins({ engine, checks, accounts, authentication, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   contexts.push(...plugins.contexts);
   pluginNames.push(...plugins.names);
   automations.recover();

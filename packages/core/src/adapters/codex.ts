@@ -2,7 +2,7 @@ import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync } fro
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Failure, Usage } from "../types.js";
-import { fromSeconds, jsonLine, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser, type Quota } from "./types.js";
+import { fromSeconds, jsonLine, modelArgs, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser, type Quota } from "./types.js";
 
 interface Tokens {
   input_tokens: number;
@@ -19,13 +19,14 @@ interface Tokens {
  */
 export const codexAdapter: AgentAdapter = {
   id: "codex",
-  headless: (config, brief, resume) => ({
-    args: resume ? ["exec", "resume", "--json", ...(config.args ?? []), resume, "-"] : ["exec", "--json", ...(config.args ?? []), "-"],
+  models: true,
+  headless: (config, { brief, resume, model }) => ({
+    args: ["exec", ...(resume ? ["resume"] : []), "--json", ...modelArgs(model), ...(config.args ?? []), ...(resume ? [resume] : []), "-"],
     stdin: brief,
   }),
   // Without --no-daemon the shared background server keeps the session open, and the next headless
   // turn fails with "already has an active writer".
-  terminal: (config, nativeId) => ["resume", "--no-daemon", ...(config.terminalArgs ?? []), nativeId],
+  terminal: (config, { nativeId, model }) => ["resume", "--no-daemon", ...modelArgs(model), ...(config.terminalArgs ?? []), nativeId],
   parser: ({ resume, env }) => new CodexParser(resume, env.CODEX_HOME ?? join(env.HOME ?? homedir(), ".codex")),
 };
 

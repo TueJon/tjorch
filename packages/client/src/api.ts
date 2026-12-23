@@ -10,6 +10,7 @@
  *   404 (not_found) or 409 (invalid_state, conflict).
  */
 import type {
+  AccountState,
   Actor,
   AnswerInput,
   AnswerResult,
@@ -24,6 +25,7 @@ import type {
   Message,
   NewAutomation,
   NewTask,
+  Pause,
   Rule,
   RuleUse,
   Session,
@@ -50,12 +52,20 @@ export interface StatusResponse {
   /** Turns running right now. */
   activeTurns: number;
   agents: Array<{ name: string; adapter: string; account: string; takeOver: boolean }>;
+  accounts: AccountState[];
+  /** Set while nothing is allowed to start. */
+  pause: Pause | null;
   defaultAgent: string | null;
   /** Kinds of contexts, `directory` and what plugins provide. */
   contexts: string[];
   /** Conditions a task can wait on, as `<plugin>:<name>`. */
   checks: string[];
   plugins: string[];
+}
+
+/** POST /pause { reason }; POST /unpause { of? }: `of` names whose pause it is, unless it is your own → { pause } */
+export interface PauseResponse {
+  pause: Pause | null;
 }
 
 export type TaskSummary = Task & { wait: Wait | null };
@@ -85,8 +95,8 @@ export interface TaskDetail {
   usage: { turns: number; tokens: number };
 }
 
-/** POST /tasks/:id/resume | stop | reopen | urgent | close */
-export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean } | { command: "close"; reason?: string };
+/** POST /tasks/:id/resume | stop | reopen | urgent | close | restart | assign */
+export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean } | { command: "close"; reason?: string } | { command: "restart" } | { command: "assign"; agent?: string; model?: string | null };
 
 /** POST /tasks/:id/messages { text, holdSeconds? } → { message }; DELETE /messages/:id → { message } */
 export interface MessageResponse {
@@ -207,7 +217,7 @@ export interface TurnAuth {
 }
 export type TurnEndRequest = TurnAuth & { ending: EndTurn };
 export type TurnCheckpointRequest = TurnAuth & { notes: string };
-export type TurnTaskRequest = TurnAuth & { task: Partial<Pick<NewTask, "goal" | "title" | "agent" | "context" | "writes" | "urgent">> };
+export type TurnTaskRequest = TurnAuth & { task: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "context" | "writes" | "urgent">> };
 
 /**
  * GET /sessions/:id/terminal (WebSocket, subprotocol `tjorch-terminal`, and `token.<operator token>` for the operator).

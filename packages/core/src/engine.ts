@@ -8,7 +8,7 @@ import { finished, NEEDS_PERSON, Records } from "./records.js";
 import { rowToTask, rowToWait } from "./rows.js";
 import { Rules } from "./rules.js";
 import { blank, hash } from "./store.js";
-import { CommandError, type Actor, type CheckEvidence, type CheckRef, type ContextInput, type ContextRef, type EndTurn, type Ending, type Failure, type Message, type NewTask, type Session, type Task, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write, type WriteInput } from "./types.js";
+import { CommandError, type Actor, type CheckEvidence, type CheckRef, type ContextInput, type ContextRef, type EndTurn, type Ending, type Failure, type Message, type NewTask, type Pause, type Session, type Task, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write, type WriteInput } from "./types.js";
 
 export interface EngineOptions {
   /** The person for whom services and automations work when nobody else is named. Default "operator". */
@@ -72,7 +72,7 @@ export interface BriefData {
 }
 
 /** What happens to a running task as soon as its turn has ended, whatever the agent chose. */
-type Intent = { kind: "takeover"; person: string } | { kind: "close"; by: Actor; reason: string | null };
+type Intent = { kind: "takeover"; person: string } | { kind: "restart" } | { kind: "close"; by: Actor; reason: string | null };
 
 type NewWait = { kind: WaitKind; reason: string; until?: string; forTask?: number; check?: CheckRef; decisionId?: number; budgetOf?: number; replaces?: number };
 
@@ -120,10 +120,10 @@ export class Engine extends Records {
       }
       const id = Number(
         this.run(
-          `insert into tasks (title, goal, context, writes, agent, project, person, parent_id, automation_id, run_id, state, urgent,
+          `insert into tasks (title, goal, context, writes, agent, model, project, person, parent_id, automation_id, run_id, state, urgent,
              budget_turns, budget_tokens, created_by, created_at, updated_at, queued_at)
-           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
-          title, input.goal, JSON.stringify(context), JSON.stringify(writes), input.agent, input.project === undefined ? (parent?.project ?? null) : input.project?.trim() || null, person,
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
+          title, input.goal, JSON.stringify(context), JSON.stringify(writes), input.agent, input.model?.trim() || null, input.project === undefined ? (parent?.project ?? null) : input.project?.trim() || null, person,
           input.parentId ?? null, input.automationId ?? null, input.runId ?? null, input.urgent ? 1 : 0, turns, tokens, `${by.kind}:${by.id}`, at, at, at,
         ).lastInsertRowid,
       );
@@ -195,6 +195,43 @@ export class Engine extends Records {
     this.emit(taskId, this.activeTurn(taskId)?.id ?? null, by, "turn.stop_requested", { cause });
   }
 
+  /**
+   * Starts the task's work anew: a running turn is stopped, a wait ends, and the next turn begins with
+   * an empty context and the saved notes.
+   */
+  restart(taskId: number, by: Actor): Task {
+    return this.tx(() => {
+      const task = this.getTask(taskId);
+      if (finished(task)) throw new CommandError("invalid_state", `task is ${task.state}; reopen it`);
+      const wait = this.activeWait(taskId);
+      if (wait?.kind === "takeover") throw new CommandError("invalid_state", "the session is taken over; hand it back first");
+      this.run("update tasks set fresh_next = 1 where id = ?", taskId);
+      if (task.state === "running") {
+        if (this.intent(taskId)) throw new CommandError("invalid_state", "the task is already being taken over or closed");
+        this.setIntent(taskId, { kind: "restart" });
+        this.requestStop(taskId, by, "restart");
+      } else if (wait) {
+        this.refillStoppedBudget(wait, by);
+        this.decisions.withdraw(taskId, by, "the task was restarted");
+        this.wake(wait, by, "restart");
+      }
+      this.emit(taskId, null, by, "task.restarted", {});
+      return this.getTask(taskId);
+    });
+  }
+
+  /** Gives the task to another agent or model, from its next turn on, which then starts with an empty context. */
+  assign(taskId: number, to: { agent?: string; model?: string | null }, by: Actor): Task {
+    return this.tx(() => {
+      const task = this.getTask(taskId);
+      const agent = to.agent?.trim() || task.agent;
+      const model = to.model !== undefined ? to.model?.trim() || null : agent === task.agent ? task.model : null;
+      this.run("update tasks set agent = ?, model = ?, updated_at = ?, revision = revision + 1 where id = ?", agent, model, this.stamp(), taskId);
+      this.emit(taskId, null, by, "task.assigned", { agent, model });
+      return this.getTask(taskId);
+    });
+  }
+
   /** Ends a task without a result. A running turn is stopped first. Whoever waits for the task learns of it. */
   close(taskId: number, reason: string | null, by: Actor): Task {
     return this.tx(() => {
@@ -259,7 +296,7 @@ export class Engine extends Records {
       } else if (task.state === "running") {
         const pending = this.intent(taskId);
         if (pending?.kind === "takeover" && pending.person !== person) throw new CommandError("invalid_state", `${pending.person} has already asked to take this session over`);
-        if (pending?.kind === "close") throw new CommandError("invalid_state", "the task is being closed");
+        if (pending?.kind === "close" || pending?.kind === "restart") throw new CommandError("invalid_state", "the task is being closed or restarted");
         this.setIntent(taskId, { kind: "takeover", person });
         if (when === "now") this.requestStop(taskId, by, "takeover");
         this.emit(taskId, this.activeTurn(taskId)?.id ?? null, by, "session.takeover_requested", { sessionId: session.id, when });
@@ -299,6 +336,37 @@ export class Engine extends Records {
     return by.id;
   }
 
+  // ---------------------------------------------------------------- pause
+
+  getPause(): Pause | null {
+    const row = this.one("select value from meta where key = 'pause'");
+    return row ? (JSON.parse(row.value as string) as Pause) : null;
+  }
+
+  /** Lets no turn start until `unpause`. Whoever paused first stays the owner. */
+  pause(reason: string, by: Actor): Pause {
+    if (blank(reason)) throw new CommandError("invalid_input", "say why, for whoever wonders why nothing starts");
+    return this.tx(() => {
+      const current = this.getPause();
+      if (current) throw new CommandError("invalid_state", `${describeActor(current.by)} has already paused everything: ${current.reason}`);
+      const pause: Pause = { reason: reason.trim(), by, at: this.stamp() };
+      this.run("insert into meta (key, value) values ('pause', ?)", JSON.stringify(pause));
+      this.emit(null, null, by, "server.paused", { ...pause });
+      return pause;
+    });
+  }
+
+  /** Lets turns start again. Somebody else's pause is only lifted by naming whose it is. */
+  unpause(by: Actor, of?: string): void {
+    this.tx(() => {
+      const current = this.getPause();
+      if (!current) return;
+      if ((current.by.kind !== by.kind || current.by.id !== by.id) && of !== current.by.id) throw new CommandError("forbidden", `${describeActor(current.by)} paused everything (${current.reason}); name them to lift it all the same`);
+      this.run("delete from meta where key = 'pause'");
+      this.emit(null, null, by, "server.unpaused", {});
+    });
+  }
+
   // ---------------------------------------------------------------- commands (dispatcher / runner)
 
   /**
@@ -306,7 +374,7 @@ export class Engine extends Records {
    * the queued messages to the turn and takes the task out of the queue, all in one transaction.
    * Returns null when the task is not queued any more or its budget is used up.
    */
-  claim(taskId: number, start: { adapter: string; cwd: string | null }): ClaimedTurn | null {
+  claim(taskId: number, start: { adapter: string; account: string; model?: string | null; cwd: string | null }): ClaimedTurn | null {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (task.state !== "queued") return null;
@@ -321,13 +389,17 @@ export class Engine extends Records {
       const forced = session !== null && this.row("sessions", session.id).resume_next === 1;
       const warm = previous?.endedAt != null && this.now().getTime() - Date.parse(previous.endedAt) < (this.options.resumeWithinMinutes ?? 30) * 60_000;
       const small = session?.contextTokens != null && session.contextTokens < (this.options.resumeBelowTokens ?? 60_000);
-      // `next` is the agent asking for an empty context; nothing overrides that.
+      // The agent asked for an empty context. Only a person who has worked in the session since then overrides that.
       const wantsFresh = previous?.exit === "ok" && previous.ending?.kind === "fresh";
-      const resume = !!session?.nativeId && session.adapter === start.adapter && session.heldBy === null && (forced || (!wantsFresh && warm && small));
+      const restarted = this.row("tasks", taskId).fresh_next === 1;
+      const model = start.model ?? null;
+      // A session belongs to its CLI, its account and its model; on another one it cannot be continued.
+      const same = session?.adapter === start.adapter && session.account === start.account && session.model === model;
+      const resume = !!session?.nativeId && same && session.heldBy === null && !restarted && (forced || (!wantsFresh && warm && small));
       if (session && resume) {
         this.run("update sessions set resume_next = 0, last_used_at = ? where id = ?", at, session.id);
       } else {
-        const res = this.run("insert into sessions (task_id, adapter, cwd, created_at, last_used_at) values (?, ?, ?, ?, ?)", taskId, start.adapter, start.cwd, at, at);
+        const res = this.run("insert into sessions (task_id, adapter, account, model, cwd, created_at, last_used_at) values (?, ?, ?, ?, ?, ?, ?)", taskId, start.adapter, start.account, model, start.cwd, at, at);
         session = this.getSession(Number(res.lastInsertRowid));
       }
 
@@ -336,12 +408,13 @@ export class Engine extends Records {
       const seq = (previous?.seq ?? 0) + 1;
       const briefWait = (this.one("select coalesce(max(id), 0) m from waits where task_id = ?", taskId) as { m: number }).m;
       const res = this.run(
-        "insert into turns (task_id, seq, agent, session_id, mode, token_hash, marker, started_at, reminder, brief_wait) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        taskId, seq, task.agent, session.id, resume ? "resume" : "fresh", hash(token), marker, at, reminder ? 1 : 0, briefWait,
+        "insert into turns (task_id, seq, agent, model, account, session_id, mode, token_hash, marker, started_at, reminder, brief_wait) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        taskId, seq, task.agent, model, start.account, session.id, resume ? "resume" : "fresh", hash(token), marker, at, reminder ? 1 : 0, briefWait,
       );
       const turnId = Number(res.lastInsertRowid);
       // Delivery and the turn are one transaction: a message is in exactly one brief, or still queued.
       this.run("update messages set state = 'delivered', turn_id = ?, delivered_at = ? where task_id = ? and state = 'queued' and effective_at <= ?", turnId, at, taskId, at);
+      this.run("update tasks set fresh_next = 0 where id = ?", taskId);
       this.setState(taskId, "running");
       this.emit(taskId, turnId, TJORCH, "turn.started", { seq, reminder, mode: resume ? "resume" : "fresh", sessionId: session.id });
       return { task: this.getTask(taskId), turn: this.getTurn(turnId), session: this.getSession(session.id), token, marker };
@@ -404,7 +477,7 @@ export class Engine extends Records {
   }
 
   /** Creates a child of the task a running turn belongs to. The only way an agent creates tasks. */
-  createChildTask(turnId: number, token: string, input: Partial<Pick<NewTask, "goal" | "title" | "agent" | "context" | "writes" | "urgent">>): Task {
+  createChildTask(turnId: number, token: string, input: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "context" | "writes" | "urgent">>): Task {
     return this.tx(() => {
       const parent = this.getTask(this.authorizeTurn(turnId, token).taskId);
       return this.createTask(
@@ -412,6 +485,8 @@ export class Engine extends Records {
           goal: input.goal ?? "",
           title: input.title,
           agent: input.agent ?? parent.agent,
+          // The parent's model belongs to the parent's agent.
+          model: input.model ?? (input.agent === undefined || input.agent === parent.agent ? parent.model : null),
           context: input.context ?? parent.context,
           // In another context the parent's checkouts mean nothing; there the default applies.
           writes: input.writes ?? (input.context ? undefined : parent.writes),
@@ -499,6 +574,7 @@ export class Engine extends Records {
     const pending = this.intent(taskId);
     this.setIntent(taskId, null);
     if (pending?.kind === "close") return this.finish(taskId, { state: "closed", cause: "closed", by: pending.by, reason: pending.reason });
+    if (pending?.kind === "restart") return this.setState(taskId, "queued");
     if (pending?.kind === "takeover" && session) return this.beginTakeover(taskId, session, pending.person);
     if (exit === "ok" && ending) {
       if (this.wouldWaitInCircle(taskId, ending)) return this.park(taskId, { kind: "person", reason: "the agent chose to wait for a task that is itself waiting for this one" }, TJORCH);

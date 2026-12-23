@@ -74,6 +74,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
     allowPositionals: true,
     options: {
       agent: { type: "string" },
+      model: { type: "string" },
       ...PLACE_OPTIONS,
       title: { type: "string" },
       parent: { type: "string" },
@@ -89,7 +90,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
   });
   const [first, second] = positionals;
   if (inTurn()) {
-    if (command === "new") return childTask(first, { agent: values.agent, title: values.title, urgent: values.urgent, ...readPlace(values) });
+    if (command === "new") return childTask(first, { agent: values.agent, model: values.model, title: values.title, urgent: values.urgent, ...readPlace(values) });
     throw new UsageError(`${AGENT_ONLY}; "task ${command}" is for a person`);
   }
   const api = client();
@@ -98,6 +99,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       const { task } = await api.createTask({
         goal: needText(first, "a goal"),
         agent: values.agent ?? loadConfig().defaultAgent,
+        model: values.model,
         context: { ref: process.cwd() },
         ...readPlace(values),
         title: values.title,
@@ -119,7 +121,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       const { task, wait, decision, turns, children, messages, session, usage } = await api.task(needId(first));
       out(`task ${task.id}: ${task.title}`);
       out(`state:     ${describeState(task, wait)}`);
-      out(`agent:     ${task.agent}   context: ${describeContext(task.context)}   writes: ${describeWrites(task.writes)}`);
+      out(`agent:     ${task.agent}${task.model ? ` (${task.model})` : ""}   context: ${describeContext(task.context)}   writes: ${describeWrites(task.writes)}`);
       if (task.blocked) out(`waits to start: ${task.blocked}`);
       if (task.parentId) out(`parent:    task ${task.parentId}`);
       if (wait) out(`waits for: ${wait.sentence} (since ${wait.createdAt})`);
@@ -155,9 +157,15 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       return 0;
     case "resume":
     case "stop":
+    case "restart":
       await api.taskCommand(needId(first), { command });
-      out(command === "stop" ? "stop requested" : "task queued");
+      out({ stop: "stop requested", resume: "task queued", restart: "the task starts again with an empty context and its notes" }[command]);
       return 0;
+    case "assign": {
+      const { task } = await api.taskCommand(needId(first), { command: "assign", agent: values.agent, model: values.model });
+      out(`from its next turn on the task runs with ${task.agent}${task.model ? ` (${task.model})` : ""}`);
+      return 0;
+    }
     case "urgent":
       await api.taskCommand(needId(first), { command: "urgent", urgent: !values.off });
       out(values.off ? "task is no longer urgent" : "task is urgent: it starts before all others");
@@ -436,12 +444,22 @@ export async function overviewCommand(command: string, args: string[]): Promise<
     case "status": {
       const s = await api.status();
       out(`tjorch ${s.version} (API v${s.apiVersion}), running since ${s.startedAt}, ${s.activeTurns} turns running`);
+      if (s.pause) out(`PAUSED by ${describeActor(s.pause.by)} since ${s.pause.at}: ${s.pause.reason}`);
+      for (const a of s.accounts) out(`account:   ${a.name}: ${a.running}${a.parallel === null ? "" : ` of ${a.parallel}`} turns running${a.quota ? `, ${Math.round(a.quota.used * 100)} % of the quota used${a.quota.resetAt ? ` until ${a.quota.resetAt}` : ""}` : ""}${a.reserve ? `, ${Math.round(a.reserve * 100)} % kept for you` : ""}`);
       out(`agents:    ${s.agents.map((a) => `${a.name} (${a.adapter}${a.takeOver ? ", terminal" : ""})`).join(", ") || "(none)"}`);
       out(`contexts:  ${s.contexts.join(", ")}`);
       out(`checks:    ${s.checks.join(", ") || "(none)"}`);
       out(`plugins:   ${s.plugins.join(", ") || "(none)"}`);
       return 0;
     }
+    case "pause":
+      await api.pause(needText(args[0], "the reason"));
+      out("paused: running turns go on, no new one starts until `tjorch unpause`");
+      return 0;
+    case "unpause":
+      await api.unpause(args[0]);
+      out("turns start again");
+      return 0;
     case "events": {
       const { values } = parseArgs({ args, options: { follow: { type: "boolean" }, after: { type: "string" }, task: { type: "string" } } });
       const print = (e: { id: number; at: string; taskId: number | null; kind: string; actor: Actor; payload: unknown }) => out(`${e.id}  ${e.at}  ${e.taskId === null ? "-" : "task " + e.taskId}  ${e.kind}  ${describeActor(e.actor)}  ${JSON.stringify(e.payload)}`);

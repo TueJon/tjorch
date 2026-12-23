@@ -13,6 +13,7 @@ const MIGRATIONS: string[] = [
     context text not null,
     writes text not null,
     agent text not null,
+    model text,
     project text,
     person text not null,
     parent_id integer references tasks(id),
@@ -28,6 +29,7 @@ const MIGRATIONS: string[] = [
     budget_tokens_base integer not null default 0,
     closed text,
     pending text,
+    fresh_next integer not null default 0,
     created_by text not null,
     created_at text not null,
     updated_at text not null,
@@ -53,6 +55,8 @@ const MIGRATIONS: string[] = [
     id integer primary key autoincrement,
     task_id integer not null references tasks(id),
     adapter text not null,
+    account text not null,
+    model text,
     native_id text,
     cwd text,
     held_by text,
@@ -69,6 +73,8 @@ const MIGRATIONS: string[] = [
     task_id integer not null references tasks(id),
     seq integer not null,
     agent text not null,
+    model text,
+    account text not null,
     session_id integer references sessions(id),
     mode text not null default 'fresh',
     token_hash text not null,
@@ -253,6 +259,14 @@ const MIGRATIONS: string[] = [
     gone_at text,
     task_id integer references tasks(id),
     unique (automation_id, key)
+  );
+
+  -- What providers said about the quota of an account.
+  create table accounts (
+    name text primary key,
+    used real not null,
+    reset_at text,
+    seen_at text not null
   );
 
   create table meta (

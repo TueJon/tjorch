@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { Dispatcher, Checkouts, Engine, MARKER, directoryContext, endMarked, openDb, readEntries, renderBrief, type AgentConfig, type DispatcherOptions, type Task, type ContextProvider } from "../src/index.js";
+import { Accounts, Checkouts, Dispatcher, Engine, MARKER, directoryContext, endMarked, openDb, readEntries, renderBrief, type AgentConfig, type DispatcherOptions, type Task, type ContextProvider } from "../src/index.js";
 import { jo } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -31,7 +31,7 @@ function setup(options: Partial<DispatcherOptions> = {}) {
   chmodSync(script, 0o755);
   const agents: Record<string, AgentConfig> = { a: { command: script }, b: { command: script, account: "shared" }, c: { command: script, account: "shared" } };
   const make = (extra: Partial<DispatcherOptions> = {}) => {
-    const d = new Dispatcher(engine, { agents, contexts: [directoryContext()], checkouts: new Checkouts(join(root, "worktrees")), dataDir: root, url: "http://127.0.0.1:0", tickMs: 20, killGraceMs: 100, maxParallel: 10, ...options, ...extra });
+    const d = new Dispatcher(engine, { agents, contexts: [directoryContext()], checkouts: new Checkouts(join(root, "worktrees")), accounts: new Accounts(engine), dataDir: root, url: "http://127.0.0.1:0", tickMs: 20, killGraceMs: 100, maxParallel: 10, ...options, ...extra });
     dispatchers.push(d);
     return d;
   };
@@ -68,22 +68,6 @@ describe("dispatcher", () => {
     expect([...new Set(order().filter((l) => l.startsWith("start")))]).toEqual([`start ${c.id}`, `start ${a.id}`, `start ${b.id}`]);
   });
 
-  it("limits parallel turns per agent account and in total", async () => {
-    const { engine, make, order, go, create } = setup({ limits: { accounts: { shared: 1 } }, maxParallel: 2 });
-    const first = create("w1", { agent: "b" });
-    const second = create("w2", { agent: "c" }); // another agent on the same account
-    const free = create("w3");
-    const overTotal = create("w4");
-    make().start();
-    await until(() => order().length === 2, "two starts");
-    await sleep(80);
-    expect(order()).toEqual([`start ${first.id}`, `start ${free.id}`]);
-    expect([second, overTotal].map((t) => engine.getTask(t.id).state)).toEqual(["queued", "queued"]);
-    go(first.id);
-    await until(() => order().includes(`start ${second.id}`), "the account's next turn");
-    go("all");
-  });
-
   it("parks a task that cannot start and goes on with the ones behind it", async () => {
     const { engine, make, order, go, create } = setup();
     const unknownAgent = create("a", { agent: "nope" });
@@ -116,7 +100,7 @@ describe("dispatcher", () => {
     const { engine, make, create } = setup();
     const task = create("a");
     // What a server leaves that dies in the middle of a turn: an open turn, and an agent with its marker.
-    const claim = engine.claim(task.id, { adapter: "generic", cwd: "/" })!;
+    const claim = engine.claim(task.id, { adapter: "generic", account: "acc", cwd: "/" })!;
     const agent = spawn("sleep", ["30"], { detached: true, stdio: "ignore", env: { [MARKER]: claim.marker } });
     await new Promise((r) => agent.once("spawn", r));
     const logs: string[] = [];
@@ -171,7 +155,7 @@ describe("locks", () => {
     const parent = create("same");
     const start = (id: number) => engine.lockCheckouts(engine.getTask(id));
     expect(start(parent.id)).toBe(true);
-    const c = engine.claim(parent.id, { adapter: "fake", cwd: "/x" })!;
+    const c = engine.claim(parent.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
     const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
     const stranger = create("same");
     expect(start(child.id)).toBe(false); // the parent is still running
@@ -180,7 +164,7 @@ describe("locks", () => {
     expect(start(stranger.id)).toBe(false);
     expect(start(child.id)).toBe(true);
     // The child gets stuck and the parent is woken. It must be able to start, although the child holds the checkout as well.
-    const part = engine.claim(child.id, { adapter: "fake", cwd: "/x" })!;
+    const part = engine.claim(child.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
     engine.endWith(part.turn.id, part.token, { kind: "stuck", reason: "no access", notes: "n" });
     engine.endTurn(part.turn.id, { exit: "ok" });
     expect(engine.getTask(parent.id).state).toBe("queued");

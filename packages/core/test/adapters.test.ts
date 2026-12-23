@@ -7,16 +7,16 @@ import { adapterOf, claudeAdapter, codexAdapter, genericAdapter, type EntryBody,
 const feed = (parser: OutputParser, lines: object[]): EntryBody[] => lines.flatMap((line) => parser.line(JSON.stringify(line), "stdout"));
 
 describe("claude adapter", () => {
-  const config = { adapter: "claude", command: "claude", args: ["--model", "m"], terminalArgs: ["--model", "m"] };
+  const config = { adapter: "claude", command: "claude", args: ["--fast"], terminalArgs: ["--fast"] };
 
   it("starts headless with structured output, the brief on stdin, and resumes by id", () => {
-    expect(claudeAdapter.headless(config, "BRIEF", null)).toEqual({ args: ["-p", "--output-format", "stream-json", "--verbose", "--model", "m"], stdin: "BRIEF" });
-    expect(claudeAdapter.headless(config, "BRIEF", "abc").args.slice(-2)).toEqual(["--resume", "abc"]);
+    expect(claudeAdapter.headless(config, { brief: "BRIEF", resume: null, model: null })).toEqual({ args: ["-p", "--output-format", "stream-json", "--verbose", "--fast"], stdin: "BRIEF" });
+    expect(claudeAdapter.headless(config, { brief: "BRIEF", resume: "abc", model: null }).args.slice(-2)).toEqual(["--resume", "abc"]);
   });
 
   it("opens the session for a person with `claude --resume <id>`", () => {
-    expect(claudeAdapter.terminal!({ command: "claude" }, "abc")).toEqual(["--resume", "abc"]);
-    expect(claudeAdapter.terminal!(config, "abc")).toEqual(["--model", "m", "--resume", "abc"]);
+    expect(claudeAdapter.terminal!({ command: "claude" }, { nativeId: "abc", model: null })).toEqual(["--resume", "abc"]);
+    expect(claudeAdapter.terminal!(config, { nativeId: "abc", model: null })).toEqual(["--fast", "--resume", "abc"]);
   });
 
   it("parses text, tools, patches, errors and usage", () => {
@@ -96,15 +96,15 @@ describe("claude adapter, output of real sessions", () => {
 });
 
 describe("codex adapter", () => {
-  const config = { adapter: "codex", command: "codex", args: ["-m", "m"] };
+  const config = { adapter: "codex", command: "codex", args: ["--fast"] };
 
   it("starts with `exec --json -` and resumes with `exec resume --json <id> -`", () => {
-    expect(codexAdapter.headless(config, "BRIEF", null)).toEqual({ args: ["exec", "--json", "-m", "m", "-"], stdin: "BRIEF" });
-    expect(codexAdapter.headless(config, "BRIEF", "t-1").args).toEqual(["exec", "resume", "--json", "-m", "m", "t-1", "-"]);
+    expect(codexAdapter.headless(config, { brief: "BRIEF", resume: null, model: null })).toEqual({ args: ["exec", "--json", "--fast", "-"], stdin: "BRIEF" });
+    expect(codexAdapter.headless(config, { brief: "BRIEF", resume: "t-1", model: null }).args).toEqual(["exec", "resume", "--json", "--fast", "t-1", "-"]);
   });
 
   it("opens the session for a person with `codex resume --no-daemon <id>`", () => {
-    expect(codexAdapter.terminal!({ command: "codex" }, "t-1")).toEqual(["resume", "--no-daemon", "t-1"]);
+    expect(codexAdapter.terminal!({ command: "codex" }, { nativeId: "t-1", model: null })).toEqual(["resume", "--no-daemon", "t-1"]);
   });
 
   it("parses messages, commands, file changes and errors", () => {
@@ -195,6 +195,17 @@ describe("codex adapter", () => {
   });
 });
 
+describe("models", () => {
+  it("are named the same way for a turn and a terminal, before the configured arguments", () => {
+    const turn = { brief: "B", resume: "s", model: "small" };
+    expect(claudeAdapter.headless({ command: "c", args: ["--fast"] }, turn).args.slice(4)).toEqual(["--model", "small", "--fast", "--resume", "s"]);
+    expect(codexAdapter.headless({ command: "c", args: ["--fast"] }, turn).args).toEqual(["exec", "resume", "--json", "--model", "small", "--fast", "s", "-"]);
+    expect(claudeAdapter.terminal!({ command: "c" }, { nativeId: "s", model: "small" })).toEqual(["--model", "small", "--resume", "s"]);
+    expect(codexAdapter.terminal!({ command: "c" }, { nativeId: "s", model: "small" })).toEqual(["resume", "--no-daemon", "--model", "small", "s"]);
+    expect([claudeAdapter, codexAdapter, genericAdapter].map((a) => a.models)).toEqual([true, true, false]);
+  });
+});
+
 describe("generic adapter", () => {
   it("is the default, has no session and nothing to take over", () => {
     expect(adapterOf({ command: "x" })).toBe(genericAdapter);
@@ -206,9 +217,9 @@ describe("generic adapter", () => {
   });
 
   it("puts the brief on stdin, or into {prompt}", () => {
-    expect(genericAdapter.headless({ command: "x", args: ["-p"] }, "B", "ignored")).toEqual({ args: ["-p"], stdin: "B" });
-    expect(genericAdapter.headless({ command: "x", args: ["--say={prompt}"] }, "B", null)).toEqual({ args: ["--say=B"], stdin: null });
+    expect(genericAdapter.headless({ command: "x", args: ["-p"] }, { brief: "B", resume: "ignored", model: null })).toEqual({ args: ["-p"], stdin: "B" });
+    expect(genericAdapter.headless({ command: "x", args: ["--say={prompt}"] }, { brief: "B", resume: null, model: null })).toEqual({ args: ["--say=B"], stdin: null });
     // The brief is put in as it is, whatever it contains.
-    expect(genericAdapter.headless({ command: "x", args: ["{prompt}"] }, "costs $& and $1 and $$", null).args).toEqual(["costs $& and $1 and $$"]);
+    expect(genericAdapter.headless({ command: "x", args: ["{prompt}"] }, { brief: "costs $& and $1 and $$", resume: null, model: null }).args).toEqual(["costs $& and $1 and $$"]);
   });
 });

@@ -5,7 +5,7 @@
  * under `plugins` and runs inside the server process, so it is trusted code. Plugins import this
  * package only — never tjorch's internals — which is what keeps the core free to change.
  */
-import type { AnswerInput, AnswerResult, ContextInfo, ContextRef, Decision, DecisionInput, Identity, Message, NewTask, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
+import type { AccountState, AnswerInput, AnswerResult, ContextInfo, ContextRef, Decision, DecisionInput, Identity, Message, NewTask, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
 
 export type * from "@tjorch/client";
 
@@ -56,6 +56,10 @@ export interface PluginApi {
      */
     signal(name: string, args?: Record<string, unknown>, result?: { done: boolean; evidence?: unknown }): void;
   };
+  accounts: {
+    /** Takes over the choice of the account a turn runs on. Only one plugin can do that. */
+    register(choose: ChooseAccount): void;
+  };
   contexts: {
     /** Adds a kind of context tasks can have, next to the built-in `directory`. */
     register(provider: ContextProvider): void;
@@ -84,6 +88,23 @@ export interface TaskCommands {
   /** Ends a task without a result. */
   close(id: number, reason: string): Task;
 }
+
+/**
+ * Says on which account a task's next turn runs. Asked before every turn; `null` leaves it to the
+ * configuration. A refusal keeps the task in the queue with the reason on it, and the plugin is not
+ * asked again before `until`, or half a minute later. Other tasks go on.
+ */
+export type ChooseAccount = (request: {
+  task: Task;
+  adapter: string;
+  /** The account the agent is configured with. */
+  account: string;
+  /** The account the task's session belongs to. On any other the next turn starts with an empty context. */
+  session: string | null;
+  accounts: AccountState[];
+}) => Promise<AccountChoice | null> | AccountChoice | null;
+
+export type AccountChoice = { account: string; env?: Record<string, string> } | { refuse: string; until?: string };
 
 /** What an authentication hook gets to see of a request. */
 export interface AuthRequest {

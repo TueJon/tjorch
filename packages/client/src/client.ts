@@ -10,6 +10,7 @@ import {
   type EventsResponse,
   type MessageResponse,
   type OutputResponse,
+  type PauseResponse,
   type ReviseDecisionRequest,
   type RuleResponse,
   type SessionResponse,
@@ -58,6 +59,8 @@ export class TjorchClient {
   constructor(private readonly options: ClientOptions) {}
 
   status = () => this.get<StatusResponse>("/status");
+  pause = (reason: string, o?: WriteOptions) => this.post<PauseResponse>("/pause", { reason }, o);
+  unpause = (of?: string, o?: WriteOptions) => this.post<PauseResponse>("/unpause", { of }, o);
 
   listTasks = (filter: { state?: TaskState; parent?: number; automation?: number } = {}) => this.get<TaskListResponse>("/tasks", filter);
   createTask = (task: CreateTaskRequest, o?: WriteOptions) => this.post<TaskDetail>("/tasks", task, o);

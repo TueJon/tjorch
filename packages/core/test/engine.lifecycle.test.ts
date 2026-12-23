@@ -22,7 +22,7 @@ describe("task lifecycle", () => {
     const { engine, create, claim } = setup();
     const task = create();
     claim(task.id);
-    expect(engine.claim(task.id, { adapter: "fake", cwd: task.context.ref })).toBeNull();
+    expect(engine.claim(task.id, { adapter: "fake", account: "acc", cwd: task.context.ref })).toBeNull();
   });
 
   it("keeps the first ending: repeating is fine, changing is refused", () => {
@@ -136,7 +136,7 @@ describe("task lifecycle", () => {
 
   it("enforces foreign keys and refuses a database of tjorch 0.1", () => {
     const { engine } = setup();
-    expect(() => engine.db.prepare("insert into turns (task_id, seq, agent, token_hash, marker, started_at) values (999, 1, 'a', 'h', 'm', 'now')").run()).toThrow(/FOREIGN KEY/);
+    expect(() => engine.db.prepare("insert into turns (task_id, seq, agent, account, token_hash, marker, started_at) values (999, 1, 'a', 'a', 'h', 'm', 'now')").run()).toThrow(/FOREIGN KEY/);
     const { root } = setup();
     const old = openDb(join(root, "old.db"));
     old.exec("pragma application_id = 0; pragma user_version = 1"); // as tjorch 0.1 left it

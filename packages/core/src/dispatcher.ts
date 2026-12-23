@@ -1,3 +1,4 @@
+import type { Accounts, Refusal } from "./accounts.js";
 import { adapterOf, type AgentAdapter, type AgentConfig } from "./adapters/index.js";
 import { renderBrief } from "./brief.js";
 import type { Argv, ContextProvider } from "@tjorch/plugin-api";
@@ -10,11 +11,6 @@ import { runTurn, settle, type RunningTurn } from "./runner.js";
 import type { Task } from "./types.js";
 import { within } from "./patience.js";
 
-export interface Limits {
-  /** Turns that may run at the same time per agent account. Accounts not named have no limit of their own. */
-  accounts?: Record<string, number>;
-}
-
 export interface DispatcherOptions {
   agents: Record<string, AgentConfig>;
   /** Looked up at every start, so providers that plugins register later are found. */
@@ -22,7 +18,7 @@ export interface DispatcherOptions {
   checkouts: Checkouts;
   /** How many turns may run at the same time. Default 2. */
   maxParallel?: number;
-  limits?: Limits;
+  accounts: Accounts;
   /** Turn output is written to `<dataDir>/turns/<turnId>.jsonl`. */
   dataDir: string;
   url: string;
@@ -40,8 +36,11 @@ export interface DispatcherOptions {
   log?: (message: string) => void;
 }
 
+const describeRefusal = ({ reason, until }: Refusal): string => (until ? `${reason}, until ${until}` : reason);
+
 interface Slot {
-  account: string;
+  /** Null until the plugin that chooses accounts has answered. */
+  account: string | null;
   run?: RunningTurn;
   started: Promise<void>;
 }
@@ -53,6 +52,8 @@ interface Slot {
 export class Dispatcher {
   private slots = new Map<number, Slot>();
   private releasing = new Set<number>();
+  /** Tasks whose account was refused, and when to ask again. */
+  private refused = new Map<number, number>();
   private timer: NodeJS.Timeout | undefined;
   private soon: NodeJS.Immediate | undefined;
   private stopping = false;
@@ -97,6 +98,7 @@ export class Dispatcher {
         // Checks and automations are extras; a broken one must not keep tasks from starting.
         this.options.log?.(`tick hook failed: ${err instanceof Error ? err.message : err}`);
       }
+      if (this.engine.getPause()) return;
       for (const task of this.engine.queue()) {
         if (this.slots.size >= (this.options.maxParallel ?? 2)) return;
         if (this.slots.has(task.id) || this.releasing.has(task.id)) continue;
@@ -107,8 +109,14 @@ export class Dispatcher {
         if (!config || !adapter) this.engine.failStart(task.id, config ? `agent "${task.agent}" names an unknown adapter "${config.adapter}"` : `no agent named "${task.agent}" is configured`);
         else if (!provider) this.engine.failStart(task.id, `no plugin provides contexts of the kind "${task.context.provider}"`);
         else {
-          const account = config.account ?? task.agent;
-          if (this.count((s) => s.account === account) >= (this.options.limits?.accounts?.[account] ?? Infinity)) continue;
+          const account = this.options.accounts.chosenByPlugin ? null : (config.account ?? task.agent);
+          if (account !== null) {
+            const refusal = this.options.accounts.refusal(account, this.running(account));
+            if (refusal) {
+              this.engine.setBlocked(task.id, describeRefusal(refusal));
+              continue;
+            }
+          } else if (task.blocked !== null && Date.now() < (this.refused.get(task.id) ?? 0)) continue;
           // Asked in the order of the queue, so whoever came first gets the checkout first.
           if (!this.engine.lockCheckouts(task)) continue;
           // The slot is taken here, before anything asynchronous, so no other tick can start the task as well.
@@ -126,8 +134,26 @@ export class Dispatcher {
     return this.options.contexts.find((c) => c.id === id);
   }
 
-  private count(match: (slot: Slot) => boolean): number {
-    return [...this.slots.values()].filter(match).length;
+  /** Turns running on an account. */
+  running(account: string): number {
+    return [...this.slots.values()].filter((slot) => slot.account === account).length;
+  }
+
+  /** The account for a task's next turn, with the environment that goes with it. Null, with the reason on the task, when there is none now. */
+  private async account(task: Task, slot: Slot, config: AgentConfig, adapter: AgentAdapter): Promise<{ account: string; env: Record<string, string> } | null> {
+    const { accounts } = this.options;
+    const configured = config.account ?? task.agent;
+    if (slot.account !== null) return { account: slot.account, env: accounts.env(slot.account) };
+    const running = (account: string) => this.running(account);
+    const choice = await accounts.pick({ task, adapter: adapter.id, account: configured, session: this.engine.currentSession(task.id)?.account ?? null }, running);
+    const refusal = "reason" in choice ? choice : accounts.refusal(choice.account, this.running(choice.account));
+    if (!refusal && "account" in choice) {
+      slot.account = choice.account;
+      return choice;
+    }
+    this.refused.set(task.id, refusal!.until ? Date.parse(refusal!.until) : Date.now() + 30_000);
+    this.engine.setBlocked(task.id, describeRefusal(refusal!));
+    return null;
   }
 
   /** Where the agent of a task starts, with the task's worktrees there. */
@@ -140,11 +166,14 @@ export class Dispatcher {
   private async begin(task: Task, slot: Slot, config: AgentConfig, adapter: AgentAdapter, provider: ContextProvider): Promise<void> {
     let claim: ClaimedTurn | null = null;
     try {
+      const account = await this.account(task, slot, config, adapter);
+      if (!account) return void this.slots.delete(task.id);
       const cwd = await this.place(task, provider);
-      claim = this.engine.claim(task.id, { adapter: adapter.id, cwd });
+      const model = task.model ?? config.model ?? null;
+      claim = this.engine.claim(task.id, { adapter: adapter.id, account: account.account, model, cwd });
       if (!claim) return void this.slots.delete(task.id);
       const resume = claim.turn.mode === "resume" ? claim.session.nativeId : null;
-      const headless = adapter.headless(config, renderBrief(this.engine.briefData(claim.turn.id), this.options.checkouts.of(task)), resume);
+      const headless = adapter.headless(config, { brief: renderBrief(this.engine.briefData(claim.turn.id), this.options.checkouts.of(task)), resume, model });
       const argv = await this.ask(provider, "command", provider.command(cwd, { agent: adapter.id, command: config.command, args: headless.args, mode: "headless", context: task.context, taskId: task.id, sessionId: claim.session.id }));
       // A stop or take-over that came while the command was being prepared found no process to stop.
       // The turn is settled here, without ever starting the agent.
@@ -153,12 +182,12 @@ export class Dispatcher {
         return void this.slots.delete(task.id);
       }
       // The identity of the turn comes last: it replaces whatever the layers before it carried.
-      const env = agentEnvironment(this.options, config.env, argv.env, { TJORCH_URL: this.options.url, TJORCH_TASK: String(task.id), TJORCH_TURN: String(claim.turn.id), TJORCH_TOKEN: claim.token });
+      const env = agentEnvironment(this.options, config.env, account.env, argv.env, { TJORCH_URL: this.options.url, TJORCH_TASK: String(task.id), TJORCH_TURN: String(claim.turn.id), TJORCH_TOKEN: claim.token });
       slot.run = runTurn(
         this.engine,
         claim,
         { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env }), limits: config },
-        { hub: this.options.hub, killGraceMs: this.options.killGraceMs, outputFile: turnOutputFile(this.options.dataDir, claim.turn.id), log: this.options.log },
+        { hub: this.options.hub, onQuota: (quota) => this.options.accounts.noteQuota(account.account, quota), killGraceMs: this.options.killGraceMs, outputFile: turnOutputFile(this.options.dataDir, claim.turn.id), log: this.options.log },
       );
       void slot.run.done.finally(() => {
         this.slots.delete(task.id); // the slot is freed whatever happened to the turn
@@ -208,9 +237,9 @@ export class Dispatcher {
     if (!session?.nativeId || !config || !adapter?.terminal || !provider) throw new Error(`the session of task ${taskId} cannot be opened in a terminal`);
     // The person may work where another task holds the lock: they see what they are doing.
     const cwd = await this.place(task, provider);
-    const argv = await this.ask(provider, "command", provider.command(cwd, { agent: adapter.id, command: config.command, args: adapter.terminal(config, session.nativeId), mode: "terminal", context: task.context, taskId, sessionId: session.id }));
+    const argv = await this.ask(provider, "command", provider.command(cwd, { agent: adapter.id, command: config.command, args: adapter.terminal(config, { nativeId: session.nativeId, model: session.model }), mode: "terminal", context: task.context, taskId, sessionId: session.id }));
     // A person at the terminal is not a turn: there is no turn token.
-    return { ...argv, env: agentEnvironment(this.options, config.env, argv.env, { TJORCH_URL: this.options.url, TJORCH_TASK: String(taskId) }), sessionId: session.id };
+    return { ...argv, env: agentEnvironment(this.options, config.env, this.options.accounts.env(session.account), argv.env, { TJORCH_URL: this.options.url, TJORCH_TASK: String(taskId) }), sessionId: session.id };
   }
 
   /** Whether the agent of a task has a CLI session a person could open. */

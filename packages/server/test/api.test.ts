@@ -202,7 +202,7 @@ describe("API v1", () => {
 
   it("reports what is configured", async () => {
     const { api } = await start();
-    expect(await api.status()).toMatchObject({ apiVersion: 1, agents: [{ name: "slow", adapter: "generic", account: "slow", takeOver: false }], contexts: ["directory"], checks: ["git:commit"], plugins: [], activeTurns: 0 });
+    expect(await api.status()).toMatchObject({ apiVersion: 1, accounts: [{ name: "slow", running: 0, parallel: null, reserve: 0, quota: null }], pause: null, agents: [{ name: "slow", adapter: "generic", account: "slow", takeOver: false }], contexts: ["directory"], checks: ["git:commit"], plugins: [], activeTurns: 0 });
     expect(await api.contexts()).toEqual({ contexts: [], errors: [] });
   });
 });

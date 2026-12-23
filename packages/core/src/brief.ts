@@ -99,6 +99,8 @@ function wakeReason(wait: BriefData["waits"][number], awaited: Task[]): string[]
       return ["A person took over your session in a terminal and handed it back with this note:", wait.note ?? ""];
     case "resumed":
       return [`A person sent the task back to work. It had been waiting for ${wait.sentence}.`];
+    case "restart":
+      return [`A person restarted the task with an empty context. It had been waiting for ${wait.sentence}.`];
     case "message":
       return ["Somebody replied; see the messages below. If there is none, it was taken back."];
     default:

@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { person, service, TJORCH, within, type Checks, type Engine } from "@tjorch/core";
+import { person, service, TJORCH, within, type Accounts, type Checks, type Engine } from "@tjorch/core";
 import { PLUGIN_API_VERSION, type Actor, type PluginApi, type TaskCommands, type TaskEvent, type TjorchPlugin, type ContextProvider } from "@tjorch/plugin-api";
 import type { Authentication } from "./identity.js";
 
@@ -40,6 +40,7 @@ const MAX_TRIES = 5;
 export async function loadPlugins(options: {
   engine: Engine;
   checks: Checks;
+  accounts: Accounts;
   authentication: Authentication;
   specifiers: string[];
   baseDir: string;
@@ -76,6 +77,7 @@ export async function loadPlugins(options: {
         register: (name, check) => options.checks.register(`${plugin.name}:${name}`, check),
         signal: (name, args, result) => options.checks.signal(`${plugin.name}:${name}`, args, result),
       },
+      accounts: { register: (choose) => options.accounts.register(choose) },
       contexts: {
         register: (provider) => {
           if (provider.id === "directory" || contexts.some((p) => p.id === provider.id)) throw new Error(`a context provider named "${provider.id}" already exists`);

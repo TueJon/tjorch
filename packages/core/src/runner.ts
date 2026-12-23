@@ -1,4 +1,4 @@
-import type { AgentConfig, OutputParser } from "./adapters/types.js";
+import type { AgentConfig, OutputParser, Quota } from "./adapters/types.js";
 import type { ClaimedTurn, Engine, TurnOutcome } from "./engine.js";
 import { Recorder, type OutputHub } from "./output.js";
 import { insist } from "./patience.js";
@@ -22,6 +22,8 @@ export interface RunContext {
   outputFile: string;
   /** Live watchers of the turn. */
   hub?: OutputHub;
+  /** Told whenever the agent says how much of its account's quota is used. */
+  onQuota?: (quota: Quota) => void;
   /** Grace period between SIGTERM and SIGKILL. Default 10 seconds. */
   killGraceMs?: number;
   log?: (message: string) => void;
@@ -62,9 +64,10 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
 
   /** Passes on what the parser has learned. If the database does not take it now, it is told again later. */
   const report = () => {
-    const facts = { nativeId: parser.nativeId, usage: parser.usage };
+    const facts = { nativeId: parser.nativeId, usage: parser.usage, quota: parser.quota };
     if (JSON.stringify(facts) === known) return;
     try {
+      if (facts.quota) ctx.onQuota?.(facts.quota);
       const { overBudget } = engine.noteProgress(turn.id, facts);
       known = JSON.stringify(facts);
       if (overBudget) interrupt({ exit: "failed", why: overBudget, failure: { kind: "budget" } });
@@ -120,6 +123,7 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
   const done = agent.ended.then(async (end) => {
     clearInterval(watch);
     attempt(() => parser.refresh?.());
+    report();
     // The turn counts as ended only once its output is on disk, so whoever reads it next sees all of it.
     await recorder.close();
     await settle(engine, turn.id, { ...outcome(end, stop, parser, launch.command, lastLine), nativeId: parser.nativeId, usage: parser.usage }, log);

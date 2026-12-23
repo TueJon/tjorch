@@ -50,7 +50,7 @@ function setup() {
   const daily = { schedule: "0 8 * * *", goal: "Check the nightly build", agent: "fake", context: { ref: dir } };
   /** Lets the task run one turn that ends with `ending`. */
   const turn = (taskId: number, ending: EndTurn) => {
-    const claim = engine.claim(taskId, { adapter: "fake", cwd: dir })!;
+    const claim = engine.claim(taskId, { adapter: "fake", account: "acc", cwd: dir })!;
     engine.endWith(claim.turn.id, claim.token, { notes: "n", ...ending });
     engine.endTurn(claim.turn.id, { exit: "ok", usage: { inputTokens: 900, cachedTokens: 0, outputTokens: 100, contextTokens: 1000 } });
     return claim;
@@ -348,7 +348,7 @@ describe("automation runs", () => {
     const { engine, automations, daily, turn } = setup();
     const a = automations.create(daily, jo);
     const [task] = (await automations.run(a.id, jo)).tasks;
-    const claim = engine.claim(task!.id, { adapter: "fake", cwd: daily.context.ref })!;
+    const claim = engine.claim(task!.id, { adapter: "fake", account: "acc", cwd: daily.context.ref })!;
     const child = engine.createChildTask(claim.turn.id, claim.token, { goal: "bisect" });
     engine.endWith(claim.turn.id, claim.token, { notes: "n", kind: "wait", reason: "bisect", forChildren: true });
     engine.endTurn(claim.turn.id, { exit: "ok", usage: { inputTokens: 5000, cachedTokens: 4000, outputTokens: 200, contextTokens: 5200 } });
@@ -374,7 +374,7 @@ describe("automation runs", () => {
     const { engine, automations, daily } = setup();
     const a = automations.create({ ...daily, scope: "Restart the build once. Read anything.", project: "shop" }, jo);
     const [task] = (await automations.run(a.id, jo)).tasks;
-    const claim = engine.claim(task!.id, { adapter: "fake", cwd: daily.context.ref })!;
+    const claim = engine.claim(task!.id, { adapter: "fake", account: "acc", cwd: daily.context.ref })!;
     expect(renderBrief(engine.briefData(claim.turn.id))).toContain("## What you may do without asking\nRestart the build once. Read anything.\nAsk before anything beyond that.");
     expect(engine.createChildTask(claim.turn.id, claim.token, { goal: "part" })).toMatchObject({ automationId: a.id, project: "shop" });
   });
@@ -388,7 +388,7 @@ describe("questions of an automation", () => {
     const a = automations.create({ ...daily, questionsPerMonth: 1 }, jo);
     // One run splits its work into four tasks, and each of them has a question.
     const run = await automations.run(a.id, jo);
-    const parent = engine.claim(run.tasks[0]!.id, { adapter: "fake", cwd: daily.context.ref })!;
+    const parent = engine.claim(run.tasks[0]!.id, { adapter: "fake", account: "acc", cwd: daily.context.ref })!;
     const parts = [1, 2, 3, 4].map((n) => engine.createChildTask(parent.turn.id, parent.token, { goal: `part ${n}` }));
     engine.endWith(parent.turn.id, parent.token, { notes: "n", kind: "wait", reason: "the parts", forChildren: true });
     engine.endTurn(parent.turn.id, { exit: "ok" });

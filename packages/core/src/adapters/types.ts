@@ -5,13 +5,15 @@ export interface AgentConfig {
   /** `claude`, `codex`, or `generic` (default) for any other CLI. */
   adapter?: string;
   command: string;
-  /** Extra arguments for a headless turn, e.g. the model or the permission mode. */
+  /** Extra arguments for a headless turn, e.g. the permission mode. */
   args?: string[];
+  /** The model, unless a task names another. Belongs here, not into the arguments. */
+  model?: string;
   /** Extra arguments when a person opens the session in a terminal. */
   terminalArgs?: string[];
   /** Extra environment for the agent process. */
   env?: Record<string, string>;
-  /** Agents with the same account share one limit of parallel turns. Default: the agent's name. */
+  /** The account at the provider, whose limits and quota the agent shares with others. Default: the agent's name. */
   account?: string;
   /** A turn that prints nothing for this long is reported, and ended as failed. Defaults 15 and 30. */
   silenceWarnMinutes?: number;
@@ -52,13 +54,18 @@ export interface Headless {
 /** Knows one agent CLI: how to start and resume it, and what its output means. */
 export interface AgentAdapter {
   id: string;
+  /** Whether the CLI can be told which model to use. */
+  models: boolean;
   /** Arguments of a headless turn. `resume` is the native session id to continue, or null for a fresh start. */
-  headless(config: AgentConfig, brief: string, resume: string | null): Headless;
+  headless(config: AgentConfig, turn: { brief: string; resume: string | null; model: string | null }): Headless;
   /** `env` is the environment the agent gets; it says where the CLI keeps its files. */
   parser(turn: { resume: string | null; env: Record<string, string> }): OutputParser;
   /** Arguments that open the session for a person. Absent when the CLI has no such thing. */
-  terminal?(config: AgentConfig, nativeId: string): string[];
+  terminal?(config: AgentConfig, session: { nativeId: string; model: string | null }): string[];
 }
+
+/** `--model <name>`, understood by both Claude Code and Codex. */
+export const modelArgs = (model: string | null): string[] => (model === null ? [] : ["--model", model]);
 
 /** Parses a line of JSON output; null for anything that is not a JSON object. */
 export function jsonLine(text: string): Record<string, any> | null {

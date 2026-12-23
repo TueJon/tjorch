@@ -309,6 +309,8 @@ export interface Task {
   /** The checkouts the task changes. Empty for a task that only reads: it locks nothing. */
   writes: Write[];
   agent: string;
+  /** The model the agent uses; null for the one it is configured with. */
+  model: string | null;
   parentId: number | null;
   automationId: number | null;
   state: TaskState;
@@ -350,6 +352,8 @@ export interface Turn {
   taskId: number;
   seq: number;
   agent: string;
+  model: string | null;
+  account: string;
   sessionId: number | null;
   /** Whether the agent started with an empty context or continued its session. */
   mode: "fresh" | "resume";
@@ -396,7 +400,7 @@ export interface Wait {
 }
 
 /** `stuck`: a task it waited for needs a person or was closed without a result. */
-export type WakeCause = "answered" | "due" | "stuck" | "deadline" | "check" | "resumed" | "message" | "takeover" | "handback" | "budget" | "closed";
+export type WakeCause = "answered" | "due" | "stuck" | "deadline" | "check" | "resumed" | "message" | "takeover" | "handback" | "restart" | "budget" | "closed";
 
 export interface CheckEvidence {
   at: string;
@@ -436,6 +440,8 @@ export interface Session {
   id: number;
   taskId: number;
   adapter: string;
+  account: string;
+  model: string | null;
   /** The id the agent CLI gave the conversation; null until it reports one. */
   nativeId: string | null;
   /** Where the agent was started; null when only the context's provider knows. */
@@ -470,6 +476,7 @@ export interface NewTask {
   parentId?: number;
   urgent?: boolean;
   budget?: { turns?: number | null; tokens?: number | null };
+  model?: string | null;
   project?: string | null;
   /** The person it works for. Default: whoever creates it, or the person its parent works for. */
   person?: string;
@@ -582,6 +589,25 @@ export interface AutomationRun {
   tasks: Array<Pick<Task, "id" | "title" | "state" | "result">>;
   /** Turns and tokens of those tasks and the tasks created from them. */
   cost: { turns: number; tokens: number };
+}
+
+/** An account at a provider that agents run on. */
+export interface AccountState {
+  name: string;
+  /** Turns running on it now, and how many may. */
+  running: number;
+  parallel: number | null;
+  /** The share of its quota that is kept for the person. */
+  reserve: number;
+  /** The share that is used, as the provider last said. */
+  quota: { used: number; resetAt: string | null; seenAt: string } | null;
+}
+
+/** While tjorch is paused no turn starts. Running turns, checks and terminals go on. */
+export interface Pause {
+  reason: string;
+  by: Actor;
+  at: string;
 }
 
 /** A context a person can choose. */

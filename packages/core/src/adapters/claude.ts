@@ -1,5 +1,5 @@
 import type { Failure, Usage } from "../types.js";
-import { fromSeconds, jsonLine, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser, type Quota } from "./types.js";
+import { fromSeconds, jsonLine, modelArgs, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser, type Quota } from "./types.js";
 
 const EDITING = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
@@ -14,11 +14,12 @@ const inputOf = (u: Tokens) => (u?.input_tokens ?? 0) + (u?.cache_creation_input
  */
 export const claudeAdapter: AgentAdapter = {
   id: "claude",
-  headless: (config, brief, resume) => ({
-    args: ["-p", "--output-format", "stream-json", "--verbose", ...(config.args ?? []), ...(resume ? ["--resume", resume] : [])],
+  models: true,
+  headless: (config, { brief, resume, model }) => ({
+    args: ["-p", "--output-format", "stream-json", "--verbose", ...modelArgs(model), ...(config.args ?? []), ...(resume ? ["--resume", resume] : [])],
     stdin: brief,
   }),
-  terminal: (config, nativeId) => [...(config.terminalArgs ?? []), "--resume", nativeId],
+  terminal: (config, { nativeId, model }) => [...modelArgs(model), ...(config.terminalArgs ?? []), "--resume", nativeId],
   parser: () => new ClaudeParser(),
 };
 

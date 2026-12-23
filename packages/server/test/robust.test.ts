@@ -169,7 +169,7 @@ describe("plugins", () => {
   const plugin = (body: string) => `export default { name: "p", apiVersion: 2, register(api) { ${body} } };`;
   const decision = async (s: Awaited<ReturnType<typeof start>>, question: string) => {
     const task = s.engine.createTask({ goal: question, agent: "a", context: { ref: folder() } }, jo);
-    const claim = s.engine.claim(task.id, { adapter: "generic", cwd: "/" })!;
+    const claim = s.engine.claim(task.id, { adapter: "generic", account: "acc", cwd: "/" })!;
     s.engine.endWith(claim.turn.id, claim.token, { kind: "ask", decision: { question }, notes: "n" });
     s.engine.endTurn(claim.turn.id, { exit: "ok" });
     return task.id;
@@ -199,7 +199,7 @@ describe("plugins", () => {
   it("that hang keep the server neither from working nor from stopping", async () => {
     const s = await start({ plugins: ["./p.mjs"], maxParallel: 0 }, { "p.mjs": plugin(`api.checks.register("c", { poll: () => new Promise(() => {}) }); api.onEvent(() => new Promise(() => {}));`) });
     const task = s.engine.createTask({ goal: "g", agent: "a", context: { ref: folder() } }, jo);
-    const claim = s.engine.claim(task.id, { adapter: "generic", cwd: "/" })!;
+    const claim = s.engine.claim(task.id, { adapter: "generic", account: "acc", cwd: "/" })!;
     s.engine.endWith(claim.turn.id, claim.token, { kind: "wait", reason: "r", check: { name: "p:c" }, until: "2099-01-01T00:00:00Z", notes: "n" });
     s.engine.endTurn(claim.turn.id, { exit: "ok" });
     await sleep(60);

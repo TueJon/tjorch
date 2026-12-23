@@ -8,7 +8,8 @@ import { plain, type AgentAdapter } from "./types.js";
  */
 export const genericAdapter: AgentAdapter = {
   id: "generic",
-  headless(config, brief) {
+  models: false,
+  headless(config, { brief }) {
     const args = config.args ?? [];
     const inArgs = args.some((a) => a.includes("{prompt}"));
     // A function as replacement: the brief goes in as it is, also where it contains "$&" or "$1".

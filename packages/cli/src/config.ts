@@ -2,13 +2,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
-import type { AgentConfig, Limits } from "@tjorch/core";
+import type { AccountConfig, AgentConfig } from "@tjorch/core";
 
 export interface Config {
   port: number;
   host: string;
   maxParallel: number;
-  limits: Limits;
+  accounts: Record<string, AccountConfig>;
   turnBudget: number | null;
   tokenBudget: number | null;
   resumeWithinMinutes: number;
@@ -49,9 +49,11 @@ passEnv = []               # environment variables of the server that agents get
 publicUrls = []            # addresses under which a proxy or tunnel makes the server reachable, e.g. ["https://tjorch.example.com"]
 plugins = []               # npm packages or paths (relative to this directory) of tjorch plugins
 
-# Turns running at the same time per agent account.
-# [limits.accounts]
-# claude = 2
+# An account at a provider. Agents name theirs with \`account = "…"\`; without it, it is the agent's name.
+# [accounts.claude]
+# parallel = 2             # turns running on it at the same time
+# reserve = 0.2            # agents leave this share of its quota to you
+# env = { CLAUDE_CONFIG_DIR = "/home/me/.claude-work" }
 
 # An agent is a program. "claude" and "codex" have adapters: tjorch resumes their sessions, reads their
 # output and lets you take a session over in a terminal. Any other CLI works with the generic adapter:
@@ -91,7 +93,7 @@ export function loadConfig(dir = dataDir()): Config {
     port: raw.port ?? 4580,
     host: raw.host ?? "127.0.0.1",
     maxParallel: raw.maxParallel ?? 2,
-    limits: raw.limits ?? {},
+    accounts: raw.accounts ?? {},
     turnBudget: limit(raw.turnBudget, 50),
     tokenBudget: limit(raw.tokenBudget, null),
     resumeWithinMinutes: raw.resumeWithinMinutes ?? 30,
