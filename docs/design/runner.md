@@ -85,7 +85,8 @@ type Challenge = { type: "challenge"; protocol: number; build: string; nonce: st
 type Hello = { type: "hello"; protocol: number; build: string; runner: string; signature: string;
                boot: string;   // new with every start of the process
                rev: number;    // the number of its latest record
-               boots: [boot: string, from: number][] };   // the last 200 starts that wrote one, each with its first number
+               boots: [boot: string, from: number][] };   // the starts that wrote one, each with its first number:
+                                                   // all since the last ack, and 200 before
 type Welcome = { type: "welcome"; have: number;   // up to here the server has everything
                open: string[];                    // runs that are open in its database
                stop: Stop[]; texts: TextLimits };
@@ -139,13 +140,16 @@ it is asked about a name it does not have, it looks under all its users. Tasks g
 `TaskRef` is `{id, key}`, and the number only makes names people can read. If `task-57` is taken by another key, the next
 free name is used.
 
-**Records, not a log.** The runner has one counter. Whenever something about a run, a worktree, an account or the machine
-changes, the *whole* record is stored under the next number. The server stores a record, its number and the boot of the
-runner that wrote it in one transaction, and acknowledges it. After every connect the runner sends all records above `have`,
-and those of all runs that are open at the server or alive here, whatever their number, each once and as it is now. A day of
-progress is then one record, not ten thousand messages, so nothing piles up while the server is gone. Progress is stored at
-most once a second; accepted, begun, chosen and ended at once, and they are on disk before anything follows from them. After
-30 days the content of an ended run goes; its name stays for ever, some hundred bytes.
+**Records, not a log.** The runner has one counter. Whenever something about a run, a worktree, an account or the
+machine changes, the *whole* record is stored under the next number. The server stores a record, its number and the boot
+of the runner that wrote it in one transaction, and acknowledges it. After every connect the runner sends all records
+above `have`, and those of all runs that are open at the server or alive here, whatever their number, each once and as
+it is now. A day of progress is then one record, not ten thousand messages, so nothing piles up while the server is
+gone. The boot that wrote a record is often not the one that sends it: a runner may have been restarted before the
+server heard of it. The server reads it off the list in `hello`; what has a higher number than that list was written
+since, by the boot that is connected. Progress is stored at most once a second; accepted, begun, chosen and ended at
+once, and they are on disk before anything follows from them. After 30 days the content of an ended run goes; its name
+stays for ever, some hundred bytes.
 
 **Orders** need no numbers. Within a connection they arrive in order or not at all. With the connection they are void: the
 runner ignores what an old socket still delivers.
@@ -216,7 +220,7 @@ budget; today it does (`USED` in `records.ts` leaves out only refused accounts).
 | Server restored from a copy | `have` is lower than before, so all later records come again: ends, notes and chosen ends of turns the copy knows as open are applied as if nothing had been. Runs the copy has never heard of are stopped, not taken over. If the copy knows their task, that goes to a person, with what the run came to: the machine is further than the server. Answers people gave after the copy are gone, as today. A chosen end that names a task younger than itself (`wait --for-task 57`, and there is a new 57 by now) is refused, and the agent chooses anew. A runner that was revoked after the copy was made is let in again: the start after a restore lists all runners, to be revoked once more. |
 | Restored from a copy older than 30 days | The runner still knows the name and answers `forgotten`; the turn goes to a person. |
 | Runner's disk lost | The key was on it, so it cannot connect; a machine has to be paired as its replacement. Pairing with empty tables ends all stored sessions of the old one, sets `have` back to nothing and revokes the old key. **Open turns go to a person.** Other tasks go on with an empty context and their notes; the next brief says that the machine was replaced and that what was not pushed is gone. |
-| Runner's disk set back (snapshot), or two machines with one key | The server knows which boot wrote the last record it has. A runner is let in only if its own list has the same boot at that number, or it is refused as `behind`: two clones may both have written a record 2, but not in the same boot. If both are connected at the same time, the second is refused as `taken` as long as the first answers a ping; the same boot replaces its own old connection at once. Nothing is stopped on the refused machine; its log and `tjorch runner status` say that it has to be paired anew. |
+| Runner's disk set back (snapshot), or two machines with one key | The server knows which boot wrote the last record it has. A runner is let in only if its own list has the same boot at that number, or it is refused as `behind`: two clones may both have written a record 2, but not in the same boot. A runner whose disk nobody has touched is always let in. If both are connected at the same time, the second is refused as `taken` as long as the first answers a ping; the same boot replaces its own old connection at once. Nothing is stopped on the refused machine; its log and `tjorch runner status` say that it has to be paired anew. |
 | An order comes twice | The second finds the primary key and gets the record as an answer. |
 | A person declares the turns of a runner lost | They end as `lost`, and the tasks go to that person. The dialog says that the agents may still be running, and may still push. If the runner comes back, its records of living runs come first, whatever their number, and these are stopped before anything starts; what they came to is kept as an event and has no effect. |
 | Clocks differ, or are set | Ages of a record are measured by the runner's own clock, and never put an end before the start of its turn. More than a minute of difference is shown at the machine. |
@@ -228,8 +232,8 @@ budget; today it does (`USED` in `records.ts` leaves out only refused accounts).
 or when a person says so.
 
 **Proof.** `node docs/design/runner-model.mjs` goes through *all* orders of these events, with one task, two turns, up to
-two breaks and one kill beside each other fault, in about 20 seconds. It shows that the rules hold, and that without each
-single one of nine of them something breaks, with the shortest way to it. It is the start of the simulator (section 8). It
+two breaks and one kill beside each other fault, in less than a minute. It shows that the rules hold, and that without each
+single one of ten of them something breaks, with the shortest way to it. It is the start of the simulator (section 8). It
 does not cover refused starts, worktrees, calls other than an ending, the search for processes, or several runners: those
 wait for the simulator and the tests with real processes.
 
