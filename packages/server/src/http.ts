@@ -8,6 +8,8 @@ export interface Request {
   query: URLSearchParams;
   // Checked where it is used: the commands of the engine refuse what they cannot take.
   body: any;
+  /** The body as it was sent, for a signature. */
+  text: string;
   /** Who asks: verified by the server, never claimed by the caller. */
   by: Actor;
   /** The request key and what identifies the request, for writes. */
@@ -30,6 +32,8 @@ interface Route {
    * second effect.
    */
   external?: boolean;
+  /** Asked by anybody: the handler itself finds out whether the caller may, from the body as it was sent, and what a repeated request does. */
+  open?: boolean;
   /** Largest body in bytes. Default 1 MB. */
   maxBody?: number;
 }
@@ -43,7 +47,7 @@ export class Router {
   constructor(private readonly engine: Engine, private readonly authentication: Authentication) {}
 
   /** `:id` stands for a number, `:command` for a word, `:name` for the id of a space. The first route that matches is taken. */
-  add(method: string, path: string, handler: Route["handler"], options: Pick<Route, "agent" | "external" | "maxBody"> = {}): void {
+  add(method: string, path: string, handler: Route["handler"], options: Pick<Route, "agent" | "external" | "open" | "maxBody"> = {}): void {
     const keys: string[] = [];
     const pattern = new RegExp(`^${API_PREFIX}${path.replace(/:(\w+)/g, (_, key: string) => (keys.push(key), ({ command: "([a-z-]+)", name: "([a-z0-9_-]+)" })[key] ?? "(\\d+)"))}$`);
     this.routes.push({ method, pattern, keys, handler, ...options });
@@ -54,26 +58,28 @@ export class Router {
       const found = this.routes.map((route) => ({ route, match: route.method === req.method ? route.pattern.exec(url.pathname) : null })).find((f) => f.match);
       if (!found) throw new CommandError("not_found", "there is no such route");
       const { route, match } = found;
-      const identity = route.agent ? null : await this.authentication.identify(req);
-      if (!route.agent && !identity) throw new CommandError("unauthorized", "the server does not know who you are; present the operator token or log in");
+      const identity = route.agent || route.open ? null : await this.authentication.identify(req);
+      if (!route.agent && !route.open && !identity) throw new CommandError("unauthorized", "the server does not know who you are; present the operator token or log in");
       if (identity?.kind === "person") this.engine.spaces.own(identity.id); // everybody has a space of their own from the first login
       const write = req.method !== "GET";
-      const body = write ? await readJson(req, route.maxBody ?? 1_000_000) : {};
+      const text = write ? await readText(req, route.maxBody ?? 1_000_000) : "";
+      const body = route.open ? {} : parseBody(text);
       const key = req.headers["idempotency-key"];
-      if (write && (typeof key !== "string" || !key.trim())) throw new CommandError("invalid_input", "every write needs an Idempotency-Key header");
+      if (write && !route.open && (typeof key !== "string" || !key.trim())) throw new CommandError("invalid_input", "every write needs an Idempotency-Key header");
       const request: Request = {
         params: Object.fromEntries(route.keys.map((k, i) => [k, match![i + 1]!])),
         query: url.searchParams,
         body,
+        text,
         // An agent is known by its turn; the token is checked by the command itself.
-        by: identity ? { kind: identity.kind, id: identity.id } : { kind: "agent", id: `turn ${Number(body.turn)}` },
+        by: identity ? { kind: identity.kind, id: identity.id } : route.open ? { kind: "service", id: "webhook" } : { kind: "agent", id: `turn ${Number(body.turn)}` },
         key: String(key ?? ""),
         fingerprint: `${req.method} ${url.pathname} ${JSON.stringify(body)}`,
         req,
         res,
       };
       // A write and its receipt are one transaction: a repeat returns the first answer and changes nothing.
-      const result = write && !route.external ? this.engine.once(request.by, request.key, request.fingerprint, () => route.handler(request)) : await route.handler(request);
+      const result = write && !route.external && !route.open ? this.engine.once(request.by, request.key, request.fingerprint, () => route.handler(request)) : await route.handler(request);
       if (result !== undefined) send(res, 200, result);
     } catch (err) {
       if (err instanceof CommandError) return send(res, STATUS[err.code], { error: err.message, code: err.code });
@@ -89,15 +95,18 @@ export function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-async function readJson(req: IncomingMessage, max: number): Promise<any> {
+async function readText(req: IncomingMessage, max: number): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > max) throw new CommandError("invalid_input", `the request body is larger than ${max / 1_000_000} MB`);
+    if (size > max) throw new CommandError("invalid_input", `the request body is larger than ${max / 1000} kB`);
     chunks.push(chunk as Buffer);
   }
-  const text = Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function parseBody(text: string): any {
   const body = text ? JSON.parse(text) : {};
   if (body === null || typeof body !== "object" || Array.isArray(body)) throw new CommandError("invalid_input", "the request body must be a JSON object");
   return body;

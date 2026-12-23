@@ -335,13 +335,13 @@ async function automationsView() {
     render();
   };
   const goal = h("textarea", { required: true, placeholder: "What should the agent do each time?" });
-  const schedule = h("input", { required: true, placeholder: "0 7 * * 1-5   (minute hour day month weekday)" });
+  const schedule = h("input", { placeholder: "0 7 * * 1-5   (minute hour day month weekday)" });
   const error = h("div", { class: "error" });
   return h(
     "div",
     null,
     h("h1", null, "Automations"),
-    h("div", { class: "meta" }, "A schedule that creates ordinary tasks."),
+    h("div", { class: "meta" }, "What creates ordinary tasks by itself: at the times of a schedule, or for an event from a plugin or webhook. Each can also be started by hand."),
     automations.length
       ? h(
           "div",
@@ -352,12 +352,13 @@ async function automationsView() {
               { class: "row" },
               h("span", { class: "id" }, `#${a.id}`),
               h("span", { class: "title" }, a.title),
-              h("span", { class: "sub" }, `${a.schedule}${a.lastRun ? ` · ${a.lastRun.outcome} ${ago(a.lastRun.at)}` : ""}`),
+              h("span", { class: "sub" }, `${a.schedule ?? (a.trigger === "manual" ? "by hand" : a.event ?? "webhook")}${a.lastRun ? ` · ${a.lastRun.outcome} ${ago(a.lastRun.at)}` : ""}`),
               a.error && h("span", { class: "badge failed", title: a.error.text }, "broken"),
               h("span", { class: `badge ${a.enabled ? "done" : ""}` }, a.enabled ? "on" : "off"),
               h("button", { onclick: act(a.id, "run") }, "Run now"),
               h("button", { onclick: act(a.id, a.enabled ? "disable" : "enable") }, a.enabled ? "Disable" : "Enable"),
-              h("button", { class: "danger", onclick: act(a.id, "remove") }, "Remove"),
+              h("button", { onclick: act(a.id, "duplicate") }, "Duplicate"),
+              h("button", { class: "danger", onclick: () => confirm("Delete this automation? What it did can still be read.") && act(a.id, "remove")() }, "Delete"),
             ),
           ),
         )
@@ -370,7 +371,7 @@ async function automationsView() {
         onsubmit: async (e) => {
           e.preventDefault();
           try {
-            await api("POST", "/automations", { goal: goal.value, schedule: schedule.value, ...place.read() });
+            await api("POST", "/automations", { goal: goal.value, schedule: schedule.value || undefined, ...place.read() });
             render();
           } catch (err) {
             error.textContent = err.message;
@@ -379,7 +380,7 @@ async function automationsView() {
       },
       h("label", null, "Goal"),
       goal,
-      h("label", null, "Schedule (cron, server local time)"),
+      h("label", null, "Schedule (cron, server local time); empty: started by hand"),
       schedule,
       place.fields,
       error,

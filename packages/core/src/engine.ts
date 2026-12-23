@@ -849,7 +849,7 @@ export class Engine extends Records {
       awaited,
       messages,
       superseded: previousRow?.superseded === 1,
-      scope: task.automationId === null ? null : ((this.one("select scope from automations where id = ?", task.automationId)?.scope as string | null | undefined) ?? null),
+      scope: task.automationId === null ? null : ((this.one("select scope from automations where id = ? and removed_at is null", task.automationId)?.scope as string | null | undefined) ?? null),
       space: this.spaces.get(task.space),
       docks: task.docks.flatMap((id) => this.docks.find(id) ?? []),
       now: this.stamp(),

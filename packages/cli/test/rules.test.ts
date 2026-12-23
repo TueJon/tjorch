@@ -68,7 +68,7 @@ describe("what is typed", () => {
   it("is never dropped in silence", async () => {
     expect(await tjorch("task", "new", "fix", "the", "bug")).toContain('do not know what to do with "the"');
     expect(await tjorch("task", "new", "g", "--turns", "many")).toContain("--turns needs a whole number");
-    expect(await tjorch("automation", "new", "g", "--schedule", "0 8 * * *", "--questions", "none")).toContain("--questions needs a whole number");
+    expect(await tjorch("automation", "new", "g", "--schedule", "0 8 * * *", "--catch-up", "none")).toContain("--catch-up needs a whole number");
     const task = server.engine.createTask({ goal: "g", agent: "a", writes: [] }, person("jo"));
     const { turn, token } = server.engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
     const inTurn = (...args: string[]) => promisify(execFile)(bin, ["turn", ...args], { env: { ...process.env, TJORCH_URL: server.url, TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token } }).then((r) => r.stdout, (err: { stderr: string }) => err.stderr);

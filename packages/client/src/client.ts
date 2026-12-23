@@ -153,6 +153,11 @@ export class TjorchClient {
   updateAutomation = (id: number, patch: UpdateAutomationRequest, o?: WriteOptions) => this.post<AutomationDetail>(`/automations/${id}/update`, patch, o);
   setAutomationEnabled = (id: number, enabled: boolean, o?: WriteOptions) => this.post<AutomationDetail>(`/automations/${id}/${enabled ? "enable" : "disable"}`, {}, o);
   runAutomation = (id: number, o?: WriteOptions) => this.post<AutomationRunResponse>(`/automations/${id}/run`, {}, o);
+  /** A copy, switched off. */
+  duplicateAutomation = (id: number, o?: WriteOptions) => this.post<AutomationDetail>(`/automations/${id}/duplicate`, {}, o);
+  /** A new secret for its webhook; the old one ends. */
+  renewSecret = (id: number, o?: WriteOptions) => this.post<AutomationDetail>(`/automations/${id}/secret`, {}, o);
+  /** It starts nothing any more and is in no list; what it did can still be read. */
   removeAutomation = (id: number, o?: WriteOptions) => this.post<{ ok: true }>(`/automations/${id}/remove`, {}, o);
 
   events = (filter: { after?: number; task?: number; limit?: number } = {}) => this.get<EventsResponse>("/events", filter);

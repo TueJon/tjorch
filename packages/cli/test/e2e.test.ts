@@ -179,6 +179,17 @@ describe("tjorch end to end", () => {
     await expect(tjorch("automation", "new", "x", "--schedule", "soon", "--agent", "fake")).rejects.toThrow(/5 fields/);
     expect(await tjorch("automation", "run", "1")).toContain("created task 1 (task)");
     await until(() => state(1) === "done", "automation task done");
+    // One that a webhook starts: what the command prints is all a sender needs.
+    const made = await tjorch("automation", "new", "look at the push", "--webhook", "--agent", "fake");
+    const [, address, secret] = /POST (\S+)\nsecret: +(\S+)/.exec(made)!;
+    const send = (token: string) => fetch(address!, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": "push-1" }, body: '{"ref":"main"}' });
+    expect([(await send("guess")).status, (await send(secret!)).status, (await send(secret!)).status]).toEqual([401, 200, 200]);
+    await until(() => state(2) === "done", "the task of the event");
+    expect(server.engine.listTasks()).toHaveLength(2);
+    expect(await tjorch("automation", "duplicate", "2")).toContain("automation 3 created, switched off: look at the push (copy)");
+    expect(await tjorch("automation", "list")).toMatch(/3  off +webhook +look at the push \(copy\)\n +2  on +webhook/);
+    await tjorch("automation", "remove", "2");
+    expect(await tjorch("automation", "show", "2")).toMatch(/deleted on .*event:push-1|deleted on [\s\S]*task 2 \(done\)/);
   });
 
   it("feeds plugins every event in order, again after a failure, and lets them act", async () => {

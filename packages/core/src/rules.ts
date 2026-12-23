@@ -112,8 +112,8 @@ export class Rules {
     if (this.never.includes(action.class)) fail(`"${action.class}" never goes by rule here (neverByRule in the configuration)`);
     const scope = { automation: input.for?.automation ?? null, project: input.for?.project ?? null, task: input.for?.task ?? null };
     if (!input.for) fail("say what the rule is for: an automation, a project, a task, or {} for everything");
-    for (const [table, id] of [["tasks", scope.task], ["automations", scope.automation]] as const) {
-      if (id !== null && !this.engine.one(`select 1 from ${table} where id = ? and space_id = ?`, id, space)) fail(`${table.slice(0, -1)} ${id} does not exist in the space "${space}"`);
+    for (const [table, id, there] of [["tasks", scope.task, ""], ["automations", scope.automation, " and removed_at is null"]] as const) {
+      if (id !== null && !this.engine.one(`select 1 from ${table} where id = ? and space_id = ?${there}`, id, space)) fail(`${table.slice(0, -1)} ${id} does not exist in the space "${space}"`);
     }
     for (const key of Object.keys(input.for!)) if (!(key in scope)) fail(`a rule is not for a "${key}"; it is for an automation, a project or a task`);
     const conditions: unknown = input.conditions ?? {};

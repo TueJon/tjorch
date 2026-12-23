@@ -12,7 +12,7 @@ export type { DockRequest, Docks } from "./docks.js";
 export { Engine, type BriefData, type ClaimedTurn, type EngineOptions, type TurnOutcome } from "./engine.js";
 export { PROTOCOL, renderBrief, describeTurn } from "./brief.js";
 export { describeCheck, describeWait, waitKey, checkKey, canonical } from "./waits.js";
-export { Automations } from "./automations.js";
+export { Automations, MAX_EVENT } from "./automations.js";
 export { adapterOf, claudeAdapter, codexAdapter, genericAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
 export { runTurn, settle, type Launch, type RunContext, type RunningTurn, type Stop } from "./runner.js";
 export { MARKER, endMarked, insistEnded, newMarker, signalMarked, supervise, type Ended } from "./process.js";

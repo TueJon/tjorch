@@ -390,6 +390,22 @@ const MIGRATIONS: string[] = [
   update automations set docks = coalesce(json_extract(context, '$.options.with'), '[]') where json_extract(context, '$.provider') = 'agentdock';
   alter table automations drop column context;
   alter table rules add column space_id text references spaces(id);
+
+  -- What starts an automation. Only one of the kind 'schedule' has a schedule; SQLite cannot make a column nullable, so it is made anew.
+  alter table automations rename column schedule to old_schedule;
+  alter table automations add column schedule text;
+  alter table automations add column trigger text not null default 'schedule'; -- manual | schedule | event
+  alter table automations add column event text; -- the plugin's event it listens to, or null for a webhook of its own
+  alter table automations add column secret text; -- of the webhook
+  alter table automations add column removed_at text; -- its runs and tasks stay
+  update automations set schedule = old_schedule;
+  alter table automations drop column old_schedule;
+  alter table automations drop column questions_per_month;
+  alter table automation_runs add column event text; -- {key, payload}
+  create index automations_event on automations(event) where event is not null;
+  create trigger search_automation_removed after update of removed_at on automations when new.removed_at is not null begin
+    delete from search where rowid = new.id * 4 + 2;
+  end;
   `,
 ];
 

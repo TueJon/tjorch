@@ -197,6 +197,16 @@ describe("plugins", () => {
     expect(heard).toEqual(["now?"]);
   });
 
+  it("start the automations that listen to their events, and no other plugin can be listened to", async () => {
+    const s = await start({ plugins: ["./p.mjs"], maxParallel: 0, agents: { a: { command: "true" } } }, { "p.mjs": plugin(`api.onEvent((e) => { if (e.kind === "automation.changed") api.automations.event("push", { key: "7", payload: { branch: "main" } }); });`) });
+    await expect(s.api.createAutomation({ goal: "g", event: "q:push", writes: [] })).rejects.toThrow('there is no plugin "q" here that could send the event "q:push"; there are: p');
+    const { automation } = await s.api.createAutomation({ goal: "g", event: "p:push", writes: [] });
+    await s.api.setAutomationEnabled(automation.id, true); // the plugin hears of a second change and says the same again
+    await until(() => s.engine.listTasks().length > 0, "the task");
+    await sleep(100);
+    expect(s.engine.listTasks()).toMatchObject([{ automationId: automation.id, goal: expect.stringContaining('"branch": "main"') }]);
+  });
+
   it("that hang keep the server neither from working nor from stopping", async () => {
     const s = await start({ plugins: ["./p.mjs"], maxParallel: 0 }, { "p.mjs": plugin(`api.checks.register("c", { poll: () => new Promise(() => {}) }); api.onEvent(() => new Promise(() => {}));`) });
     const task = s.engine.createTask({ goal: "g", agent: "a", writes: [{ directory: folder() }] }, jo);

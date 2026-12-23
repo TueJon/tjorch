@@ -2,8 +2,8 @@ import { createReadStream, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Actor, NewTask, SearchHit, Space, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
-import { adapterOf, CommandError, pageLimit, readEntries, type Accounts, type AgentConfig, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
+import type { Actor, Automation, NewTask, SearchHit, Space, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
+import { adapterOf, CommandError, MAX_EVENT, pageLimit, readEntries, type Accounts, type AgentConfig, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
@@ -272,11 +272,24 @@ export function createApi(options: ApiOptions): Server {
   );
 
   // ---- automations
+  /** Whoever makes a webhook gets its secret with the answer. */
+  const withSecret = (automation: Automation) => ({ ...automations.detail(automation.id), ...(automation.webhook ? { secret: automations.secretOf(automation.id)! } : {}) });
+  /** What an automation names has to be here. A refusal takes the change back. */
+  const checked = (automation: Automation) => {
+    checkAgent(automation.agent);
+    const plugin = automation.event?.split(":")[0];
+    if (plugin !== undefined && !options.plugins().includes(plugin)) throw new CommandError("invalid_input", `there is no plugin "${plugin}" here that could send the event "${automation.event}"; there are: ${options.plugins().join(", ") || "none"}`);
+    return automation;
+  };
+  router.add("POST", "/webhooks/:id", (r) => {
+    const bearer = /^Bearer (.+)$/.exec(r.req.headers.authorization ?? "")?.[1];
+    const header = (name: string) => r.req.headers[name] as string | undefined;
+    const run = automations.webhook(Number(r.params.id), { body: r.text, bearer, signature: header("x-hub-signature-256"), key: header("idempotency-key") ?? header("webhook-id") ?? header("x-github-delivery") });
+    return { run: run.id, outcome: run.outcome }; // whoever sends events is told no more about what comes of them
+  }, { open: true, maxBody: MAX_EVENT });
   route("GET", "/automations", (r) => automations.page({ person: person(r), spaces: seen(r) }, paging(r)));
   route("POST", "/automations", ({ body, by }) => {
-    const automation = automations.create(body, by);
-    checkAgent(automation.agent);
-    return automations.detail(automation.id);
+    return withSecret(checked(automations.create(body, by)));
   });
   route("GET", "/automations/:id", (r) => automations.detail(id(r)));
   route("GET", "/automations/:id/runs", (r) => automations.runs(id(r), paging(r)));
@@ -286,9 +299,15 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/automations/:id/run", async (r) => ({ run: await automations.run(id(r), r.by, `manual:${r.key}`) }), { external: true });
   route("POST", "/automations/:id/:command", (r) => {
     const { command } = r.params;
+    if (command === "duplicate") return withSecret(automations.duplicate(id(r), r.by));
+    if (command === "secret") return withSecret(automations.renewSecret(id(r), r.by));
     if (command === "remove") return automations.remove(id(r), r.by), { ok: true };
-    if (command === "update") checkAgent(automations.update(id(r), r.body, r.by).agent);
-    else if (command === "enable" || command === "disable") automations.setEnabled(id(r), command === "enable", r.by);
+    if (command === "update") {
+      const had = automations.get(id(r)).webhook;
+      const updated = checked(automations.update(id(r), r.body, r.by));
+      return had ? automations.detail(updated.id) : withSecret(updated);
+    }
+    if (command === "enable" || command === "disable") automations.setEnabled(id(r), command === "enable", r.by);
     else throw new CommandError("not_found", `unknown automation command "${command}"`);
     return automations.detail(id(r));
   });

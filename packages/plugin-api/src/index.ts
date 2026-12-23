@@ -5,7 +5,7 @@
  * under `plugins` and runs inside the server process, so it is trusted code. Plugins import this
  * package only — never tjorch's internals — which is what keeps the core free to change.
  */
-import type { AccountState, AnswerInput, AnswerResult, Decision, DecisionInput, Identity, Message, NewTask, Reference, ReferenceInput, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
+import type { AccountState, AnswerInput, AnswerResult, AutomationEvent, Decision, DecisionInput, Identity, Message, NewTask, Reference, ReferenceInput, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
 
 export type * from "@tjorch/client";
 
@@ -59,6 +59,13 @@ export interface PluginApi {
   accounts: {
     /** Takes over the choice of the account a turn runs on. Only one plugin can do that. */
     register(choose: ChooseAccount): void;
+  };
+  automations: {
+    /**
+     * Something happened that automations may be waiting for: starts every one that listens to
+     * `<plugin>:<name>`, each once per `key`. The payload goes into the brief of the tasks, as data.
+     */
+    event(name: string, event: AutomationEvent): void;
   };
 
   /** This plugin's table from `config.toml` (`[plugin.<name>]`), or an empty object. */

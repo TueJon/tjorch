@@ -244,7 +244,7 @@ export interface HandBackRequest {
 }
 
 
-/** GET /automations/:id; POST /automations; POST /automations/:id/enable | disable | update */
+/** GET /automations/:id; POST /automations; POST /automations/:id/enable | disable | update | duplicate | secret */
 export interface AutomationDetail {
   automation: Automation;
   /** The latest, newest first. */
@@ -253,6 +253,22 @@ export interface AutomationDetail {
   findings: Finding[];
   /** Questions asked this month by the automation's tasks. */
   questionsThisMonth: number;
+  /**
+   * The secret of its webhook, only when it was made just now: with `POST /automations`, `duplicate`,
+   * `secret` (which replaces it), or the `update` that gave it a webhook.
+   */
+  secret?: string;
+}
+
+/**
+ * POST /webhooks/:id, the address in `Automation.webhook`: an event from outside, as a JSON object of
+ * at most 16 kB. It needs no login but the secret, as `Authorization: Bearer <secret>` or as the
+ * HMAC of the body in `X-Hub-Signature-256`, and a key in `Idempotency-Key`, `Webhook-Id` or
+ * `X-GitHub-Delivery`: the same event starts nothing twice.
+ */
+export interface WebhookResponse {
+  run: number;
+  outcome: AutomationRun["outcome"];
 }
 
 /** POST /automations/:id/update: `revision` is the one the edit was based on. */

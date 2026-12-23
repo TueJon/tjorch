@@ -1,5 +1,6 @@
 // Maps SQLite rows to the records in @tjorch/client. The only place that knows column names of results.
-import type { Answer, Attachment, Automation, CheckEvidence, Decision, Ending, Failure, Message, Reference, Rule, Session, Space, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
+import { API_PREFIX } from "@tjorch/client";
+import type { Answer, Attachment, Automation, AutomationTrigger, CheckEvidence, Decision, Ending, Failure, Message, Reference, Rule, Session, Space, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
 import { actorOf } from "./actors.js";
 import { describeWait } from "./waits.js";
 
@@ -198,7 +199,10 @@ export function rowToAutomation(r: Row): Automation {
   return {
     id: r.id as number,
     title: r.title as string,
-    schedule: r.schedule as string,
+    trigger: r.trigger as AutomationTrigger,
+    schedule: text(r.schedule),
+    event: text(r.event),
+    webhook: r.secret === null ? null : `${API_PREFIX}/webhooks/${r.id}`,
     timezone: text(r.timezone),
     goal: r.goal as string,
     agent: r.agent as string,
@@ -208,13 +212,13 @@ export function rowToAutomation(r: Row): Automation {
     probe: json<string[]>(r.probe),
     purpose: text(r.purpose),
     scope: text(r.scope),
-    questionsPerMonth: num(r.questions_per_month),
     remindAfterHours: r.remind_after_hours as number,
     catchUpMinutes: r.catch_up_minutes as number,
     project: text(r.project),
     person: r.person as string,
     enabled: r.enabled === 1,
     error: json(r.error),
+    removedAt: text(r.removed_at),
     revision: r.revision as number,
     createdAt: r.created_at as string,
   };

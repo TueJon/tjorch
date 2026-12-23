@@ -657,8 +657,14 @@ export interface Finding {
 export interface Automation {
   id: number;
   title: string;
-  /** Five-field cron expression, read in `timezone` or the server's local time. */
-  schedule: string;
+  /** What starts it. Every automation can be started by hand as well. */
+  trigger: AutomationTrigger;
+  /** With the trigger `schedule`: a five-field cron expression, read in `timezone` or the server's local time. */
+  schedule: string | null;
+  /** With the trigger `event`: the event of a plugin it listens to, `<plugin>:<name>`; null if it has a webhook of its own. */
+  event: string | null;
+  /** Where that webhook takes events, below the address of the server. */
+  webhook: string | null;
   /** An IANA time zone such as `Europe/Vienna`. */
   timezone: string | null;
   goal: string;
@@ -674,8 +680,7 @@ export interface Automation {
   purpose: string | null;
   /** What its tasks may do without asking. Goes into their brief. */
   scope: string | null;
-  /** Questions a month it may put to a person one by one; beyond that they are grouped per day. */
-  questionsPerMonth: number | null;
+
   /** How long a finding whose task is finished stays quiet while the probe goes on reporting it. */
   remindAfterHours: number;
   /** A run the server slept through is made up for this long; later it is recorded as missed. */
@@ -686,15 +691,31 @@ export interface Automation {
   enabled: boolean;
   /** Set after two failed runs in a row; cleared by the next good one. */
   error: { since: string; text: string } | null;
+  /** When it was deleted. It is in no list any more and starts nothing, but its runs and tasks can still be read. */
+  removedAt: string | null;
   revision: number;
   createdAt: string;
+}
+
+/** By hand only; at the times of a schedule; or by an event from a plugin or a webhook. */
+export type AutomationTrigger = "manual" | "schedule" | "event";
+
+/** Something that happened elsewhere and starts an automation. */
+export interface AutomationEvent {
+  /** Names the event: one that comes twice under the same key starts nothing the second time. */
+  key: string;
+  /** What the agent is told about it: a JSON object, at most 16 kB. */
+  payload?: Record<string, unknown>;
 }
 
 /** An automation as lists show it. */
 export type AutomationSummary = Automation & { lastRun: AutomationRun | null; questionsThisMonth: number };
 
 export interface NewAutomation {
-  schedule: string;
+  /** Default: what `schedule` or `event` says, else `manual`. The trigger `event` without an `event` gives it a webhook. */
+  trigger?: AutomationTrigger;
+  schedule?: string | null;
+  event?: string | null;
   goal: string;
   /** Default: that of the space, else of the server. */
   agent?: string;
@@ -707,7 +728,7 @@ export interface NewAutomation {
   probe?: string[] | null;
   purpose?: string | null;
   scope?: string | null;
-  questionsPerMonth?: number | null;
+
   /** Default 168, a week. */
   remindAfterHours?: number;
   /** Default 60. */
@@ -720,8 +741,10 @@ export interface NewAutomation {
 export interface AutomationRun {
   id: number;
   automationId: number;
-  /** The scheduled minute, or `manual:<time>`. */
+  /** The scheduled minute, `manual:<time>` or `event:<key>`. */
   slot: string;
+  /** What started it, if that was an event. */
+  event: AutomationEvent | null;
   at: string;
   outcome: AutomationOutcome;
   /** Runs before this one that did not happen because the server was not running. */

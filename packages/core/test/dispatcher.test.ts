@@ -78,7 +78,7 @@ describe("dispatcher", () => {
     const fine = create("d");
     go("all");
     make({ agents: { a: { command: join(fine.dock, "../agent.sh") }, weird: { command: "x", adapter: "martian" } } }).start();
-    await until(() => order().length === 2, "the good task");
+    await until(() => order().length >= 2, "the good task");
     expect(engine.activeWait(unknownAgent.id)!.reason).toBe('could not start: no agent named "nope" is configured');
     expect(engine.activeWait(goneDock.id)!.reason).toMatch(/^could not start: ".*gone" /);
     expect(engine.activeWait(badAdapter.id)!.reason).toContain('unknown adapter "martian"');

@@ -31,7 +31,7 @@ export class Decisions {
     const id = Number(
       engine.run(
         "insert into decisions (task_id, person, question, done, effect, risk, options, action, rule, group_key, evidence, premise, until, asked_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        taskId, person, q.question, q.done, q.effect, json(q.risk), JSON.stringify(q.options), json(q.action), q.rule, this.groupIfOverBudget(taskId, q.group), json(q.evidence), json(q.premise), until, engine.stamp(),
+        taskId, person, q.question, q.done, q.effect, json(q.risk), JSON.stringify(q.options), json(q.action), q.rule, q.group, json(q.evidence), json(q.premise), until, engine.stamp(),
       ).lastInsertRowid,
     );
     engine.park(taskId, { kind: "decision", reason: q.question, until, decisionId: id }, by);
@@ -266,17 +266,6 @@ export class Decisions {
     }
   }
 
-  /**
-   * An automation that has used up its questions for the month still asks: nothing is answered or
-   * hidden. Its further questions share one group per day, so they reach the person as one.
-   */
-  private groupIfOverBudget(taskId: number, group: string | null): string | null {
-    const task = this.engine.getTask(taskId);
-    if (task.automationId === null || task.urgent) return group;
-    const limit = this.engine.one("select questions_per_month n from automations where id = ?", task.automationId)?.n as number | null | undefined;
-    if (limit === null || limit === undefined) return group;
-    return this.askedThisMonth(task.automationId) < limit ? group : `automation:${task.automationId}:${this.engine.stamp().slice(0, 10)}`;
-  }
 
   /** Questions the tasks of an automation have asked in the current month (UTC). */
   askedThisMonth(automationId: number): number {

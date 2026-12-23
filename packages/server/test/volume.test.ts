@@ -23,7 +23,7 @@ beforeAll(async () => {
   server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: home }), maxParallel: 0, turnBudget: null, tickMs: 60_000, agents: { a: { command: "true" } }, log: () => {} });
   api = new TjorchClient({ url: server.url, token: server.operatorToken });
   const { engine, automations } = server;
-  const automation = automations.create({ schedule: "0 0 1 1 *", goal: "watch the sites", agent: "a", writes: [], questionsPerMonth: 4 }, jo);
+  const automation = automations.create({ schedule: "0 0 1 1 *", goal: "watch the sites", agent: "a", writes: [] }, jo);
   const ask: EndTurn = { kind: "ask", notes: "n", decision: { question: "Deploy version 2 of the shop?", options: [{ label: "Yes", recommended: true }, { label: "No" }], evidence: { reasoning: "r".repeat(5000) } } };
   engine.tx(() => {
     for (let i = 1; i <= DONE + OPEN; i++) {

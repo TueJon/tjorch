@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { person, service, TJORCH, within, type Accounts, type Checks, type Engine } from "@tjorch/core";
+import { person, service, TJORCH, within, type Accounts, type Checks, type Automations, type Engine } from "@tjorch/core";
 import { PLUGIN_API_VERSION, type Actor, type PluginApi, type PersonCommands, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
 import type { Authentication } from "./identity.js";
 
@@ -45,6 +45,7 @@ const MAX_TRIES = 5;
 export async function loadPlugins(options: {
   engine: Engine;
   checks: Checks;
+  automations: Automations;
   accounts: Accounts;
   authentication: Authentication;
   specifiers: string[];
@@ -81,6 +82,7 @@ export async function loadPlugins(options: {
         register: (name, check) => options.checks.register(`${plugin.name}:${name}`, check),
         signal: (name, args, result) => options.checks.signal(`${plugin.name}:${name}`, args, result),
       },
+      automations: { event: (name, event) => void options.automations.raise(`${plugin.name}:${name}`, event) },
       accounts: { register: (choose) => options.accounts.register(choose) },
 
       tasks: commands(engine, self),

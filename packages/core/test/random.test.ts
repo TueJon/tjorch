@@ -472,7 +472,7 @@ class World {
       if (state(taskId) !== "closed" && !read(taskId, `Question: ${question}`)) throw new Error(`BROKEN: no turn of task ${taskId} was told the answer to ${question}`);
     }
     for (const a of this.automations.list()) {
-      const schedule = parseCron(a.schedule);
+      const schedule = parseCron(a.schedule!);
       let due = 0;
       for (let minute = Math.floor(Date.parse(a.createdAt) / 60_000) + 1; minute <= servedUntil; minute++) if (isDue(schedule, new Date(minute * 60_000), a.timezone)) due++;
       const runs = engine.all("select outcome, missed from automation_runs where automation_id = ?", a.id);

@@ -197,7 +197,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
       automations.runDue();
     },
   });
-  const plugins = await loadPlugins({ engine, checks, accounts, authentication, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
+  const plugins = await loadPlugins({ engine, checks, automations, accounts, authentication, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
 
   pluginNames.push(...plugins.names);
   await dispatcher.start();

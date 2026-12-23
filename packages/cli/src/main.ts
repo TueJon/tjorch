@@ -77,14 +77,17 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch session attach <task id>                open the session in this terminal (detach with Ctrl-])
   tjorch session handback <task id> "<note>"     give it back; the note goes into the agent's next brief
 
-  tjorch automation new "<goal>" --schedule "<cron>" [--timezone <zone>] [--agent <name>]
+  tjorch automation new "<goal>" [--schedule "<cron>" [--timezone <zone>] | --webhook | --event <plugin>:<name>] [--agent <name>]
         [--space … --dock … --writes … as for a task] [--title <text>] [--project <name>] [--probe <program> --probe <argument> …] [--purpose <text>]
-        [--scope "<what its tasks may do without asking>"] [--questions <per month>]
-        [--remind-after <hours>] [--catch-up <minutes>]
-  tjorch automation update <id> [the same options, --goal <text>, --no-probe]
+        [--scope "<what its tasks may do without asking>"] [--remind-after <hours>] [--catch-up <minutes>]
+                                                 without a schedule, webhook or event it is started by hand
+  tjorch automation update <id> [the same options, --goal <text>, --no-probe, --manual]
   tjorch automation list
   tjorch automation show <id>                    purpose, scope, questions asked, runs with outcome and cost
-  tjorch automation enable|disable|run|remove <id>
+  tjorch automation enable|disable|run <id>
+  tjorch automation duplicate <id>               a copy, switched off
+  tjorch automation secret <id>                  a new secret for its webhook; the old one ends
+  tjorch automation remove <id>                  its runs and tasks can still be read
 
 A probe runs before any agent and prints one JSON line per finding: {"key": "…", "title": "…", "body": "…"}.
 A new key gets a task. While that is at work, and for a week after it, the same key starts nothing.
