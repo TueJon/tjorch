@@ -17,7 +17,7 @@ export function setup(options: EngineOptions = {}) {
   const claim = (taskId: number, native: string | null = "native-1"): ClaimedTurn => {
     const claimed = engine.claim(taskId, { adapter: "fake", cwd: engine.getTask(taskId).workspace });
     if (!claimed) throw new Error(`task ${taskId} could not be claimed`);
-    if (native !== null && claimed.turn.mode === "fresh") engine.noteSession(claimed.turn.id, `${native}-${claimed.session.id}`);
+    if (native !== null && claimed.turn.mode === "fresh") engine.noteProgress(claimed.turn.id, { nativeId: `${native}-${claimed.session.id}`, usage: null });
     return claimed;
   };
   /** Runs one whole turn that ends cleanly with `ending`. */

@@ -11,7 +11,7 @@ describe("between commands", () => {
     turn(task.id, { kind: "ask", decision: { question: "Publish?" } });
     engine.answer([{ decision: engine.activeWait(task.id)!.id, revision: 1, text: "do not publish" }], "jo");
     const crashed = claim(task.id); // the server dies before the agent has read anything
-    engine.endTurn(crashed.turn.id, { exit: "interrupted", failure: { kind: "restart" }, diagnostic: "the server stopped during the turn" });
+    engine.endTurn(crashed.turn.id, { exit: "interrupted", failure: { kind: "restart", planned: false }, diagnostic: "the server stopped during the turn" });
     const brief = renderBrief(engine.briefData(claim(task.id).turn.id));
     expect(brief).toContain("Answer: do not publish");
     expect(brief).toContain("Your previous turn was interrupted");

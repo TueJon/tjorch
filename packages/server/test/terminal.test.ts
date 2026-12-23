@@ -166,13 +166,13 @@ describe("terminal of a taken-over session", () => {
     await takeOver();
     const terminal = await connect();
     await until(() => terminal.screen().includes("interactive"), "the CLI");
-    const pid = engine.leftoverProcesses()[0]!.pid;
+    expect(engine.leftoverMarkers()).toHaveLength(1);
     expect(() => engine.handBack(task.id, "note", "jo")).toThrow(/terminal is still running/);
     await expect(api.handBack(session.id, " ")).rejects.toThrow(/with a note/);
     expect(engine.currentSession(task.id)!.terminal).toBe(true); // an empty note ends nothing
     const detail = await api.handBack(session.id, "Rebased by hand. Run the tests, then finish.");
     expect(detail.task.state).toBe("queued");
-    expect(() => process.kill(pid, 0)).toThrow(); // the CLI is gone before the agent may continue
+    expect(engine.currentSession(task.id)!.terminal).toBe(false); // the CLI is gone before the agent may continue
     await until(() => terminal.closed() !== null, "the client to be disconnected");
     await until(() => engine.listTurns(task.id).length === 2 && readEntries(home, engine.listTurns(task.id)[1]!.id).length > 0, "the next turn");
     const turn = engine.listTurns(task.id)[1]!;

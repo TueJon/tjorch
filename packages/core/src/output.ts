@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, type WriteStream } from "node:fs";
+import { dirname, join } from "node:path";
+import type { EntryBody } from "./adapters/types.js";
 import type { Entry } from "./types.js";
 
 /** Where the entries of a turn are stored: one JSON object per line. */
@@ -38,5 +39,33 @@ export class OutputHub {
     const set = this.listeners.get(turnId) ?? new Set();
     this.listeners.set(turnId, set.add(listener));
     return () => void set.delete(listener);
+  }
+}
+
+/** Numbers the entries of a turn, appends them to its file and tells the watchers. */
+export class Recorder {
+  private readonly out: WriteStream;
+  private seq = 0;
+  private broken = false;
+
+  constructor(private readonly turnId: number, file: string, private readonly hub?: OutputHub) {
+    mkdirSync(dirname(file), { recursive: true });
+    this.out = createWriteStream(file, { flags: "a" });
+    this.out.on("error", () => (this.broken = true)); // a full disk must not end the turn; it goes on unrecorded
+  }
+
+  /**
+   * Watchers hear of an entry only once it can be read from the file. Whoever connects reads the
+   * file first and then listens, so no entry can fall between the two.
+   */
+  write(body: EntryBody): void {
+    const entry = { seq: ++this.seq, at: new Date().toISOString(), ...body } as Entry;
+    if (this.broken) this.hub?.publish(this.turnId, entry);
+    else this.out.write(JSON.stringify(entry) + "\n", () => this.hub?.publish(this.turnId, entry));
+  }
+
+  /** Resolves when everything is on disk, or cannot be. */
+  close(): Promise<void> {
+    return new Promise((resolve) => (this.broken ? resolve() : (this.out.once("error", () => resolve()), this.out.end(() => resolve()))));
   }
 }

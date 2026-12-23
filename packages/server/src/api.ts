@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { API_PREFIX, type StatusResponse, type TaskDetail } from "@tjorch/client";
 import { CommandError, adapterOf, readEntries, type AgentConfig, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type TaskEvent, type WorkspaceProvider } from "@tjorch/core";
+import type { AllowedHosts } from "./hosts.js";
 
 export interface ApiOptions {
   engine: Engine;
@@ -18,8 +19,7 @@ export interface ApiOptions {
   dataDir: string;
   /** Secret for everything a person or client may do. Agents never get it. */
   operatorToken: string;
-  /** Host names the API answers to, e.g. ["127.0.0.1:4580", "localhost:4580"]. Others are refused. */
-  allowedHosts: string[];
+  allowed: AllowedHosts;
   agents: Record<string, AgentConfig>;
   defaultAgent?: string;
   plugins: () => string[];
@@ -219,23 +219,37 @@ export function createApi(options: ApiOptions): Server {
   // ---- streams
   route("GET", "/events", (ctx) => {
     const task = ctx.query.get("task") ? Number(ctx.query.get("task")) : undefined;
-    const after = Number(ctx.req.headers["last-event-id"] ?? ctx.query.get("after") ?? 0);
+    const given = ctx.req.headers["last-event-id"] ?? ctx.query.get("after");
     if (!wantsStream(ctx.req)) {
+      const after = Number(given ?? 0);
       const events = engine.events({ after, taskId: task, limit: Math.min(Number(ctx.query.get("limit") ?? 500), 2000) });
       return { events, cursor: events.at(-1)?.id ?? after };
     }
     const stream = openStream(ctx);
-    let cursor = after;
-    const flush = () => {
-      for (let batch = engine.events({ after: cursor, taskId: task }); batch.length; batch = engine.events({ after: cursor, taskId: task })) {
-        for (const event of batch) stream.send(event, event.id);
-        cursor = batch.at(-1)!.id;
+    // Without a cursor the stream starts now; the past is there for whoever asks for it.
+    let cursor = given === null || given === undefined ? engine.lastEventId() : Number(given);
+    let pumping = false;
+    // Live events only say "there is more"; the log is the single source, so nothing is skipped or
+    // doubled. A slow reader is waited for, and other requests get their turn between two batches.
+    const pump = async () => {
+      if (pumping) return;
+      pumping = true;
+      try {
+        while (stream.open()) {
+          const batch = engine.events({ after: cursor, taskId: task, limit: 200 });
+          if (!batch.length) break;
+          for (const event of batch) stream.send(event, event.id);
+          cursor = batch.at(-1)!.id;
+          await stream.drained();
+        }
+      } catch {
+        stream.end(); // the client connects again with its cursor
+      } finally {
+        pumping = false;
       }
     };
-    // Live events only say "there is more"; the log is the single source, so nothing is skipped or doubled.
-    const listener = (_event: TaskEvent) => flush();
-    stream.onClose(engine.onEvent(listener));
-    flush();
+    stream.onClose(engine.onEvent(() => void pump()));
+    void pump();
     return undefined;
   });
   route("GET", "/turns/:id/output", (ctx) => {
@@ -275,12 +289,12 @@ export function createApi(options: ApiOptions): Server {
     try {
       const url = new URL(req.url ?? "/", "http://local");
       // A browser page on another site can reach 127.0.0.1; the Host check stops DNS rebinding.
-      if (!options.allowedHosts.includes(req.headers.host ?? "")) return send(res, 403, { error: "host not allowed" });
+      if (!options.allowed.host(req.headers.host)) return send(res, 403, { error: "host not allowed" });
       // The UI itself is static and holds no data; everything it shows comes from the API below.
       const ui = req.method === "GET" ? UI_FILES[url.pathname] : undefined;
       if (ui) {
         res.writeHead(200, { "content-type": ui[1], "cache-control": "no-cache", "content-security-policy": "default-src 'self'; frame-ancestors 'none'", "x-content-type-options": "nosniff" });
-        return void createReadStream(join(UI_DIR, ui[0])).pipe(res);
+        return void createReadStream(join(UI_DIR, ui[0])).on("error", () => res.end()).pipe(res);
       }
       const match = routes.map((r) => ({ r, m: r.method === req.method ? r.pattern.exec(url.pathname) : null })).find((x) => x.m);
       if (!match) return send(res, 404, { error: "not found", code: "not_found" });
@@ -327,6 +341,9 @@ function openStream(ctx: Context) {
   });
   return {
     send: (data: unknown, eventId: number) => void res.write(`id: ${eventId}\ndata: ${JSON.stringify(data)}\n\n`),
+    open: () => !res.destroyed && !res.writableEnded,
+    /** Resolves when the client has taken what was sent so far, or is gone; never in the same moment. */
+    drained: () => new Promise<void>((resolve) => (res.writableNeedDrain && !res.destroyed ? (res.once("drain", resolve), res.once("close", resolve)) : setImmediate(resolve))),
     end: () => void res.end("event: end\ndata: {}\n\n"),
     onClose: (fn: () => void) => void cleanups.push(fn),
   };

@@ -312,7 +312,7 @@ export async function overviewCommand(command: string, args: string[]): Promise<
     case "events": {
       const { values } = parseArgs({ args, options: { follow: { type: "boolean" }, after: { type: "string" }, task: { type: "string" } } });
       const print = (e: { id: number; at: string; taskId: number | null; kind: string; actor: string; payload: unknown }) => out(`${e.id}  ${e.at}  ${e.taskId === null ? "-" : "task " + e.taskId}  ${e.kind}  ${e.actor}  ${JSON.stringify(e.payload)}`);
-      const after = Number(values.after ?? 0);
+      const after = values.after === undefined ? undefined : Number(values.after);
       if (values.follow) for await (const event of api.followEvents(after)) print(event);
       else for (const event of (await api.events({ after, task: values.task ? Number(values.task) : undefined })).events) print(event);
       return 0;

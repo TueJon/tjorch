@@ -28,7 +28,8 @@ interface ProbeResult {
  */
 export class Automations {
   private readonly now: () => Date;
-  private inFlight = new Map<number, Promise<unknown>>();
+  /** The run in progress, per automation. */
+  private active = new Map<number, { slot: string; done: Promise<void> }>();
 
   constructor(private readonly engine: Engine, private readonly options: AutomationsOptions = {}) {
     this.now = options.now ?? (() => new Date());
@@ -144,12 +145,15 @@ export class Automations {
 
   /**
    * Runs an automation now, outside its schedule. `slot` names the run; asking for the same slot
-   * again returns the run that exists.
+   * again returns the run that exists, and waits for it if it is still going on.
    */
   async run(id: number, actor = "local", slot = `manual:${this.engine.stamp()}`): Promise<AutomationRun> {
     const automation = this.get(id);
-    const existing = this.engine.db.prepare("select * from automation_runs where automation_id = ? and slot = ?").get(id, slot) as Row | undefined;
-    return existing ? this.rowToRun(existing) : this.execute(automation, slot, `${actor} via automation ${id}`);
+    const row = this.engine.one("select id from automation_runs where automation_id = ? and slot = ?", id, slot);
+    if (!row) return this.start(automation, slot, `${actor} via automation ${id}`);
+    const active = this.active.get(id);
+    if (active?.slot === slot) await active.done;
+    return this.getRun(row.id as number);
   }
 
   /**
@@ -163,34 +167,52 @@ export class Automations {
     for (const automation of this.list()) {
       try {
         if (!automation.enabled || automation.lastSlot === slot || !cronMatches(automation.schedule, now, automation.timezone)) continue;
-        this.engine.db.prepare("update automations set last_slot = ? where id = ?").run(slot, automation.id);
-        const run = this.execute(automation, slot, `automation ${automation.id}`).catch(() => {});
-        this.inFlight.set(automation.id, run);
-        void run.finally(() => this.inFlight.get(automation.id) === run && this.inFlight.delete(automation.id));
+        this.engine.run("update automations set last_slot = ? where id = ?", slot, automation.id);
+        this.start(automation, slot, `automation ${automation.id}`).catch(() => {});
       } catch {
         // One automation that cannot be read or claimed must not keep the others, or the dispatcher, from working.
       }
     }
   }
 
-  /** Resolves when no scheduled run is in progress. For tests and shutdown. */
-  async idle(): Promise<void> {
-    while (this.inFlight.size) await Promise.all(this.inFlight.values());
+  /** Runs that a stopped server left unfinished did not happen. Called once before the first tick. */
+  recover(): void {
+    this.engine.run("update automation_runs set outcome = 'error', output = 'the server stopped during this run' where outcome = 'running'");
   }
 
-  private async execute(a: Automation, slot: string, actor: string): Promise<AutomationRun> {
-    // A run while the previous one is still at work would only pile up the same finding.
-    const last = this.engine.db.prepare("select task_id from automation_runs where automation_id = ? and task_id is not null order by id desc limit 1").get(a.id) as { task_id: number } | undefined;
-    if (last && this.engine.getTask(last.task_id).state !== "done") return this.record(a, slot, actor, "skipped", { output: `task ${last.task_id} of the previous run is not done yet` });
+  /** Resolves when no run is in progress. For tests and shutdown. */
+  async idle(): Promise<void> {
+    while (this.active.size) await Promise.all([...this.active.values()].map((a) => a.done));
+  }
+
+  private getRun(id: number): AutomationRun {
+    return this.rowToRun(this.engine.one("select * from automation_runs where id = ?", id)!);
+  }
+
+  /** One run per automation at a time: a slow probe that overlaps with the next run would report the same finding twice. */
+  private async start(a: Automation, slot: string, actor: string): Promise<AutomationRun> {
+    const busy = this.active.get(a.id);
+    // The row comes first. From here on the slot is taken, whatever happens to the probe or the server.
+    const id = Number(this.engine.run("insert into automation_runs (automation_id, slot, at, outcome) values (?, ?, ?, 'running')", a.id, slot, this.engine.stamp()).lastInsertRowid);
+    if (busy) return this.finish(a, id, actor, "skipped", { output: "the run before is still going on" });
+    const run = this.execute(a, id, actor).finally(() => this.active.delete(a.id));
+    this.active.set(a.id, { slot, done: run.then(() => {}, () => {}) });
+    return run;
+  }
+
+  private async execute(a: Automation, runId: number, actor: string): Promise<AutomationRun> {
+    // A run while the previous one's task is still at work would only pile up the same finding.
+    const last = this.engine.one("select task_id from automation_runs where automation_id = ? and task_id is not null order by id desc limit 1", a.id);
+    if (last && this.engine.getTask(last.task_id as number).state !== "done") return this.finish(a, runId, actor, "skipped", { output: `task ${last.task_id} of the previous run is not done yet` });
     let finding = "";
     let probe: ProbeResult | null = null;
     if (a.probe) {
       probe = await this.probe(a);
-      if (probe.code === 0) return this.record(a, slot, actor, "quiet", { exitCode: 0 });
-      if (probe.code !== FINDING) return this.record(a, slot, actor, "error", { exitCode: probe.code, output: (probe.stderr.trim() || probe.stdout.trim() || "the probe printed nothing").slice(-MAX_OUTPUT) });
+      if (probe.code === 0) return this.finish(a, runId, actor, "quiet", { exitCode: 0 });
+      if (probe.code !== FINDING) return this.finish(a, runId, actor, "error", { exitCode: probe.code, output: (probe.stderr.trim() || probe.stdout.trim() || "the probe printed nothing").slice(-MAX_OUTPUT) });
       finding = probe.stdout.trim().slice(0, MAX_OUTPUT);
     }
-    return this.record(a, slot, actor, probe ? "finding" : "task", { exitCode: probe?.code ?? null, output: finding || null, goal: finding ? `${a.goal}\n\n## Finding\nThe probe of this automation reported:\n${finding}` : a.goal });
+    return this.finish(a, runId, actor, probe ? "finding" : "task", { exitCode: probe?.code ?? null, output: finding || null, goal: finding ? `${a.goal}\n\n## Finding\nThe probe of this automation reported:\n${finding}` : a.goal });
   }
 
   /** Runs the probe without a shell, in the workspace when that is a directory. Never rejects. */
@@ -205,8 +227,8 @@ export class Automations {
     });
   }
 
-  /** Writes the run, creates its task if it has one, and keeps the automation's error state, in one transaction. */
-  private record(a: Automation, slot: string, actor: string, outcome: AutomationOutcome, r: { exitCode?: number | null; output?: string | null; goal?: string }): AutomationRun {
+  /** Closes the run, creates its task if it has one, and keeps the automation's error state, in one transaction. */
+  private finish(a: Automation, runId: number, actor: string, outcome: AutomationOutcome, r: { exitCode?: number | null; output?: string | null; goal?: string }): AutomationRun {
     const { engine } = this;
     return engine.tx(() => {
       let taskId: number | null = null;
@@ -219,10 +241,8 @@ export class Automations {
           output = `the task could not be created: ${(err as Error).message}`;
         }
       }
-      const previous = engine.db.prepare("select outcome from automation_runs where automation_id = ? and outcome != 'skipped' order by id desc limit 1").get(a.id) as { outcome: string } | undefined;
-      const res = engine.db
-        .prepare("insert into automation_runs (automation_id, slot, at, outcome, exit_code, output, task_id) values (?, ?, ?, ?, ?, ?, ?)")
-        .run(a.id, slot, engine.stamp(), outcome, r.exitCode ?? null, output, taskId);
+      const previous = engine.db.prepare("select outcome from automation_runs where automation_id = ? and outcome not in ('skipped', 'running') order by id desc limit 1").get(a.id) as { outcome: string } | undefined;
+      engine.run("update automation_runs set outcome = ?, exit_code = ?, output = ?, task_id = ? where id = ?", outcome, r.exitCode ?? null, output, taskId, runId);
       if (outcome === "error" && previous?.outcome === "error" && a.error === null) {
         // Once is a hiccup and stays in the history. Twice in a row is a broken automation, and a person hears of it.
         engine.db.prepare("update automations set error = ? where id = ?").run(JSON.stringify({ since: engine.stamp(), text: output ?? "" }), a.id);
@@ -230,8 +250,8 @@ export class Automations {
       } else if (outcome !== "error" && outcome !== "skipped" && a.error !== null) {
         engine.db.prepare("update automations set error = null where id = ?").run(a.id);
       }
-      engine.emit(taskId, null, actor, "automation.run", { automationId: a.id, slot, outcome });
-      return this.rowToRun(engine.db.prepare("select * from automation_runs where id = ?").get(Number(res.lastInsertRowid)) as Row);
+      engine.emit(taskId, null, actor, "automation.run", { automationId: a.id, runId, outcome });
+      return this.getRun(runId);
     });
   }
 }

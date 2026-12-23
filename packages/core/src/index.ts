@@ -5,9 +5,12 @@ export { Engine, canonicalDirectory, normalizeDecision, type BriefData, type Cla
 export { PROTOCOL, renderBrief, describeTurn } from "./brief.js";
 export { describeWait, waitKey, checkKey, canonical } from "./waits.js";
 export { Automations } from "./automations.js";
-export { adapterOf, claudeAdapter, codexAdapter, genericAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
-export { runTurn, killLeftovers, processStart, type Launch, type RunContext, type RunningTurn } from "./runner.js";
-export { OutputHub, readEntries, turnOutputFile } from "./output.js";
+export { adapterOf, claudeAdapter, codexAdapter, genericAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser, type Quota } from "./adapters/index.js";
+export { runTurn, settle, type Launch, type RunContext, type RunningTurn, type Stop } from "./runner.js";
+export { MARKER, endMarked, supervise } from "./process.js";
+export { insist, within } from "./patience.js";
+export { agentEnvironment, type EnvironmentOptions } from "./environment.js";
+export { OutputHub, Recorder, readEntries, turnOutputFile } from "./output.js";
 export { directoryProvider, type DirectoryProviderOptions } from "./workspace.js";
 export { Checks, type ChecksOptions } from "./checks.js";
 export type { Argv, CheckProvider, CommandRequest, Lease, WorkspaceProvider } from "@tjorch/plugin-api";

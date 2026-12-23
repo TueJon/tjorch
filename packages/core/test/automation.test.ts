@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -157,6 +157,36 @@ describe("probes", () => {
     const slow = new Automations(setup().engine, { probeTimeoutSeconds: 0.2 });
     const b = slow.create({ ...daily, probe: probe("slow.sh", "sleep 5") });
     expect(await slow.run(b.id)).toMatchObject({ outcome: "error", output: expect.stringContaining("ran too long") });
+  });
+});
+
+describe("overlapping runs", () => {
+  it("never look at the same time: a slow probe does not report one finding twice", async () => {
+    const { engine, automations, daily, probe, setNow } = setup();
+    const a = automations.create({ ...daily, schedule: "* * * * *", probe: probe("slow-find.sh", "sleep 0.2; echo red; exit 10") });
+    automations.runDue();
+    setNow("2026-03-02T08:01:05");
+    automations.runDue();
+    await automations.idle();
+    expect(engine.listTasks()).toHaveLength(1);
+    expect(automations.detail(a.id).runs).toMatchObject([{ outcome: "skipped", output: "the run before is still going on" }, { outcome: "finding" }]);
+  });
+
+  it("asked for twice at once under one name happen once", async () => {
+    const { automations, daily, probe, dir } = setup();
+    const a = automations.create({ ...daily, probe: probe("count.sh", `echo x >> ${dir}/count; sleep 0.1`) });
+    const [one, two] = await Promise.all([automations.run(a.id, "jo", "manual:k"), automations.run(a.id, "jo", "manual:k")]);
+    expect(two).toEqual(one);
+    expect(one.outcome).toBe("quiet");
+    expect(readFileSync(join(dir, "count"), "utf8")).toBe("x\n");
+  });
+
+  it("cut off by a stopping server are recorded as failed", () => {
+    const { engine, automations, daily } = setup();
+    const a = automations.create(daily);
+    engine.run("insert into automation_runs (automation_id, slot, at, outcome) values (?, 's', 'then', 'running')", a.id);
+    automations.recover();
+    expect(automations.detail(a.id).runs[0]).toMatchObject({ outcome: "error", output: "the server stopped during this run" });
   });
 });
 

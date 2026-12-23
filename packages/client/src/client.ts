@@ -84,8 +84,8 @@ export class TjorchClient {
   removeAutomation = (id: number, o?: WriteOptions) => this.post<{ ok: true }>(`/automations/${id}/remove`, {}, o);
 
   events = (filter: { after?: number; task?: number; limit?: number } = {}) => this.get<EventsResponse>("/events", filter);
-  /** The event log as a stream, from `after` on. Ends when the connection does; call again with the last id. */
-  followEvents = (after = 0, signal?: AbortSignal) => this.stream<TaskEvent>(`/events?after=${after}`, signal);
+  /** The event log as a stream, after `after` or from now on. Ends when the connection does; call again with the last id. */
+  followEvents = (after?: number, signal?: AbortSignal) => this.stream<TaskEvent>(`/events${after === undefined ? "" : `?after=${after}`}`, signal);
   output = (turnId: number, after = 0) => this.get<OutputResponse>(`/turns/${turnId}/output`, { after });
   /** A turn's output as a stream: what is stored, then live entries until the turn ends. */
   followOutput = (turnId: number, after = 0, signal?: AbortSignal) => this.stream<Entry>(`/turns/${turnId}/output?after=${after}`, signal);

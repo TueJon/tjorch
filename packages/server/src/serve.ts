@@ -1,10 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Automations, Checks, Dispatcher, Engine, OutputHub, directoryProvider, openDb, type AgentConfig, type Limits, type WorkspaceProvider } from "@tjorch/core";
+import { Automations, Checks, Dispatcher, Engine, OutputHub, directoryProvider, openDb, within, type AgentConfig, type Limits, type WorkspaceProvider } from "@tjorch/core";
 import { createApi } from "./api.js";
+import { AllowedHosts } from "./hosts.js";
 import { loadPlugins, type PluginHost } from "./plugins.js";
 import { serveTerminals, Terminals } from "./terminal.js";
 
@@ -27,8 +29,14 @@ export interface ServeOptions {
   directories?: string[];
   /** Directory with the `tjorch` executable, put on every agent's PATH. */
   binDir?: string;
+  /** Names of further environment variables of the server that agents and terminals get; `NAME_*` for all with that beginning. */
+  passEnv?: string[];
+  /** Addresses under which a proxy, tunnel or VPN makes the server reachable, e.g. `https://tjorch.example.com`. */
+  publicUrls?: string[];
   tickMs?: number;
   run?: { killGraceMs?: number };
+  /** How long a stopping server waits for probes, checks and plugins. Default 5000. */
+  stopWithinMs?: number;
   /** Seconds between polls of a check that names no interval. Default 30. */
   checkIntervalSeconds?: number;
   /** Plugin modules: npm package names, or paths relative to the data directory. */
@@ -65,24 +73,18 @@ export function operatorToken(dataDir: string): string {
 }
 
 /**
- * One server per data directory: a second one would treat the first one's running agents as
- * leftovers. The lock names the owning process and is taken over only if that process is gone.
+ * One server per data directory: a second one would end the first one's running agents as leftovers.
+ * SQLite holds a lock of the operating system on the file, which is gone the moment the process is.
  */
 function lockDataDir(dataDir: string): () => void {
-  const file = join(dataDir, "server.lock");
-  if (existsSync(file)) {
-    const pid = Number(readFileSync(file, "utf8").trim());
-    let alive = false;
-    try {
-      process.kill(pid, 0);
-      alive = pid !== process.pid;
-    } catch {
-      // the previous server is gone
-    }
-    if (alive) throw new Error(`tjorch is already running on ${dataDir} (process ${pid})`);
+  const lock = new DatabaseSync(join(dataDir, "server.lock"));
+  try {
+    lock.exec("pragma locking_mode = exclusive; begin exclusive");
+  } catch {
+    lock.close();
+    throw new Error(`tjorch is already running on ${dataDir}`);
   }
-  writeFileSync(file, String(process.pid));
-  return () => rmSync(file, { force: true });
+  return () => lock.close();
 }
 
 /**
@@ -105,7 +107,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   let dispatcher!: Dispatcher;
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs });
 
-  const allowedHosts: string[] = [];
+  const allowed = new AllowedHosts(options.publicUrls);
   const api: Server = createApi({
     engine,
     automations,
@@ -117,19 +119,19 @@ export async function serve(options: ServeOptions): Promise<Running> {
     plugins: () => pluginNames,
     dataDir: options.dataDir,
     operatorToken: token,
-    allowedHosts,
+    allowed,
     agents: options.agents,
     defaultAgent: options.defaultAgent,
     version: VERSION,
   });
-  serveTerminals(api, { terminals, operatorToken: token, allowedHosts });
+  serveTerminals(api, { terminals, operatorToken: token, allowed });
   await new Promise<void>((resolve, reject) => {
     api.once("error", reject);
     api.listen(options.port ?? 4580, host, resolve);
   });
   const address = api.address();
   const port = typeof address === "object" && address ? address.port : options.port!;
-  allowedHosts.push(`${host}:${port}`, `localhost:${port}`);
+  allowed.add(`${host}:${port}`, `localhost:${port}`);
   const url = `http://${host}:${port}`;
   writeFileSync(join(options.dataDir, "url"), url + "\n");
 
@@ -141,6 +143,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     dataDir: options.dataDir,
     url,
     binDir: options.binDir,
+    passEnv: options.passEnv,
     hub,
     tickMs: options.tickMs,
     killGraceMs: options.run?.killGraceMs,
@@ -153,7 +156,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const plugins = await loadPlugins({ engine, checks, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   providers.push(...plugins.providers);
   pluginNames.push(...plugins.names);
-  dispatcher.start();
+  automations.recover();
+  await dispatcher.start();
   terminals.ready();
 
   return {
@@ -167,9 +171,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
     async close() {
       await dispatcher.stop();
       await terminals.closeAll();
-      await Promise.all([automations.idle(), checks.idle()]);
-      // Plugins get a moment to catch up; a hanging one must not keep the server from stopping.
-      await Promise.race([plugins.idle(), new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
+      // Probes, checks and plugins get a moment to finish; a hanging one must not keep the server from stopping.
+      await within(Promise.all([automations.idle(), checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));
       plugins.close();
       api.closeAllConnections();
       await new Promise<void>((resolve) => api.close(() => resolve()));

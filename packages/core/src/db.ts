@@ -35,10 +35,12 @@ const MIGRATIONS: string[] = [
     created_at text not null,
     updated_at text not null,
     queued_at text,
+    blocked text,
     revision integer not null default 1
   );
   create index tasks_state on tasks(state, urgent, queued_at);
   create index tasks_parent on tasks(parent_id);
+  create index tasks_automation on tasks(automation_id);
 
   create table sessions (
     id integer primary key autoincrement,
@@ -47,11 +49,9 @@ const MIGRATIONS: string[] = [
     native_id text,
     cwd text not null,
     owner text not null default 'agent',
-    native_totals text,
     context_tokens integer,
     resume_next integer not null default 0,
-    terminal_pid integer,
-    terminal_pid_started text,
+    terminal_marker text,
     created_at text not null,
     last_used_at text not null
   );
@@ -80,8 +80,8 @@ const MIGRATIONS: string[] = [
     cached_tokens integer,
     output_tokens integer,
     context_tokens integer,
-    pid integer,
-    pid_started text,
+    marker text not null,
+    silent_since text,
     unique (task_id, seq)
   );
   create unique index turns_one_active on turns(task_id) where ended_at is null;
@@ -99,6 +99,7 @@ const MIGRATIONS: string[] = [
     decision text,
     answer text,
     budget_of integer references tasks(id),
+    replaces integer references waits(id),
     created_at text not null,
     closed_at text,
     closed_cause text,
@@ -130,6 +131,7 @@ const MIGRATIONS: string[] = [
     at text not null
   );
   create index events_task on events(task_id, id);
+  create index events_turn on events(turn_id);
 
   create table receipts (
     actor text not null,
@@ -165,7 +167,7 @@ const MIGRATIONS: string[] = [
     automation_id integer not null references automations(id) on delete cascade,
     slot text not null,
     at text not null,
-    outcome text not null check (outcome in ('quiet','finding','task','error','skipped')),
+    outcome text not null,
     exit_code integer,
     output text,
     task_id integer references tasks(id),

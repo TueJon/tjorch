@@ -1,0 +1,27 @@
+/**
+ * What an agent gets of the server's own environment. Everything else (tokens of bots, credentials
+ * of plugins) stays with the server unless `passEnv` in the configuration names it.
+ */
+const PASSED = [
+  "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LANGUAGE", "LC_*", "TZ", "TERM", "COLORTERM", "TMPDIR", "XDG_*", "SSH_AUTH_SOCK",
+  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+];
+
+export interface EnvironmentOptions {
+  /** Further names to pass on; `NAME_*` passes all that begin with `NAME_`. */
+  passEnv?: string[];
+  /** Directory with the `tjorch` executable; put first on the PATH. */
+  binDir?: string;
+}
+
+/**
+ * The environment of a turn and of a terminal: what is passed on, then the agent's configuration,
+ * the workspace provider's additions and the identity, each over the one before.
+ */
+export function agentEnvironment(options: EnvironmentOptions, ...layers: Array<Record<string, string> | undefined>): Record<string, string> {
+  const names = [...PASSED, ...(options.passEnv ?? [])];
+  const passed = Object.entries(process.env).filter(([name]) => names.some((n) => (n.endsWith("*") ? name.startsWith(n.slice(0, -1)) : n === name)));
+  const env: Record<string, string> = Object.assign(Object.fromEntries(passed), ...layers);
+  if (options.binDir) env.PATH = [options.binDir, env.PATH].filter(Boolean).join(":");
+  return env;
+}

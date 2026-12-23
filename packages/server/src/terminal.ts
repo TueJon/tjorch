@@ -3,8 +3,10 @@ import type { Duplex } from "node:stream";
 import pty, { type IPty } from "node-pty";
 import { WebSocketServer, type WebSocket } from "ws";
 import { API_PREFIX, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
-import { CommandError, processStart, type Argv, type Engine } from "@tjorch/core";
+import { randomUUID } from "node:crypto";
+import { CommandError, MARKER, endMarked, insist, type Argv, type Engine } from "@tjorch/core";
 import { sameSecret } from "./api.js";
+import type { AllowedHosts } from "./hosts.js";
 
 export interface TerminalsOptions {
   engine: Engine;
@@ -57,7 +59,7 @@ export class Terminals {
     let terminal: Terminal | undefined;
     const early: TerminalClientMessage[] = [];
     const handle = (message: TerminalClientMessage) => {
-      if (!terminal) return void early.push(message);
+      if (!terminal) return void (early.length < 1000 && early.push(message));
       if (message.type === "control") return this.setController(terminal, socket);
       if (terminal.controller !== socket || !terminal.process) return; // watchers cannot type
       if (message.type === "input" && typeof message.data === "string") terminal.process.write(message.data);
@@ -67,13 +69,14 @@ export class Terminals {
         terminal.process.resize(terminal.cols, terminal.rows);
       }
     };
-    socket.on("message", (data) => {
+    const receive = (data: unknown) => {
       try {
         handle(JSON.parse(String(data)) as TerminalClientMessage);
       } catch {
-        // not a message of this protocol
+        // not a message of this protocol, or the CLI ended a moment ago
       }
-    });
+    };
+    socket.on("message", receive);
     if (!this.accepting) return socket.close(4503, "the server is starting or stopping; try again in a moment");
     try {
       terminal = await this.open(sessionId);
@@ -91,7 +94,7 @@ export class Terminals {
       t.clients.delete(socket);
       if (t.controller === socket) this.setController(t, [...t.clients][0] ?? null);
     });
-    early.forEach(handle);
+    early.forEach((message) => receive(JSON.stringify(message)));
   }
 
   private setController(terminal: Terminal, socket: WebSocket | null): void {
@@ -120,14 +123,18 @@ export class Terminals {
     const argv = await this.options.command(session.taskId);
     // Preparing the command took time; the server may be stopping, or the session handed back, by now.
     if (!this.accepting || engine.activeWait(session.taskId)?.kind !== "takeover") throw new CommandError("invalid_state", "the session is no longer taken over");
-    const env = { ...process.env, ...argv.env } as Record<string, string>;
-    // A person at the terminal is not a turn: no turn token, in whatever environment the server was started.
-    delete env.TJORCH_TURN;
-    delete env.TJORCH_TOKEN;
+    // Stored before anything is started, so that a crash leaves nothing the next server cannot find.
+    const marker = randomUUID();
+    engine.setTerminal(sessionId, marker);
     const terminal: Terminal = previous ?? { process: null, replay: "", clients: new Set(), controller: null, cols: 120, rows: 40, exited: Promise.resolve() };
-    const child = pty.spawn(argv.command, argv.args, { name: "xterm-256color", cwd: argv.cwd, env, cols: terminal.cols, rows: terminal.rows });
+    let child: IPty;
+    try {
+      child = pty.spawn(argv.command, argv.args, { name: "xterm-256color", cwd: argv.cwd, env: { ...argv.env, [MARKER]: marker }, cols: terminal.cols, rows: terminal.rows });
+    } catch (err) {
+      engine.setTerminal(sessionId, null);
+      throw err;
+    }
     terminal.process = child;
-    engine.setTerminal(sessionId, { pid: child.pid, startedAt: processStart(child.pid) });
     const limit = this.options.replayBytes ?? 256 * 1024;
     const broadcast = (message: TerminalServerMessage) => {
       const text = JSON.stringify(message);
@@ -138,15 +145,11 @@ export class Terminals {
       broadcast({ type: "output", data });
     });
     terminal.exited = new Promise((resolve) =>
-      child.onExit(({ exitCode }) => {
-        // The CLI is gone; whatever it started and left behind in its process group goes with it.
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          // nothing left
-        }
+      child.onExit(async ({ exitCode }) => {
+        // The CLI is gone; whatever it started and left behind goes with it.
+        await endMarked([marker]);
         terminal.process = null;
-        engine.setTerminal(sessionId, null);
+        await insist(`the end of the terminal of session ${sessionId} could not be stored`, () => engine.setTerminal(sessionId, null));
         broadcast({ type: "exit", code: exitCode });
         resolve();
       }),
@@ -197,19 +200,23 @@ export class Terminals {
  * WebSocket, so the operator token travels as a subprotocol (`token.<token>`) next to
  * `tjorch-terminal`; an Authorization header works too.
  */
-export function serveTerminals(server: Server, options: { terminals: Terminals; operatorToken: string; allowedHosts: string[] }): void {
-  const wss = new WebSocketServer({ noServer: true, handleProtocols: (protocols) => (protocols.has("tjorch-terminal") ? "tjorch-terminal" : false) });
+export function serveTerminals(server: Server, options: { terminals: Terminals; operatorToken: string; allowed: AllowedHosts }): void {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1_000_000, handleProtocols: (protocols) => (protocols.has("tjorch-terminal") ? "tjorch-terminal" : false) });
+  const path = new RegExp(`^${API_PREFIX}/sessions/(\\d+)/terminal$`);
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const refuse = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
-    const match = new RegExp(`^${API_PREFIX}/sessions/(\\d+)/terminal$`).exec(new URL(req.url ?? "/", "http://local").pathname);
-    if (!options.allowedHosts.includes(req.headers.host ?? "")) return refuse("403 Forbidden");
-    // A browser names the page that opens the socket. Only the server's own UI may; clients that are no browser send no Origin.
-    const origin = req.headers.origin;
-    if (origin !== undefined && !options.allowedHosts.includes(URL.parse(origin)?.host ?? "")) return refuse("403 Forbidden");
+    // A connection that breaks is an event, not an exception, but Node ends the process if nobody listens.
+    socket.on("error", () => socket.destroy());
+    const refuse = (status: string) => void socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+    // Only pages the server itself or a configured public address serves may open the socket; clients that are no browser send no Origin.
+    if (!options.allowed.host(req.headers.host) || !options.allowed.origin(req.headers.origin)) return refuse("403 Forbidden");
+    const match = path.exec((req.url ?? "").split("?")[0]!);
     if (!match) return refuse("404 Not Found");
     const offered = String(req.headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim());
     const token = offered.find((p) => p.startsWith("token."))?.slice(6) ?? (req.headers.authorization ?? "").replace(/^Bearer /, "");
     if (!sameSecret(token, options.operatorToken)) return refuse("401 Unauthorized");
-    wss.handleUpgrade(req, socket, head, (ws) => void options.terminals.attach(Number(match[1]), ws));
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on("error", () => ws.terminate());
+      options.terminals.attach(Number(match[1]), ws).catch(() => ws.terminate());
+    });
   });
 }

@@ -22,6 +22,7 @@ export function rowToTask(r: Row): Task {
     automationId: num(r.automation_id),
     state: r.state as Task["state"],
     urgent: r.urgent === 1,
+    blocked: text(r.blocked),
     notes: text(r.notes),
     result: text(r.result),
     budget: { turns: num(r.budget_turns), tokens: num(r.budget_tokens) },
@@ -49,6 +50,7 @@ export function rowToTurn(r: Row): Turn {
     reminder: r.reminder === 1,
     stopRequested: r.stop_requested === 1,
     autoResumed: r.auto_resumed === 1,
+    silentSince: text(r.silent_since),
     usage: r.input_tokens === null ? null : { inputTokens: r.input_tokens as number, cachedTokens: (r.cached_tokens as number | null) ?? 0, outputTokens: (r.output_tokens as number | null) ?? 0, contextTokens: num(r.context_tokens) },
   };
 }
@@ -97,7 +99,7 @@ export function rowToSession(r: Row): Session {
     lastUsedAt: r.last_used_at as string,
     contextTokens: num(r.context_tokens),
     createdAt: r.created_at as string,
-    terminal: r.terminal_pid !== null && r.terminal_pid !== undefined,
+    terminal: r.terminal_marker !== null,
   };
 }
 

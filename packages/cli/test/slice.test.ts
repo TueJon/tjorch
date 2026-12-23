@@ -157,7 +157,7 @@ async function slice(killServerInTheMiddle: boolean) {
     await until(() => !s.alive(agentPid!), "the leftover agent to be ended");
     await until(() => s.mergingPids().length === 2, "the task to continue after the restart");
     const after = (await s.api().task(1)).turns;
-    expect(after[2]).toMatchObject({ exit: "interrupted", failure: { kind: "restart" }, autoResumed: true });
+    expect(after[2]).toMatchObject({ exit: "interrupted", failure: { kind: "restart", planned: false }, autoResumed: true });
     expect(after[3]).toMatchObject({ mode: "resume", exit: null });
   }
   const live = s.api();

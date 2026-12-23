@@ -13,20 +13,34 @@ export interface AgentConfig {
   env?: Record<string, string>;
   /** Agents with the same account share one limit of parallel turns. Default: the agent's name. */
   account?: string;
-  /** The turn is ended as failed after this long. Default 120. */
+  /** A turn that prints nothing for this long is reported, and ended as failed. Defaults 15 and 30. */
+  silenceWarnMinutes?: number;
+  silenceStopMinutes?: number;
+  /** A turn is ended as failed after this long, however busy it is. Default 24 hours. */
   timeoutMinutes?: number;
 }
 
 /** An entry as the parser produces it; the runner numbers and dates it. */
 export type EntryBody = Entry extends infer E ? (E extends unknown ? Omit<E, "seq" | "at"> : never) : never;
 
-/** Reads the output of one turn, line by line. */
+/** What the provider says about an account: the share of its quota that is used, and when it starts anew. */
+export interface Quota {
+  used: number;
+  resetAt: string | null;
+}
+
+/** Reads the output of one turn, line by line. It may throw on a line it cannot read; the turn goes on. */
 export interface OutputParser {
   line(text: string, stream: "stdout" | "stderr"): EntryBody[];
   /** The id the CLI gave its conversation, as soon as a line carried it. */
   nativeId: string | null;
-  /** Called once when the process is gone. */
-  finish(): { usage: Usage | null; nativeTotals?: unknown; failure?: Failure };
+  /** Looks up what the output does not say, where the CLI keeps it elsewhere. Called now and then, and at the end. */
+  refresh?(): void;
+  /** Tokens of the turn so far; null while nothing is known. */
+  usage: Usage | null;
+  quota?: Quota | null;
+  /** Why the turn failed, in the agent CLI's own terms. */
+  failure?: Failure;
 }
 
 export interface Headless {
@@ -40,8 +54,8 @@ export interface AgentAdapter {
   id: string;
   /** Arguments of a headless turn. `resume` is the native session id to continue, or null for a fresh start. */
   headless(config: AgentConfig, brief: string, resume: string | null): Headless;
-  /** `previousTotals` is what `finish` returned as `nativeTotals` for the last turn of the resumed session. */
-  parser(previousTotals: unknown): OutputParser;
+  /** `env` is the environment the agent gets; it says where the CLI keeps its files. */
+  parser(turn: { resume: string | null; env: Record<string, string> }): OutputParser;
   /** Arguments that open the session for a person. Absent when the CLI has no such thing. */
   terminal?(config: AgentConfig, nativeId: string): string[];
 }
@@ -57,10 +71,16 @@ export function jsonLine(text: string): Record<string, any> | null {
   }
 }
 
-/** Output that is not part of the protocol (warnings, stderr) is kept as plain text. */
-export const plain = (text: string, stream: "stdout" | "stderr"): EntryBody[] => (text.trim() ? [{ type: "text", text, ...(stream === "stderr" ? { stream } : {}) }] : []);
+/** An ISO time from the seconds since 1970 a provider sent; null for anything that is no such time. */
+export function fromSeconds(value: unknown): string | null {
+  const date = new Date(typeof value === "number" ? value * 1000 : NaN);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
 
 const clip = (text: string, max = 8000) => (text.length > max ? `${text.slice(0, max)}\n… (${text.length - max} more characters)` : text);
+
+/** Output that is not part of the protocol (warnings, stderr) is kept as plain text. */
+export const plain = (text: string, stream: "stdout" | "stderr"): EntryBody[] => (text.trim() ? [{ type: "text", text: clip(text), ...(stream === "stderr" ? { stream } : {}) }] : []);
 
 /** Tool output as text, shortened: the full output lives in the agent's own transcript. */
 export function toolText(content: unknown): string {

@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { adapterOf, claudeAdapter, codexAdapter, genericAdapter, type EntryBody, type OutputParser } from "../src/index.js";
 
@@ -17,7 +20,7 @@ describe("claude adapter", () => {
   });
 
   it("parses text, tools, patches, errors and usage", () => {
-    const parser = claudeAdapter.parser(null);
+    const parser = claudeAdapter.parser({ resume: null, env: {} });
     expect(parser.nativeId).toBeNull();
     const entries = feed(parser, [
       { type: "system", subtype: "init", session_id: "s-1" },
@@ -34,22 +37,61 @@ describe("claude adapter", () => {
       { type: "error", text: "API Error: overloaded" },
       { type: "usage", usage: { inputTokens: 200, cachedTokens: 190, outputTokens: 12, contextTokens: 112 } },
     ]);
-    expect(parser.finish()).toEqual({ usage: { inputTokens: 200, cachedTokens: 190, outputTokens: 12, contextTokens: 112 }, failure: undefined });
+    expect(parser.usage).toEqual({ inputTokens: 200, cachedTokens: 190, outputTokens: 12, contextTokens: 112 });
+    expect(parser.failure).toBeUndefined();
   });
 
   it("keeps lines that are not JSON, and stderr, as text", () => {
-    const parser = claudeAdapter.parser(null);
+    const parser = claudeAdapter.parser({ resume: null, env: {} });
     expect(parser.line("warning: something", "stdout")).toEqual([{ type: "text", text: "warning: something" }]);
     expect(parser.line('{"type":"assistant"}', "stderr")).toEqual([{ type: "text", text: '{"type":"assistant"}', stream: "stderr" }]);
-    expect(parser.finish().usage).toBeNull();
+    expect(parser.usage).toBeNull();
   });
 
   it("reads a rejected rate limit as a spent quota with its reset time", () => {
-    const parser = claudeAdapter.parser(null);
+    const parser = claudeAdapter.parser({ resume: null, env: {} });
     feed(parser, [{ type: "rate_limit_event", rate_limit_info: { status: "allowed", resetsAt: 1 } }]);
-    expect(parser.finish().failure).toBeUndefined();
+    expect(parser.failure).toBeUndefined();
     feed(parser, [{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1767225600 } }]);
-    expect(parser.finish().failure).toEqual({ kind: "quota", resetAt: "2026-01-01T00:00:00.000Z" });
+    expect(parser.failure).toEqual({ kind: "quota", resetAt: "2026-01-01T00:00:00.000Z" });
+  });
+});
+
+describe("claude adapter, output of real sessions", () => {
+  // Claude Code 2.1.356, shortened.
+  const allowed = { type: "rate_limit_event", rate_limit_info: { status: "allowed", resetsAt: 1798002000, rateLimitType: "seven_day", unifiedWindows: { five_hour: { utilization: 0.2, resetsAt: 1797990000 }, seven_day: { utilization: 0.73, resetsAt: 1798002000, status: "allowed" } } } };
+  const rejected = { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1798002000, isUsingOverage: false } };
+  const message = (id: string, input: number, output: number) => ({ type: "assistant", message: { id, content: [{ type: "text", text: "ok" }], usage: { input_tokens: input, cache_read_input_tokens: 1000, output_tokens: output } }, parent_tool_use_id: null });
+  const result = (extra: object) => ({ type: "result", subtype: "success", is_error: false, api_error_status: null, result: "ok", ...extra });
+  const parse = (...lines: object[]) => {
+    const parser = claudeAdapter.parser({ resume: null, env: {} });
+    feed(parser, lines);
+    return parser;
+  };
+
+  it("knows how much of the quota is used, by the fullest window", () => {
+    expect(parse(allowed).quota).toEqual({ used: 0.73, resetAt: new Date(1798002000_000).toISOString() });
+    expect(parse(rejected).quota).toEqual({ used: 1, resetAt: new Date(1798002000_000).toISOString() });
+  });
+
+  it("counts no failure when the CLI went on after a rejected request and succeeded", () => {
+    expect(parse(rejected, result({})).failure).toBeUndefined();
+    expect(parse(rejected, result({ is_error: true, api_error_status: 429 })).failure).toMatchObject({ kind: "quota" });
+  });
+
+  it("tells trouble at the provider from an error of the task", () => {
+    expect(parse(result({ is_error: true, api_error_status: 529, result: "API Error: 529 Overloaded" })).failure).toEqual({ kind: "transient" });
+    expect(parse(result({ is_error: true, api_error_status: 400 })).failure).toBeUndefined();
+    expect(parse(result({ is_error: true, subtype: "error_max_turns" })).failure).toBeUndefined();
+  });
+
+  it("counts the requests of a turn that was cut off before its result, each once", () => {
+    const parser = parse(message("m1", 93_000, 10), message("m1", 93_000, 10), message("m2", 200, 40));
+    expect(parser.usage).toEqual({ inputTokens: 95_200, cachedTokens: 2000, outputTokens: 50, contextTokens: 1240 });
+  });
+
+  it("survives messages of another shape", () => {
+    expect(() => parse({ type: "assistant", message: { content: [null] } }, { type: "assistant" }, { type: "rate_limit_event" }, { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1767225600000000 } }, { type: "result" })).not.toThrow();
   });
 });
 
@@ -66,7 +108,7 @@ describe("codex adapter", () => {
   });
 
   it("parses messages, commands, file changes and errors", () => {
-    const parser = codexAdapter.parser(null);
+    const parser = codexAdapter.parser({ resume: null, env: {} });
     const entries = feed(parser, [
       { type: "thread.started", thread_id: "t-1" },
       { type: "turn.started" },
@@ -85,22 +127,71 @@ describe("codex adapter", () => {
     ]);
   });
 
-  it("stores the difference to the thread's last total, not the running total", () => {
-    const first = codexAdapter.parser(null);
+  /** A Codex home with a session file for a thread that began at the given time, as Codex 0.179 writes it. */
+  const home = (tokenCounts: Array<{ total: number[]; last: number[]; used?: number; resets?: number }>) => {
+    const dir = mkdtempSync(join(tmpdir(), "tjorch-codex-"));
+    const began = new Date(2026, 11, 22, 23, 41, 23);
+    const thread = `${began.getTime().toString(16).padStart(12, "0").replace(/^(.{8})/, "$1-")}-7a13-a4f9-90f2143d03cf`;
+    const day = join(dir, "sessions/2026/12/22");
+    mkdirSync(day, { recursive: true });
+    const tokens = ([input, cached, output]: number[]) => ({ input_tokens: input, cached_input_tokens: cached, output_tokens: output });
+    const write = (counts: typeof tokenCounts) =>
+      writeFileSync(
+        join(day, `rollout-2026-12-22T23-41-23-${thread}.jsonl`),
+        counts.map((c) => JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: tokens(c.total), last_token_usage: tokens(c.last) }, rate_limits: { primary: { used_percent: c.used ?? 10, resets_at: c.resets ?? 1798322326 }, secondary: null } } })).join("\n") + '\n{"type":"response_item"}\n',
+      );
+    write(tokenCounts);
+    return { env: { CODEX_HOME: dir }, thread, write };
+  };
+
+  it("takes the thread's total from before the turn off the total it reports", () => {
+    const first = codexAdapter.parser({ resume: null, env: {} });
     feed(first, [{ type: "turn.completed", usage: { input_tokens: 11_966, cached_input_tokens: 9600, output_tokens: 5 } }]);
-    const one = first.finish();
-    expect(one.usage).toEqual({ inputTokens: 11_966, cachedTokens: 9600, outputTokens: 5, contextTokens: 11_971 });
-    expect(one.nativeTotals).toEqual({ input: 11_966, cached: 9600, output: 5 });
-    // The resumed turn reports the total of the whole thread.
-    const second = codexAdapter.parser(one.nativeTotals);
+    expect(first.usage).toEqual({ inputTokens: 11_966, cachedTokens: 9600, outputTokens: 5, contextTokens: null });
+    const h = home([{ total: [11_966, 9600, 5], last: [11_966, 9600, 5] }]);
+    const second = codexAdapter.parser({ resume: h.thread, env: h.env });
     feed(second, [{ type: "turn.completed", usage: { input_tokens: 24_100, cached_input_tokens: 21_300, output_tokens: 45 } }]);
-    expect(second.finish()).toEqual({ usage: { inputTokens: 12_134, cachedTokens: 11_700, outputTokens: 40, contextTokens: 12_174 }, nativeTotals: { input: 24_100, cached: 21_300, output: 45 } });
+    expect(second.usage).toMatchObject({ inputTokens: 12_134, cachedTokens: 11_700, outputTokens: 40 });
   });
 
-  it("reports no usage and keeps the stored total when the turn never completed", () => {
-    const parser = codexAdapter.parser({ input: 10, cached: 0, output: 1 });
-    feed(parser, [{ type: "thread.started", thread_id: "t-1" }]);
-    expect(parser.finish()).toEqual({ usage: null, nativeTotals: undefined });
+  it("does not guess the usage of a resumed turn when the total from before it is unknown", () => {
+    const parser = codexAdapter.parser({ resume: "01a2a021-8e27-7a13-a4f9-90f2143d03cf", env: { CODEX_HOME: "/nonexistent" } });
+    feed(parser, [{ type: "turn.completed", usage: { input_tokens: 24_100, cached_input_tokens: 0, output_tokens: 45 } }]);
+    expect(parser.usage).toBeNull();
+  });
+
+  it("reads context, quota and the tokens so far from the session file, also in the middle of a turn", () => {
+    const h = home([]);
+    const parser = codexAdapter.parser({ resume: null, env: h.env });
+    feed(parser, [{ type: "thread.started", thread_id: h.thread }]);
+    parser.refresh!();
+    expect(parser.usage).toBeNull();
+    // Six requests of about 12,000 tokens: the turn used 72,000, the session holds 12,300.
+    h.write([{ total: [12_000, 0, 100], last: [12_000, 0, 100] }, { total: [72_000, 60_000, 900], last: [12_000, 11_000, 300], used: 48 }]);
+    parser.refresh!();
+    expect(parser.usage).toEqual({ inputTokens: 72_000, cachedTokens: 60_000, outputTokens: 900, contextTokens: 12_300 });
+    expect(parser.quota).toEqual({ used: 0.48, resetAt: new Date(1798322326_000).toISOString() });
+  });
+
+  it("knows a spent quota, with the reset time of the session file, and trouble that passes", () => {
+    const h = home([{ total: [10, 0, 1], last: [10, 0, 1], used: 100, resets: 1798322326 }]);
+    const failure = (message: string, env: Record<string, string> = {}) => {
+      const parser = codexAdapter.parser({ resume: null, env });
+      feed(parser, [{ type: "thread.started", thread_id: h.thread }, { type: "error", message }, { type: "turn.failed", error: { message } }]);
+      parser.refresh!();
+      return parser.failure;
+    };
+    expect(failure("You've hit your usage limit. Upgrade to Pro (https://…) or try again later.", h.env)).toEqual({ kind: "quota", resetAt: new Date(1798322326_000).toISOString() });
+    expect(failure("You've hit your usage limit.", { CODEX_HOME: "/nonexistent" })).toEqual({ kind: "quota", resetAt: null });
+    expect(failure("stream disconnected before completion: response.completed not received")).toEqual({ kind: "transient" });
+    expect(failure("Selected model is at capacity. Please try a different model.")).toEqual({ kind: "transient" });
+    expect(failure("The model `gpt-0` does not exist")).toBeUndefined();
+  });
+
+  it("counts no failure when Codex reconnected and finished", () => {
+    const parser = codexAdapter.parser({ resume: null, env: {} });
+    feed(parser, [{ type: "error", message: "stream disconnected before completion" }, { type: "turn.completed", usage: { input_tokens: 5, output_tokens: 1 } }]);
+    expect(parser.failure).toBeUndefined();
   });
 });
 
@@ -109,7 +200,7 @@ describe("generic adapter", () => {
     expect(adapterOf({ command: "x" })).toBe(genericAdapter);
     expect(adapterOf({ command: "x", adapter: "nope" })).toBeNull();
     expect(genericAdapter.terminal).toBeUndefined();
-    const parser = genericAdapter.parser(null);
+    const parser = genericAdapter.parser({ resume: null, env: {} });
     expect(parser.line('{"session_id":"x"}', "stdout")).toEqual([{ type: "text", text: '{"session_id":"x"}' }]);
     expect(parser.nativeId).toBeNull();
   });

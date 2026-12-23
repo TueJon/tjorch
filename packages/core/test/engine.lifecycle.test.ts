@@ -136,7 +136,7 @@ describe("task lifecycle", () => {
 
   it("enforces foreign keys and refuses a database of tjorch 0.1", () => {
     const { engine } = setup();
-    expect(() => engine.db.prepare("insert into turns (task_id, seq, agent, token_hash, started_at) values (999, 1, 'a', 'h', 'now')").run()).toThrow(/FOREIGN KEY/);
+    expect(() => engine.db.prepare("insert into turns (task_id, seq, agent, token_hash, marker, started_at) values (999, 1, 'a', 'h', 'm', 'now')").run()).toThrow(/FOREIGN KEY/);
     const { root } = setup();
     for (const version of [1, 11]) {
       // 1: tjorch 0.1. 11: a database from while this version was being built, with another shape under the same number.

@@ -97,4 +97,40 @@ describe("checks", () => {
     engine.tick();
     expect(engine.findWait(1)!.closedCause).toBe("deadline");
   });
+
+  it("does not lose a signal that arrives while the check is being polled", async () => {
+    const { engine, checks, park } = harness();
+    let done = false;
+    checks.register("ci:run", {
+      intervalSeconds: 3600,
+      poll: async () => {
+        const seen = done; // looks before the change …
+        await new Promise((r) => setTimeout(r, 30));
+        return { done: seen };
+      },
+    });
+    const task = park("a", { pr: 1 });
+    checks.poll();
+    await new Promise((r) => setTimeout(r, 10));
+    done = true;
+    checks.signal("ci:run"); // … and the webhook arrives before it has answered
+    await new Promise((r) => setTimeout(r, 120));
+    expect(engine.getTask(task.id).state).toBe("queued");
+  });
+
+  it("gives up on a poll that never answers and polls again", async () => {
+    const { engine, create, turn, later } = harness();
+    const checks = new Checks(engine, { intervalSeconds: 0, timeoutSeconds: 0.03 });
+    let hangs = true;
+    checks.register("ci:run", { poll: () => (hangs ? new Promise(() => {}) : Promise.resolve({ done: true })) });
+    const task = create();
+    turn(task.id, { kind: "wait", reason: "ci", check: { name: "ci:run" }, until: later(3_600_000) });
+    checks.poll();
+    await checks.idle();
+    expect(engine.activeWait(task.id)!.evidence!.error).toBe('the check "ci:run" did not answer within 0.03 seconds');
+    hangs = false;
+    checks.poll();
+    await checks.idle();
+    expect(engine.getTask(task.id).state).toBe("queued");
+  });
 });

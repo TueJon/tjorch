@@ -19,14 +19,22 @@ export type WaitKind = "decision" | "time" | "task" | "children" | "check" | "pe
 export type TurnExit = "ok" | "failed" | "stopped" | "interrupted";
 
 /**
- * Why a turn did not end cleanly, when the cause is known. `quota`, `restart` and `killed` are not
- * the task's fault: the task resumes by itself, once. Everything else goes to a person.
+ * Why a turn did not end cleanly, when the cause is known. The first four are not the task's fault,
+ * so it continues by itself, a limited number of times. Everything else goes to a person.
  */
 export type Failure =
+  /** The account's quota is used up. It continues at `resetAt`; without a known reset a person decides. */
   | { kind: "quota"; resetAt: string | null }
-  | { kind: "restart" }
+  /** The provider was overloaded or the connection broke. */
+  | { kind: "transient" }
+  /** The server stopped during the turn: `planned` when it was asked to, otherwise it crashed. */
+  | { kind: "restart"; planned: boolean }
   | { kind: "killed"; signal: string }
   | { kind: "timeout" }
+  /** The agent printed nothing for too long. */
+  | { kind: "silence" }
+  /** The token budget was used up in the middle of the turn. */
+  | { kind: "budget" }
   | { kind: "error" };
 
 export type RiskLevel = "low" | "medium" | "high";
@@ -126,6 +134,8 @@ export interface Task {
   state: TaskState;
   /** Urgent tasks start before all others. */
   urgent: boolean;
+  /** Why a queued task does not start although it could be its turn; null when nothing but a free slot is missing. */
+  blocked: string | null;
   /** The agent's own notes for whoever continues, saved by a checkpoint or with the end of a turn. */
   notes: string | null;
   result: string | null;
@@ -167,6 +177,8 @@ export interface Turn {
   stopRequested: boolean;
   /** True when this failed turn was resumed without a person. */
   autoResumed: boolean;
+  /** Set while the agent has printed nothing for an unusually long time. */
+  silentSince: string | null;
   /** Null when the agent reported none: unknown, which is not the same as nothing. Budgets can only count what is known. */
   usage: Usage | null;
 }
@@ -194,7 +206,7 @@ export interface Wait {
   sentence: string;
 }
 
-export type WakeCause = "answered" | "due" | "deadline" | "check" | "resumed" | "message" | "takeover" | "handback";
+export type WakeCause = "answered" | "due" | "deadline" | "check" | "resumed" | "message" | "takeover" | "handback" | "budget";
 
 export interface CheckEvidence {
   at: string;
@@ -279,11 +291,11 @@ export type Entry = { seq: number; at: string } & (
 );
 
 /**
- * How one run of an automation went: the probe found nothing (`quiet`), found something and a task
+ * How one run of an automation went (or `running`): the probe found nothing (`quiet`), found something and a task
  * was created (`finding`), a task was created without a probe (`task`), the probe or the creation
  * of the task failed (`error`), or the run was left out because the last one is still at work (`skipped`).
  */
-export type AutomationOutcome = "quiet" | "finding" | "task" | "error" | "skipped";
+export type AutomationOutcome = "running" | "quiet" | "finding" | "task" | "error" | "skipped";
 
 /** A schedule that creates ordinary tasks, optionally only when a probe command finds something. */
 export interface Automation {

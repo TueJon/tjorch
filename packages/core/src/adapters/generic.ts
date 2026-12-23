@@ -14,5 +14,5 @@ export const genericAdapter: AgentAdapter = {
     // A function as replacement: the brief goes in as it is, also where it contains "$&" or "$1".
     return { args: args.map((a) => a.replaceAll("{prompt}", () => brief)), stdin: inArgs ? null : brief };
   },
-  parser: () => ({ nativeId: null, line: plain, finish: () => ({ usage: null }) }),
+  parser: () => ({ nativeId: null, line: plain, usage: null }),
 };

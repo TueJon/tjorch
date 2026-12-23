@@ -10,7 +10,7 @@ describe("sessions", () => {
     const task = create();
     const c = claim(task.id, null);
     expect(c.session).toMatchObject({ adapter: "fake", nativeId: null, cwd: task.workspace, owner: "agent", contextTokens: null });
-    engine.noteSession(c.turn.id, "abc-123"); // stored at once, long before the turn ends
+    engine.noteProgress(c.turn.id, { nativeId: "abc-123", usage: null }); // stored at once, long before the turn ends
     expect(engine.currentSession(task.id)!.nativeId).toBe("abc-123");
     engine.endWith(c.turn.id, c.token, fresh);
     engine.endTurn(c.turn.id, { exit: "ok", usage: usage(12_000, 300) });
@@ -70,18 +70,6 @@ describe("sessions", () => {
     engine.resume(other.id);
     expect(engine.claim(other.id, { adapter: "another", cwd: other.workspace })!.turn.mode).toBe("fresh");
   });
-
-  it("hands the adapter's stored totals to a resumed turn only", () => {
-    const { create, again, claim, clock } = setup();
-    const task = create();
-    again(task.id, { exit: "ok", usage: usage(1000), nativeTotals: { input: 1000 } });
-    const resumed = claim(task.id);
-    expect(resumed.nativeTotals).toEqual({ input: 1000 });
-    const other = create("other", { workspace: "o" });
-    again(other.id, { exit: "ok", usage: usage(1000), nativeTotals: { input: 1000 } });
-    clock.advance(3_600_000);
-    expect(claim(other.id).nativeTotals).toBeNull();
-  });
 });
 
 describe("brief", () => {
@@ -136,7 +124,7 @@ describe("budgets", () => {
     turn(task.id, fresh);
     expect(engine.claim(task.id, { adapter: "fake", cwd: task.workspace })).toBeNull();
     expect(engine.getTask(task.id).state).toBe("waiting");
-    expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "the budget of 2 turns of this task is used up" });
+    expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "the budget of 2 turns is used up" });
   });
 
   it("counts the turns and tokens of tasks created from the task", () => {
@@ -152,7 +140,52 @@ describe("budgets", () => {
     expect(engine.subtreeUsage(parent.id)).toEqual({ turns: 2, tokens: 10_100 });
     // The second child cannot start: the budget of the task it was created from is spent.
     expect(engine.claim(grandchildHolder.id, { adapter: "fake", cwd: parent.workspace })).toBeNull();
-    expect(engine.activeWait(grandchildHolder.id)!.reason).toBe(`the budget of 10000 tokens of task ${parent.id}, which this task was created from, is used up`);
+    expect(engine.activeWait(parent.id)).toMatchObject({ kind: "person", reason: "the budget of 10000 tokens is used up" });
+  });
+
+  it("asks a person once for a spent budget, however many tasks hang on it, and goes on where it was", () => {
+    const { engine, create, claim } = setup({ turnBudget: 1 });
+    const parent = create("parent");
+    const c = claim(parent.id);
+    const children = [1, 2, 3, 4].map((n) => engine.createChildTask(c.turn.id, c.token, { goal: `part ${n}` }));
+    engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "the parts", forChildren: true });
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    const start = (id: number) => engine.claim(id, { adapter: "fake", cwd: parent.workspace });
+    for (const child of children) expect(start(child.id)).toBeNull();
+    expect(engine.listTasks({ state: "waiting" }).map((t) => t.id)).toEqual([parent.id]);
+    expect(engine.getTask(children[0]!.id)).toMatchObject({ state: "queued", blocked: `the budget of task ${parent.id} is used up` });
+    engine.resume(parent.id, "jo");
+    expect(engine.activeWait(parent.id)).toMatchObject({ kind: "children", reason: "the parts" });
+    expect(start(children[0]!.id)).not.toBeNull();
+    expect(engine.getTask(children[0]!.id).blocked).toBeNull();
+  });
+
+  it("is refilled by a person's reply and by reopening, too", () => {
+    const { engine, create, turn, claim } = setup({ turnBudget: 1 });
+    const task = create();
+    turn(task.id, fresh);
+    expect(engine.claim(task.id, { adapter: "fake", cwd: task.workspace })).toBeNull();
+    engine.message(task.id, "yes, go on", "jo");
+    const c = claim(task.id);
+    engine.endWith(c.turn.id, c.token, { kind: "done", result: "r" });
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    engine.reopen(task.id, "one more thing", "jo");
+    expect(claim(task.id).turn.seq).toBe(3);
+  });
+
+  it("stops a turn whose tokens run out in the middle, unless it has already chosen its ending", () => {
+    const { engine, create, claim } = setup();
+    const task = create("t", { budget: { tokens: 1000 } });
+    const c = claim(task.id);
+    const progress = (tokens: number) => engine.noteProgress(c.turn.id, { nativeId: "n", usage: usage(tokens) }).overBudget;
+    expect(progress(900)).toBeNull();
+    expect(progress(1200)).toBe("the budget of 1000 tokens is used up");
+    engine.endTurn(c.turn.id, { exit: "failed", diagnostic: "the budget of 1000 tokens is used up", failure: { kind: "budget" } });
+    expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "the budget of 1000 tokens is used up" });
+    engine.resume(task.id, "jo");
+    const next = claim(task.id);
+    engine.endWith(next.turn.id, next.token, { kind: "done", result: "r" });
+    expect(engine.noteProgress(next.turn.id, { nativeId: "n", usage: usage(5000) }).overBudget).toBeNull();
   });
 
   it("is refilled only by a person sending the stopped task back to work", () => {
@@ -203,7 +236,7 @@ describe("urgent", () => {
 });
 
 describe("failures that are not the task's fault", () => {
-  const interrupted = { exit: "interrupted", failure: { kind: "restart" }, diagnostic: "the server stopped during the turn" } as const;
+  const interrupted = { exit: "interrupted", failure: { kind: "restart", planned: false }, diagnostic: "the server crashed during the turn" } as const;
 
   it("resume by themselves once after a server restart, in the same session", () => {
     const { engine, create, claim, clock } = setup();
@@ -214,7 +247,7 @@ describe("failures that are not the task's fault", () => {
     clock.advance(3 * 3_600_000); // long after the 30 minutes: a fresh agent would repeat unknown work
     const second = claim(task.id);
     expect(second.turn.mode).toBe("resume");
-    expect(renderBrief(engine.briefData(second.turn.id))).toContain("Your previous turn was interrupted: the server stopped during the turn");
+    expect(renderBrief(engine.briefData(second.turn.id))).toContain("Your previous turn was interrupted: the server crashed during the turn");
     // The second time in a row is a person's call.
     expect(engine.endTurn(second.turn.id, interrupted).state).toBe("waiting");
     expect(engine.activeWait(task.id)!.kind).toBe("person");
@@ -226,6 +259,31 @@ describe("failures that are not the task's fault", () => {
     engine.endTurn(claim(task.id).turn.id, interrupted);
     turn(task.id, fresh);
     expect(engine.endTurn(claim(task.id).turn.id, interrupted).state).toBe("queued");
+  });
+
+  it("do not count a planned stop of the server: two deployments in one long turn are nobody's fault", () => {
+    const { engine, create, claim } = setup();
+    const task = create();
+    for (let i = 0; i < 4; i++) {
+      expect(engine.endTurn(claim(task.id).turn.id, { exit: "interrupted", failure: { kind: "restart", planned: true } }).state).toBe("queued");
+    }
+    expect(engine.endTurn(claim(task.id).turn.id, interrupted).state).toBe("queued"); // the one crash is still free
+    expect(engine.endTurn(claim(task.id).turn.id, interrupted).state).toBe("waiting");
+  });
+
+  it("try again after trouble at the provider: after 1, 5 and 15 minutes, then a person decides", () => {
+    const { engine, create, claim, clock } = setup();
+    const task = create();
+    for (const minutes of [1, 5, 15]) {
+      engine.endTurn(claim(task.id).turn.id, { exit: "failed", failure: { kind: "transient" }, diagnostic: "overloaded" });
+      const wait = engine.activeWait(task.id)!;
+      expect(wait.kind).toBe("time");
+      expect(Math.round((Date.parse(wait.wakeAt!) - Date.parse(wait.createdAt)) / 60_000)).toBe(minutes);
+      clock.advance(minutes * 60_000);
+      engine.tick();
+    }
+    engine.endTurn(claim(task.id).turn.id, { exit: "failed", failure: { kind: "transient" }, diagnostic: "overloaded" });
+    expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "the turn failed: overloaded" });
   });
 
   it("wait for the quota to reset when the reset time is known", () => {
@@ -264,7 +322,7 @@ describe("failures that are not the task's fault", () => {
     const { engine, create, claim } = setup();
     const task = create();
     engine.endTurn(claim(task.id, null).turn.id, interrupted);
-    expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "the turn was interrupted: the server stopped during the turn" });
+    expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "the turn was interrupted: the server crashed during the turn" });
   });
 
   it("leave everything else to a person: errors and timeouts", () => {
@@ -288,7 +346,7 @@ describe("failures that are not the task's fault", () => {
     expect(engine.recover()).toBe(0);
     expect(engine.getTask(a.id).state).toBe("queued");
     expect(engine.getTask(b.id).state).toBe("waiting");
-    expect(engine.listTurns(a.id)[0]).toMatchObject({ exit: "interrupted", failure: { kind: "restart" } });
+    expect(engine.listTurns(a.id)[0]).toMatchObject({ exit: "interrupted", failure: { kind: "restart", planned: false } });
   });
 });
 
@@ -370,7 +428,7 @@ describe("take over and hand back", () => {
     const task = create();
     again(task.id);
     engine.takeOver(task.id, "now", "jo");
-    engine.setTerminal(engine.currentSession(task.id)!.id, { pid: 4242, startedAt: "x" });
+    engine.setTerminal(engine.currentSession(task.id)!.id, "marker-1");
     expect(engine.recover()).toBe(0);
     expect(engine.activeWait(task.id)!.kind).toBe("takeover");
     expect(engine.currentSession(task.id)).toMatchObject({ owner: "person:jo", terminal: false });
@@ -383,11 +441,23 @@ describe("take over and hand back", () => {
     turn(task.id, fresh);
     engine.takeOver(task.id, "now", "jo");
     const session = engine.currentSession(task.id)!;
-    engine.setTerminal(session.id, { pid: 4242, startedAt: "x" });
-    expect(engine.leftoverProcesses()).toEqual([{ pid: 4242, startedAt: "x" }]);
+    engine.setTerminal(session.id, "marker-1");
+    expect(engine.leftoverMarkers()).toEqual(["marker-1"]);
     expect(() => engine.handBack(task.id, "done", "jo")).toThrow(/terminal is still running/);
     engine.setTerminal(session.id, null);
     expect(engine.handBack(task.id, "done", "jo").state).toBe("queued");
+  });
+
+  it("does not send the reminder for a missing ending after a person has worked on the task", () => {
+    const { engine, create, claim } = setup();
+    const task = create();
+    const c = claim(task.id);
+    engine.takeOver(task.id, "after_turn", "jo");
+    engine.endTurn(c.turn.id, { exit: "ok" }); // without an ending
+    engine.handBack(task.id, "rebased; now implement step 2", "jo");
+    const next = claim(task.id);
+    expect(next.turn.reminder).toBe(false);
+    expect(renderBrief(engine.briefData(next.turn.id))).not.toContain("Do not redo the work");
   });
 
   it("needs a session the agent CLI has named", () => {

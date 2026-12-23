@@ -1,23 +1,25 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Engine, OutputHub, adapterOf, killLeftovers, openDb, processStart, readEntries, renderBrief, runTurn, type AgentConfig, type Entry, type RunningTurn } from "../src/index.js";
+import { Engine, OutputHub, adapterOf, agentEnvironment, endMarked, openDb, readEntries, renderBrief, runTurn, type AgentConfig, type Entry, type RunningTurn } from "../src/index.js";
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-runner-"));
   const engine = new Engine(openDb(":memory:"));
   const task = engine.createTask({ goal: "say hello", workspace: dir, agent: "sh" });
   const hub = new OutputHub();
-  const start = (agent: AgentConfig, extra: { timeoutMinutes?: number } = {}) => {
+  const logs: string[] = [];
+  const start = (agent: AgentConfig) => {
     const adapter = adapterOf(agent)!;
     const claim = engine.claim(task.id, { adapter: adapter.id, cwd: dir })!;
     const headless = adapter.headless(agent, renderBrief(engine.briefData(claim.turn.id)), null);
+    const env = agentEnvironment({}, agent.env, { TJORCH_TASK: String(task.id), TJORCH_TURN: String(claim.turn.id), TJORCH_TOKEN: claim.token });
     const running = runTurn(
       engine,
       claim,
-      { command: agent.command, args: headless.args, cwd: dir, env: agent.env ?? {}, stdin: headless.stdin, parser: adapter.parser(claim.nativeTotals), ...extra },
-      { url: "http://127.0.0.1:0", outputFile: join(dir, "turns", `${claim.turn.id}.jsonl`), killGraceMs: 200, hub },
+      { command: agent.command, args: headless.args, cwd: dir, env, stdin: headless.stdin, parser: adapter.parser({ resume: null, env }), limits: agent },
+      { outputFile: join(dir, "turns", `${claim.turn.id}.jsonl`), killGraceMs: 200, hub, log: (m) => logs.push(m) },
     );
     return { claim, running };
   };
@@ -28,7 +30,7 @@ function setup() {
     await running.done;
     return result(claim.turn.id);
   };
-  return { engine, task, run, start, result, dir, hub };
+  return { engine, task, run, start, result, dir, hub, logs };
 }
 const sh = (script: string, extra: Partial<AgentConfig> = {}): AgentConfig => ({ command: "sh", args: ["-c", script], ...extra });
 const alive = (pid: number) => {
@@ -95,7 +97,7 @@ describe("runTurn", () => {
     expect(alive(child)).toBe(true);
     engine.stop(task.id, "jo");
     const began = Date.now();
-    running.interrupt("stopped", "stopped on request");
+    running.interrupt({ exit: "stopped", why: "stopped on request" });
     await running.done;
     expect(Date.now() - began).toBeGreaterThanOrEqual(180); // the grace period was given
     expect(engine.getTurn(claim.turn.id)).toMatchObject({ exit: "stopped", diagnostic: "stopped on request" });
@@ -118,28 +120,83 @@ describe("runTurn", () => {
     await killed.running.done;
     expect(engine.getTurn(killed.claim.turn.id)).toMatchObject({ exit: "failed", diagnostic: "killed from outside by SIGKILL (exit 137)", failure: { kind: "killed", signal: "SIGKILL" } });
     const other = setup();
-    const timed = other.start(sh("sleep 30"), { timeoutMinutes: 0.002 });
+    const timed = other.start(sh("sleep 30", { timeoutMinutes: 0.002 }));
     await timed.running.done;
     expect(other.engine.getTurn(timed.claim.turn.id)).toMatchObject({ exit: "failed", diagnostic: "timed out after 0.002 minutes", failure: { kind: "timeout" } });
   });
 
   it("ends a turn as interrupted by a restart when the server stops", async () => {
     const { run } = setup();
-    const { turn } = await run(sh("sleep 30"), (running) => setTimeout(() => running.interrupt("interrupted", "the server stopped during the turn", { kind: "restart" }), 50));
+    const { turn } = await run(sh("sleep 30"), (running) => setTimeout(() => running.interrupt({ exit: "interrupted", why: "the server stopped during the turn", failure: { kind: "restart", planned: true } }), 50));
     expect(turn).toMatchObject({ exit: "interrupted", failure: { kind: "restart" } });
   });
 
-  it("records the agent's process so leftovers can be found by pid and start time", async () => {
+  it("leaves a marker from which a later server finds everything a turn started, and only that", async () => {
     const { start, engine } = setup();
-    const { running } = start(sh("sleep 30"));
+    const { claim, running } = start(sh("setsid sleep 30 & sleep 30"));
+    expect(engine.leftoverMarkers()).toEqual([claim.marker]); // stored before anything was started
     await sleep(150);
-    const [left] = engine.leftoverProcesses();
-    expect(left!.startedAt).toBe(processStart(left!.pid));
-    // A process with the same pid but another start time is somebody else's and is left alone.
-    expect(killLeftovers([{ pid: left!.pid, startedAt: "Thu Jan  1 00:00:00 1970" }, { pid: left!.pid, startedAt: null }])).toBe(0);
-    expect(alive(left!.pid)).toBe(true);
-    expect(killLeftovers([left!])).toBe(1);
+    expect(await endMarked(["another-marker"])).toBe(0);
+    expect(await endMarked([claim.marker])).toBeGreaterThanOrEqual(3); // the shell, its child, and the one in a session of its own
     await running.done;
+    expect(engine.leftoverMarkers()).toEqual([]);
+  });
+
+  it("ends a helper that moved to a session of its own, as the shell commands of agents do", async () => {
+    const { run } = setup();
+    const { turn, text } = await run(sh("setsid sh -c 'echo helper=$$; exec sleep 30' & sleep 0.2"));
+    expect(turn.exit).toBe("ok");
+    expect(alive(Number(/helper=(\d+)/.exec(text)![1]))).toBe(false);
+  });
+
+  it("keeps umlauts whole that arrive in two pieces", async () => {
+    const { run } = setup();
+    const { text } = await run({ command: process.execPath, args: ["-e", 'process.stdout.write("a" + "ü".repeat(200000) + "\\n" + "ü".repeat(100))'] });
+    expect(text).not.toContain("\uFFFD");
+    expect(text).toContain("200001 more characters".replace("200001", "192001")); // long lines are shortened, too
+  });
+
+  it("goes on when a line of the agent cannot be read, and keeps the line", async () => {
+    const { run, dir, logs } = setup();
+    const odd = JSON.stringify({ type: "item.completed", item: { type: "file_change", changes: { "a.ts": "update" } } });
+    const cli = join(dir, "codex");
+    writeFileSync(cli, `#!/bin/sh\necho '${odd}'\necho '{"type":"item.completed","item":{"type":"agent_message","text":"still here"}}'\n`, { mode: 0o755 });
+    const { turn, text } = await run({ adapter: "codex", command: cli });
+    expect(turn.exit).toBe("ok");
+    expect(text).toBe(`${odd}\nstill here`);
+    expect(logs[0]).toContain("a line of the agent could not be read");
+  });
+
+  it("settles the turn when the database accepts it again, and frees its place only then", async () => {
+    const { start, engine, logs } = setup();
+    const endTurn = engine.endTurn.bind(engine);
+    let failures = 2;
+    engine.endTurn = (...args) => {
+      if (failures-- > 0) throw new Error("database is locked");
+      return endTurn(...args);
+    };
+    const { claim, running } = start(sh("exit 0"));
+    await running.done;
+    expect(engine.getTurn(claim.turn.id).exit).toBe("ok");
+    expect(logs).toHaveLength(2);
+    expect(logs[0]).toContain("could not be settled, trying again: database is locked");
+  });
+
+  it("ends a turn that prints nothing for too long, and says so before", async () => {
+    const { start, engine } = setup();
+    const kinds: string[] = [];
+    engine.onEvent((e) => kinds.push(e.kind));
+    const { claim, running } = start(sh("echo working; sleep 30", { silenceWarnMinutes: 0.003, silenceStopMinutes: 0.01 }));
+    await running.done;
+    expect(engine.getTurn(claim.turn.id)).toMatchObject({ exit: "failed", failure: { kind: "silence" }, diagnostic: "the agent printed nothing for 0.01 minutes" });
+    expect(kinds.filter((k) => k.startsWith("turn."))).toEqual(["turn.started", "turn.silent", "turn.ended"]);
+    expect(engine.activeWait(claim.task.id)!.kind).toBe("person");
+  });
+
+  it("does not end a turn that keeps printing", async () => {
+    const { run } = setup();
+    const { turn } = await run(sh("for i in 1 2 3 4 5 6 7 8; do echo $i; sleep 0.1; done", { silenceWarnMinutes: 0.005, silenceStopMinutes: 0.01 }));
+    expect(turn).toMatchObject({ exit: "ok", silentSince: null });
   });
 
   it("shows a watcher an entry only once it can also be read from the file", async () => {
@@ -178,7 +235,7 @@ describe("runTurn with an adapter", () => {
   const withScript = (agent: AgentConfig): AgentConfig => ({ ...agent, command: join(scriptDir, "fake-claude") });
   const scriptDir = mkdtempSync(join(tmpdir(), "tjorch-fake-"));
   it("stores the native session id at once, the entries and the usage of the turn", async () => {
-    const { writeFileSync, chmodSync } = await import("node:fs");
+    const { chmodSync } = await import("node:fs");
     writeFileSync(join(scriptDir, "fake-claude"), '#!/bin/sh\ncat >/dev/null\nprintf \'%s\\n\' "$FAKE_OUTPUT" | head -1\nsleep 0.3\nprintf \'%s\\n\' "$FAKE_OUTPUT" | tail -n +2\nexit $FAKE_EXIT\n');
     chmodSync(join(scriptDir, "fake-claude"), 0o755);
     const { start, engine, task, result } = setup();

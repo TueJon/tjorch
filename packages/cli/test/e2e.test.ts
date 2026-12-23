@@ -185,9 +185,7 @@ describe("tjorch end to end", () => {
 
   it("allows only one server per data directory", async () => {
     await start();
-    writeFileSync(join(home, "server.lock"), String(process.ppid)); // as if another live process owned it
     await expect(serve({ dataDir: home, port: 0, agents: {} })).rejects.toThrow(/already running/);
-    writeFileSync(join(home, "server.lock"), String(process.pid));
   });
 
   it("refuses API calls without the operator token and turn commands outside a turn", async () => {

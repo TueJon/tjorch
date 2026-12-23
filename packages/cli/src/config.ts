@@ -17,6 +17,8 @@ export interface Config {
   checkIntervalSeconds: number;
   defaultAgent: string;
   agents: Record<string, AgentConfig>;
+  passEnv: string[];
+  publicUrls: string[];
   plugins: string[];
   plugin: Record<string, Record<string, unknown>>;
 }
@@ -33,6 +35,8 @@ resumeBelowTokens = 60000  # … and only while the session's context is smaller
 defaultAgent = "claude"
 directories = []           # directories listed as workspaces; any existing directory works without being listed
 checkIntervalSeconds = 30  # how often a condition tasks wait on is checked, unless its plugin says otherwise
+passEnv = []               # environment variables of the server that agents get besides PATH, HOME and the like, e.g. ["ANTHROPIC_API_KEY"]
+publicUrls = []            # addresses under which a proxy or tunnel makes the server reachable, e.g. ["https://tjorch.example.com"]
 plugins = []               # npm packages or paths (relative to this directory) of tjorch plugins
 
 # Turns running at the same time per workspace and per agent account.
@@ -88,6 +92,8 @@ export function loadConfig(dir = dataDir()): Config {
     checkIntervalSeconds: raw.checkIntervalSeconds ?? 30,
     defaultAgent: raw.defaultAgent ?? Object.keys(agents)[0] ?? "claude",
     agents,
+    passEnv: raw.passEnv ?? [],
+    publicUrls: raw.publicUrls ?? [],
     plugins: raw.plugins ?? [],
     plugin: raw.plugin ?? {},
   };

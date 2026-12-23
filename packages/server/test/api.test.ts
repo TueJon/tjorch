@@ -196,7 +196,7 @@ describe("API v1", () => {
     const task = await create();
     await until(() => server.engine.activeTurn(task.id) !== null, "the turn");
     expect((await api.task(task.id)).takeOverRequestedBy).toBeNull();
-    server.engine.noteSession(server.engine.activeTurn(task.id)!.id, "n-1");
+    server.engine.noteProgress(server.engine.activeTurn(task.id)!.id, { nativeId: "n-1", usage: null });
     server.engine.takeOver(task.id, "after_turn", "jo");
     expect((await api.task(task.id)).takeOverRequestedBy).toBe("jo");
     go();

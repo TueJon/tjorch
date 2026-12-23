@@ -1,18 +1,21 @@
-import type { Usage } from "../types.js";
-import { jsonLine, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { Failure, Usage } from "../types.js";
+import { fromSeconds, jsonLine, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser, type Quota } from "./types.js";
 
-interface Totals {
-  input: number;
-  cached: number;
-  output: number;
+interface Tokens {
+  input_tokens: number;
+  cached_input_tokens?: number;
+  output_tokens: number;
 }
 
 /**
  * Codex with `exec --json`: one JSON event per line. `thread.started` names the session, completed
  * items carry messages, commands and file changes, and `turn.completed` carries the usage.
  *
- * Codex reports usage as a running total of the thread. The adapter keeps the last total with the
- * session and stores the difference, so a resumed turn is not charged for the turns before it.
+ * The usage is a running total of the thread, so the total from before the turn is taken off. That
+ * total, the size of the context and the state of the quota are in the thread's own session file.
  */
 export const codexAdapter: AgentAdapter = {
   id: "codex",
@@ -23,16 +26,41 @@ export const codexAdapter: AgentAdapter = {
   // Without --no-daemon the shared background server keeps the session open, and the next headless
   // turn fails with "already has an active writer".
   terminal: (config, nativeId) => ["resume", "--no-daemon", ...(config.terminalArgs ?? []), nativeId],
-  parser: (previousTotals) => new CodexParser(isTotals(previousTotals) ? previousTotals : { input: 0, cached: 0, output: 0 }),
+  parser: ({ resume, env }) => new CodexParser(resume, env.CODEX_HOME ?? join(env.HOME ?? homedir(), ".codex")),
 };
 
-const isTotals = (value: unknown): value is Totals => typeof value === "object" && value !== null && ["input", "cached", "output"].every((k) => typeof (value as Record<string, unknown>)[k] === "number");
+// `exec --json` gives an error as a sentence only. These are the CLI's own fixed sentences.
+const QUOTA = /hit your usage limit/i;
+const TRANSIENT = /stream disconnected|at capacity|high demand|exceeded retry limit|error sending request|unexpected status 5\d\d/i;
 
 class CodexParser implements OutputParser {
   nativeId: string | null = null;
-  private totals: Totals | null = null;
+  quota: Quota | null = null;
+  failure: Failure | undefined;
+  private readonly before: Tokens | null;
+  private total: Tokens | null = null;
+  private context: number | null = null;
 
-  constructor(private readonly before: Totals) {}
+  constructor(resume: string | null, private readonly home: string) {
+    // What the thread had used before this turn, a person's work in the terminal included.
+    this.before = resume ? (readSession(home, resume)?.total ?? null) : { input_tokens: 0, output_tokens: 0 };
+  }
+
+  /** Unknown, not zero, when the thread's total from before the turn is unknown. */
+  get usage(): Usage | null {
+    if (!this.total || !this.before) return null;
+    const since = (key: keyof Tokens) => Math.max(0, (this.total![key] ?? 0) - (this.before![key] ?? 0));
+    return { inputTokens: since("input_tokens"), cachedTokens: since("cached_input_tokens"), outputTokens: since("output_tokens"), contextTokens: this.context };
+  }
+
+  refresh(): void {
+    const session = this.nativeId ? readSession(this.home, this.nativeId) : null;
+    if (!session) return;
+    if (!this.total || session.total.input_tokens > this.total.input_tokens) this.total = session.total;
+    this.context = session.context;
+    this.quota = session.quota;
+    if (this.failure?.kind === "quota") this.failure = { kind: "quota", resetAt: session.quota?.resetAt ?? null };
+  }
 
   line(text: string, stream: "stdout" | "stderr"): EntryBody[] {
     const event = stream === "stdout" ? jsonLine(text) : null;
@@ -43,33 +71,24 @@ class CodexParser implements OutputParser {
         return [];
       case "item.completed":
         return item(event.item ?? {});
-      case "turn.completed": {
-        const u = event.usage ?? {};
-        this.totals = { input: u.input_tokens ?? 0, cached: u.cached_input_tokens ?? 0, output: u.output_tokens ?? 0 };
-        return [{ type: "usage", usage: this.usage()! }];
-      }
+      case "turn.completed":
+        this.failure = undefined;
+        if (event.usage) this.total = event.usage;
+        this.refresh();
+        return this.usage ? [{ type: "usage", usage: this.usage }] : [];
       case "turn.failed":
-        return [{ type: "error", text: String(event.error?.message ?? "the turn failed") }];
+        return this.failed(String(event.error?.message ?? "the turn failed"));
       case "error":
-        return [{ type: "error", text: String(event.message ?? "error") }];
+        return this.failed(String(event.message ?? "error"));
       default:
         return [];
     }
   }
 
-  private usage(): Usage | null {
-    if (!this.totals) return null;
-    // A total below the last one means the thread started counting again; then the total is the turn.
-    const since = (now: number, before: number) => (now >= before ? now - before : now);
-    const inputTokens = since(this.totals.input, this.before.input);
-    const outputTokens = since(this.totals.output, this.before.output);
-    // Codex does not report the context size. The turn's input plus output is an upper bound: no
-    // single request of the turn was larger. Too high is the safe side; it only means a fresh start.
-    return { inputTokens, cachedTokens: Math.min(inputTokens, since(this.totals.cached, this.before.cached)), outputTokens, contextTokens: inputTokens + outputTokens };
-  }
-
-  finish() {
-    return { usage: this.usage(), nativeTotals: this.totals ?? undefined };
+  private failed(message: string): EntryBody[] {
+    if (QUOTA.test(message)) this.failure = { kind: "quota", resetAt: null };
+    else if (TRANSIENT.test(message)) this.failure ??= { kind: "transient" };
+    return [{ type: "error", text: message }];
   }
 }
 
@@ -88,4 +107,50 @@ function item(item: Record<string, any>): EntryBody[] {
     default:
       return [];
   }
+}
+
+const TAIL = 512 * 1024;
+
+/** The last token count in a thread's session file: what the thread has used, its context, the quota. */
+function readSession(home: string, threadId: string): { total: Tokens; context: number; quota: Quota | null } | null {
+  const file = sessionFile(home, threadId);
+  if (!file) return null;
+  const fd = openSync(file, "r");
+  let text: string;
+  try {
+    const { size } = fstatSync(fd);
+    const buffer = Buffer.alloc(Math.min(size, TAIL));
+    readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+    text = buffer.toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+  for (const line of text.split("\n").reverse()) {
+    if (!line.includes('"token_count"')) continue;
+    const { info, rate_limits: limits } = jsonLine(line)?.payload ?? {};
+    if (!info?.total_token_usage || !info.last_token_usage) continue;
+    const windows = [limits?.primary, limits?.secondary].filter((w) => typeof w?.used_percent === "number").sort((a, b) => b.used_percent - a.used_percent);
+    return {
+      total: info.total_token_usage,
+      context: (info.last_token_usage.input_tokens ?? 0) + (info.last_token_usage.output_tokens ?? 0),
+      quota: windows.length ? { used: windows[0].used_percent / 100, resetAt: fromSeconds(windows[0].resets_at) } : null,
+    };
+  }
+  return null;
+}
+
+/**
+ * `<home>/sessions/<year>/<month>/<day>/rollout-<time>-<thread id>.jsonl`, by the local day on which
+ * the thread began. A thread id is a UUIDv7: its first 48 bits are that moment.
+ */
+function sessionFile(home: string, threadId: string): string | null {
+  const began = parseInt(threadId.replaceAll("-", "").slice(0, 12), 16);
+  if (Number.isNaN(began)) return null;
+  for (const days of [0, -1, 1]) {
+    const day = new Date(began + days * 86_400_000);
+    const dir = join(home, "sessions", String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0"));
+    const name = existsSync(dir) ? readdirSync(dir).find((f) => f.endsWith(`${threadId}.jsonl`)) : undefined;
+    if (name) return join(dir, name);
+  }
+  return null;
 }

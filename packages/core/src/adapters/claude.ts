@@ -1,10 +1,11 @@
 import type { Failure, Usage } from "../types.js";
-import { jsonLine, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
+import { fromSeconds, jsonLine, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser, type Quota } from "./types.js";
 
 const EDITING = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
+type Tokens = Record<string, number> | undefined;
 /** Input tokens of one request as Claude reports them: uncached, written to the cache and read from it. */
-const inputOf = (u: Record<string, number> | undefined) => (u?.input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0);
+const inputOf = (u: Tokens) => (u?.input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0);
 
 /**
  * Claude Code in print mode with `--output-format stream-json`: one JSON object per line.
@@ -23,10 +24,21 @@ export const claudeAdapter: AgentAdapter = {
 
 class ClaudeParser implements OutputParser {
   nativeId: string | null = null;
+  quota: Quota | null = null;
+  failure: Failure | undefined;
   private tools = new Map<string, string>();
-  private usage: Usage | null = null;
+  /** Usage per request. One request can arrive in several messages, each repeating its usage. */
+  private requests = new Map<string, Tokens>();
+  private total: Tokens;
   private context: number | null = null;
-  private failure: Failure | undefined;
+
+  /** The reported total, or, in a turn that was cut off before it came, the sum of the requests seen. */
+  get usage(): Usage | null {
+    const parts = this.total ? [this.total] : [...this.requests.values()];
+    if (!parts.length) return null;
+    const sum = (of: (u: Tokens) => number) => parts.reduce((n, u) => n + of(u), 0);
+    return { inputTokens: sum(inputOf), cachedTokens: sum((u) => u?.cache_read_input_tokens ?? 0), outputTokens: sum((u) => u?.output_tokens ?? 0), contextTokens: this.context };
+  }
 
   line(text: string, stream: "stdout" | "stderr"): EntryBody[] {
     const msg = stream === "stdout" ? jsonLine(text) : null;
@@ -34,45 +46,57 @@ class ClaudeParser implements OutputParser {
     if (typeof msg.session_id === "string" && this.nativeId === null) this.nativeId = msg.session_id;
     switch (msg.type) {
       case "assistant": {
-        // The last request's input plus its answer is what the session holds afterwards.
-        if (msg.message?.usage) this.context = inputOf(msg.message.usage) + (msg.message.usage.output_tokens ?? 0);
+        if (msg.message?.usage) {
+          this.requests.set(String(msg.message.id ?? this.requests.size), msg.message.usage);
+          // The last request's input plus its answer is what the session holds afterwards. A subagent has its own context.
+          if (!msg.parent_tool_use_id) this.context = inputOf(msg.message.usage) + (msg.message.usage.output_tokens ?? 0);
+        }
         return this.content(msg.message?.content);
       }
       case "user":
         return this.content(msg.message?.content);
-      case "rate_limit_event": {
-        const info = msg.rate_limit_info;
-        if (info?.status === "rejected") this.failure = { kind: "quota", resetAt: typeof info.resetsAt === "number" ? new Date(info.resetsAt * 1000).toISOString() : null };
+      case "rate_limit_event":
+        this.rateLimit(msg.rate_limit_info);
         return [];
-      }
       case "result": {
-        const u = msg.usage as Record<string, number> | undefined;
-        this.usage = { inputTokens: inputOf(u), cachedTokens: u?.cache_read_input_tokens ?? 0, outputTokens: u?.output_tokens ?? 0, contextTokens: this.context };
-        const entries: EntryBody[] = msg.is_error ? [{ type: "error", text: String(msg.result ?? msg.subtype ?? "the agent reported an error") }] : [];
-        return [...entries, { type: "usage", usage: this.usage }];
+        if (msg.usage) this.total = msg.usage;
+        const usage: EntryBody[] = this.usage ? [{ type: "usage", usage: this.usage }] : [];
+        if (!msg.is_error) {
+          // The CLI may go on after a rejected request (another model, paid overage). It succeeded; nothing failed.
+          this.failure = undefined;
+          return usage;
+        }
+        // A status of 5xx, or a 429 without a spent quota, is the provider's trouble and passes.
+        if (!this.failure && typeof msg.api_error_status === "number" && (msg.api_error_status >= 500 || msg.api_error_status === 429)) this.failure = { kind: "transient" };
+        return [{ type: "error", text: String(msg.result || msg.subtype || "the agent reported an error") }, ...usage];
       }
       default:
         return [];
     }
   }
 
+  private rateLimit(info: Record<string, any> | undefined): void {
+    const windows = Object.values((info?.unifiedWindows ?? {}) as Record<string, { utilization?: number; resetsAt?: number }>);
+    const fullest = windows.sort((a, b) => (b.utilization ?? 0) - (a.utilization ?? 0))[0];
+    if (typeof fullest?.utilization === "number") this.quota = { used: fullest.utilization, resetAt: fromSeconds(fullest.resetsAt) };
+    if (info?.status !== "rejected") return;
+    this.failure = { kind: "quota", resetAt: fromSeconds(info.resetsAt) };
+    this.quota = { used: 1, resetAt: this.failure.resetAt };
+  }
+
   private content(content: unknown): EntryBody[] {
     if (!Array.isArray(content)) return [];
     const entries: EntryBody[] = [];
-    for (const part of content as Array<Record<string, any>>) {
-      if (part.type === "text" && part.text?.trim()) entries.push({ type: "text", text: part.text });
-      else if (part.type === "tool_use") {
+    for (const part of content as Array<Record<string, any> | null>) {
+      if (part?.type === "text" && part.text?.trim()) entries.push({ type: "text", text: part.text });
+      else if (part?.type === "tool_use") {
         this.tools.set(part.id, part.name);
         if (EDITING.has(part.name)) entries.push({ type: "patch", files: [{ path: String(part.input?.file_path ?? part.input?.notebook_path ?? ""), change: part.name === "Write" ? "write" : "edit" }] });
         else entries.push({ type: "tool", name: part.name, input: part.input });
-      } else if (part.type === "tool_result") {
+      } else if (part?.type === "tool_result") {
         entries.push({ type: "tool", name: this.tools.get(part.tool_use_id) ?? "tool", output: toolText(part.content), ok: part.is_error !== true });
       }
     }
     return entries;
-  }
-
-  finish() {
-    return { usage: this.usage, failure: this.failure };
   }
 }

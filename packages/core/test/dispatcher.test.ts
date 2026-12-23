@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { Dispatcher, Engine, directoryProvider, openDb, readEntries, type AgentConfig, type DispatcherOptions, type WorkspaceProvider } from "../src/index.js";
+import { Dispatcher, Engine, MARKER, directoryProvider, endMarked, openDb, readEntries, type AgentConfig, type DispatcherOptions, type WorkspaceProvider } from "../src/index.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(check: () => boolean, what: string, ms = 5000) {
@@ -94,8 +94,8 @@ describe("dispatcher", () => {
     const { engine, make, order, go, create } = setup();
     const [mine, other] = [create("same"), create("same")];
     make().start();
-    await until(() => engine.activeTurn(mine.id) !== null, "the first turn");
-    engine.noteSession(engine.activeTurn(mine.id)!.id, "native-1");
+    await until(() => order().length === 1, "the first turn");
+    engine.noteProgress(engine.activeTurn(mine.id)!.id, { nativeId: "native-1", usage: null });
     engine.takeOver(mine.id, "now", "jo");
     await until(() => engine.activeWait(mine.id)?.kind === "takeover", "the take-over");
     await sleep(100);
@@ -130,25 +130,22 @@ describe("dispatcher", () => {
     await until(() => engine.getTask(stopped.id).state === "waiting", "the stop");
     expect(engine.listTurns(stopped.id)[0]).toMatchObject({ exit: "stopped" });
     await d.stop();
-    expect(engine.listTurns(running.id)[0]).toMatchObject({ exit: "interrupted", failure: { kind: "restart" } });
+    expect(engine.listTurns(running.id)[0]).toMatchObject({ exit: "interrupted", failure: { kind: "restart", planned: true } });
     expect(d.activeTurns).toBe(0);
   });
 
   it("ends agents left by a crashed server before it recovers their turns", async () => {
-    const { engine, make, order, create, root } = setup();
+    const { engine, make, create } = setup();
     const task = create("a");
-    const crashed = new Dispatcher(engine, { agents: { a: { command: join(root, "agent.sh") } }, providers: [directoryProvider({ worktreeRoot: root })], dataDir: root, url: "http://x", tickMs: 20 });
-    crashed.start();
-    await until(() => order().length === 1 && engine.leftoverProcesses().length === 1, "the agent");
-    (crashed as unknown as { stopping: boolean; timer: NodeJS.Timeout }).stopping = true; // the server "crashes": nothing is cleaned up
-    clearInterval((crashed as unknown as { timer: NodeJS.Timeout }).timer);
-    const [left] = engine.leftoverProcesses();
+    // What a server leaves that dies in the middle of a turn: an open turn, and an agent with its marker.
+    const claim = engine.claim(task.id, { adapter: "generic", cwd: "/" })!;
+    const agent = spawn("sleep", ["30"], { detached: true, stdio: "ignore", env: { [MARKER]: claim.marker } });
+    await new Promise((r) => agent.once("spawn", r));
     const logs: string[] = [];
-    make({ log: (m) => logs.push(m), maxParallel: 0 }).start();
+    await make({ log: (m) => logs.push(m), maxParallel: 0 }).start();
     expect(logs).toEqual(["recovered 1 interrupted turns and ended 1 leftover processes"]);
-    await sleep(100);
-    expect(() => process.kill(left!.pid, 0)).toThrow();
-    expect(engine.listTurns(task.id)[0]).toMatchObject({ exit: "interrupted" });
+    expect(await endMarked([claim.marker])).toBe(0);
+    expect(engine.listTurns(task.id)[0]).toMatchObject({ exit: "interrupted", failure: { kind: "restart", planned: false } });
   });
 });
 
@@ -161,6 +158,19 @@ describe("workspace providers", () => {
     providers.push({ id: "late", list: async () => [], acquire: async () => ({ cwd: ws("late"), lockKey: "late" }), command: async (lease, r) => ({ command: r.command, args: r.args, cwd: lease.cwd, env: {} }), release: async () => {} });
     d.start();
     await until(() => engine.listTurns(task.id).length > 0, "the task to start with the provider that came later");
+  });
+
+  it("do not stop other tasks when they hang: the start fails after a while", async () => {
+    const { engine, make, create, order, go } = setup();
+    const never: WorkspaceProvider = { id: "never", list: async () => [], acquire: () => new Promise(() => {}), command: () => new Promise(() => {}), release: async () => {} };
+    const [one, two] = [1, 2].map((n) => engine.createTask({ goal: "g", agent: "a", provider: "never", workspace: `w${n}` }));
+    const fine = create("fine");
+    go("all");
+    const d = make({ maxParallel: 2, providers: [never, directoryProvider({ worktreeRoot: "/unused" })], providerTimeoutMs: 80 });
+    await d.start();
+    await until(() => order().includes(`start ${fine.id}`), "the task behind the two that hang");
+    expect(engine.activeWait(one!.id)!.reason).toBe('could not start: the workspace provider "never" (acquire) did not answer within 0.08 seconds');
+    expect(engine.activeWait(two!.id)!.kind).toBe("person");
   });
 
   it("does not start an agent whose turn was stopped while its command was being prepared", async () => {
@@ -240,6 +250,28 @@ describe("workspace providers", () => {
     expect(existsSync(lease.cwd)).toBe(false);
     expect(git("branch", "--list", "tjorch/*")).toContain(`tjorch/task-${one!.id}`);
     go("all");
+  });
+
+  it("starts a task's branch from the default branch, its parent's branch or a named base, never from what happens to be checked out", async () => {
+    const { root, ws, engine } = setup();
+    const repo = ws("repo");
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: repo, encoding: "utf8", stdio: "pipe" }).trim();
+    git("init", "-q", "-b", "main"), git("commit", "-q", "--allow-empty", "-m", "main work");
+    git("checkout", "-q", "-b", "experiment"), git("commit", "-q", "--allow-empty", "-m", "half-done experiment");
+    const provider = directoryProvider({ worktreeRoot: join(root, "worktrees") });
+    const subject = (ref: string) => git("log", "-1", "--format=%s", ref);
+    const create = (extra: object = {}, options: object = {}) => engine.createTask({ goal: "g", agent: "a", workspace: repo, workspaceOptions: { worktree: true, ...options }, ...extra });
+    const parent = create();
+    const lease = await provider.acquire(repo, parent);
+    expect(subject(`tjorch/task-${parent.id}`)).toBe("main work");
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "the parent's work"], { cwd: lease.cwd });
+    const child = create({ parentId: parent.id });
+    await provider.acquire(repo, child);
+    expect(subject(`tjorch/task-${child.id}`)).toBe("the parent's work");
+    const named = create({}, { base: "experiment" });
+    await provider.acquire(repo, named);
+    expect(subject(`tjorch/task-${named.id}`)).toBe("half-done experiment");
+    await expect(provider.acquire(repo, create({}, { base: "nope" }))).rejects.toThrow(/no branch or commit "nope"/);
   });
 
   it("refuses a worktree outside a git repository with a reason a person can act on", async () => {
