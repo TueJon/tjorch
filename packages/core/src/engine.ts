@@ -257,11 +257,12 @@ export class Engine extends Records {
     });
   }
 
-  /** When the agent reads a message, for whoever wrote it. */
+  /** When the agent reads a message, for whoever wrote it. An agent learns nothing of what goes on in another space. */
   whenRead({ taskId, state, effectiveAt, wake, from }: Message): string {
     if (state !== "queued") return "it has been read";
     const wait = this.activeWait(taskId);
     const task = this.getTask(taskId);
+    if (from.kind === "agent" && this.getTask(Number(from.id)).space !== task.space) return "the task is in another space; its agent reads it when it runs next";
     if (wait?.kind === "decision") return `the task waits for an answer to "${wait.reason}" (decision ${wait.decisionId}). The message is no answer; the agent reads it once somebody has answered`;
     if (wait?.kind === "takeover") return "the agent reads it once the session has been handed back";
     if (task.state === "running") return `the agent reads it in the turn after the one that runs${wake ? ", which follows at once" : ""}`;
@@ -1069,7 +1070,7 @@ export class Engine extends Records {
       case "done":
         need(d.result, "result");
         const children = this.unfinishedChildren(taskId);
-        if (children.length && blank(d.childrenGoOn)) throw new CommandError("invalid_input", `${unfinished(children, "this one")}. Wait with: tjorch turn wait "<reason>" --for-children. Or say why the goal is reached all the same: --children-go-on "<why>"`);
+        if (children.length && blank(d.childrenGoOn)) throw new CommandError("invalid_input", `${unfinished(children, "this one", this.getTask(taskId).space)}. Wait with: tjorch turn wait "<reason>" --for-children. Or say why the goal is reached all the same: --children-go-on "<why>"`);
         return { kind: "done", result: checkResult(d.result, this.texts), ...(blank(d.childrenGoOn) ? {} : { childrenGoOn: d.childrenGoOn.trim() }) };
       case "stuck":
         need(d.reason, "reason");
@@ -1250,5 +1251,5 @@ export class Engine extends Records {
   }
 }
 
-/** What a refusal says about the unfinished tasks created from another one. */
-const unfinished = (tasks: Task[], from: string): string => `${tasks.length === 1 ? `a task created from ${from} is` : `${tasks.length} tasks created from ${from} are`} not finished (${tasks.slice(0, 5).map((t) => `${t.id} "${t.title}"`).join(", ")}${tasks.length > 5 ? ", …" : ""})`;
+/** What a refusal says about the unfinished tasks created from another one; of those outside of `space`, for whoever sees only that, no more than their numbers. */
+const unfinished = (tasks: Task[], from: string, space?: string): string => `${tasks.length === 1 ? `a task created from ${from} is` : `${tasks.length} tasks created from ${from} are`} not finished (${tasks.slice(0, 5).map((t) => (space === undefined || t.space === space ? `${t.id} "${t.title}"` : `${t.id} in another space`)).join(", ")}${tasks.length > 5 ? ", …" : ""})`;

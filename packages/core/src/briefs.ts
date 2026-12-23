@@ -1,7 +1,7 @@
 import type { Decisions } from "./decisions.js";
 import type { Engine } from "./engine.js";
 import { rowToWait } from "./rows.js";
-import type { Attachment, DockInfo, Message, Space, Task, TextLimits, Turn, Wait } from "./types.js";
+import type { Attachment, DockInfo, Message, Space, Task, TaskState, TextLimits, Turn, Wait } from "./types.js";
 
 /** Everything a brief is rendered from. Stored state only. */
 export interface BriefData {
@@ -10,8 +10,8 @@ export interface BriefData {
   previous: Turn | null;
   /** Waits that ended since the last brief, oldest first, with what became of the question asked. */
   waits: Array<Wait & { outcome: ReturnType<Decisions["outcome"]> }>;
-  /** State of the tasks those waits were about. */
-  awaited: Task[];
+  /** State of the tasks those waits were about. Of one that a person has moved to another space nothing else is known here. */
+  awaited: Array<{ id: number; state: TaskState; here: Pick<Task, "title" | "result" | "closed"> | null }>;
   messages: Message[];
   /** Files the agent has not been told of: all of them for a fresh one, otherwise those of the new messages. */
   files: Array<{ id: number; messageId: number | null; name: string; path: string }>;
@@ -49,7 +49,7 @@ export class Briefs {
       files: this.filesOf(files),
       previous: previousRow ? this.engine.getTurn(previousRow.id as number) : null,
       waits: waits.map((w) => ({ ...w, outcome: this.engine.decisions.outcome(w) })),
-      awaited,
+      awaited: awaited.map((t) => ({ id: t.id, state: t.state, here: t.space === task.space ? t : null })),
       messages,
       superseded: previousRow?.superseded === 1,
       scope: this.scopeOf(task),

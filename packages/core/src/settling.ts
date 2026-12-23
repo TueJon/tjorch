@@ -83,7 +83,7 @@ export class Settling {
   /**
    * What keeps the tasks somebody waits for from finishing by themselves, if that began after the turn did which chose
    * to wait: they need a person, or ended without a result. A waiter that has been told and waits again is
-   * not told again about the same thing. What counts is the order of the records, not the clock, which can be set back.
+   * not told again about the same thing. Why it is so stays in the space of the task. What counts is the order of the records, not the clock, which can be set back.
    */
   private stuck(wait: Wait): string[] {
     const { engine } = this;
@@ -93,17 +93,18 @@ export class Settling {
     const [which, closed] = wait.kind === "task" ? ["t.id", "1"] : ["t.parent_id", `exists (select 1 from events e where e.task_id = t.id and e.kind = 'task.closed' and e.id > ${began})`];
     return engine
       .all(
-        `select t.id, o.id wait from tasks t left join waits o on o.task_id = t.id and o.closed_at is null and o.kind in (${PERSON}) and o.id > ?
+        `select t.id, o.id wait, t.space_id = (select space_id from tasks where id = ?) here from tasks t left join waits o on o.task_id = t.id and o.closed_at is null and o.kind in (${PERSON}) and o.id > ?
          where ${which} = ? and (o.id is not null or (t.state = 'closed' and ${closed})) order by t.id`,
-        (turn?.brief_wait as number | undefined) ?? 0, wait.forTask ?? wait.taskId,
+        wait.taskId, (turn?.brief_wait as number | undefined) ?? 0, wait.forTask ?? wait.taskId,
       )
-      .flatMap(({ id, wait: own }) => {
+      .flatMap(({ id, wait: own, here }) => {
+        const because = (reason: string | null) => (here && reason ? `: ${reason}` : "");
         if (own !== null) {
           const { kind, decisionId, reason } = engine.getWait(own as number);
-          return kind === "decision" && engine.getDecision(decisionId!).answer ? [] : [`task ${id} needs a person: ${reason}`];
+          return kind === "decision" && engine.getDecision(decisionId!).answer ? [] : [`task ${id} needs a person${because(reason)}`];
         }
         const { cause, reason } = engine.getTask(id as number).closed!;
-        return [`task ${id} was ${cause === "rejected" ? "rejected" : "closed without a result"}${reason ? `: ${reason}` : ""}`];
+        return [`task ${id} was ${cause === "rejected" ? "rejected" : "closed without a result"}${because(reason)}`];
       });
   }
 }

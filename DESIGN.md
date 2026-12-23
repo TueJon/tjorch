@@ -201,7 +201,9 @@ the language its people read. Everybody has a space of their own from the first 
   can give a space any dock; others can only give what a space of theirs reaches already.
 - A child task stays in the space of its parent. Only a person moves a task. It starts with an empty context
   in the entry dock of the new space; its notes go along, its children stay. Whoever sees only one of the two spaces does
-  not see the other task, and cannot close it along with its parent.
+  not see the other task, and cannot close it along with its parent. An agent that waits for a task in another space
+  learns that it is over or needs a person, and nothing of what it is about or came to. Budgets, and the sums shown
+  beside them, count it all the same.
 - What is known about a thing outside of TJorch is kept for each space, so linking the same pull request neither shows nor
   changes what another space knows. A program that says what became of it says so in all of them.
 

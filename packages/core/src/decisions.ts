@@ -41,7 +41,7 @@ export class Decisions {
   /** Whoever answered the same question before sees that, and what they said. */
   private earlier(taskId: number, title: string): Decision["earlier"] {
     const row = this.engine.one(
-      `select d.* from decisions d join tasks t on t.id = d.task_id join tasks own on own.id = ? where (t.id = own.id or t.automation_id = own.automation_id)
+      `select d.* from decisions d join tasks t on t.id = d.task_id join tasks own on own.id = ? where (t.id = own.id or t.automation_id = own.automation_id) and t.space_id = own.space_id
          and d.closed_at is not null and d.answer is not null and lower(d.title) = lower(?) order by d.id desc limit 1`,
       taskId, title,
     );

@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { describeActor } from "./actors.js";
 import type { BriefData } from "./briefs.js";
-import type { Checkout, Task, TextLimits, Turn } from "./types.js";
+import type { Checkout, TextLimits, Turn } from "./types.js";
 
 /**
  * The core instructions: everything an agent has to know to work on a task. Kept below 2 KB; the
@@ -92,8 +92,8 @@ function reasons(data: BriefData): string[] {
   return lines;
 }
 
-function wakeReason(wait: BriefData["waits"][number], awaited: Task[]): string[] {
-  const tasks = () => awaited.map((t) => `- Task ${t.id} "${t.title}" is ${t.state}${t.result ? `: ${t.result}` : t.closed?.reason ? `: ${t.closed.reason}` : ""}`);
+function wakeReason(wait: BriefData["waits"][number], awaited: BriefData["awaited"]): string[] {
+  const tasks = () => awaited.map(({ id, state, here }) => (here ? `- Task ${id} "${here.title}" is ${state}${here.result ? `: ${here.result}` : here.closed?.reason ? `: ${here.closed.reason}` : ""}` : `- Task ${id} is ${state}. A person has moved it to another space, so what came of it is not for you to see.`));
   const waited = `You waited: ${wait.reason}`;
   switch (wait.closedCause) {
     case "answered":
