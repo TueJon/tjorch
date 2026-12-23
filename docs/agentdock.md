@@ -23,6 +23,7 @@ Everything goes through agentdock's own command:
 | Can this dock be used here? | `dock run <id> [--with <id>]… [--with-mcp] --dry-run`: exit code, and stderr as the reason |
 | A headless turn | `dock run <id> [--with <id>]… [--with-mcp] --agent claude -- -p … --resume <id>` |
 | A terminal | the same with the arguments for a person |
+| An agent in a git worktree | the same through a few lines of Python that go to the worktree right before `dock run` becomes the agent |
 
 - `dock run` replaces itself with the agent, so TJorch still supervises the agent's own process.
 - `AGENTDOCK_SESSION_ID` is `tjorch-<session>`: one agentdock session per agent session, for turns and
@@ -46,11 +47,15 @@ In the order of how much each would remove from TJorch or make possible:
    attachments and MCP servers, record no time, and tell hook providers that there is no person
    (`"attended": false` in their input), so that they neither ask questions nor print reminders into the
    context of every turn. `AGENTDOCK_DISABLE=1` is too much, because it drops the inherited rules too.
-3. **`dock run --exec <path>`** next to `--agent <kind>`: today the name of the agent is both the program
+3. **`dock run --cwd <path>`**: the dock's rules and tools, but another directory to start in. A task with a git
+   worktree works there; `dock run` always changes into the dock itself, which is the checkout other people work in. Until
+   then TJorch puts itself between the last two calls of `dock run` (`START_IN` in `packages/agentdock/src/index.ts`). The
+   dock's hooks and rules are found through the session's state and not through the directory, so they apply there as well.
+4. **`dock run --exec <path>`** next to `--agent <kind>`: today the name of the agent is both the program
    and what decides about `--add-dir` and MCP composition. An agent installed under another name or path is
    started without its attached docks, and nothing says so.
-4. **An error when an attachment cannot take effect**, instead of a note on stderr and a normal start: for
+5. **An error when an attachment cannot take effect**, instead of a note on stderr and a normal start: for
    `--with-mcp` with an agent it is not supported for, and for `--with` where a custom `launch` ignores
    `$AGENTDOCK_ATTACH`.
-5. **`dock run` in `dock --help`**. The command is described in SPEC.md and works, but the help does not
+6. **`dock run` in `dock --help`**. The command is described in SPEC.md and works, but the help does not
    list it.
