@@ -148,10 +148,10 @@ that every test named here exists.
 | 53 | Answered questions can be found again, with their question | **Yes** `lists › keep the history of answers` |
 | 111 | A text sent while a question is open is its answer | **Differently**: never. A message is a message, an answer names its question `decisions › are never answered by a plain message` |
 | 112 | An answer that was accepted cannot be cancelled | **Differently**: it can be taken back for a few seconds, before anything has started `decisions › the answers can be taken back` |
-| 113 | A question has a fixed shape | **Yes**: distinct options, exactly one recommended, a risk with a text `decisions › need exactly one recommended option`. No limits on lengths: a client shortens better than an agent guesses |
+| 113 | A question has a fixed shape | **Yes**: a title that is a question, a background, what each option brings about, distinct options, exactly one recommended `decisions › need exactly one recommended option` `texts › has a title, the background, what each option brings about, and the rest as details`. All but the details have a longest length |
 | 114 | An option that needs more input cannot be chosen without it | **No**: an answer may add a text to the option it chooses; what must be known is a question of its own |
 | 115 | An answer can carry a note and "only after task X" | **Yes** for the note. For the other, the question can be put off until task X is finished `decisions › brings it back when a task is finished` |
-| 116 | What exactly was approved is stored with the answer | **Yes**: action, target and facts `rules › allows exactly what was asked` |
+| 116 | What exactly was approved is stored with the answer | **Yes**: the answer names the revision of the question it was given to, and the question stays as it was `lists › keep the history of answers`. **No** for a machine-readable action: the server does not judge what an agent wants to do |
 | 117 | An answer never fails because no place is free | **Yes**: the task is queued and says so `decisions › wake each task in the same transaction` |
 | 118 | The result says what became of the answer | **Yes**: answered, already answered, changed `api › answers many decisions in one call with a result per item` |
 | 119 | A person whose answer came second is told | **Yes**: `already_answered` comes with the answer that counts `api › answers many decisions in one call with a result per item` |
@@ -160,8 +160,8 @@ that every test named here exists.
 | 122 | An agent cannot answer its own question | **Yes** `decisions › not another one and not a program` `api › lets a turn token work on its own task and do nothing else` |
 | 123 | A question can name the condition under which it is valid | **Yes**: checked when the answer takes effect; a check that fails is not a broken condition `decisions › sends nothing: the question comes back as changed` `decisions › that cannot be checked is tried again` |
 | 124 | A question's age counts from when it was asked | **Yes**: the time it was asked is stored with it and never changes |
-| 125 | A refusal tells the agent what to do instead; a plugin can refuse a question | **Yes** for the first `lifecycle › are required before a turn may end in anything but done`. **No** for the second: what may be asked belongs into the agent's instructions, and a rule can answer |
-| 126 | A failing policy never blocks a question | **Yes** `rules › if it fails, the person is asked` |
+| 125 | A refusal tells the agent what to do instead; a plugin can refuse a question | **Yes** for the first `lifecycle › are required before a turn may end in anything but done`. **No** for the second: what may be done without asking is a text the agent gets, in the instructions or in the scope of its automation |
+| 126 | A failing policy never blocks a question | **No**: there are no policies. Every question goes to a person |
 
 ## Messages and requests
 
@@ -197,13 +197,13 @@ that every test named here exists.
 | 58 | A scheduled minute starts at most once, also across restarts | **Yes** `automation › create one ordinary task per scheduled minute` `automation › are not lost to a clock that is set back, nor served twice` |
 | 59 | No run while the previous one is at work | **Yes** `automation › without a probe wait for each other's tasks`; a probe is not held up by an open task, only by its own `automation › are not silenced by the open task of another one` |
 | 60 | A time zone is checked, and survives every edit | **Yes** `automation › through daylight saving` `automation › keep what it does not name` |
-| 61 | Nothing from a webhook gets into a prompt | **Plugin**: one that receives webhooks. The core has none, and shows an agent the evidence of a check as data |
+| 61 | Nothing from a webhook gets into a prompt | **Differently**: an automation can have a webhook, which only its own secret opens. Its payload is limited in size and goes into the brief as data, never as instructions `automation › takes an event only from who knows the secret` `automation › starts nothing twice for one event, and tells the agent about it as data` |
 | 62 | An edit names the revision it was based on | **Yes** `automation › on the revision the edit was based on` |
 | 147 | A run that is too late is skipped, and recorded | **Yes** `automation › are recorded as missed when it is too late` |
 | 148 | Runs that were missed are caught up for once | **Yes** `automation › are made up for once within the catch-up time` `automation › are all recorded before the time counts as served` |
 | 149 | "Run now" works on a disabled automation | **Yes** `automation › do nothing while disabled, can be run by hand` |
 | 150 | A run that did not happen is in the history | **Yes** `automation › are recorded as missed when it is too late` |
-| 151 | An automation is not deleted while a run is at work | **Differently**: it can be removed at any time; its tasks go on without it |
+| 151 | An automation is not deleted while a run is at work | **Differently**: it can be deleted at any time; its tasks go on without it, and what it did can still be read `automation › starts nothing and is in no list, but its runs, tasks and questions can be read` |
 | 152 | Saving again after a lost answer succeeds | **Yes** `api › applies a repeated request once and answers it the same way` |
 
 ## Server and settings

@@ -27,7 +27,7 @@ describe("questions", () => {
   it("are structured data, addressed to the person the task works for", () => {
     const { engine, create, turn } = setup();
     const task = create("t", { person: "kim" });
-    turn(task.id, ask("Merge now?", { background: "The change has waited since Monday.", details: "CI is green", rule: "merge green dependency updates without asking", group: "pr-12" }));
+    turn(task.id, ask("Merge now?", { background: "The change has waited since Monday.", details: "CI is green" }));
     expect(engine.openDecisions()).toEqual([
       {
         id: 1,
@@ -38,10 +38,6 @@ describe("questions", () => {
         background: "The change has waited since Monday.",
         details: "CI is green",
         options: [{ id: "1", label: "Merge", effect: "It happens.", recommended: true }, { id: "2", label: "Wait for review", effect: "It happens.", recommended: false }],
-        action: null,
-        ruleNote: null,
-        rule: "merge green dependency updates without asking",
-        group: "pr-12",
         evidence: null,
         premise: null,
         until: expect.any(String),

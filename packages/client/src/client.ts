@@ -18,8 +18,6 @@ import {
   type PauseResponse,
   type ReferenceResponse,
   type ReviseDecisionRequest,
-  type RuleDraftResponse,
-  type RuleResponse,
   type SessionResponse,
   type StatusResponse,
   type TakeBackResponse,
@@ -41,14 +39,10 @@ import type {
   ErrorCode,
   Message,
   NewAutomation,
-  NewRule,
   NewSpace,
   Page,
   ReferenceGroup,
   ReferenceInput,
-  Rule,
-  RuleUse,
-  RulePatch,
   SearchHit,
   SnoozeInput,
   SpacePatch,
@@ -129,13 +123,6 @@ export class TjorchClient {
   snooze = (decisions: number[], until: SnoozeInput, o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/snooze", { ...until, decisions }, o);
   unsnooze = (decisions: number[], o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/unsnooze", { decisions }, o);
   reviseDecision = (id: number, patch: ReviseDecisionRequest, o?: WriteOptions) => this.post<{ decision: Decision }>(`/decisions/${id}/revise`, patch, o);
-  rules = (query: PageQuery & { person?: string; space?: string; revoked?: boolean } = {}) => this.get<Page<Rule>>("/rules", query);
-  rule = (id: number) => this.get<RuleResponse>(`/rules/${id}`);
-  draftRule = (rule: NewRule, o?: WriteOptions) => this.post<RuleDraftResponse>("/rules/draft", rule, o);
-  ruleUses = (id: number, query: PageQuery = {}) => this.get<Page<RuleUse>>(`/rules/${id}/uses`, query);
-  createRule = (rule: NewRule, o?: WriteOptions) => this.post<RuleResponse>("/rules", rule, o);
-  updateRule = (id: number, patch: RulePatch, o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/update`, patch, o);
-  ruleCommand = (id: number, command: "pause" | "activate" | "revoke", revision: number, o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/${command}`, { revision }, o);
   waits = (query: PageQuery & { person?: string; space?: string } = {}) => this.get<Page<WaitGroup>>("/waits", query);
 
   session = (id: number) => this.get<SessionResponse>(`/sessions/${id}`);

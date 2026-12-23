@@ -1,7 +1,7 @@
 import type { SQLInputValue } from "node:sqlite";
 import type { Engine } from "./engine.js";
-import { rowToDecision, rowToMessage, rowToRule, rowToTask, rowToTurn, rowToWait, type Row } from "./rows.js";
-import { CommandError, type DecisionSummary, type Message, type Page, type Rule, type SearchHit, type Task, type TaskState, type TaskSummary, type Turn, type Wait, type WaitGroup } from "./types.js";
+import { rowToDecision, rowToMessage, rowToTask, rowToTurn, rowToWait, type Row } from "./rows.js";
+import { CommandError, type DecisionSummary, type Message, type Page, type SearchHit, type Task, type TaskState, type TaskSummary, type Turn, type Wait, type WaitGroup } from "./types.js";
 
 export interface PageRequest {
   /** `next` of the page before. */
@@ -148,20 +148,6 @@ export class Lists {
     return page(this.engine, { select: "select * from messages", where: [["task_id = ?", taskId]], order: ["id"], row: rowToMessage }, request);
   }
 
-  rules(filter: { person?: string; spaces?: string[]; revoked?: boolean }, request: PageRequest): Page<Rule> {
-    const now = this.engine.stamp();
-    return page(
-      this.engine,
-      {
-        select: "select r.*, (select count(*) from rule_uses u where u.rule_id = r.id) uses, (select max(at) from rule_uses u where u.rule_id = r.id) last_used_at from rules r",
-        where: [filter.person !== undefined && ["r.person = ?", filter.person], inSpaces("r.space_id", filter.spaces), !filter.revoked && ["r.state != 'revoked'"]],
-        order: ["r.id"],
-        row: (row) => rowToRule(row, now),
-      },
-      request,
-    );
-  }
-
   /** What was waited for and how it ended, for the history of a task. */
   waits(taskId: number, request: PageRequest): Page<Wait> {
     return page(this.engine, { select: "select * from waits", where: [["task_id = ?", taskId]], order: ["id"], row: rowToWait }, request);
@@ -176,7 +162,7 @@ export class Lists {
   }
 
   /**
-   * Tasks, questions, automations and rules that contain all the words, beginnings of words included,
+   * Tasks, questions and automations that contain all the words, beginnings of words included,
    * the best match first. Like the lists it leaves out what is finished unless asked. The order
    * changes with everything that is written, so the first page finds the best `MOST_HITS` and its
    * cursor names those that are still to come.
@@ -201,7 +187,7 @@ export class Lists {
     }
     const items = rows.map((r): SearchHit => {
       const id = Math.floor((r.rowid as number) / KINDS.length);
-      const state = r.kind === "task" ? this.engine.getTask(id).state : r.kind === "decision" ? this.engine.getDecision(id).state : r.kind === "rule" ? this.engine.rules.get(id).state : null;
+      const state = r.kind === "task" ? this.engine.getTask(id).state : r.kind === "decision" ? this.engine.getDecision(id).state : null;
       return { kind: r.kind as SearchHit["kind"], id, title: r.title as string, excerpt: r.excerpt as string, state };
     });
     return { items, next: left.length ? writeCursor(["search", ...left]) : null };
@@ -209,7 +195,7 @@ export class Lists {
 
   /** The condition that a row of the search index is one to show. */
   private searched({ kind, finished }: { kind?: SearchHit["kind"]; finished?: boolean }): string {
-    const open: Record<SearchHit["kind"], string> = { task: "x.finished_at is null", decision: "x.closed_at is null", automation: "1", rule: "x.state != 'revoked'" };
+    const open: Record<SearchHit["kind"], string> = { task: "x.finished_at is null", decision: "x.closed_at is null", automation: "1" };
     if (kind !== undefined && !KINDS.includes(kind)) throw new CommandError("invalid_input", `kind must be one of ${KINDS.join(", ")}`);
     const mine = (space: string) => "(select who ->> 'person' from me) is null or x.person = (select who ->> 'person' from me)) and ((select who ->> 'spaces' from me) is null or " + space + " in (select value from me, json_each(who, '$.spaces'))";
     const cases = KINDS.map((k, i) => (kind !== undefined && k !== kind ? "" : `when ${i} then exists (select 1 from ${k}s x where x.id = search.rowid / ${KINDS.length} and (${mine(k === "decision" ? "(select space_id from tasks where id = x.task_id)" : "x.space_id")}) and ${finished ? "1" : open[k]})`));
@@ -220,8 +206,8 @@ export class Lists {
 /** How many results a search has at most. Whoever needs more needs another word. */
 const MOST_HITS = 200;
 
-/** The search index numbers its rows by `id * 4 + position in this list`; see the triggers in the schema. */
-const KINDS: SearchHit["kind"][] = ["task", "decision", "automation", "rule"];
+/** The search index numbers its rows by `id * 3 + position in this list`; see the triggers in the schema. */
+const KINDS: SearchHit["kind"][] = ["task", "decision", "automation"];
 
 /** Every word has to occur, at least as the beginning of one. Quoted, so that nothing typed is read as an operator. */
 function matchQuery(text: string): string {

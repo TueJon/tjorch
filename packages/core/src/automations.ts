@@ -47,7 +47,7 @@ export class Automations {
 
   /**
    * Automations are managed by people: a probe is a program that runs with the server's rights. What
-   * one may do without asking, by its scope or by rules, has been allowed by the person it works for;
+   * one may do without asking, by its scope, has been allowed by the person it works for;
    * so nobody else but the operator changes what it does.
    */
   private change<T>(id: number | null, by: Actor, what: string, command: () => T): T {
@@ -174,10 +174,9 @@ export class Automations {
     });
   }
 
-  /** It starts nothing any more and is in no list; its rules are revoked. Its tasks go on without it, and what it did can still be read. */
+  /** It starts nothing any more and is in no list. Its tasks go on without it, and what it did can still be read. */
   remove(id: number, by: Actor): void {
     this.change(id, by, "removed", () => {
-      this.engine.rules.revokeFor(id);
       this.engine.run("update automations set removed_at = ?, enabled = 0, secret = null, revision = revision + 1 where id = ?", this.engine.stamp(), id);
     });
   }

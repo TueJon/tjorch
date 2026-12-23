@@ -1,15 +1,14 @@
-import { byRule, TJORCH } from "./actors.js";
+import { TJORCH } from "./actors.js";
 import type { Engine } from "./engine.js";
 import { normalizeEvidence } from "./evidence.js";
 import { finished, NEEDS_PERSON } from "./records.js";
 import { rowToDecision } from "./rows.js";
-import { normalizeAction } from "./rules.js";
 import { blank } from "./store.js";
 import { checkText } from "./texts.js";
 import { CommandError, type Actor, type Answer, type AnswerInput, type AnswerRef, type AnswerResult, type CheckRef, type Decision, type DecisionInput, type DecisionOption, type Snooze, type SnoozeInput, type TakeBackResult, type TextLimits, type Wait } from "./types.js";
 
 /** The parts of a decision its asker writes. */
-type Question = Pick<Decision, "title" | "background" | "details" | "options" | "action" | "rule" | "group" | "evidence" | "premise"> & { until?: string };
+type Question = Pick<Decision, "title" | "background" | "details" | "options" | "evidence" | "premise"> & { until?: string };
 
 /** How often an unanswerable premise is tried before the question goes back to the person. */
 const PREMISE_TRIES = 5;
@@ -31,20 +30,11 @@ export class Decisions {
     const until = q.until ?? engine.hoursFromNow(this.limits.personWaitHours);
     const id = Number(
       engine.run(
-        "insert into decisions (task_id, person, title, background, details, options, action, rule, group_key, evidence, premise, until, asked_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        taskId, person, q.title, q.background, q.details, JSON.stringify(q.options), json(q.action), q.rule, q.group, json(q.evidence), json(q.premise), until, engine.stamp(),
+        "insert into decisions (task_id, person, title, background, details, options, evidence, premise, until, asked_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        taskId, person, q.title, q.background, q.details, JSON.stringify(q.options), json(q.evidence), json(q.premise), until, engine.stamp(),
       ).lastInsertRowid,
     );
     engine.park(taskId, { kind: "decision", reason: q.title, until, decisionId: id }, by);
-    const { rule, ...none } = engine.rules.match(engine.getDecision(id));
-    if (rule) {
-      // Nobody is asked. The rule's answer takes the same way as a person's, premise included.
-      const d = engine.getDecision(id);
-      engine.rules.use(rule, d);
-      this.hold(d, { option: d.action!.option, text: null, reject: false, by: byRule(rule.id) }, 0);
-      return void this.applyDue();
-    }
-    if ("note" in none && none.note) engine.run("update decisions set rule_note = ? where id = ?", none.note, id);
     engine.emit(taskId, null, by, "decision.asked", { decision: this.forEvent(id) });
   }
 
@@ -102,7 +92,7 @@ export class Decisions {
     this.engine.emit(d.taskId, null, given.by, "decision.held", { decisionId: d.id, answer });
   }
 
-  /** Takes answers back that have not taken effect. Only who gave an answer can do that; a rule's is taken back by the person it speaks for. */
+  /** Takes answers back that have not taken effect. Only who gave an answer can do that. */
   takeBack(answers: AnswerRef[], by: Actor): TakeBackResult[] {
     const { engine } = this;
     return engine.tx(() =>
@@ -111,10 +101,6 @@ export class Decisions {
         if (!d.answer) return { decision: d.id, result: "not_answered", current: d };
         if (d.revision !== Number(revision)) return { decision: d.id, result: "changed", current: d };
         if (d.closedAt !== null) return { decision: d.id, result: "too_late", current: d };
-        if (d.answer.by.kind === "rule" && by.kind === "person" && by.id === d.person) {
-          this.giveBack(d, null, `${by.id} took the answer of rule ${d.answer.by.id} back`);
-          return { decision: d.id, result: "taken_back", current: engine.getDecision(d.id) };
-        }
         if (d.answer.by.kind !== by.kind || d.answer.by.id !== by.id) throw new CommandError("forbidden", `decision ${d.id} was answered by ${d.answer.by.id}, who alone can take that back`);
         engine.run("update decisions set answer = null, effective_at = null, revision = revision + 1 where id = ?", d.id);
         engine.emit(d.taskId, null, by, "decision.taken_back", { decisionId: d.id });
@@ -133,8 +119,6 @@ export class Decisions {
   private apply(d: Decision, evidence?: unknown): void {
     const { engine } = this;
     const answer = d.answer!;
-    const obstacle = answer.by.kind === "rule" ? engine.rules.obstacle(Number(answer.by.id), d) : null;
-    if (obstacle) return this.giveBack(d, null, obstacle);
     engine.run("update decisions set closed_at = ? where id = ?", engine.stamp(), d.id);
     engine.emit(d.taskId, null, answer.by, "decision.answered", { decisionId: d.id, answer, ...(evidence === undefined ? {} : { evidence }) });
     if (answer.reject) engine.finish(d.taskId, { state: "closed", cause: "rejected", by: answer.by, reason: answer.text ?? `rejected: ${d.title}` });
@@ -164,16 +148,10 @@ export class Decisions {
       const tries = (before?.revision === d.revision ? before.count : 0) + 1;
       if (result.error !== undefined && tries < PREMISE_TRIES) return void this.tries.set(d.id, { revision: d.revision, count: tries });
       this.tries.delete(d.id);
-      this.giveBack(d, { at: engine.stamp(), evidence: result.error !== undefined ? { error: result.error } : (result.evidence ?? null), answer: d.answer }, d.ruleNote);
+      const changed: Decision["changed"] = { at: engine.stamp(), evidence: result.error !== undefined ? { error: result.error } : (result.evidence ?? null), answer: d.answer };
+      engine.run("update decisions set answer = null, effective_at = null, changed = ?, revision = revision + 1 where id = ?", json(changed), d.id);
+      engine.emit(d.taskId, null, TJORCH, "decision.changed", { decision: this.forEvent(d.id) });
     });
-  }
-
-  /** The answer does not take effect; the question lies with the person again, or for the first time when a rule had answered it. */
-  private giveBack(d: Decision, changed: Decision["changed"], ruleNote: string | null): void {
-    const byRule = d.answer!.by.kind === "rule";
-    if (byRule) this.engine.rules.unuse(d.id);
-    this.engine.run("update decisions set answer = null, effective_at = null, changed = ?, rule_note = ?, revision = revision + 1 where id = ?", json(changed), ruleNote, d.id);
-    this.engine.emit(d.taskId, null, TJORCH, byRule ? "decision.asked" : "decision.changed", { decision: this.forEvent(d.id) });
   }
 
   /**
@@ -195,8 +173,8 @@ export class Decisions {
       if (patch.person !== undefined && blank(patch.person)) throw new CommandError("invalid_input", "person must not be empty");
       if (person !== undefined) engine.spaces.member(engine.spaces.get(engine.getTask(d.taskId).space), person.trim());
       engine.run(
-        "update decisions set person = ?, title = ?, background = ?, details = ?, options = ?, action = ?, rule = ?, group_key = ?, evidence = ?, premise = ?, until = ?, revision = revision + 1 where id = ?",
-        patch.person?.trim() ?? d.person, q.title, q.background, q.details, JSON.stringify(q.options), json(q.action), q.rule, q.group, json(q.evidence), json(q.premise), q.until ?? d.until, id,
+        "update decisions set person = ?, title = ?, background = ?, details = ?, options = ?, evidence = ?, premise = ?, until = ?, revision = revision + 1 where id = ?",
+        patch.person?.trim() ?? d.person, q.title, q.background, q.details, JSON.stringify(q.options), json(q.evidence), json(q.premise), q.until ?? d.until, id,
       );
       engine.run("update waits set reason = ?, until = ? where decision_id = ?", q.title, q.until ?? d.until, id);
       engine.emit(d.taskId, null, by, "decision.revised", { decision: this.forEvent(id) });
@@ -208,7 +186,6 @@ export class Decisions {
   withdraw(taskId: number, by: Actor, why: string): void {
     const d = this.engine.activeDecision(taskId);
     if (!d) return;
-    if (d.answer?.by.kind === "rule") this.engine.rules.unuse(d.id);
     this.engine.run("update decisions set closed_at = ?, answer = null, effective_at = null where id = ?", this.engine.stamp(), d.id);
     this.engine.emit(taskId, null, by, "decision.withdrawn", { decisionId: d.id, why });
   }
@@ -308,9 +285,6 @@ export function normalizeQuestion(input: Partial<DecisionInput>, limits: TextLim
     background,
     details: text(input.details),
     options,
-    action: input.action ? normalizeAction(input.action, options) : null,
-    rule: text(input.rule),
-    group: text(input.group),
     evidence: input.evidence ? normalizeEvidence(input.evidence) : null,
     premise: input.premise ? { name: input.premise.name, args: input.premise.args ?? {} } : null,
     ...(input.until ? { until: input.until } : {}),

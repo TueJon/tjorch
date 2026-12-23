@@ -11,7 +11,6 @@ const ofTask = (table: string) => `select t.space_id from ${table} x join tasks 
 const SPACE_OF = {
   tasks: "select space_id from tasks where id = ?",
   automations: "select space_id from automations where id = ?",
-  rules: "select space_id from rules where id = ?",
   turns: ofTask("turns"),
   sessions: ofTask("sessions"),
   messages: ofTask("messages"),
@@ -36,8 +35,13 @@ export class Spaces {
       engine.run("insert into meta (key, value) values ('dock', ?) on conflict (key) do update set value = excluded.value", dock);
       const { id } = this.own(engine.operator);
       engine.run("update tasks set dock = ? where dock = ''", dock);
-      for (const table of ["tasks", "automations", "rules"]) engine.run(`update ${table} set space_id = ? where space_id is null`, id);
+      for (const table of ["tasks", "automations"]) engine.run(`update ${table} set space_id = ? where space_id is null`, id);
     });
+  }
+
+  /** The dock new spaces begin with, once a server has started. */
+  firstDock(): string | undefined {
+    return this.engine.one("select value from meta where key = 'dock'")?.value as string | undefined;
   }
 
   get(id: string): Space {
@@ -78,7 +82,7 @@ export class Spaces {
     const row = engine.one("select * from spaces where owner = ?", person);
     if (row) return this.toSpace(row);
     return engine.tx(() => {
-      const dock = engine.one("select value from meta where key = 'dock'")?.value as string | undefined;
+      const dock = this.firstDock();
       if (dock === undefined) throw new CommandError("invalid_state", "there is no dock yet that a space could begin with");
       return this.insert({ id: this.freeId(person), title: person, dock }, person, [person], { kind: "person", id: person });
     });

@@ -123,20 +123,12 @@ describe("a space", () => {
     expect(() => engine.spaces.check(engine.getTask(task.id))).toThrow(/cannot reach the dock "shop"/);
   });
 
-  it("limits what automations and rules reach", async () => {
-    const { engine, create, claim, team } = setup();
+  it("limits what automations reach", async () => {
+    const { engine, team } = setup();
     team();
     const automations = new Automations(engine);
     const a = automations.create({ schedule: "0 0 1 1 *", goal: "g", space: "team", writes: [] }, jo);
     expect(engine.getTask((await automations.run(a.id, jo)).tasks[0]!.id)).toMatchObject({ dock: "team", docks: ["lab"] });
     expect(() => automations.create({ schedule: "0 0 1 1 *", goal: "g", space: "team", docks: ["home"], writes: [] }, jo)).toThrow(/cannot reach the dock "home"/);
-    engine.rules.create({ space: "team", for: {}, class: "publish", targets: ["*"] }, jo);
-    const asked = (space?: string) => {
-      const c = claim(create(space ? { space } : {}).id);
-      engine.endWith(c.turn.id, c.token, { kind: "ask", notes: "n", decision: { title: "Publish?", background: "Why now.", options: [{ label: "Yes", effect: "It happens.", recommended: true }, { label: "No", effect: "It happens." }], action: { class: "publish", targets: ["x"], facts: {} } } });
-      engine.endTurn(c.turn.id, { exit: "ok" });
-      return engine.getTask(c.turn.taskId).state;
-    };
-    expect([asked("team"), asked()]).toEqual(["queued", "waiting"]);
   });
 });

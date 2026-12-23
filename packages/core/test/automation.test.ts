@@ -463,7 +463,7 @@ describe("questions of an automation", () => {
     engine.endWith(parent.turn.id, parent.token, { notes: "n", kind: "wait", reason: "the parts", forChildren: true });
     engine.endTurn(parent.turn.id, { exit: "ok" });
     for (const part of parts) turn(part.id, { kind: "ask", decision: { title: "Go on?", background: "Why now." } });
-    expect(engine.openDecisions().map((d) => d.group)).toEqual(parts.map(() => null));
+    expect(engine.openDecisions().map((d) => d.taskId)).toEqual(parts.map((p) => p.id));
     expect(automations.detail(a.id).questionsThisMonth).toBe(12);
     setNow("2026-04-01T08:00:05");
     expect(automations.detail(a.id).questionsThisMonth).toBe(0);
@@ -585,6 +585,5 @@ describe("a deleted automation", () => {
     expect(s.engine.getTask(run.tasks[0]!.id).automationId).toBe(a.id);
     await expect(s.automations.run(a.id, jo)).rejects.toThrow(/was deleted/);
     for (const change of [() => s.automations.setEnabled(a.id, true, jo), () => s.automations.update(a.id, { goal: "g", revision: 2 }, jo), () => s.automations.remove(a.id, jo)]) expect(change).toThrow(/was deleted/);
-    expect(() => s.engine.rules.create({ space: a.space, for: { automation: a.id }, class: "merge", targets: ["*"] }, jo)).toThrow(/does not exist/);
   });
 });

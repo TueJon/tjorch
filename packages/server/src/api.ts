@@ -45,7 +45,7 @@ const INLINE = /^image\/(png|jpeg|gif|webp)$/;
  */
 export function createApi(options: ApiOptions): Server {
   const { engine, automations } = options;
-  const { decisions, rules, references, attachments, lists, spaces } = engine;
+  const { decisions, references, attachments, lists, spaces } = engine;
   const startedAt = new Date().toISOString();
   const router = new Router(engine, options.authentication);
 
@@ -226,21 +226,6 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/decisions/unsnooze", (r) => ({ decisions: named(r).map((d) => decisions.unsnooze(d, r.by, "brought back")) }));
   route("POST", "/decisions/:id/revise", (r) => ({ decision: decisions.revise(id(r), r.body, r.by) }));
   route("GET", "/waits", (r) => lists.waitGroups({ person: person(r), spaces: seen(r) }, paging(r)));
-
-  // ---- rules
-  const rule = (ruleId: number) => ({ rule: rules.get(ruleId), uses: rules.uses(ruleId).items });
-  route("GET", "/rules", (r) => lists.rules({ person: person(r), spaces: seen(r), revoked: r.query.get("revoked") === "true" }, paging(r)));
-  route("GET", "/rules/:id", (r) => rule(id(r)));
-  route("GET", "/rules/:id/uses", (r) => rules.uses(id(r), paging(r)));
-  route("POST", "/rules/draft", ({ body, by }) => ({ draft: rules.draft(body, by) }));
-  route("POST", "/rules", ({ body, by }) => rule(rules.create(body, by).id));
-  route("POST", "/rules/:id/:command", (r) => {
-    const { command } = r.params;
-    if (command === "update") rules.update(id(r), r.body, r.by);
-    else if (command === "pause" || command === "activate" || command === "revoke") rules.setState(id(r), command, r.by, r.body.revision);
-    else throw new CommandError("not_found", `unknown rule command "${command}"`);
-    return rule(id(r));
-  });
 
   // ---- sessions
   route("GET", "/sessions/:id", (r) => {

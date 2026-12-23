@@ -5,11 +5,11 @@
 
 /**
  * Who did something. A `person` has been verified by the server's authentication; a `service` is a
- * plugin or a program with a login of its own; an `agent` is named by its task, a `rule` by its
- * number; `tjorch` is the server itself. Only a person may be shown as one.
+ * plugin or a program with a login of its own; an `agent` is named by its task;
+ * `tjorch` is the server itself. Only a person may be shown as one.
  */
 export interface Actor {
-  kind: "person" | "service" | "agent" | "rule" | "tjorch";
+  kind: "person" | "service" | "agent" | "tjorch";
   id: string;
 }
 
@@ -102,14 +102,6 @@ export interface Decision {
   details: string | null;
   /** Empty for a free-text question; otherwise exactly one option is recommended. */
   options: DecisionOption[];
-  /** What the agent wants to do, in a form a rule can allow. */
-  action: Action | null;
-  /** Why no rule has answered, if one came close. */
-  ruleNote: string | null;
-  /** A standing rule the asker proposes so the question need not come again, in words. */
-  rule: string | null;
-  /** Decisions with the same key belong together and are presented as one. */
-  group: string | null;
   /** What the question is based on, to look at before answering. */
   evidence: Evidence | null;
   /**
@@ -143,88 +135,11 @@ export interface Evidence {
 /** A decision as lists show it. `GET /decisions/:id` has the evidence. */
 export type DecisionSummary = Omit<Decision, "evidence"> & { hasEvidence: boolean; task: Pick<Task, "id" | "title" | "project" | "state"> };
 
-/** Something an agent wants to do: merge a pull request, restart a server. */
-export interface Action {
-  class: string;
-  /** What it is done to: repositories, servers, sites. */
-  targets: string[];
-  /** What the agent knows about it, as far as rules may depend on it. */
-  facts: Record<string, string | number | boolean>;
-  /** The option of the question that carries it out. */
-  option: string;
-}
-
-/** What a fact has to be: a value, or a number within limits, or one of several values. */
-export type Condition = string | number | boolean | { atLeast?: number; atMost?: number; oneOf?: Array<string | number> };
-
-/** A standing permission: whoever asks for exactly this gets a yes in the name of the person who gave it. */
-export interface Rule {
-  id: number;
-  title: string;
-  /** Who allowed it. It answers only questions addressed to them. */
-  person: string;
-  /** `expired` and `used_up` follow from its limits. */
-  state: "active" | "paused" | "revoked" | "expired" | "used_up";
-  /** It answers only in this space. */
-  space: string;
-  /** For the tasks of an automation, of a project, or for a task and those created from it. All null: for everything in the space. */
-  for: { automation: number | null; project: string | null; task: number | null };
-  class: string;
-  /** Exact, or with `*` for any text; `\*` and `\\` are those characters themselves. Every target of an action has to match one. */
-  targets: string[];
-  /** By fact. A fact the asker does not state is unknown, and then the rule does not apply. */
-  conditions: Record<string, Condition>;
-  /** The check the question has to name as its premise, with at least these arguments. The server then looks itself before the rule's answer takes effect. */
-  premise: CheckRef | null;
-  expiresAt: string | null;
-  maxUses: number | null;
-  uses: number;
-  lastUsedAt: string | null;
-  /** The answered question it was made from. */
-  fromDecision: number | null;
-  revision: number;
-  createdAt: string;
-}
-
-/** What a rule would allow, before there is one. */
-export type RuleDraft = Pick<Rule, "title" | "person" | "space" | "for" | "class" | "targets" | "conditions" | "premise" | "expiresAt" | "maxUses">;
-
-/** With `fromDecision` everything not given is taken from that question, as narrow as it was asked. */
-export interface NewRule {
-  fromDecision?: number;
-  /** Default: that of the question, or the person's own. */
-  space?: string;
-  title?: string;
-  for?: Partial<Rule["for"]>;
-  class?: string;
-  targets?: string[];
-  conditions?: Record<string, Condition>;
-  premise?: { name: string; args?: Record<string, unknown> } | null;
-  expiresAt?: string | null;
-  maxUses?: number | null;
-}
-
-/** `revision` is the one the edit was based on. */
-export type RulePatch = Omit<NewRule, "fromDecision" | "space"> & { revision: number };
-
-export interface RuleUse {
-  id: number;
-  decisionId: number;
-  taskId: number;
-  question: string;
-  action: Action;
-  at: string;
-}
-
 export interface DecisionInput {
   title: string;
   background: string;
   details?: string | null;
   options?: Array<{ id?: string; label: string; effect: string; recommended?: boolean }>;
-  /** `option` is the one that carries the action out; default: the recommended one. */
-  action?: { class: string; targets: string[]; facts?: Action["facts"]; option?: string } | null;
-  rule?: string | null;
-  group?: string | null;
   evidence?: Partial<Evidence> | null;
   premise?: { name: string; args?: Record<string, unknown> } | null;
   /** Without it the server's default for waits on a person applies. */
@@ -311,7 +226,7 @@ export type Ending =
   | { kind: "done"; result: string };
 
 /**
- * Where tasks live. Its members see its tasks, questions, automations and rules, and nobody else
+ * Where tasks live. Its members see its tasks, questions and automations, and nobody else
  * does. It says in which dock every task starts, which other docks tasks may reach, and what holds
  * for all of them. Everybody has a space of their own from the first login.
  */
@@ -415,7 +330,7 @@ export interface Task {
   result: string | null;
   /** Limits for this task and every task created from it; null means no limit. */
   budget: { turns: number | null; tokens: number | null };
-  /** A free label tasks are grouped and rules are given by. Tasks created from a task have the same. */
+  /** A free label tasks can be listed by. Tasks created from a task have the same. */
   project: string | null;
   /** The person the task works for: its questions go to them. */
   person: string;
@@ -475,7 +390,7 @@ export interface Attachment {
 }
 
 export interface SearchHit {
-  kind: "task" | "decision" | "automation" | "rule";
+  kind: "task" | "decision" | "automation";
   id: number;
   title: string;
   /** The place in the text that matches. */

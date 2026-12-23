@@ -154,7 +154,6 @@ async function taskView(id) {
       h("strong", null, d.title),
       h("div", { class: "text" }, d.background),
       d.details && h("details", { class: "turn" }, h("summary", null, "Details"), h("div", { class: "text" }, d.details)),
-      d.ruleNote && h("div", { class: "text" }, `Why no rule answers this: ${d.ruleNote}`),
       d.evidence && evidenceBlock(d.evidence),
       d.answer
         ? [

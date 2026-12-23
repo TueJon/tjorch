@@ -10,7 +10,7 @@ import type { Checkout, Task, TextLimits, Turn } from "./types.js";
 export const protocol = (limits: TextLimits): string => `## How to end this turn
 Finish with exactly one \`tjorch turn\` command, then stop. The first one counts.
 - \`tjorch turn done "<what is different now>" [--details "<the rest>"]\`: the goal is reached.
-- \`tjorch turn ask "<question>?" --background "<what this is about, why now>" --recommend "<option>: <what happens then>" --option "<other>: <what happens then>" [--details "<the rest>"]\`: a person must decide. Without options the answer is free text. If the recommended option does something a rule may allow, add \`--action <class> --target <what> [--fact key=value]\`.
+- \`tjorch turn ask "<question>?" --background "<what this is about, why now>" --recommend "<option>: <what happens then>" --option "<other>: <what happens then>" [--details "<the rest>"]\`: a person must decide. Without options the answer is free text.
 - \`tjorch turn wait "<reason>" --check <name> [--arg key=value] --until <time>\`: the server checks and wakes you with the evidence. Also \`--until\` alone, \`--for-task <id>\`, \`--for-children\`. Never poll by ending turns.
 - \`tjorch turn stuck "<reason>"\`: you cannot continue; a person takes over.
 - \`tjorch turn fresh "<notes>"\`: you need an empty context.

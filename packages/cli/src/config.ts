@@ -11,13 +11,13 @@ const DEFAULTS = {
   port: 4580,
   host: "127.0.0.1",
   person: undefined as string | undefined,
+  dock: undefined as string | undefined,
   maxParallel: 2,
   turnBudget: 50,
   tokenBudget: 0,
   resumeWithinMinutes: 30,
   resumeBelowTokens: 60_000,
   holdSeconds: 8,
-  neverByRule: [] as string[],
   waitHours: 24,
   personWaitHours: 168,
   keepEventsDays: 0,
@@ -46,11 +46,11 @@ tokenBudget = 0            # the same in tokens (input plus output); 0 = no limi
 resumeWithinMinutes = 30   # a turn continues the agent's session only this soon after the last one …
 resumeBelowTokens = 60000  # … and only while the session's context is smaller than this; otherwise it starts fresh
 holdSeconds = 8            # an answer can be taken back this long before it takes effect
-neverByRule = []           # classes of actions no standing rule may allow, e.g. ["deploy", "payment"]
 waitHours = 24             # deadline of a wait that names none
 personWaitHours = 168      # an unanswered question goes back to the agent, and other things that wait for you are brought up again, after this long
 keepEventsDays = 0         # delete events older than this; 0 = keep them all
 # person = "jo"            # who you are in the records; default: your user name on this machine
+# dock = "work"            # the dock your tasks start in; needed only if there are several (\`tjorch docks\` lists them, or \`dock list\`)
 defaultAgent = "claude"
 
 checkIntervalSeconds = 30  # how often a condition tasks wait on is checked, unless its plugin says otherwise

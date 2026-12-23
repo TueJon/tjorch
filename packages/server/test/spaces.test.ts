@@ -44,15 +44,14 @@ describe("spaces", () => {
     engine.references.link(task.id, { kind: "pull_request", id: "acme/web#1", state: "open" }, person("kim"));
     engine.endWith(claim.turn.id, claim.token, { kind: "ask", notes: "n", decision: { title: "Publish the secret plan?", background: "Why now." } });
     engine.endTurn(claim.turn.id, { exit: "ok" });
-    const { rule } = await kim.createRule({ space: "team", for: {}, class: "publish", targets: ["secret"] });
     const { automation } = await kim.createAutomation({ space: "team", goal: "secret", schedule: "0 0 1 1 *", writes: [] });
 
     const get = async (who: string, path: string) => (await fetch(`${url}${API_PREFIX}${path}`, { headers: { "x-login": who } })).status;
-    const addresses = [`/tasks/${task.id}`, `/tasks/${task.id}/turns`, `/tasks/${task.id}/messages`, `/turns/${claim.turn.id}/output`, "/decisions/1", `/rules/${rule.id}`, `/automations/${automation.id}`, `/attachments/${attachment.id}`, `/events?task=${task.id}`, "/tasks?space=team", "/spaces/team"];
+    const addresses = [`/tasks/${task.id}`, `/tasks/${task.id}/turns`, `/tasks/${task.id}/messages`, `/turns/${claim.turn.id}/output`, "/decisions/1", `/automations/${automation.id}`, `/attachments/${attachment.id}`, `/events?task=${task.id}`, "/tasks?space=team", "/spaces/team"];
     for (const path of addresses) expect([path, await get("jo", path), await get("lee", path)]).toEqual([path, 200, 404]);
 
     const all = { person: "*" };
-    const lists = (api: TjorchClient) => [api.tasks(all), api.decisions(all), api.rules(all), api.automations(all), api.waits(all), api.search("secret", all), api.references()];
+    const lists = (api: TjorchClient) => [api.tasks(all), api.decisions(all), api.automations(all), api.waits(all), api.search("secret", all), api.references()];
     for (const list of lists(as("jo"))) expect((await list).items.length).toBeGreaterThan(0);
     for (const list of lists(as("lee"))) expect((await list).items).toEqual([]);
     const post = (path: string, body: object) => fetch(`${url}${API_PREFIX}${path}`, { method: "POST", headers: { "x-login": "lee", "idempotency-key": path }, body: JSON.stringify(body) }).then((r) => r.status);

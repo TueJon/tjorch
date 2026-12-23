@@ -8,7 +8,6 @@ import { inTurn, out, serverUrl, UsageError } from "./context.js";
 import { automationCommand } from "./automations.js";
 import { decisionCommand } from "./decisions.js";
 import { OVERVIEW, overviewCommand } from "./overview.js";
-import { ruleCommand } from "./rules.js";
 import { spaceCommand } from "./spaces.js";
 import { taskCommand } from "./tasks.js";
 import { sessionCommand } from "./session.js";
@@ -52,16 +51,8 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch decision take-back <id>@<revision> […]  take answers back within the seconds before they take effect
   tjorch decision later <id> […] --until <time> | --for-task <id> | --check <name> [--arg key=value] [--reason <text>]
   tjorch decision now <id> […]                   bring questions back that you put off
-  tjorch rule list
-  tjorch rule new --from <decision id> [--yes]   allow without asking what you have just allowed: same class, targets, facts and
-                                                 premise; shows all of it first
-  tjorch rule new --class <class> --target <what, * for any text> … [--if <fact>=<value> | <fact><=<n> …]
-        (--automation <id> | --project <name> | --task <id> | --everywhere) [--until <time>] [--uses <n>] [--title <text>]
-        [--premise <check> --arg key=value … | --premise none]   a check the server makes itself before the answer takes effect
-  tjorch rule show|pause|activate|revoke <id>    what it allows and what it was used for
-  tjorch rule update <id> [the options of new]
 
-  tjorch search <words> [--finished]             tasks, questions, automations and rules; --finished: also what is over
+  tjorch search <words> [--finished]             tasks, questions and automations; --finished: also what is over
   tjorch references                              what unfinished tasks are about, grouped
   tjorch waits                                   what tasks hang on, and since when
   tjorch space list
@@ -105,7 +96,6 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "task" && command) return await taskCommand(command, rest);
     if (group === "decision" && command) return await decisionCommand(command, rest);
     if (group === "automation" && command) return await automationCommand(command, rest);
-    if (group === "rule" && command) return await ruleCommand(command, rest);
     if (group === "space" && command) return await spaceCommand(command, rest);
     if (group === "session" && command) return await sessionCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);

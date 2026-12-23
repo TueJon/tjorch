@@ -4,7 +4,6 @@ import type { Actor } from "./types.js";
 export const TJORCH: Actor = { kind: "tjorch", id: "" };
 export const person = (id: string): Actor => ({ kind: "person", id });
 export const service = (id: string): Actor => ({ kind: "service", id });
-export const byRule = (id: number): Actor => ({ kind: "rule", id: String(id) });
 /** The agent working on a task. */
 export const agentOf = (taskId: number): Actor => ({ kind: "agent", id: String(taskId) });
 

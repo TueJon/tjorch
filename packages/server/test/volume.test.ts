@@ -85,7 +85,6 @@ describe("after a year", () => {
       references: () => api.references(),
       waits: () => api.waits(),
       automations: () => api.automations(),
-      rules: () => api.rules(),
       "one task": () => api.task(open.id),
       "turns of a task": () => api.turns(open.id),
       "latest events": () => api.events({ after: server.engine.lastEventId() - 100 }),

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import type { Action, EndTurn, Evidence, NewTask } from "@tjorch/client";
+import type { EndTurn, Evidence, NewTask } from "@tjorch/client";
 import { belongs, client, inTurn, needId, needText, out, parseTime, readArgs, readFile, readOptions, UsageError } from "./context.js";
 
 export const TURN_HELP = `Inside a turn. End it with exactly one of these; the first one counts. All but \`done\` also need
@@ -12,9 +12,7 @@ export const TURN_HELP = `Inside a turn. End it with exactly one of these; the f
         [--details "<everything else: hashes, paths, commands, risks, what you did so far>"]
                                                for somebody who does not know this task: everything but the details is short and
                                                in words, in the language of the people in this space
-        [--action <class> --target <what> … [--fact key=value …]]
-                                               what the recommended option does, so that a standing rule can allow it
-        [--rule "<standing rule you propose>"] [--group <key>] [--until <time after which an answer is useless>]
+        [--until <time after which an answer is useless>]
         [--evidence <file.json>] [--diff <range>]   what to look at before answering: {"reasoning", "checks": [{"name",
                                                "state": "ok|failed|running|unknown", "note"}], "comparison": {"title", "columns",
                                                "rows"}, "files", "attachments"}, and the changes of a git range such as main...HEAD
@@ -50,16 +48,11 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       recommend: { type: "string" },
       background: { type: "string" },
       details: { type: "string" },
-      rule: { type: "string" },
-      group: { type: "string" },
       until: { type: "string" },
       "for-task": { type: "string" },
       "for-children": { type: "boolean" },
       check: { type: "string" },
       premise: { type: "string" },
-      action: { type: "string" },
-      target: { type: "string", multiple: true },
-      fact: { type: "string", multiple: true },
       evidence: { type: "string" },
       diff: { type: "string" },
       url: { type: "string" },
@@ -70,7 +63,7 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
     },
     {
       done: [1, "details", "notes"],
-      ask: [1, "background", "recommend", "option", "details", "action", "target", "fact", "rule", "group", "until", "evidence", "diff", "premise", "arg", "notes"],
+      ask: [1, "background", "recommend", "option", "details", "until", "evidence", "diff", "premise", "arg", "notes"],
       wait: [1, "until", "for-task", "for-children", "check", "arg", "notes"],
       stuck: [1, "notes"],
       fresh: [1],
@@ -80,7 +73,7 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       link: [2, "url", "title", "state"],
     },
   );
-  for (const [option, to] of [["target", "action"], ["fact", "action"], ["arg", command === "ask" ? "premise" : "check"]] as const) belongs(values, option, to);
+  belongs(values, "arg", command === "ask" ? "premise" : "check");
   const scope = inTurn();
   if (!scope) throw new UsageError("`tjorch turn …` only works inside a turn started by tjorch");
   const turn = client().turn(scope);
@@ -120,9 +113,6 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
           background: needText(values.background, '--background "<what this is about and why it comes now>"'),
           options: [...(values.recommend ? [{ ...readOption(values.recommend), recommended: true }] : []), ...(values.option ?? []).map(readOption)],
           details: values.details,
-          action: values.action ? { class: values.action, targets: values.target ?? [], facts: readArgs(values.fact) as Action["facts"] } : undefined,
-          rule: values.rule,
-          group: values.group,
           evidence: values.evidence || values.diff ? readEvidence(values.evidence, values.diff) : undefined,
           premise: values.premise ? { name: values.premise, args: readArgs(values.arg) } : undefined,
           until: values.until ? parseTime(values.until) : undefined,

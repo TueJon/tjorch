@@ -101,13 +101,8 @@ describe("lists", () => {
     expect((await api.decisions({ state: "answered", q: "deploy sho" })).items).toMatchObject([{ title: "Deploy the shop?", answer: { by: jo }, task: { project: "web" } }]);
   });
 
-  it("exist for rules, automations with their last run, turns, messages and waits", async () => {
+  it("exist for automations with their last run, turns, messages and waits", async () => {
     const { api, engine, automations, home, create, turn, done } = await start();
-    engine.rules.create({ for: {}, class: "merge", targets: ["*"] }, jo);
-    engine.rules.create({ for: {}, class: "restart", targets: ["*"] }, jo);
-    engine.rules.setState(1, "revoke", jo);
-    expect((await api.rules()).items.map((r) => r.id)).toEqual([2]);
-    expect((await api.rules({ revoked: true })).items.map((r) => r.id)).toEqual([2, 1]);
     const a = automations.create({ schedule: "0 0 1 1 *", goal: "look", agent: "a", writes: [] }, jo);
     await automations.run(a.id, jo);
     expect((await api.automations()).items).toMatchObject([{ id: a.id, lastRun: { outcome: "task" }, questionsThisMonth: 0 }]);
@@ -145,23 +140,22 @@ describe("commands", () => {
 });
 
 describe("search", () => {
-  it("finds tasks, questions, automations and rules by beginnings of words, accents aside, the title before the text", async () => {
+  it("finds tasks, questions and automations by beginnings of words, accents aside, the title before the text", async () => {
     const { api, engine, automations, home, create, turn, done } = await start();
     const invoice = create("Rechnungslauf auf Version 2 umstellen\nDie Größe der Datei prüfen");
     const mention = create("Something else\nmentions the Rechnungslauf only in passing");
     done(create("Old task").id, "the rechnungslauf was moved");
     turn(invoice.id, { kind: "ask", decision: { title: "Rechnungslauf einschalten?", background: "Why now." } });
     automations.create({ schedule: "0 0 1 1 *", goal: "watch", title: "Rechnungslauf nightly", agent: "a", writes: [] }, jo);
-    engine.rules.create({ title: "Rechnungslauf neu starten", for: {}, class: "restart", targets: ["billing"] }, jo);
     const hits = (await api.search("rechn", { finished: true })).items;
-    expect(new Set(hits.map((h) => h.kind))).toEqual(new Set(["task", "decision", "automation", "rule"]));
-    expect(hits).toHaveLength(6);
+    expect(new Set(hits.map((h) => h.kind))).toEqual(new Set(["task", "decision", "automation"]));
+    expect(hits).toHaveLength(5);
     expect(hits.findIndex((h) => h.kind === "task" && h.id === invoice.id)).toBeLessThan(hits.findIndex((h) => h.kind === "task" && h.id === mention.id));
     expect((await api.search("version umst")).items).toMatchObject([{ kind: "task", id: invoice.id, state: "waiting" }]);
     expect((await api.search("GROSSE")).items).toEqual([]); // ß is no ss
     expect((await api.search("grö")).items).toHaveLength(1);
-    expect((await api.search("rechnungslauf", { kind: "rule" })).items).toHaveLength(1);
-    expect((await pages((q) => api.search("rechnungslauf", { ...q, finished: true }), 4)).map((p) => p.length)).toEqual([4, 2]);
+    expect((await api.search("rechnungslauf", { kind: "automation" })).items).toHaveLength(1);
+    expect((await pages((q) => api.search("rechnungslauf", { ...q, finished: true }), 4)).map((p) => p.length)).toEqual([4, 1]);
   });
 
   it("leaves out what the lists leave out: what is finished, and what is somebody else's", async () => {
@@ -170,14 +164,12 @@ describe("search", () => {
     done(old!.id);
     turn(mine!.id, { kind: "ask", decision: { title: "Umzug am Montag?", background: "Why now." } });
     turn(kims!.id, { kind: "ask", decision: { title: "Umzug am Dienstag?", background: "Why now." } });
-    engine.rules.create({ title: "Umzug bestellen", for: {}, class: "order", targets: ["van"] }, jo);
     const found = async (query = {}) => (await api.search("umzug", query)).items.map((h) => `${h.kind} ${h.id}`).sort();
-    expect(await found()).toEqual(["decision 1", "rule 1", `task ${mine!.id}`]);
+    expect(await found()).toEqual(["decision 1", `task ${mine!.id}`]);
     expect(await found({ person: "kim" })).toEqual(["decision 2", `task ${kims!.id}`]);
     engine.decisions.answer([{ decision: 1, revision: 1, text: "yes" }], jo);
-    engine.rules.setState(1, "revoke", jo);
     expect(await found()).toEqual([`task ${mine!.id}`]);
-    expect(await found({ finished: true, person: "*" })).toEqual(["decision 1", "decision 2", "rule 1", `task ${mine!.id}`, `task ${old!.id}`, `task ${kims!.id}`]);
+    expect(await found({ finished: true, person: "*" })).toEqual(["decision 1", "decision 2", `task ${mine!.id}`, `task ${old!.id}`, `task ${kims!.id}`]);
   });
 
   it("pages through what was found, whatever is added or changes its rank meanwhile", async () => {

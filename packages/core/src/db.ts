@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 const APPLICATION_ID = 0x746a6f72;
 
 /** Schema versions, applied in order. Never edit a published entry; append a new one. */
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: string[] = [
   `
   create table tasks (
     id integer primary key autoincrement,
@@ -389,7 +389,6 @@ const MIGRATIONS: string[] = [
   alter table automations add column docks text not null default '[]';
   update automations set docks = coalesce(json_extract(context, '$.options.with'), '[]') where json_extract(context, '$.provider') = 'agentdock';
   alter table automations drop column context;
-  alter table rules add column space_id text references spaces(id);
 
   -- What starts an automation. Only one of the kind 'schedule' has a schedule; SQLite cannot make a column nullable, so it is made anew.
   alter table automations rename column schedule to old_schedule;
@@ -403,13 +402,27 @@ const MIGRATIONS: string[] = [
   alter table automations drop column questions_per_month;
   alter table automation_runs add column event text; -- {key, payload}
   create index automations_event on automations(event) where event is not null;
-  create trigger search_automation_removed after update of removed_at on automations when new.removed_at is not null begin
-    delete from search where rowid = new.id * 4 + 2;
-  end;
 
-  -- A question is a title, its background, what each option brings about, and details.
+  -- Full-text search is built anew at the end, with other texts and row numbers.
+  drop table search;
+  drop trigger search_task_new;
+  drop trigger search_task;
   drop trigger search_decision_new;
   drop trigger search_decision;
+  drop trigger search_automation_new;
+  drop trigger search_automation;
+  drop trigger search_automation_gone;
+
+  -- Only people answer; what an agent may do alone is a text. An answer of a rule that has not taken effect goes to the person.
+  drop table rule_uses;
+  drop table rules;
+  update decisions set answer = null, effective_at = null, revision = revision + 1 where closed_at is null and json_extract(answer, '$.by.kind') = 'rule';
+  alter table decisions drop column action;
+  alter table decisions drop column rule_note;
+  alter table decisions drop column rule;
+  alter table decisions drop column group_key;
+
+  -- A question is a title, its background, what each option brings about, and details.
   alter table decisions rename column question to title;
   alter table decisions add column background text not null default '';
   alter table decisions add column details text;
@@ -420,13 +433,33 @@ const MIGRATIONS: string[] = [
   alter table decisions drop column risk;
   -- A turn that was cut off while it asked in the old form is asked again how it ends.
   update turns set ending = null where ended_at is null and json_extract(ending, '$.kind') = 'ask';
+
+  -- Row numbers are id * 3 + 0 for tasks, 1 for decisions, 2 for automations.
+  create virtual table search using fts5(kind unindexed, title, body, tokenize = "unicode61 remove_diacritics 2", prefix = "2 3");
+  create trigger search_task_new after insert on tasks begin
+    insert into search (rowid, kind, title, body) values (new.id * 3, 'task', new.title, new.goal);
+  end;
+  create trigger search_task after update of title, goal, notes, result on tasks begin
+    delete from search where rowid = new.id * 3;
+    insert into search (rowid, kind, title, body) values (new.id * 3, 'task', new.title, coalesce(new.result || char(10), '') || new.goal || coalesce(char(10) || new.notes, ''));
+  end;
   create trigger search_decision_new after insert on decisions begin
-    insert into search (rowid, kind, title, body) values (new.id * 4 + 1, 'decision', new.title, new.background || ' ' || coalesce(new.details, ''));
+    insert into search (rowid, kind, title, body) values (new.id * 3 + 1, 'decision', new.title, new.background || ' ' || coalesce(new.details, ''));
   end;
   create trigger search_decision after update of title, background, details on decisions begin
-    delete from search where rowid = new.id * 4 + 1;
-    insert into search (rowid, kind, title, body) values (new.id * 4 + 1, 'decision', new.title, new.background || ' ' || coalesce(new.details, ''));
+    delete from search where rowid = new.id * 3 + 1;
+    insert into search (rowid, kind, title, body) values (new.id * 3 + 1, 'decision', new.title, new.background || ' ' || coalesce(new.details, ''));
   end;
+  create trigger search_automation_new after insert on automations begin
+    insert into search (rowid, kind, title, body) values (new.id * 3 + 2, 'automation', new.title, new.goal || ' ' || coalesce(new.purpose, ''));
+  end;
+  create trigger search_automation after update of title, goal, purpose, removed_at on automations begin
+    delete from search where rowid = new.id * 3 + 2;
+    insert into search (rowid, kind, title, body) select new.id * 3 + 2, 'automation', new.title, new.goal || ' ' || coalesce(new.purpose, '') where new.removed_at is null;
+  end;
+  insert into search (rowid, kind, title, body) select id * 3, 'task', title, coalesce(result || char(10), '') || goal || coalesce(char(10) || notes, '') from tasks;
+  insert into search (rowid, kind, title, body) select id * 3 + 1, 'decision', title, background || ' ' || coalesce(details, '') from decisions;
+  insert into search (rowid, kind, title, body) select id * 3 + 2, 'automation', title, goal || ' ' || coalesce(purpose, '') from automations;
   `,
 ];
 

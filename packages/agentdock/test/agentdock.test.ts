@@ -89,26 +89,43 @@ describe("agentdock", () => {
 });
 
 describe("a server", () => {
-  const start = (root: string) => serve({ dataDir: join(root, "data"), port: 0, person: "jo", agents: { claude: { adapter: "claude", command: "claude" } }, passEnv: ["AGENTDOCK_*"], tickMs: 20, log: () => {} });
+  const start = (root: string, dock?: string) => serve({ dataDir: join(root, "data"), dock, port: 0, person: "jo", agents: { claude: { adapter: "claude", command: "claude" } }, passEnv: ["AGENTDOCK_*"], tickMs: 20, log: () => {} });
 
-  it("has a dock and a space on it after its first start, and the same after the second", async () => {
+  /** Starts, says in which dock the operator's space begins, and stops. */
+  const startsIn = async (root: string, dock?: string) => {
+    mkdirSync(join(root, "data"), { recursive: true });
+    const running = await start(root, dock);
+    const api = new TjorchClient({ url: running.url, token: running.operatorToken });
+    const { spaces } = await api.spaces().finally(() => running.close());
+    expect(spaces).toMatchObject([{ id: "jo", owner: "jo", members: ["jo"], docks: [] }]);
+    return spaces[0]!.dock;
+  };
+
+  it("begins in the dock there is, and asks which one if there are several", async () => {
+    const { root, dock } = machine();
+    await expect(startsIn(root)).rejects.toThrow('say in which dock your tasks start, with dock = "<id>" in config.toml. There are: work, lab, shut');
+    await expect(startsIn(root, "home")).rejects.toThrow(/there is no dock "home" on this machine/);
+    expect(await startsIn(root, "lab")).toBe("lab");
+    expect(await startsIn(root)).toBe("lab"); // it has been said once
+    expect(existsSync(join(root, "data/dock"))).toBe(false);
+    dock("link", "lab", "--unlink");
+    dock("link", "shut", "--unlink");
+    const other = join(root, "elsewhere");
+    mkdirSync(other);
+    expect(await startsIn(other)).toBe("work");
+  });
+
+  it("makes a dock only where there is none", async () => {
     const { root } = machine();
-    mkdirSync(join(root, "data"));
-    for (const _ of [1, 2]) {
-      server = await start(root);
-      const api = new TjorchClient({ url: server.url, token: server.operatorToken });
-      expect((await api.spaces()).spaces).toMatchObject([{ id: "jo", owner: "jo", members: ["jo"], dock: "tjorch", docks: [] }]);
-      expect((await api.docks()).docks.map((d) => d.id)).toEqual(["work", "lab", "shut", "tjorch"]);
-      expect(existsSync(join(root, "data/dock/agentdock.json"))).toBe(true);
-      await server.close();
-      server = undefined;
-    }
+    process.env.AGENTDOCK_REGISTRY = join(root, "none-yet.json");
+    for (const _ of [1, 2]) expect(await startsIn(root)).toBe("tjorch");
+    expect(existsSync(join(root, "data/dock/agentdock.json"))).toBe(true);
   });
 
   it("runs a task in the entry dock of its space, with an attached dock and its MCP server, and with `dock` on the PATH", async () => {
     const { root, paths, docks } = machine();
     mkdirSync(join(root, "data"));
-    server = await start(root);
+    server = await start(root, "work");
     const { engine } = server;
     const api = new TjorchClient({ url: server.url, token: server.operatorToken });
     await expect(api.createSpace({ title: "Work", dock: "work", docks: [{ id: "shut", attach: "always" }] })).rejects.toThrow(/"shut" does not let itself be attached/);

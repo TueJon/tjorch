@@ -13,7 +13,6 @@ import { newMarker } from "./process.js";
 import { finished, NEEDS_PERSON, Records } from "./records.js";
 import { References } from "./references.js";
 import { rowToTask, rowToWait } from "./rows.js";
-import { Rules } from "./rules.js";
 import { Spaces } from "./spaces.js";
 import { blank, hash } from "./store.js";
 import { checkResult, checkText, cut, TEXT_LIMITS } from "./texts.js";
@@ -44,8 +43,6 @@ export interface EngineOptions {
   personWaitHours?: number;
   /** Where attachments are stored. Default: a directory for temporary files, for tests. */
   attachmentsDir?: string;
-  /** Classes of actions no rule may allow; a person decides about them every time. */
-  neverByRule?: string[];
   /** Limits of the texts people read about a task, where they differ from `TEXT_LIMITS`. */
   texts?: Partial<TextLimits>;
   /** Clock, injectable for tests. */
@@ -110,7 +107,6 @@ export class Engine extends Records {
   readonly docks: Docks;
   readonly spaces: Spaces;
   readonly decisions: Decisions;
-  readonly rules: Rules;
   readonly references: References;
   readonly attachments: Attachments;
   readonly lists: Lists;
@@ -130,7 +126,6 @@ export class Engine extends Records {
     this.holdSeconds = options.holdSeconds ?? 8;
     this.texts = { ...TEXT_LIMITS, ...options.texts };
     this.holdLimitSeconds = options.holdLimitSeconds ?? 300;
-    this.rules = new Rules(this, options.neverByRule);
     this.references = new References(this);
     this.attachments = new Attachments(this, options.attachmentsDir ?? join(tmpdir(), "tjorch-attachments"));
     this.lists = new Lists(this);

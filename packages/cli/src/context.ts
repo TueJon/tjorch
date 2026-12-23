@@ -34,8 +34,7 @@ type Read<T extends Options> = ReturnType<typeof parseArgs<{ args: string[]; all
 
 /**
  * Reads the arguments of `group command`. Whatever the command would not use is refused, not ignored:
- * a dropped word or option means something else happens than what was typed, and with rules it means
- * that more is allowed. `takes` names the options and the number of words of each command.
+ * a dropped word or option means something else happens than what was typed. `takes` names the options and the number of words of each command.
  */
 export function readOptions<T extends Options>(group: string, command: string, args: string[], options: T, takes: Record<string, [words: number, ...options: Array<keyof T & string>]>): Read<T> {
   const read = parseArgs({ args, allowPositionals: true, options, tokens: true });

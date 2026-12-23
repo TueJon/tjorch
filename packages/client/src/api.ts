@@ -31,9 +31,6 @@ import type {
   Pause,
   Reference,
   ReferenceInput,
-  Rule,
-  RuleDraft,
-  RuleUse,
   Session,
   SnoozeInput,
   Space,
@@ -85,12 +82,11 @@ export interface PauseResponse {
  * | GET /tasks | TaskSummary | state (comma-separated; default: unfinished ones), person, project, parent, automation, needs=person, kind and ref |
  * | GET /tasks/:id/turns, /messages, /waits | Turn, Message, Wait | |
  * | GET /decisions | DecisionSummary | state: open (default), snoozed, answered, withdrawn; person, project, q |
- * | GET /rules | Rule | person, revoked=true |
  * | GET /automations, /automations/:id/runs | AutomationSummary, AutomationRun | person |
  * | GET /references | ReferenceGroup | kind, state, finished=true |
- * | GET /rules/:id/uses, /automations/:id/findings | RuleUse, Finding | |
+ * | GET /automations/:id/findings | Finding | |
  * | GET /waits | WaitGroup: what tasks hang on, one entry per condition | person |
- * | GET /search | SearchHit: the best 200, without finished tasks, closed questions and revoked rules | q, kind, person, finished=true |
+ * | GET /search | SearchHit: the best 200, without finished tasks and closed questions | q, kind, person, finished=true |
  *
  * `person=*` is everybody. Without `person`, people get what is theirs and services everything. All
  * but the lists of one record take `space`; people only ever get what is in spaces they are members
@@ -215,18 +211,6 @@ export type SnoozeRequest = SnoozeInput & { decisions: number[] };
 
 /** POST /decisions/:id/revise → { decision }. `person` hands the question to somebody else. */
 export type ReviseDecisionRequest = Partial<DecisionInput> & { person?: string };
-
-/** POST /rules/draft (NewRule) → what the rule would allow; nothing is stored */
-export interface RuleDraftResponse {
-  draft: RuleDraft;
-}
-
-/** GET /rules/:id; POST /rules (NewRule); POST /rules/:id/update (RulePatch) | pause | activate { revision } | revoke */
-export interface RuleResponse {
-  rule: Rule;
-  /** What it has allowed lately, newest first. */
-  uses: RuleUse[];
-}
 
 /** GET /sessions/:id */
 export interface SessionResponse {

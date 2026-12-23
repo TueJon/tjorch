@@ -182,7 +182,7 @@ describe("API v1", () => {
     const { turn, token } = server.engine.claim(task.id, { adapter: "generic", account: "slow", cwd: directory })!;
     const agent = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token });
     // The real token opens no other route, neither as a login nor in the body.
-    for (const [method, path] of [["GET", "/tasks"], ["GET", "/decisions"], ["POST", "/decisions/answers"], ["POST", `/tasks/${task.id}/stop`], ["POST", "/rules"], ["POST", "/automations"]] as const) {
+    for (const [method, path] of [["GET", "/tasks"], ["GET", "/decisions"], ["POST", "/decisions/answers"], ["POST", `/tasks/${task.id}/stop`], ["POST", "/automations"]] as const) {
       expect((await raw(method, path, { token, headers: { "idempotency-key": path }, body: method === "POST" ? { turn: turn.id, token } : undefined })).status).toBe(401);
     }
     await agent.checkpoint("half done");

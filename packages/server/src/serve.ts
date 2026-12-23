@@ -9,6 +9,7 @@ import { Accounts, Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
+import { firstDock } from "./first-dock.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
 import { loadPlugins, type PluginHost } from "./plugins.js";
@@ -33,8 +34,8 @@ export interface ServeOptions {
   resumeBelowTokens?: number;
   /** How long an answer or a message is held, so that it can be taken back. Default 8. */
   holdSeconds?: number;
-  /** Classes of actions no rule may allow. */
-  neverByRule?: string[];
+  /** The dock new spaces begin with. Default: the only one on this machine; if there is none, one is made. */
+  dock?: string;
   /** Limits of the texts people read about a task, where they differ from the defaults. */
   texts?: Partial<TextLimits>;
   /** Events older than this are deleted. Default: none are. */
@@ -124,18 +125,23 @@ function lockDataDir(dataDir: string): () => void {
  * get answers while leftovers of a previous process are cleaned up; no turn starts before that is done.
  */
 export async function serve(options: ServeOptions): Promise<Running> {
-  // Before anything is created: without agentdock no task could ever start. The first start makes a dock and the operator's space on it; every later one finds them.
+  // Before anything is created: without agentdock no task could ever start.
   const ownDocks = options.docks ? null : agentdock();
   await ownDocks?.check();
   const docks: Docks = options.docks ?? ownDocks!;
-  const firstDock = options.docks?.first ?? (await ownDocks!.ensure(join(options.dataDir, "dock")));
   const host = options.host ?? "127.0.0.1";
   const log = options.log ?? ((message: string) => process.stderr.write(message + "\n"));
   const secrets = protect(options.dataDir, Object.values(options.agents).some((agent) => agent.user));
   const unlock = lockDataDir(options.dataDir);
   const db = openDb(join(options.dataDir, "tjorch.db"));
-  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, neverByRule: options.neverByRule, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
-  engine.spaces.begin(firstDock);
+  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  try {
+    engine.spaces.begin(options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: engine.spaces.firstDock(), create: () => ownDocks!.ensure(join(options.dataDir, "dock")) })));
+  } catch (err) {
+    db.close();
+    unlock();
+    throw err;
+  }
   const token = operatorToken(options.dataDir);
   const authentication = new Authentication({ token, person: engine.operator }, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });

@@ -1,0 +1,51 @@
+import { mkdtempSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { MIGRATIONS } from "../src/db.js";
+import { Automations, Engine, openDb } from "../src/index.js";
+import { directoryDocks } from "./docks.js";
+import { jo } from "./helpers.js";
+
+/** Writes a row; what is not given is null or the default of the column. */
+function insert(db: DatabaseSync, table: string, row: Record<string, string | number | object>): void {
+  const values = Object.values(row).map((v) => (typeof v === "object" ? JSON.stringify(v) : v));
+  db.prepare(`insert into ${table} (${Object.keys(row).join(", ")}) values (${values.map(() => "?").join(", ")})`).run(...values);
+}
+
+it("a database of the first version is brought up to date with all that is in it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tjorch-migration-"));
+  const path = join(dir, "tjorch.db");
+  const old = new DatabaseSync(path);
+  old.exec(MIGRATIONS[0]!);
+  old.exec("pragma application_id = 1953132402; pragma user_version = 1");
+  const at = "2026-01-01T00:00:00.000Z";
+  const task = { goal: "Repair the login", context: { provider: "dir", ref: "/x" }, writes: [], agent: "a", person: "jo", created_by: "person:jo", created_at: at, updated_at: at };
+  insert(old, "automations", { title: "Nightly look", schedule: "0 3 * * *", goal: "look", agent: "a", context: { provider: "agentdock", ref: "shop", options: { with: ["lab"] } }, writes: [], person: "jo", remind_after_hours: 168, catch_up_minutes: 60, created_at: at });
+  insert(old, "tasks", { ...task, title: "Login", state: "waiting" });
+  insert(old, "tasks", { ...task, title: "Shop", state: "done", result: "Repaired", finished_at: at, context: { provider: "agentdock", ref: "shop", options: { with: ["lab"] } }, automation_id: 1 });
+  const decision = { task_id: 1, person: "jo", options: [{ id: "1", label: "Yes", recommended: true }, { id: "2", label: "No", recommended: false }], until: "2099-01-01T00:00:00.000Z", asked_at: at, action: { class: "merge", targets: ["x"], facts: {}, option: "1" }, rule: "always", group_key: "g" };
+  insert(old, "decisions", { ...decision, question: "Merge the login?", done: "fixed it", effect: "goes live", risk: { level: "low", text: "none known" }, answer: { option: "1", text: null, reject: false, by: { kind: "rule", id: "1" }, at, effectiveAt: at }, effective_at: at, premise: { name: "git:commit", args: {} } });
+  insert(old, "waits", { task_id: 1, kind: "decision", reason: "Merge the login?", until: decision.until, decision_id: 1, created_at: at });
+  insert(old, "rules", { title: "Merging", person: "jo", class: "merge", targets: ["x"], conditions: {}, created_at: at });
+  insert(old, "rule_uses", { rule_id: 1, decision_id: 1, task_id: 1, at });
+  old.close();
+
+  const db = openDb(path);
+  const engine = new Engine(db, { operator: "jo", docks: directoryDocks({ first: dir }) });
+  engine.spaces.begin(dir);
+  expect(engine.getTask(1)).toMatchObject({ space: "jo", dock: dir, docks: [], state: "waiting" });
+  expect(engine.getTask(2)).toMatchObject({ space: "jo", dock: "shop", docks: ["lab"], result: "Repaired" });
+  expect(new Automations(engine).get(1)).toMatchObject({ space: "jo", trigger: "schedule", schedule: "0 3 * * *", docks: ["lab"], removedAt: null });
+  // Nobody has answered this question yet: rules are gone, and what one had said has not taken effect.
+  expect(engine.getDecision(1)).toMatchObject({ state: "open", revision: 2, title: "Merge the login?", background: "", details: "Done so far: fixed it\nIt starts: goes live\nRisk (low): none known", options: [{ label: "Yes", effect: "" }, { label: "No" }] });
+  engine.decisions.answer([{ decision: 1, revision: 2, option: "1" }], jo, 0);
+  const found = (text: string) => engine.lists.search({ text, finished: true }, {}).items.map((h) => `${h.kind} ${h.id}`).sort();
+  expect(found("login")).toEqual(["decision 1", "task 1", "task 2"]);
+  expect(found("nightly")).toEqual(["automation 1"]);
+  // Nothing is left that nobody uses.
+  const schema = JSON.stringify(db.prepare("select name, sql from sqlite_master where name not like 'search_%'").all());
+  for (const gone of ["rule", "group_key", "action text", "context text", "questions_per_month"]) expect(schema).not.toContain(gone);
+  expect(db.prepare("pragma foreign_key_check").all()).toEqual([]);
+});

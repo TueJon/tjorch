@@ -1,6 +1,6 @@
 // Maps SQLite rows to the records in @tjorch/client. The only place that knows column names of results.
 import { API_PREFIX } from "@tjorch/client";
-import type { Answer, Attachment, Automation, AutomationTrigger, CheckEvidence, Decision, Ending, Failure, Message, Reference, Rule, Session, Space, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
+import type { Answer, Attachment, Automation, AutomationTrigger, CheckEvidence, Decision, Ending, Failure, Message, Reference, Session, Space, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
 import { actorOf } from "./actors.js";
 import { describeWait } from "./waits.js";
 
@@ -98,10 +98,6 @@ export function rowToDecision(r: Row): Decision {
     background: r.background as string,
     details: text(r.details),
     options: json(r.options) ?? [],
-    action: json(r.action),
-    ruleNote: text(r.rule_note),
-    rule: text(r.rule),
-    group: text(r.group_key),
     evidence: json(r.evidence),
     premise: json(r.premise),
     until: r.until as string,
@@ -111,31 +107,6 @@ export function rowToDecision(r: Row): Decision {
     answer,
     askedAt: r.asked_at as string,
     closedAt: text(r.closed_at),
-  };
-}
-
-/** `now` decides whether a limit of the rule has been reached. */
-export function rowToRule(r: Row, now: string): Rule {
-  const [expiresAt, maxUses, uses] = [text(r.expires_at), num(r.max_uses), r.uses as number];
-  const state = r.state as Rule["state"];
-  return {
-    id: r.id as number,
-    title: r.title as string,
-    person: r.person as string,
-    space: r.space_id as string,
-    state: state !== "active" ? state : expiresAt !== null && expiresAt <= now ? "expired" : maxUses !== null && uses >= maxUses ? "used_up" : "active",
-    for: { automation: num(r.automation_id), project: text(r.project), task: num(r.task_id) },
-    class: r.class as string,
-    targets: json(r.targets) ?? [],
-    conditions: json(r.conditions) ?? {},
-    premise: json(r.premise),
-    expiresAt,
-    maxUses,
-    uses,
-    lastUsedAt: text(r.last_used_at),
-    fromDecision: num(r.from_decision),
-    revision: r.revision as number,
-    createdAt: r.created_at as string,
   };
 }
 
