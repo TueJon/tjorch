@@ -9,12 +9,10 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { directoryDocks } from "./docks.js";
+import { directoryDocks } from "../../core/test/docks.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  Accounts, Automations, Checkouts, Checks, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, service, settle,
-  type Actor, type Answer, type EndTurn, type EngineOptions, type RunningTurn, type Stop, type TaskEvent, type TurnOutcome,
-} from "../src/index.js";
+import { Accounts, Automations, Checks, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, service, settle, type Actor, type Answer, type EndTurn, type EngineOptions, type RunningTurn, type Stop, type TaskEvent, type TurnOutcome } from "@tjorch/core";
+import { Checkouts, Here } from "../src/index.js";
 
 const SEEDS = ((text) => {
   const [from, to] = text.split("-").map(Number) as [number, number?];
@@ -153,22 +151,21 @@ class World {
     });
     this.automations = new Automations(engine);
 
-    this.dispatcher = new Dispatcher(engine, {
-      agents: { fake: { command: "fake" }, other: { command: "other" } }, accounts, checkouts: new Checkouts(this.engine, join(this.root, "worktrees")), dataDir: this.root, url: "http://x", maxParallel: 3, tickMs: 2e9,
-      onTick: () => (this.checks.poll(), this.automations.runDue()),
-      runTurn: (_engine, claim, launch) => this.launch(engine, claim, launch.stdin ?? ""),
+    const here = new Here(engine, {
+      agents: { fake: { command: "fake" }, other: { command: "other" } }, docks, checkouts: new Checkouts(engine, join(this.root, "worktrees")), accountEnv: () => ({}), dataDir: this.root, url: () => "http://x",
       endProcesses: async (markers) => {
         const left = markers.filter((marker) => this.agents.some((a) => a.alive && a.marker === marker) && r.chance(this.chaos ? 0.3 : 0));
         for (const agent of this.agents) if (markers.includes(agent.marker) && !left.includes(agent.marker)) agent.alive = false;
         return { killed: 0, left, ...(left.length ? { why: "they do not end" } : {}) };
       },
-      log: (m) => this.note(`  log: ${m}`),
     });
+    here.run = async (claim, { brief }, stopped) => (stopped() ? null : this.launch(engine, claim, brief));
+    this.dispatcher = new Dispatcher(engine, { services: here, accounts, maxParallel: 3, tickMs: 2e9, onTick: () => (this.checks.poll(), this.automations.runDue()), log: (m) => this.note(`  log: ${m}`) });
     void this.dispatcher.start();
     await this.settle();
   }
 
-  /** What `runTurn` does, with an agent that does what the dice say. */
+  /** What the runner does, with an agent that does what the dice say. */
   private launch(engine: MortalEngine, claim: { task: { id: number; writes: Array<{ directory: string }> }; turn: { id: number; sessionId: number | null }; token: string; marker: string }, brief: string): RunningTurn {
     const paths = claim.task.writes.map((w) => w.directory);
     const inside = (a: string, b: string) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);

@@ -1,7 +1,7 @@
 // What happens between commands: crashes after a claim, results that arrive late, input that
 // crosses with the end of a turn.
 import { describe, expect, it } from "vitest";
-import { renderBrief, type EndTurn } from "../src/index.js";
+import { renderBrief, type EndTurn } from "@tjorch/core";
 import { ci, jo, setup } from "./helpers.js";
 
 describe("between commands", () => {

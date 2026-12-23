@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
-import { accountsProblem, adapterOf, TEXT_LIMITS, type AccountConfig, type AgentConfig } from "@tjorch/core";
+import { accountsProblem, TEXT_LIMITS, type AccountConfig } from "@tjorch/core";
+import { adapterOf, type AgentConfig } from "@tjorch/runner";
 import { UsageError } from "./context.js";
 
 /** Every setting with its default. A budget of 0, `keepEventsDays = 0` and `keepFilesDays = 0` mean "no limit". */

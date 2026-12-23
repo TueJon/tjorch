@@ -3,9 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createTask, directoryDocks, spaceAt } from "./docks.js";
-import { Accounts, Checkouts, Dispatcher, Engine, Inquiries, openDb, type AccountConfig, type AgentConfig } from "../src/index.js";
-import { jo, setup as engineSetup } from "./helpers.js";
+import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
+import { Accounts, Dispatcher, Engine, openDb, type AccountConfig } from "@tjorch/core";
+import { Checkouts, Inquiries, type AgentConfig } from "../src/index.js";
+import { jo, setup as engineSetup } from "../../core/test/helpers.js";
+import { dispatcherOf } from "./helpers.js";
 
 /**
  * Both read `limits.json` in the home of their login: `used` in percent, `resets` in seconds since 1970, `balance`,
@@ -109,7 +111,7 @@ function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent 
   const server = () => {
     const engine = new Engine(openDb(join(root, "tjorch.db")), { docks: directoryDocks(), holdSeconds: 0, defaultAgent: "x", now: () => new Date(Date.now() + clock.ahead) });
     const registry = new Accounts(engine, config);
-    const dispatcher = new Dispatcher(engine, { agents, checkouts: new Checkouts(engine, join(root, "worktrees")), accounts: registry, dataDir: root, url: "http://x", tickMs: 20, killGraceMs: 200, maxParallel: 10 });
+    const dispatcher = dispatcherOf(engine, { agents, accounts: registry, dataDir: root, tickMs: 20, killGraceMs: 200, maxParallel: 10 });
     closing.push(() => dispatcher.stop());
     return { engine, registry, dispatcher };
   };
@@ -225,7 +227,7 @@ describe.each(["codex", "claude"] as const)("two accounts of %s", (adapter) => {
 
 describe.each(["codex", "claude"] as const)("an account of %s whose login was revoked", (adapter) => {
   it("costs one turn, not one per task: the others go on elsewhere or wait, and one turn an hour tries it again", async () => {
-    const { engine, dispatcher, set, turns, started, create, clock, blocked } = setup(adapter, { limits: { one: { refused: true }, two: { refused: true } }, accounts: { one: { parallel: 1 }, two: { parallel: 1 } } });
+    const { engine, dispatcher, root, set, turns, started, create, clock, blocked } = setup(adapter, { limits: { one: { refused: true }, two: { refused: true } }, accounts: { one: { parallel: 1 }, two: { parallel: 1 } } });
     const tasks = [1, 2, 3, 4].map(() => create());
     await dispatcher.start();
     await started(2);
@@ -239,7 +241,7 @@ describe.each(["codex", "claude"] as const)("an account of %s whose login was re
     expect(turns()).toHaveLength(4); // one on each
     const trial = turns().find((t, i) => i > 1 && t.home === "two")!;
     engine.endWith(trial.turn, trial.token, { kind: "done", result: "Done." });
-    for (const { id } of tasks) writeFileSync(join(dispatcher["options"].dataDir, `go-${id}`), "");
+    for (const { id } of tasks) writeFileSync(join(root, `go-${id}`), "");
     await started(5);
     expect(turns()[4]!.home).toBe("two");
     expect(await blocked(tasks.map((t) => t.id).find((id) => engine.getTask(id).state === "queued")!)).toBeTruthy();

@@ -1,6 +1,6 @@
 // Accounts that do not work: what a turn on them teaches, and what opens them again.
 import { describe, expect, it } from "vitest";
-import { Accounts, type TurnOutcome } from "../src/index.js";
+import { Accounts, type TurnOutcome } from "@tjorch/core";
 import { ci, jo, setup as engineSetup, usage } from "./helpers.js";
 
 const MINUTE = 60_000;

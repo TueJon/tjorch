@@ -1,10 +1,7 @@
-import type { AccountReading, AgentConfig, OutputParser } from "./adapters/types.js";
-import type { ClaimedTurn, Engine, TurnOutcome } from "./engine.js";
+import { inWords, settle, untilStored, type AccountReading, type ClaimedTurn, type Engine, type Failure, type ProcessEnd, type RunningTurn, type Stop, type TurnOutcome } from "@tjorch/core";
+import type { AgentConfig, OutputParser } from "./adapters/types.js";
 import { Recorder, type OutputHub } from "./output.js";
-import { insist, untilStored } from "./patience.js";
-import { signalExitCode, supervise, type endMarked, type ProcessEnd } from "./process.js";
-import type { Failure, TurnExit } from "./types.js";
-import { inWords } from "./words.js";
+import { signalExitCode, supervise, type endMarked } from "./process.js";
 
 /** The finished command line of a turn, as the adapter and the docks built it. */
 export interface Launch {
@@ -32,21 +29,6 @@ export interface RunContext {
   /** For tests. */
   endProcesses?: typeof endMarked;
   log?: (message: string) => void;
-}
-
-/** Why a running agent is ended from here. */
-export interface Stop {
-  exit: TurnExit;
-  why: string;
-  raw?: string;
-  failure?: Failure;
-}
-
-export interface RunningTurn {
-  /** Resolves when the turn is settled in the engine. Never rejects. */
-  done: Promise<void>;
-  /** Ends the agent. The first reason counts. */
-  interrupt(stop: Stop): void;
 }
 
 const MINUTE = 60_000;
@@ -221,14 +203,3 @@ function because(what: string, said: string): { why: string; raw?: string } {
   return { why: words ? `${what}: ${words}` : what, raw: rawOf(said) };
 }
 const rawOf = (said: string): string | undefined => (said.trim() && said.trim() !== inWords(said) ? said.trim().slice(0, 4000) : undefined);
-
-/** Ends a turn in the engine. Until that is stored the turn keeps its place among the running ones. */
-export const settle = (engine: Engine, turnId: number, outcome: TurnOutcome, log?: (message: string) => void): Promise<void> =>
-  insist(`turn ${turnId} could not be settled`, () => {
-    try {
-      engine.endTurn(turnId, outcome);
-    } catch (err) {
-      engine.mend(err); // if a record is to blame, the next try succeeds
-      throw err;
-    }
-  }, log);

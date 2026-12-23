@@ -3,11 +3,11 @@ import { claudeAdapter } from "./claude.js";
 import { codexAdapter } from "./codex.js";
 import { genericAdapter } from "./generic.js";
 import { opencodeAdapter } from "./opencode.js";
-import { CommandError } from "../types.js";
+import { CommandError } from "@tjorch/core";
 import type { AgentAdapter, AgentConfig } from "./types.js";
 
 export { acpAdapter, claudeAdapter, codexAdapter, genericAdapter, opencodeAdapter };
-export type { AccountInquiry, AccountReading, AgentAdapter, AgentConfig, EntryBody, Headless, OutputParser, ParsedTurn } from "./types.js";
+export type { AccountInquiry, AgentAdapter, AgentConfig, EntryBody, Headless, OutputParser, ParsedTurn } from "./types.js";
 
 const ADAPTERS: Record<string, AgentAdapter> = { generic: genericAdapter, claude: claudeAdapter, codex: codexAdapter, opencode: opencodeAdapter, acp: acpAdapter };
 

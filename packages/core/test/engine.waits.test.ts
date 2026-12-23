@@ -1,6 +1,6 @@
 import { createTask } from "./docks.js";
 import { describe, expect, it } from "vitest";
-import { renderBrief, type EndTurn } from "../src/index.js";
+import { renderBrief, type EndTurn } from "@tjorch/core";
 import { ci, jo, kim, setup } from "./helpers.js";
 
 describe("waits the server checks", () => {

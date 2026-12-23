@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.base.json",
-  "compilerOptions": { "noEmit": true, "composite": false, "declaration": false, "allowImportingTsExtensions": true, "skipLibCheck": true, "types": ["node"], "typeRoots": ["./node_modules/@types"], "paths": { "@tjorch/plugin-api": ["./packages/plugin-api/dist/index.d.ts"] } },
+  "compilerOptions": { "noEmit": true, "composite": false, "declaration": false, "allowImportingTsExtensions": true, "skipLibCheck": true, "types": ["node"], "typeRoots": ["./node_modules/@types"], "paths": { "@tjorch/core": ["./packages/core/dist/index.d.ts"], "@tjorch/plugin-api": ["./packages/plugin-api/dist/index.d.ts"] } },
   "include": ["packages/*/test/**/*.ts", "examples/**/*.ts", "scripts/**/*.ts"]
 }

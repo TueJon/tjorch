@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
-import { checkoutAt } from "../src/checkouts.js";
-import { canonicalDirectory, person, service, type Actor, type Docks, type Engine, type NewSpace, type NewTask, type Space, type Task } from "../src/index.js";
+import { canonicalDirectory, checkoutAt } from "../../runner/src/checkouts.js";
+import { person, service, type Actor, type Docks, type Engine, type NewSpace, type NewTask, type Space, type Task } from "@tjorch/core";
 
 export const lookedAt = (directories: string[]) => new Map(directories.map((directory) => [directory, checkoutAt(directory)]));
 /** Creates a task as the API does, which asks about its directories first. */

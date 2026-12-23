@@ -5,7 +5,8 @@ import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, Agents, Automations, Checkouts, Checks, Dispatcher, Engine, Inquiries, OutputHub, countOn, forgetFiles, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type Docks } from "@tjorch/core";
+import { Accounts, Automations, Checks, Dispatcher, Engine, countOn, forgetFiles, openDb, within, type AccountConfig, type Docks } from "@tjorch/core";
+import { Agents, Checkouts, Here, Inquiries, OutputHub, gitCommitCheck, type AgentConfig } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
@@ -199,11 +200,13 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const authentication = new Authentication(new People(engine, login, log), login, { token, person: engine.operator }, allowed, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
   checks.register("git:commit", gitCommitCheck);
-  const automations = new Automations(engine, { environmentOf: (agent) => dispatcher.environmentOf(agent) });
   const accounts = new Accounts(engine, options.accounts);
   const agents = { ...options.agents }; // plugins may add some
   const hub = new OutputHub();
   const checkouts = new Checkouts(engine, worktrees);
+  let url!: string;
+  const here = new Here(engine, { agents, docks, checkouts, accountEnv: (account) => accounts.env(account), dataDir: options.dataDir, url: () => url, binDir: options.binDir, secrets, passEnv: options.passEnv, hub, killGraceMs: options.run?.killGraceMs, log });
+  const automations = new Automations(engine, { probes: here });
   const pluginHttp = new PluginHttp({ engine, authentication, allowed, log, answerTimeoutMs: options.pluginAnswerMs });
   const plugins = new Plugins({ engine, checks, automations, accounts, authentication, http: pluginHttp, publicUrl: allowed.public, agents, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   const push = new Push({ engine, keyFile: join(options.dataDir, PUSH_KEY), address: allowed.secure, log, post: options.sendPush });
@@ -254,25 +257,18 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const address = api.address();
   const port = typeof address === "object" && address ? address.port : options.port!;
   allowed.add(`${host}:${port}`, `localhost:${port}`);
-  const url = `http://${host}:${port}`;
+  url = `http://${host}:${port}`;
   writeFileSync(join(options.dataDir, "url"), url + "\n");
 
   let prunedAt = 0;
   let forgetting = false;
   let sweptAt = 0;
   dispatcher = new Dispatcher(engine, {
-    agents,
-    checkouts,
+    services: here,
     maxParallel: options.maxParallel,
     accounts,
-    dataDir: options.dataDir,
-    url,
     binDir: options.binDir,
-    passEnv: options.passEnv,
-    secrets,
-    hub,
     tickMs: options.tickMs,
-    killGraceMs: options.run?.killGraceMs,
     log,
     hold: () => gate.reason,
     onTick: () => {

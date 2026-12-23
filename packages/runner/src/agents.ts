@@ -1,11 +1,10 @@
 import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import type { AgentState, KnownAgent, OfferedAgent } from "@tjorch/client";
-import { accountsOf, describeRefusal, type Accounts } from "./accounts.js";
+import { accountsOf, CommandError, describeRefusal, type Accounts } from "@tjorch/core";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
 import { CATALOGUE } from "./catalogue.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
-import { CommandError } from "./types.js";
 import { asUser } from "./user.js";
 
 /** How long what was found out about an agent is taken for true. */

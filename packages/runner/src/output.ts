@@ -1,7 +1,7 @@
 import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
 import { dirname, join } from "node:path";
+import type { Entry } from "@tjorch/core";
 import type { EntryBody } from "./adapters/types.js";
-import type { Entry } from "./types.js";
 
 /** Where the entries of a turn are stored: one JSON object per line. */
 export const turnOutputFile = (dataDir: string, turnId: number): string => join(dataDir, "turns", `${turnId}.jsonl`);

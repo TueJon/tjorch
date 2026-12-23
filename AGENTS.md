@@ -16,7 +16,8 @@ pnpm, vitest. TJorch in prose; `tjorch` as package, command and repository.
 |---|---|
 | `packages/client` | types of all records and routes, a small HTTP client; no dependencies |
 | `packages/plugin-api` | the plugin contract, types only |
-| `packages/core` | engine, database, dispatcher, runner, adapters, checks, automations |
+| `packages/core` | engine, database, dispatcher, checks, automations; starts no program |
+| `packages/runner` | what starts agents and probes: adapters, output, worktrees, docks; asked by the core through `services.ts` |
 | `packages/server` | HTTP API, login, plugins, terminal, web UI (`ui/`), `serve()` |
 | `packages/cli` | the `tjorch` command and `config.toml` |
 | `packages/agentdock` | a pinned, unchanged copy of agentdock; do not edit it |

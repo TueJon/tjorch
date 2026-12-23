@@ -1,7 +1,7 @@
 import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CommandError, openDb, renderBrief } from "../src/index.js";
+import { CommandError, openDb, renderBrief } from "@tjorch/core";
 import { createTask, spaceAt } from "./docks.js";
 import { jo, kim, setup } from "./helpers.js";
 

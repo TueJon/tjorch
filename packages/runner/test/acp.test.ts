@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { acpAdapter, opensTerminal, runTurn, type AgentConfig } from "../src/index.js";
-import { readEntries, setup } from "./helpers.js";
+import { setup } from "../../core/test/helpers.js";
+import { readEntries } from "./helpers.js";
 
 /** An agent that speaks the protocol, does what `ACT` says and writes down what it was told. */
 const AGENT = `#!${process.execPath}

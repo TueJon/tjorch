@@ -163,7 +163,8 @@ describe.skipIf(!possible)("an agent that runs as another user", () => {
 
   it("is found and ended by the next server when this one is killed", async () => {
     const { engine, home } = await start();
-    const { newMarker, supervise, endMarked } = await import("@tjorch/core");
+    const { newMarker } = await import("@tjorch/core");
+    const { supervise, endMarked } = await import("@tjorch/runner");
     const marker = newMarker("agent");
     const running = supervise({ command: "sleep", args: ["300"], cwd: "/", env: { PATH: "/usr/bin" }, stdin: null, marker, killGraceMs: 100, onLine() {} });
     await until(() => left(marker) !== "", "the process");

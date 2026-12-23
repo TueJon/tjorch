@@ -92,6 +92,8 @@ falls back to another way. A plugin does it in one of two ways:
   is the browser it sent away, and keeps cookie, sessions and signing out itself. `end` signs out at the login
   service as well. `notify` takes its call to `/api/v1/login/notify` when somebody was signed out or locked there.
   Without `notify`, that and a change of roles count from the next login, so let `finish` give a short time.
+  What `start` or `finish` throws is for the person who wanted in: the browser goes back to the web UI, and `GET /login`
+  has it as `refused` for a minute. Whoever is in already and comes back once more, with the Back button, sees the web UI.
 
 With an identity in every request there is nothing to sign out here, and a stream or terminal that is open stays
 open until its connection ends.
@@ -111,7 +113,7 @@ else, so use what the provider promises that for, such as `sub`, and not a mail 
 
 | Route | |
 |---|---|
-| `GET /login` | how people log in here, and who you are; open to everybody |
+| `GET /login` | how people log in here, who you are, and why a login service has just `refused` you; open to everybody |
 | `POST /login` | `{person, password}` |
 | `POST /login/invitation` | `{token}` says whom it is for; with `password` it accepts it |
 | `POST /login/password` | `{old, new}`: changes your own; ends all your other logins |

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { MIGRATIONS } from "../src/db.js";
-import { Automations, Engine, openDb } from "../src/index.js";
+import { Automations, Engine, openDb } from "@tjorch/core";
 import { directoryDocks } from "./docks.js";
 import { jo } from "./helpers.js";
 

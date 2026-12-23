@@ -446,7 +446,8 @@ the operator token and get around that; one with a `user` of its own cannot.
 packages/
   client/            types of every record and route, and a small HTTP client; no dependencies
   plugin-api/        the plugin contract (types only)
-  core/              engine, store, brief, adapters, catalogue of agents, runner, dispatcher, checks, automations
+  core/              engine, store, brief, dispatcher, checks, automations; starts no program and reads no repository
+  runner/            adapters, catalogue of agents, processes, output, worktrees: what the core asks for (core/src/services.ts)
   server/            HTTP API, people and login, terminal, plugins, the small reference UI or another one, serve()
   cli/               the `tjorch` binary
   agentdock/         a pinned copy of agentdock, and how docks are found and agents started in them

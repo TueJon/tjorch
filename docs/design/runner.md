@@ -1,6 +1,6 @@
 # TJorch on two machines
 
-A design; nothing of it is built. It is checked against the code of `d3242e8`.
+A design. What is built of it is marked in the table of section 8. The rest is checked against the code of `d3242e8`.
 
 The interface, the API and the database run on a server that people reach from everywhere. The agents run on another
 machine, at the office or at home, where the repositories and the logins are. This document says how the two work together,
@@ -73,10 +73,11 @@ third step has an effect that cannot be repeated.
 
 ## 2. The protocol
 
-WebSocket at `/api/v1/runner`, JSON in text frames. The types live in `packages/runner/src/protocol.ts`; both sides check
-every frame. If the envelope is not understood, the connection ends with the reason; if it is only the record inside, that
-run is dealt with as one that cannot be stored (section 3), or the same record would end every connection. In memory the
-same messages go through JSON as well, so nothing can be shared by mistake.
+WebSocket at `/api/v1/runner`, JSON in text frames. The types live in `packages/core/src/protocol.ts`, because the runner
+depends on the core and never the other way round; both sides check every frame. If the envelope is not understood, the
+connection ends with the reason; if it is only the record inside, that run is dealt with as one that cannot be stored
+(section 3), or the same record would end every connection. In memory the same messages go through JSON as well, so nothing
+can be shared by mistake.
 
 ```ts
 // The greeting. `challenge`, `refused` and the first fields of `hello` never change, so that any two versions can say what is wrong.
@@ -345,7 +346,7 @@ lines, without what is only moved.
 | | Step | Files | New | Gone | Tests |
 |---|---|---|---|---|---|
 | 1 | Writes stored as given and looked at apart; locks without a look at the disk (built) | 9 | 350 | 200 | 250 |
-| 2 | `packages/runner`: move what starts programs there (about 2,300 lines), no change in what it does; a test refuses `child_process` and `node-pty` in `core`, except where the database is copied | 25 | 100 | 50 | 50 |
+| 2 | `packages/runner`: move what starts programs there (about 2,300 lines), no change in what it does; a test refuses `child_process` and `node-pty` in `core`, except where the database is copied. The PTY stays in the server until step 6, which makes it a run like any other (built) | 25 | 100 | 50 | 50 |
 | 3 | Turns through records: the runner's tables, names, `key` of tasks, boots, the channel in memory that passes JSON, comparing after a connect, refused starts, places per runner. The simulator, grown out of the model, comes with it | 12 | 1,050 | 500 | 750 |
 | 4 | Worktrees through the runner: prepare, release, `locks` in the order | 6 | 350 | 150 | 250 |
 | 5 | The agents' listener, kept ends, ids of calls, tokens out of the server | 9 | 450 | 200 | 400 |

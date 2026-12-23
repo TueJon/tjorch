@@ -1,4 +1,4 @@
-import type { Failure } from "../types.js";
+import type { Failure } from "@tjorch/core";
 import { jsonLine, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser, type ParsedTurn } from "./types.js";
 
 /**

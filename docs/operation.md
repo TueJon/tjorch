@@ -16,6 +16,9 @@ journalctl --user -u tjorch -f
 
 What the service does not find on its `PATH` your agents do not find either. `tjorch agents` says what is missing.
 
+A proxy in front of the server has to speak HTTP/2 to the browsers: each open tab of the web UI keeps a stream of events, and over
+HTTP/1.1 a browser opens only six connections to a host, so the seventh tab would hang.
+
 ## Is it working?
 
 ```sh

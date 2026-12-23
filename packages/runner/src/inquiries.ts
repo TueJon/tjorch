@@ -1,9 +1,8 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { accountsOf, type Accounts } from "./accounts.js";
-import { adapterOf, type AccountInquiry, type AccountReading, type AgentConfig } from "./adapters/index.js";
+import { accountsOf, within, type AccountReading, type Accounts } from "@tjorch/core";
+import { adapterOf, type AccountInquiry, type AgentConfig } from "./adapters/index.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
-import { within } from "./patience.js";
 import { asUser, type Program } from "./user.js";
 
 /** An account is asked about at most this often. */

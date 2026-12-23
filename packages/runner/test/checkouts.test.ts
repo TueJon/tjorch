@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createTask, move, directoryDocks, spaceAt } from "./docks.js";
-import { jo } from "./helpers.js";
-import { Checkouts, Engine, openDb, startDirectory, type Task } from "../src/index.js";
+import { createTask, move, directoryDocks, spaceAt } from "../../core/test/docks.js";
+import { jo } from "../../core/test/helpers.js";
+import { Engine, openDb, type Task } from "@tjorch/core";
+import { Checkouts, startDirectory } from "../src/index.js";
 
 const git = (dir: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always", ...args], { cwd: dir, encoding: "utf8", stdio: "pipe" }).trim();
 const commit = (dir: string, file: string, message: string) => (writeFileSync(join(dir, file), message), git(dir, "add", "."), git(dir, "commit", "-q", "-m", message), git(dir, "rev-parse", "HEAD"));

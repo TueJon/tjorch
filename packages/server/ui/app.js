@@ -543,7 +543,7 @@ async function storageView() {
 
 /** Whoever is not known sees how people log in here. The operator can always paste the token instead. */
 async function loginView() {
-  const { kind, title, problem } = await api("GET", "/login");
+  const { kind, title, problem, refused } = await api("GET", "/login");
   if (invitation) {
     const invited = await api("POST", "/login/invitation", { token: invitation });
     const { fields, read } = newPassword(invited.person);
@@ -561,7 +561,7 @@ async function loginView() {
   }
   const back = encodeURIComponent(`/${location.hash}`);
   const way = problem ? h("p", { class: "error" }, problem) : kind === "redirect" ? h("div", { class: "actions" }, h("a", { class: "button primary", href: `/api/v1/login/start?return=${back}` }, title ?? "Log in")) : h("p", null, "The login in front of this server did not say who you are.");
-  return h("div", null, h("div", { class: "panel box" }, h("h1", null, "Log in"), way), operator);
+  return h("div", null, h("div", { class: "panel box" }, h("h1", null, "Log in"), refused && !problem && h("p", { class: "error" }, `You were not let in: ${refused}`), way), operator);
 }
 
 async function signOut(everywhere) {

@@ -1,7 +1,7 @@
 // What turns have used, added up by day and by what they were for.
 import { createTask } from "./docks.js";
 import { describe, expect, it } from "vitest";
-import { Accounts, Automations, usageReport, type UsageQuery } from "../src/index.js";
+import { Accounts, Automations, usageReport, type UsageQuery } from "@tjorch/core";
 import { jo, kim, setup, usage } from "./helpers.js";
 
 function start() {
