@@ -3,7 +3,9 @@
 const app = document.getElementById("app");
 const TOKEN_KEY = "tjorch.token";
 
-// The operator token arrives once in the URL fragment (`tjorch open` prints that link).
+// The operator token and invitations arrive once in the URL fragment, which no server or proxy sees.
+let invitation = /[#&]invitation=([\w-]+)/.exec(location.hash)?.[1] ?? null;
+if (invitation) history.replaceState(null, "", location.pathname + "#/");
 const fromHash = /[#&]token=([^&]+)/.exec(location.hash);
 if (fromHash) {
   localStorage.setItem(TOKEN_KEY, decodeURIComponent(fromHash[1]));
@@ -38,6 +40,7 @@ async function api(method, path, body) {
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (res.status === 401 && path !== "/login") localStorage.removeItem(TOKEN_KEY); // a token that is not the right one any more
   if (res.status === 401) throw Object.assign(new Error("unauthorized"), { unauthorized: true });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error ?? `request failed (${res.status})`);
@@ -73,7 +76,7 @@ async function getMeta() {
 }
 
 async function tasksView() {
-  const [{ items: tasks, next }, { items: finished }, { pause }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status")]);
+  const [{ items: tasks, next }, { items: finished }, { pause, you }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status")]);
   const groups = [
     ["Needs you", tasks.filter((t) => t.state === "waiting" && t.wait && t.wait.kind in NEEDS)],
     ["Running", tasks.filter((t) => t.state === "running")],
@@ -81,8 +84,9 @@ async function tasksView() {
     ["Waiting", tasks.filter((t) => t.state === "waiting" && !(t.wait && t.wait.kind in NEEDS))],
     ["Finished lately", finished],
   ].filter(([, list]) => list.length);
+  const me = h("div", { class: "actions" }, h("span", { class: "meta" }, `You are ${you.id}`), h("button", { onclick: () => signOut(false) }, "Sign out"), h("button", { onclick: () => signOut(true) }, "Sign out everywhere"));
   if (!groups.length && !pause) {
-    return h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), ".");
+    return h("div", null, h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
   }
   return h(
     "div",
@@ -93,6 +97,7 @@ async function tasksView() {
       h("h2", null, `${title} · ${list.length}`),
       h("div", { class: "panel" }, list.map((t) => taskRow(t, t.wait))),
     ]),
+    me,
   );
 }
 
@@ -384,23 +389,48 @@ async function automationsView() {
   );
 }
 
-function tokenView() {
-  const input = h("input", { placeholder: "operator token", autofocus: true });
-  return h(
-    "form",
-    {
-      class: "panel box",
-      onsubmit: (e) => {
-        e.preventDefault();
-        localStorage.setItem(TOKEN_KEY, input.value.trim());
+/** Whoever is not known sees how people log in here. The operator can always paste the token instead. */
+async function loginView() {
+  const { kind, title, problem } = await api("GET", "/login");
+  const form = (heading, inputs, label, send, ...more) => {
+    const error = h("p", { class: "error" });
+    return h("form", { class: "panel box", onsubmit: async (e) => {
+      e.preventDefault();
+      try {
+        await send();
         render();
-      },
-    },
-    h("h1", null, "Connect"),
-    h("p", null, "Open the link printed by ", h("code", null, "tjorch open"), ", or paste the operator token from the file ", h("code", null, "operator-token"), " in the tjorch data directory."),
-    input,
-    h("div", { class: "actions" }, h("button", { class: "primary" }, "Connect")),
-  );
+      } catch (err) {
+        error.textContent = err.unauthorized ? "The name or the password is wrong." : err.message;
+      }
+    } }, h("h1", null, heading), more, inputs, error, h("div", { class: "actions" }, h("button", { class: "primary" }, label)));
+  };
+  const password = (placeholder, autocomplete) => h("input", { type: "password", placeholder, autocomplete, required: true });
+  if (invitation) {
+    const invited = await api("POST", "/login/invitation", { token: invitation });
+    const [first, second] = [password("Password, at least 10 characters", "new-password"), password("The same again", "new-password")];
+    return form(`Welcome, ${invited.name ?? invited.person}`, [h("input", { type: "hidden", autocomplete: "username", value: invited.person }), first, second], "Set password", async () => {
+      if (first.value !== second.value) throw new Error("The two passwords are not the same.");
+      await api("POST", "/login/invitation", { token: invitation, password: first.value });
+      invitation = null;
+    }, h("p", null, "Your name for logging in is ", h("strong", null, invited.person), ". Choose a password."));
+  }
+  const token = password("operator token", "off");
+  const operator = h("details", null, h("summary", null, "I run this server"), form("Connect", token, "Connect", async () => localStorage.setItem(TOKEN_KEY, token.value.trim()),
+    h("p", null, "Open the link printed by ", h("code", null, "tjorch open"), ", or paste the operator token from the file ", h("code", null, "operator-token"), " in the data directory.")));
+  if (kind === "password") {
+    const [person, secret] = [h("input", { placeholder: "Name", autocomplete: "username", required: true }), password("Password", "current-password")];
+    return h("div", null, form("Log in", [person, secret], "Log in", () => api("POST", "/login", { person: person.value, password: secret.value })), operator);
+  }
+  const back = encodeURIComponent(`/${location.hash}`);
+  const way = problem ? h("p", { class: "error" }, problem) : kind === "redirect" ? h("div", { class: "actions" }, h("a", { class: "button primary", href: `/api/v1/login/start?return=${back}` }, title ?? "Log in")) : h("p", null, "The login in front of this server did not say who you are.");
+  return h("div", null, h("div", { class: "panel box" }, h("h1", null, "Log in"), way), operator);
+}
+
+async function signOut(everywhere) {
+  const { redirect } = await api("POST", "/logout", { everywhere });
+  localStorage.removeItem(TOKEN_KEY);
+  if (redirect) location.href = redirect;
+  else render();
 }
 
 // ---------------------------------------------------------------- router
@@ -411,16 +441,18 @@ async function render({ keepForms = false } = {}) {
   const route = location.hash.replace(/^#/, "") || "/";
   // A background refresh must not wipe what the user is typing.
   if (keepForms && app.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
+  if (keepForms && app.querySelector("input[type=password]")) return; // nothing to refresh before somebody is logged in
   for (const link of document.querySelectorAll("[data-nav]")) link.classList.toggle("active", (link.dataset.nav === "automations") === route.startsWith("/automations"));
   let view;
   try {
+    if (invitation) throw Object.assign(new Error(), { unauthorized: true });
     const task = /^\/task\/(\d+)$/.exec(route);
     if (task) view = await taskView(Number(task[1]));
     else if (route === "/new") view = keepForms ? null : await newTaskView();
     else if (route === "/automations") view = await automationsView();
     else view = await tasksView();
   } catch (err) {
-    view = err.unauthorized ? tokenView() : h("div", { class: "panel box error" }, err.message);
+    view = err.unauthorized ? await loginView().catch((e) => h("div", { class: "panel box error" }, e.message)) : h("div", { class: "panel box error" }, err.message);
   }
   if (seq !== renderSeq || view === null) return;
   const scroll = window.scrollY;

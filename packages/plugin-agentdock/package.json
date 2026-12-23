@@ -8,7 +8,8 @@
   "types": "dist/index.d.ts",
   "files": [
     "NOTICE",
-    "dist"
+    "dist",
+    "tjorch-plugin.json"
   ],
   "scripts": {
     "build": "tsc -b",

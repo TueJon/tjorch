@@ -2,11 +2,13 @@ import { createReadStream, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { NewTask, SearchHit, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
+import type { NewTask, PluginsResponse, SearchHit, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
 import { adapterOf, CommandError, opensTerminal, pageLimit, readEntries, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type ContextProvider, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
+import { loginRoutes } from "./login.js";
+import type { Plugins } from "./plugins.js";
 
 export interface ApiOptions {
   engine: Engine;
@@ -26,8 +28,9 @@ export interface ApiOptions {
   /** What is known about them. */
   known: Agents;
   defaultAgent?: string;
-  plugins: () => string[];
+  plugins: Plugins;
   version: string;
+  log: (message: string) => void;
 }
 
 const UI_DIR = join(dirname(fileURLToPath(import.meta.url)), "../ui");
@@ -48,7 +51,7 @@ export function createApi(options: ApiOptions): Server {
   const { engine, automations } = options;
   const { decisions, rules, references, attachments, lists } = engine;
   const startedAt = new Date().toISOString();
-  const router = new Router(engine, options.authentication);
+  const router = new Router(engine, options.authentication, options.allowed);
   const route = router.add.bind(router);
 
   const id = (r: Request) => Number(r.params.id);
@@ -105,10 +108,19 @@ export function createApi(options: ApiOptions): Server {
     defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
     contexts: options.contexts().map((c) => c.id),
     checks: options.checks.names(),
-    plugins: options.plugins(),
+    plugins: options.plugins.names,
   }));
+  loginRoutes(route, options);
   route("GET", "/agents", async (r) => ({ agents: await options.known.list(r.query.get("fresh") === "true"), offered: await options.known.offered() }));
   route("GET", "/agents/models", async (r) => ({ models: await options.known.models(text(r, "agent") ?? "") }));
+  // Receipts are for the database; what these do is done to files and to the running server. Each can be repeated without harm.
+  const plugins = async (): Promise<PluginsResponse> => ({ plugins: options.plugins.list(), offered: await options.plugins.offered() });
+  const operator = { external: true, operator: true };
+  route("GET", "/plugins", plugins, operator);
+  route("POST", "/plugins/add", async (r) => (await options.plugins.add(String(r.body.source ?? ""), r.by), plugins()), operator);
+  route("POST", "/plugins/remove", async (r) => (await options.plugins.remove(String(r.body.id ?? ""), r.by), plugins()), operator);
+  route("POST", "/plugins/check", async (r) => (await options.plugins.check(r.body.id), plugins()), operator);
+  route("POST", "/plugins/inspect", (r) => options.plugins.inspect(String(r.body.source ?? "")), operator);
   route("POST", "/pause", ({ body, by }) => ({ pause: engine.pause(String(body.reason ?? ""), by) }));
   route("POST", "/unpause", ({ body, by }) => (engine.unpause(by, body.of), { pause: engine.getPause() }));
   route("GET", "/contexts", async ({ by }) => {

@@ -1,0 +1,364 @@
+// Who may use the server, and how they get in and out.
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import WS from "ws";
+import { API_PREFIX, TjorchClient } from "@tjorch/client";
+import { serve, type Running, type ServeOptions } from "../src/index.js";
+
+let server: Running | undefined;
+let others: Server[] = [];
+afterEach(async () => {
+  await server?.close();
+  others.forEach((s) => (s.closeAllConnections(), s.close()));
+  server = undefined;
+  others = [];
+});
+
+async function start(options: Partial<ServeOptions> = {}) {
+  const dataDir = options.dataDir ?? mkdtempSync(join(tmpdir(), "tjorch-login-"));
+  server = await serve({ dataDir, port: 0, person: "jo", agents: {}, tickMs: 20, log: () => {}, ...options });
+  return { dataDir, url: server.url, operator: new TjorchClient({ url: server.url, token: server.operatorToken }) };
+}
+
+/** A browser as far as logging in is concerned: it keeps cookies and follows nothing by itself. */
+class Browser {
+  readonly cookies = new Map<string, string>();
+  constructor(private readonly url: string, private readonly headers: Record<string, string> = {}) {}
+
+  get cookie() {
+    return [...this.cookies].map(([name, value]) => `${name}=${value}`).join("; ");
+  }
+
+  async fetch(path: string, init: { method?: string; headers?: Record<string, string>; body?: unknown } = {}) {
+    const res = await fetch(path.startsWith("/") ? this.url + API_PREFIX + path : path, {
+      method: init.method ?? "GET",
+      redirect: "manual",
+      headers: { cookie: this.cookie, origin: this.url, "idempotency-key": randomUUID(), ...this.headers, ...init.headers },
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+    });
+    for (const set of res.headers.getSetCookie()) {
+      const [, name, value, rest] = /^([^=]+)=([^;]*);(.*)$/.exec(set)!;
+      if (rest!.includes("Max-Age=0")) this.cookies.delete(name!);
+      else this.cookies.set(name!, value!);
+    }
+    return res;
+  }
+
+  async post(path: string, body: unknown = {}, headers?: Record<string, string>): Promise<Record<string, any>> {
+    const res = await this.fetch(path, { method: "POST", body, headers });
+    return { status: res.status, ...((await res.json()) as Record<string, any>) };
+  }
+
+  async you() {
+    return ((await (await this.fetch("/login")).json()) as { you: unknown }).you;
+  }
+}
+
+const secretOf = (link: string) => /#invitation=([\w-]+)$/.exec(link)![1]!;
+const PASSWORD = "correct horse battery";
+
+async function joined(url: string, operator: TjorchClient, id: string, options?: { operator?: boolean }) {
+  const browser = new Browser(url);
+  const token = secretOf((await operator.invite(id, options)).link);
+  expect(await browser.post("/login/invitation", { token, password: PASSWORD })).toMatchObject({ status: 200, you: { id } });
+  return browser;
+}
+
+describe("people with a password", () => {
+  it("come in by an invitation of the operator, which works once, and log in with what they chose", async () => {
+    const { url, operator } = await start();
+    expect(await operator.login()).toEqual({ login: "password", kind: "password", title: null, problem: null, you: { kind: "person", id: "jo", operator: true } });
+    const { person, link } = await operator.invite("kim", { name: "Kim" });
+    expect(person).toMatchObject({ id: "kim", operator: false, joined: false });
+    const browser = new Browser(url);
+    const token = secretOf(link);
+    expect(await browser.post("/login/invitation", { token })).toMatchObject({ person: "kim", name: "Kim", you: null });
+    expect(await browser.post("/login/invitation", { token, password: "short" })).toMatchObject({ status: 400, error: "a password needs at least 10 characters" });
+    expect(await browser.post("/login/invitation", { token, password: PASSWORD })).toMatchObject({ you: { kind: "person", id: "kim", name: "Kim" } });
+    expect(await browser.you()).toEqual({ kind: "person", id: "kim", name: "Kim" });
+    expect(await browser.post("/login/invitation", { token, password: PASSWORD })).toMatchObject({ status: 404 });
+    // Another browser of hers.
+    const phone = new Browser(url);
+    expect(await phone.post("/login", { person: "kim", password: "wrong wrong wrong" })).toMatchObject({ status: 401, error: "the name or the password is wrong" });
+    expect(await phone.post("/login", { person: "nobody", password: PASSWORD })).toMatchObject({ status: 401, error: "the name or the password is wrong" });
+    expect((await phone.fetch("/tasks")).status).toBe(401);
+    expect(await phone.post("/login", { person: "kim", password: PASSWORD })).toMatchObject({ you: { id: "kim" } });
+    expect((await phone.fetch("/tasks")).status).toBe(200);
+    expect((await operator.people()).people).toMatchObject([{ id: "kim", joined: true, logins: 2, invitedUntil: null }]);
+  });
+
+  it("are operators or members; only operators see to people and plugins", async () => {
+    const { url, operator } = await start();
+    const [jo, kim, lee] = [await joined(url, operator, "jo"), await joined(url, operator, "kim"), await joined(url, operator, "lee", { operator: true })];
+    expect([await jo.you(), await kim.you(), await lee.you()]).toMatchObject([{ operator: true }, {}, { operator: true }]);
+    for (const path of ["/people/invite", "/people/remove", "/plugins/add", "/plugins/remove", "/plugins/check", "/plugins/inspect"]) {
+      expect(await kim.post(path, { id: "max", source: "/nowhere" }), path).toMatchObject({ status: 403, error: "only an operator can do this" });
+      expect((await lee.post(path, { id: "max", source: "/nowhere" })).status, path).not.toBe(403);
+    }
+    expect((await kim.fetch("/plugins")).status).toBe(403);
+    expect((await kim.fetch("/people")).status).toBe(200); // whom one can share something with
+  });
+
+  it("leave nothing in the database that would let somebody else in", async () => {
+    const { url, operator } = await start();
+    const browser = await joined(url, operator, "kim");
+    const link = secretOf((await operator.invite("lee")).link);
+    await browser.post("/login", { person: "kim", password: PASSWORD });
+    const { db } = server!.engine;
+    const tables = db.prepare("select name from sqlite_master where type = 'table' and name not like 'search%'").all().map((t) => t.name as string);
+    const everything = tables.map((t) => JSON.stringify(db.prepare(`select * from "${t}"`).all())).join("\n");
+    expect(everything).toContain("scrypt:32768:8:3:");
+    for (const secret of [PASSWORD, link, ...browser.cookies.values()]) expect(everything).not.toContain(secret);
+  });
+
+  it("wait longer and longer after wrong passwords, also when all come at once", async () => {
+    const { url, operator } = await start();
+    await joined(url, operator, "kim");
+    const thief = new Browser(url);
+    const tries = await Promise.all(Array.from({ length: 12 }, (_, i) => thief.post("/login", { person: "kim", password: `guess number ${i}` })));
+    expect(tries.filter((t) => t.status === 401)).toHaveLength(5);
+    expect(tries.find((t) => t.status === 403)!.error).toMatch(/^too many wrong passwords; try again in \d+ seconds$/);
+  });
+
+  it("change their password with the old one, which signs every other browser out", async () => {
+    const { url, operator } = await start();
+    const [here, there] = [await joined(url, operator, "kim"), new Browser(url)];
+    await there.post("/login", { person: "kim", password: PASSWORD });
+    expect(await here.post("/login/password", { old: "not the old one", new: "another password" })).toMatchObject({ status: 401 });
+    expect(await here.post("/login/password", { old: PASSWORD, new: "another password" })).toMatchObject({ status: 200, you: { id: "kim" } });
+    expect([await here.you(), await there.you()]).toEqual([{ kind: "person", id: "kim" }, null]);
+    expect((await there.post("/login", { person: "kim", password: PASSWORD })).status).toBe(401);
+  });
+
+  it("get a new password by a new invitation, which replaces the old link", async () => {
+    const { url, operator } = await start();
+    const old = await joined(url, operator, "kim");
+    const [first, second] = [secretOf((await operator.invite("kim")).link), secretOf((await operator.invite("kim")).link)];
+    expect(await old.you()).not.toBeNull(); // nothing changes before the link is used
+    const browser = new Browser(url);
+    expect((await browser.post("/login/invitation", { token: first, password: "another password" })).status).toBe(404);
+    expect((await browser.post("/login/invitation", { token: second, password: "another password" })).status).toBe(200);
+    expect(await old.you()).toBeNull();
+    await expect(operator.invite("Kim")).rejects.toMatchObject({ code: "conflict" });
+    await expect(operator.invite("*")).rejects.toMatchObject({ code: "invalid_input" });
+  });
+});
+
+describe("a login", () => {
+  /** Opens the event stream and the socket of a terminal, and says when they are over. */
+  async function open(url: string, browser: Browser) {
+    const res = await browser.fetch("/events", { headers: { accept: "text/event-stream" } });
+    const reader = res.body!.getReader();
+    await reader.read();
+    const stream = (async () => {
+      while (!(await reader.read().catch(() => ({ done: true }))).done);
+      return "over";
+    })();
+    return { stream };
+  }
+
+  it("ends with signing out, here or everywhere, together with what is open for it", async () => {
+    const { url, operator } = await start();
+    const [one, two, three] = [await joined(url, operator, "kim"), new Browser(url), new Browser(url)];
+    for (const b of [two, three]) await b.post("/login", { person: "kim", password: PASSWORD });
+    const streams = await Promise.all([one, two, three].map((b) => open(url, b)));
+    const stolen = one.cookie;
+    expect(await one.post("/logout")).toMatchObject({ status: 200, redirect: null });
+    expect(await streams[0]!.stream).toBe("over");
+    expect(one.cookies.size).toBe(0);
+    expect((await fetch(`${url}${API_PREFIX}/tasks`, { headers: { cookie: stolen } })).status).toBe(401);
+    expect(await Promise.race([streams[1]!.stream, new Promise((r) => setTimeout(() => r("still open"), 100))])).toBe("still open");
+    expect((await two.post("/logout", { everywhere: true })).status).toBe(200);
+    expect(await Promise.all([streams[1]!.stream, streams[2]!.stream])).toEqual(["over", "over"]);
+    expect(await three.you()).toBeNull();
+  });
+
+  it("ends when the person is removed; the operator of the machine cannot be", async () => {
+    const { url, operator } = await start();
+    const kim = await joined(url, operator, "kim");
+    const { stream } = await open(url, kim);
+    await operator.removePerson("kim");
+    expect(await stream).toBe("over");
+    expect(await kim.you()).toBeNull();
+    expect((await kim.post("/login", { person: "kim", password: PASSWORD })).status).toBe(401);
+    await joined(url, operator, "jo");
+    await expect(operator.removePerson("jo")).rejects.toMatchObject({ status: 409 });
+    expect((await operator.events()).events.map((e) => [e.kind, e.payload.person])).toEqual([["person.invited", "kim"], ["person.joined", "kim"], ["person.removed", "kim"], ["person.invited", "jo"], ["person.joined", "jo"]]);
+  });
+
+  it("ends after 30 days without use, not while it is used", async () => {
+    const { url, operator } = await start();
+    const kim = await joined(url, operator, "kim");
+    const { engine } = server!;
+    const seen = (days: number) => engine.run("update logins set seen_at = ?", new Date(Date.now() - days * 86_400_000).toISOString());
+    seen(29);
+    expect(await kim.you()).not.toBeNull();
+    expect((engine.one("select seen_at from logins")!.seen_at as string) > new Date(Date.now() - 60_000).toISOString()).toBe(true);
+    seen(31);
+    expect(await kim.you()).toBeNull();
+  });
+
+  it("cannot be used by a page of another site", async () => {
+    const { url, operator } = await start();
+    const kim = await joined(url, operator, "kim");
+    for (const origin of ["https://evil.example", "http://127.0.0.1:1", "null"]) expect(await kim.post("/pause", { reason: "x" }, { origin }), origin).toMatchObject({ status: 403, error: "a page of another site cannot do this" });
+    expect((await kim.post("/pause", { reason: "x" })).status).toBe(200);
+    const socket = new WS(`${url.replace("http", "ws")}${API_PREFIX}/sessions/1/terminal`, ["tjorch-terminal"], { headers: { cookie: kim.cookie, origin: "https://evil.example" } });
+    expect(await new Promise((resolve) => socket.on("error", (err) => resolve(err.message)))).toContain("403");
+  });
+
+  it("has a cookie no script can read, and only travels encrypted where the address is", async () => {
+    const { url, operator } = await start({ publicUrls: ["https://tjorch.example"] });
+    const { link } = await operator.invite("kim");
+    expect(link).toMatch(/^https:\/\/tjorch\.example\/#invitation=/);
+    const accept = async (headers: Record<string, string>) => {
+      const { request } = await import("node:http"); // fetch does not let one say the host
+      return new Promise<string>((resolve) => {
+        const req = request(`${url}${API_PREFIX}/login`, { method: "POST", headers: { "idempotency-key": "k", ...headers } }, (res) => (res.resume(), resolve(String(res.headers["set-cookie"]))));
+        req.end(JSON.stringify({ person: "kim", password: PASSWORD }));
+      });
+    };
+    await new Browser(url).post("/login/invitation", { token: secretOf(link), password: PASSWORD });
+    expect(await accept({ host: "tjorch.example" })).toMatch(/^tjorch_login=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
+    expect(await accept({})).toMatch(/^tjorch_login\d+=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+$/); // a name per port, or two servers on one machine sign each other's people out
+  });
+});
+
+describe("the way to log in", () => {
+  it("is exactly one: what a plugin says counts only if config.toml names it, and passwords do not then", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "tjorch-login-"));
+    writeFileSync(join(dataDir, "front.mjs"), `export default { name: "front", apiVersion: 2, register(api) { api.identity.register(({ headers }) => (headers["x-who"] ? { kind: "person", id: headers["x-who"] } : null)); } };`);
+    const first = await start({ dataDir, plugins: ["./front.mjs"] });
+    const kim = await joined(first.url, first.operator, "kim");
+    expect((await fetch(`${first.url}${API_PREFIX}/tasks`, { headers: { "x-who": "lee" } })).status).toBe(401);
+    expect((await first.operator.plugins()).plugins[0]).toMatchObject({ running: true, note: 'nobody logs in with it: config.toml says login = "password"' });
+    await server!.close();
+    const second = await start({ dataDir, plugins: ["./front.mjs"], login: "front" });
+    expect(await second.operator.login()).toMatchObject({ login: "front", kind: "request" });
+    expect(await new Browser(second.url, { "x-who": "lee" }).you()).toEqual({ kind: "person", id: "lee" });
+    const again = new Browser(second.url);
+    for (const [name, value] of kim.cookies) again.cookies.set(name.replace(/\d+$/, new URL(second.url).port), value);
+    expect(await again.you()).toBeNull();
+    expect((await again.post("/login", { person: "kim", password: PASSWORD })).status).toBe(409);
+    await expect(second.operator.invite("max")).rejects.toMatchObject({ code: "invalid_state" });
+  });
+
+  it("is never replaced by another when the plugin is missing; the operator still gets in", async () => {
+    const { url, operator } = await start({ login: "gone" });
+    expect(await operator.login()).toMatchObject({ login: "gone", problem: expect.stringContaining('the plugin "gone"'), you: { id: "jo" } });
+    expect((await new Browser(url).post("/login", { person: "jo", password: PASSWORD })).status).toBe(409);
+    expect((await new Browser(url).fetch("/login/start")).status).toBe(403);
+  });
+});
+
+/** An OpenID Connect provider that logs in whoever `person` says without asking. */
+async function fakeProvider(person: () => Record<string, unknown>) {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const signed = (claims: object, key = privateKey) => {
+    const text = `${b64({ alg: "RS256", kid: "k1" })}.${b64(claims)}`;
+    return `${text}.${sign("sha256", Buffer.from(text), key).toString("base64url")}`;
+  };
+  const codes = new Map<string, URLSearchParams>();
+  const provider = createServer(async (req, res) => {
+    const url = new URL(req.url!, issuer);
+    const json = (status: number, body: unknown) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(body)));
+    if (url.pathname === "/.well-known/openid-configuration") return json(200, { issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/keys`, end_session_endpoint: `${issuer}/logout` });
+    if (url.pathname === "/keys") return json(200, { keys: [{ ...publicKey.export({ format: "jwk" }), kid: "k1", use: "sig" }] });
+    if (url.pathname === "/authorize") {
+      const code = randomUUID();
+      codes.set(code, url.searchParams);
+      return res.writeHead(302, { location: `${url.searchParams.get("redirect_uri")}?code=${code}&state=${url.searchParams.get("state")}` }).end();
+    }
+    if (url.pathname === "/token") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const sent = new URLSearchParams(body);
+      const asked = codes.get(sent.get("code")!);
+      codes.delete(sent.get("code")!);
+      const right = asked && sent.get("redirect_uri") === asked.get("redirect_uri") && createHash("sha256").update(sent.get("code_verifier")!).digest("base64url") === asked.get("code_challenge") && req.headers.authorization === `Basic ${Buffer.from("tjorch:shh").toString("base64")}`;
+      if (!right) return json(400, { error: "invalid_grant" });
+      const now = Math.floor(Date.now() / 1000);
+      return json(200, { id_token: signed({ iss: issuer, aud: "tjorch", iat: now, exp: now + 60, nonce: asked.get("nonce"), ...person() }) });
+    }
+    json(404, {});
+  });
+  others.push(provider);
+  await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  const issuer = `http://127.0.0.1:${(provider.address() as AddressInfo).port}`;
+  return { issuer, signed };
+}
+
+describe("a central login, with the example plugin for OpenID Connect", () => {
+  const EXAMPLE = join(import.meta.dirname, "../../../examples/oidc-login");
+  process.env.TJORCH_TEST_OIDC_SECRET = "shh";
+
+  async function withProvider(person: Record<string, unknown>) {
+    const who = { ...person };
+    const { issuer, signed } = await fakeProvider(() => who);
+    const config = { issuer, clientId: "tjorch", clientSecretEnv: "TJORCH_TEST_OIDC_SECRET", rolesClaim: "access.roles", members: ["tjorch"], operators: ["tjorch-admin"], loginHours: 12, title: "Log in at home" };
+    const started = await start({ login: "oidc-login", plugin: { "oidc-login": config } });
+    await started.operator.addPlugin(EXAMPLE);
+    /** Goes to the provider and comes back. */
+    const logIn = async (browser: Browser, back = "/#/task/7") => {
+      const there = await browser.fetch(`/login/start?return=${encodeURIComponent(back)}`);
+      const here = await fetch(there.headers.get("location")!, { redirect: "manual" });
+      return { address: here.headers.get("location")!, res: await browser.fetch(here.headers.get("location")!) };
+    };
+    return { ...started, who, issuer, signed, logIn };
+  }
+  const KIM = { sub: "9f1c", name: "Kim", sid: "session-1", access: { roles: ["tjorch"] } };
+
+  it("sends the browser there and takes it back as the person the provider signed for", async () => {
+    const { url, operator, who, logIn } = await withProvider(KIM);
+    expect(await operator.login()).toMatchObject({ login: "oidc-login", kind: "redirect", title: "Log in at home", problem: null });
+    const browser = new Browser(url);
+    const { address, res } = await logIn(browser);
+    expect([res.status, res.headers.get("location")]).toEqual([302, "/#/task/7"]);
+    expect(await browser.you()).toEqual({ kind: "person", id: "9f1c", name: "Kim" });
+    expect((await browser.fetch(address)).status).toBe(403); // the way back works once
+    expect(server!.engine.one("select ends_at from logins")!.ends_at).not.toBeNull();
+    // Roles are the provider's business, and looked at with every login.
+    who.access = { roles: ["tjorch-admin"] };
+    expect((await logIn(browser)).res.status).toBe(302);
+    expect(await browser.you()).toMatchObject({ id: "9f1c", operator: true });
+    who.access = { roles: [] };
+    const { res: refused } = await logIn(new Browser(url));
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toContain("your account is not allowed to use this tjorch");
+    expect(await (await fetch(`${url}${API_PREFIX}/login/callback?error=x&state=%3Cscript%3E`)).text()).not.toContain("<script>");
+  });
+
+  it("takes only the browser that was sent away, and sends it nowhere else", async () => {
+    const { url, logIn } = await withProvider(KIM);
+    const attacker = new Browser(url);
+    const there = await attacker.fetch("/login/start");
+    const here = await fetch(there.headers.get("location")!, { redirect: "manual" });
+    const victim = new Browser(url);
+    expect((await victim.fetch(here.headers.get("location")!)).status).toBe(403);
+    expect(await victim.you()).toBeNull();
+    for (const back of ["https://evil.example", "//evil.example", "/\\evil.example", "/\n/evil.example", "/ü"]) expect((await logIn(new Browser(url), back)).res.headers.get("location"), back).toBe("/");
+  });
+
+  it("signs out there as well, and here when it happened there", async () => {
+    const { url, issuer, signed, logIn } = await withProvider(KIM);
+    const [one, two] = [new Browser(url), new Browser(url)];
+    await logIn(one);
+    await logIn(two);
+    const { redirect } = await one.post("/logout");
+    expect(new URL(redirect).pathname).toBe("/logout");
+    expect(new URL(redirect).searchParams.get("post_logout_redirect_uri")).toBe(`${url}/`);
+    const notify = async (claims: object, key?: Parameters<typeof signed>[1]) =>
+      (await fetch(`${url}${API_PREFIX}/login/notify`, { method: "POST", body: new URLSearchParams({ logout_token: signed({ iss: issuer, aud: "tjorch", iat: Math.floor(Date.now() / 1000), events: { "http://schemas.openid.net/event/backchannel-logout": {} }, ...claims }, key) }) })).status;
+    expect(await notify({ sid: "session-1" }, generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey)).toBe(400);
+    expect(await notify({ sid: "session-1", aud: "somebody else" })).toBe(400);
+    expect(await two.you()).not.toBeNull();
+    expect(await notify({ sid: "session-1" })).toBe(200);
+    expect(await two.you()).toBeNull();
+  });
+});

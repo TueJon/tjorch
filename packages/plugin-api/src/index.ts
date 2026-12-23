@@ -1,18 +1,20 @@
 /**
  * The tjorch plugin contract, version 2.
  *
- * A plugin is an ES module whose default export is a `TjorchPlugin`. It is listed in `config.toml`
- * under `plugins` and runs inside the server process, so it is trusted code. Plugins import this
- * package only — never tjorch's internals — which is what keeps the core free to change.
+ * A plugin is a folder with a manifest, `tjorch-plugin.json`, and an ES module whose default export is a
+ * `TjorchPlugin`. The operator adds it with `tjorch plugin add`. It runs inside the server process, so it is
+ * trusted code: the manifest says what it is for and keeps mistakes small, it does not lock anything in.
+ * Plugins import this package only — never tjorch's internals — which is what keeps the core free to
+ * change; whatever else one needs lies in its folder.
  */
-import type { AccountState, AnswerInput, AnswerResult, ContextInfo, ContextRef, Decision, DecisionInput, Identity, Message, NewTask, Reference, ReferenceInput, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
+import type { AccountState, AgentDefinition, AnswerInput, AnswerResult, ContextInfo, ContextRef, Decision, DecisionInput, Identity, Message, NewTask, Reference, ReferenceInput, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
 
 export type * from "@tjorch/client";
 
 export const PLUGIN_API_VERSION = 2;
 
 export interface TjorchPlugin {
-  /** Unique name; also the key of the plugin's event cursor and the prefix of its checks. */
+  /** Unique name, the `id` of the manifest; also the key of the plugin's event cursor and the prefix of its checks. */
   name: string;
   /** The contract version the plugin was written for. The server refuses a version it does not know. */
   apiVersion: 2;
@@ -35,10 +37,15 @@ export interface PluginApi {
   as(person: string): PersonCommands;
   identity: {
     /**
-     * Adds a way to find out whom a request comes from, for example the signed header of a login in
-     * front of the server. Asked for every request that does not carry the operator token.
+     * Finds out whom a request comes from, for example by the signed header of a login in front of the
+     * server. Asked for every request that does not carry the operator token, if config.toml names this
+     * plugin as the `login`.
      */
     register(authenticate: Authenticate): void;
+  };
+  login: {
+    /** Logs people in somewhere else, for example at an OpenID Connect provider, if config.toml names this plugin as the `login`. */
+    register(login: LoginProvider): void;
   };
   /**
    * Runs task commands once per key, all or nothing. A repeat with the same key changes nothing and
@@ -64,9 +71,58 @@ export interface PluginApi {
     /** Adds a kind of context tasks can have, next to the built-in `directory`. */
     register(provider: ContextProvider): void;
   };
+  agents: {
+    /**
+     * Adds an agent, as config.toml does. If config.toml has one of that name, that one stays: the
+     * operator decides which programs run.
+     */
+    register(name: string, agent: AgentDefinition): void;
+  };
+  /**
+   * Called when the plugin is removed or switched off, or the server stops: end timers and connections.
+   * After that nothing here answers any more.
+   */
+  onStop(handler: () => void | Promise<void>): void;
   /** This plugin's table from `config.toml` (`[plugin.<name>]`), or an empty object. */
   config: Record<string, unknown>;
   log(message: string): void;
+}
+
+/**
+ * A login of its own. tjorch sends the browser away, takes it back at one address, and from then on keeps
+ * the login itself: a cookie, how long it lasts, signing out. The plugin only says who came back.
+ */
+export interface LoginProvider {
+  /** What the button says, e.g. "Log in with Example". */
+  title?: string;
+  /** Where to send the browser. `keep` is given to `finish` and never leaves the server: a nonce, a PKCE verifier. */
+  start(request: { callback: string; state: string }): Promise<{ redirect: string; keep?: unknown }>;
+  /**
+   * The browser came back to `callback`; `url` has everything the login service added. tjorch has checked
+   * that it is the browser that was sent away. Throw to refuse; the message is shown.
+   */
+  finish(request: { url: URL; callback: string; state: string; keep: unknown }): Promise<LoggedIn>;
+  /** Somebody signs out. Returns where the browser has to go to be signed out there as well. */
+  end?(request: { person: string; keep: unknown; returnTo: string }): Promise<{ redirect?: string }>;
+  /**
+   * The login service calls `POST /api/v1/login/notify` when somebody signed out there or was locked. Check
+   * that it is the service; the logins of that session, or all of that person, end here.
+   */
+  notify?(request: { headers: Record<string, string | string[] | undefined>; body: string }): Promise<{ session: string } | { person: string }>;
+}
+
+export interface LoggedIn {
+  /** Lasting and unique; what the person's tasks and decisions are stored under. */
+  id: string;
+  name?: string;
+  /** May manage people and plugins. */
+  operator?: boolean;
+  /** When this login ends, however much it is used. */
+  expiresAt?: Date;
+  /** The login service's name for this login, which `notify` may give. */
+  session?: string;
+  /** Given to `end`. Stored in the database: no more than it needs. */
+  keep?: unknown;
 }
 
 export interface TaskCommands {

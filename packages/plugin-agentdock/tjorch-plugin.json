@@ -1,0 +1,10 @@
+{
+  "id": "agentdock",
+  "version": "0.1.0",
+  "title": "Tasks in agentdock docks",
+  "apiVersion": 2,
+  "main": "dist/index.js",
+  "provides": [
+    "contexts"
+  ]
+}

@@ -52,7 +52,7 @@ async function start() {
   writeFileSync(join(home, "login.mjs"), LOGIN);
   const cli = join(home, "cli");
   writeFileSync(cli, `#!/bin/sh\ncase " $* " in *" -p "*) cat >/dev/null; echo '{"type":"system","session_id":"s"}'; sleep 30;; *) echo ready; while read -r l; do echo "said $l"; done;; esac\n`, { mode: 0o755 });
-  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, plugins: ["./login.mjs"], agents: { a: { adapter: "claude", command: cli } }, tickMs: 20, run: { killGraceMs: 100 }, log: () => {} });
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, login: "login", plugins: ["./login.mjs"], agents: { a: { adapter: "claude", command: cli } }, tickMs: 20, run: { killGraceMs: 100 }, log: () => {} });
   const { url, engine } = server;
   /** The client of somebody who came through the login. */
   const as = (who: string, header = sign(who)) => new TjorchClient({ url, fetch: (input, init) => fetch(input, { ...init, headers: { ...(init!.headers as Record<string, string>), "x-login": header } }) });

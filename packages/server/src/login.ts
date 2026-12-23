@@ -1,0 +1,139 @@
+import { randomBytes } from "node:crypto";
+import type { ServerResponse } from "node:http";
+import { API_PREFIX, type InvitationResponse, type InviteResponse, type LoggedInResponse, type LoginResponse, type LogoutResponse, type PeopleResponse } from "@tjorch/client";
+import { CommandError, within } from "@tjorch/core";
+import type { AllowedHosts } from "./hosts.js";
+import type { Request, Router } from "./http.js";
+import { cookieName, cookieOf, type Authentication } from "./identity.js";
+
+/** How long somebody may take at the login service. */
+const AWAY_MS = 10 * 60_000;
+const PATIENCE_MS = 20_000;
+
+/**
+ * Logging in, signing out, and the people who may. All writes here are `external`: a receipt would store
+ * the passwords and links they carry.
+ */
+export function loginRoutes(route: Router["add"], { authentication, allowed, log }: { authentication: Authentication; allowed: AllowedHosts; log: (message: string) => void }): void {
+  const { people } = authentication;
+  const anybody = { external: true, open: true };
+  const operator = { external: true, operator: true };
+  const origin = (r: Request) => allowed.origin(r.req.headers.host)!;
+
+  const cookie = (r: Request, what: string, value: string, seconds: number) =>
+    r.res.appendHeader("set-cookie", `${cookieName(r.req.headers.host, what)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${origin(r).startsWith("https:") ? "; Secure" : ""}`);
+  /** Logs this browser in, and the login it had before out. How long it lasts is for the server to say, not for the cookie. */
+  const enter = (r: Request, token: string): LoggedInResponse => {
+    if (r.login) people.end(r.login);
+    cookie(r, "login", token, 400 * 86_400);
+    return { you: people.find(token)!.identity };
+  };
+  const provider = () => {
+    if (!authentication.provider) throw new CommandError("invalid_state", problem() ?? "there is no login service to go to here");
+    return authentication.provider;
+  };
+  const problem = () => (authentication.kind === null ? `the plugin "${authentication.active}", which is named as the login, is not running or provides none; the operator sees why with \`tjorch plugin list\`` : null);
+
+  route("GET", "/login", (r): LoginResponse => ({
+    login: authentication.active,
+    kind: authentication.kind ?? "redirect",
+    title: authentication.provider?.title ?? null,
+    problem: problem(),
+    you: r.identity,
+  }), { open: true });
+
+  // ---- with a password
+  route("POST", "/login", async (r) => {
+    const id = String(r.body.person ?? "").trim();
+    await people.verify(id, String(r.body.password ?? ""));
+    return enter(r, people.begin(id));
+  }, anybody);
+  route("POST", "/login/invitation", async (r): Promise<InvitationResponse> => {
+    const token = String(r.body.token ?? "");
+    const { id, name } = people.invited(token);
+    if (r.body.password === undefined) return { person: id, name, you: null };
+    return { person: id, name, ...enter(r, people.begin(await people.accept(token, r.body.password, r.body.name))) };
+  }, anybody);
+  route("POST", "/login/password", async (r) => {
+    await people.changePassword(r.by.id, String(r.body.old ?? ""), r.body.new);
+    return enter(r, people.begin(r.by.id));
+  }, { external: true });
+
+  // ---- at a login service, through a plugin
+  /** Who is away at the login service. Lost with a restart; they start again. */
+  const away = new Map<string, { browser: string; until: number; returnTo: string; callback: string; keep: unknown }>();
+  route("GET", "/login/start", async (r) => {
+    // Only a place on this server: a link here must not be a way to send people elsewhere.
+    const wanted = r.query.get("return") ?? "/";
+    const returnTo = /^\/(?![/\\])[\x21-\x7e]*$/.test(wanted) ? wanted : "/";
+    const [state, browser] = [randomBytes(24).toString("base64url"), randomBytes(24).toString("base64url")];
+    const callback = `${origin(r)}${API_PREFIX}/login/callback`;
+    try {
+      const { redirect, keep } = await within(provider().start({ callback, state }), PATIENCE_MS, "the login");
+      for (const [key, { until }] of away) if (until < Date.now() || away.size >= 1000) away.delete(key);
+      away.set(state, { browser, until: Date.now() + AWAY_MS, returnTo, callback, keep });
+      cookie(r, "start", browser, AWAY_MS / 1000);
+      goTo(r.res, redirect);
+    } catch (err) {
+      refuse(r.res, err);
+    }
+  }, { open: true });
+  route("GET", "/login/callback", async (r) => {
+    try {
+      const state = r.query.get("state") ?? "";
+      const began = away.get(state);
+      away.delete(state); // once
+      // Or somebody could be made to log in as somebody else, by a link.
+      if (!began || began.until < Date.now() || began.browser !== cookieOf(r.req, "start")) throw new Error("this login was not started in this browser, or it took too long");
+      const url = new URL(r.req.url!, began.callback);
+      const who = await within(provider().finish({ url, callback: began.callback, state, keep: began.keep }), PATIENCE_MS, "the login");
+      const token = people.welcome(who);
+      cookie(r, "start", "", 0);
+      enter(r, token);
+      goTo(r.res, began.returnTo);
+    } catch (err) {
+      log(`login failed: ${err instanceof Error ? err.message : err}`);
+      refuse(r.res, err);
+    }
+  }, { open: true });
+  route("POST", "/login/notify", async (r) => {
+    const { notify } = provider();
+    if (!notify) throw new CommandError("not_found", "this login takes no notes");
+    const over = await within(notify.call(provider(), { headers: r.req.headers, body: String(r.body) }), PATIENCE_MS, "the login").catch((err: Error) => {
+      throw new CommandError("invalid_input", err.message);
+    });
+    if ("session" in over) people.endSession(over.session);
+    else people.endAll(over.person);
+    return { ok: true };
+  }, { ...anybody, raw: true });
+
+  route("POST", "/logout", async (r): Promise<LogoutResponse> => {
+    const keep = r.login ? people.end(r.login) : undefined;
+    if (r.body.everywhere === true) people.endAll(r.by.id);
+    cookie(r, "login", "", 0);
+    if (!r.login || !authentication.provider?.end) return { redirect: null };
+    // Here it is over already, whatever the login service says.
+    const left = await within(authentication.provider.end({ person: r.by.id, keep, returnTo: `${origin(r)}/` }), PATIENCE_MS, "the login").catch((err: Error) => (log(`signing out at the login service failed: ${err.message}`), null));
+    return { redirect: left?.redirect ?? null };
+  }, { external: true });
+
+  // ---- people
+  route("GET", "/people", (): PeopleResponse => ({ people: people.list() }));
+  route("POST", "/people/invite", (r): InviteResponse => {
+    const { person, token } = people.invite(r.body, r.by);
+    return { person, link: `${allowed.best(r.req.headers.host)}/#invitation=${token}` };
+  }, operator);
+  route("POST", "/people/remove", (r): PeopleResponse => (people.remove(String(r.body.id ?? ""), r.by), { people: people.list() }), operator);
+}
+
+function goTo(res: ServerResponse, location: string): void {
+  res.writeHead(302, { location, "cache-control": "no-store" });
+  res.end();
+}
+
+/** What a browser shows that came back without being let in. */
+function refuse(res: ServerResponse, err: unknown): void {
+  const text = (err instanceof Error ? err.message : String(err)).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  res.writeHead(403, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'", "x-content-type-options": "nosniff" });
+  res.end(`<!doctype html><title>tjorch</title><p>You are not logged in: ${text}</p><p><a href="/">Try again</a></p>`);
+}

@@ -3,6 +3,41 @@ import { DatabaseSync } from "node:sqlite";
 /** `pragma application_id` of a tjorch database: "tjor" as a number. */
 const APPLICATION_ID = 0x746a6f72;
 
+/** Who may log in, who is, and the plugins the operator allowed. Only new tables, so it does not matter which migrations come before it. */
+const PEOPLE_AND_PLUGINS = `
+  create table people (
+    id text primary key,
+    name text,
+    operator integer not null default 0,
+    password text,
+    created_at text not null
+  );
+  create table invitations (
+    person text primary key references people(id) on delete cascade,
+    token text not null unique,
+    expires_at text not null
+  );
+  create table logins (
+    token text primary key,
+    person text not null references people(id) on delete cascade,
+    source text not null,
+    session text,
+    keep text,
+    seen_at text not null,
+    ends_at text
+  );
+  create index logins_person on logins(person);
+
+  create table plugins (
+    id text primary key,
+    version text not null,
+    digest text not null,
+    source text not null,
+    allowed_by text not null,
+    allowed_at text not null
+  );
+`;
+
 /** Schema versions, applied in order. Never edit a published entry; append a new one. */
 const MIGRATIONS: string[] = [
   `
@@ -358,6 +393,7 @@ const MIGRATIONS: string[] = [
     delete from search where rowid = old.id * 4 + 3;
   end;
   `,
+  PEOPLE_AND_PLUGINS,
 ];
 
 /** Opens (and migrates) a tjorch database. Use ":memory:" in tests. */

@@ -11,11 +11,16 @@ import {
   type DecisionQuery,
   type DecisionResponse,
   type EventsResponse,
+  type InspectPluginResponse,
+  type InviteResponse,
+  type LoginResponse,
   type MessageResponse,
   type NewAttachment,
   type OutputResponse,
   type PageQuery,
   type PauseResponse,
+  type PeopleResponse,
+  type PluginsResponse,
   type ReferenceResponse,
   type ReviseDecisionRequest,
   type RuleDraftResponse,
@@ -97,6 +102,18 @@ export class TjorchClient {
   agentModels = (agent: string) => this.get<AgentModelsResponse>("/agents/models", { agent });
   pause = (reason: string, o?: WriteOptions) => this.post<PauseResponse>("/pause", { reason }, o);
   unpause = (of?: string, o?: WriteOptions) => this.post<PauseResponse>("/unpause", { of }, o);
+
+  /** How people log in here, and who you are. */
+  login = () => this.get<LoginResponse>("/login");
+  people = () => this.get<PeopleResponse>("/people");
+  invite = (id: string, options: { name?: string; operator?: boolean } = {}) => this.post<InviteResponse>("/people/invite", { id, ...options });
+  removePerson = (id: string) => this.post<PeopleResponse>("/people/remove", { id });
+
+  plugins = () => this.get<PluginsResponse>("/plugins");
+  addPlugin = (source: string) => this.post<PluginsResponse>("/plugins/add", { source });
+  removePlugin = (id: string) => this.post<PluginsResponse>("/plugins/remove", { id });
+  checkPlugins = (id?: string) => this.post<PluginsResponse>("/plugins/check", { id });
+  inspectPlugin = (source: string) => this.post<InspectPluginResponse>("/plugins/inspect", { source });
 
   search = (q: string, filter: PageQuery & { kind?: SearchHit["kind"]; person?: string; finished?: boolean } = {}) => this.get<Page<SearchHit>>("/search", { ...filter, q });
 

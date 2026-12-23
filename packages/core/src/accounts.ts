@@ -32,9 +32,11 @@ export class Accounts {
 
   constructor(private readonly engine: Engine, private readonly config: Record<string, AccountConfig> = {}) {}
 
-  register(choose: ChooseAccount): void {
+  /** Returns the function that takes it away again. */
+  register(choose: ChooseAccount): () => void {
     if (this.choose) throw new Error("another plugin already chooses the accounts");
     this.choose = choose;
+    return () => void (this.choose = null);
   }
 
   /** Whether a plugin has to be asked before it is known on which account a task runs. */

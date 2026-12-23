@@ -1,0 +1,210 @@
+import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import type { Identity, Person } from "@tjorch/client";
+import { CommandError, person as asPerson, type Actor, type Engine } from "@tjorch/core";
+import type { LoggedIn } from "@tjorch/plugin-api";
+
+/** A login that is not used for so long ends. */
+const LOGIN_DAYS = 30;
+const INVITATION_DAYS = 7;
+const SHORTEST_PASSWORD = 10;
+const DAY = 86_400_000;
+
+/** Tokens are long and random, so a plain hash is enough to make a stolen database useless for logging in. */
+const hashed = (token: string) => createHash("sha256").update(token).digest("hex");
+const newToken = () => randomBytes(32).toString("base64url");
+
+// scrypt with 32 MB and three rounds, as OWASP recommends it. The parameters are stored with the hash, so they can change.
+const COST = { N: 2 ** 15, r: 8, p: 3 };
+const derive = (password: string, salt: Buffer, { N, r, p }: typeof COST) =>
+  new Promise<Buffer>((resolve, reject) => scrypt(password.normalize("NFKC"), salt, 32, { N, r, p, maxmem: 256 * N * r }, (err, key) => (err ? reject(err) : resolve(key))));
+
+export async function hashPassword(password: string): Promise<string> {
+  const salt = randomBytes(16);
+  return ["scrypt", COST.N, COST.r, COST.p, salt.toString("base64"), (await derive(password, salt, COST)).toString("base64")].join(":");
+}
+
+export async function checkPassword(password: string, stored: string): Promise<boolean> {
+  const [, N, r, p, salt, key] = stored.split(":");
+  return timingSafeEqual(await derive(password, Buffer.from(salt!, "base64"), { N: Number(N), r: Number(r), p: Number(p) }), Buffer.from(key!, "base64"));
+}
+
+export interface Login {
+  /** The hash of the token in the cookie; names the login on the server. */
+  id: string;
+  identity: Identity;
+}
+
+/**
+ * Who may log in, and who is. `active` is the one way to log in that config.toml names; a login that was
+ * made in another way does not count.
+ */
+export class People {
+  /** Hashed for somebody who does not exist, so that the time an answer takes does not tell. */
+  private readonly nobody = hashPassword(newToken());
+  private readonly failures = new Map<string, { count: number; until: number }>();
+  private queue: Promise<unknown> = Promise.resolve();
+  private queued = 0;
+  /** What is open for a login and has to end with it: streams, terminals. */
+  private readonly open = new Map<string, Set<() => void>>();
+
+  constructor(private readonly engine: Engine, private readonly active: string) {}
+
+  list(): Person[] {
+    const now = this.engine.stamp();
+    return this.engine
+      .all("select p.*, i.expires_at, (select count(*) from logins l where l.person = p.id and l.source = ?) as logins from people p left join invitations i on i.person = p.id and i.expires_at > ? order by p.id", this.active, now)
+      .map((r) => ({ id: r.id as string, name: r.name as string | null, operator: r.operator === 1, joined: r.password !== null || (r.logins as number) > 0, logins: r.logins as number, invitedUntil: r.expires_at as string | null }));
+  }
+
+  /** Lets somebody set a password: a new person, or one who has forgotten it. Returns the secret of the link. */
+  invite(input: { id?: unknown; name?: unknown; operator?: unknown }, by: Actor): { person: Person; token: string } {
+    if (this.active !== "password") throw new CommandError("invalid_state", `people log in through "${this.active}" here, so they are invited there`);
+    const id = String(input.id ?? "").trim();
+    // The id is stored with everything they do, and `*` means everybody.
+    if (!/^[\p{L}\p{N}][\p{L}\p{N}._@+-]{0,99}$/u.test(id)) throw new CommandError("invalid_input", "a person needs an id of letters, digits and . _ @ + -, for example a first name or a mail address");
+    const like = this.list().find((p) => p.id !== id && p.id.toLowerCase() === id.toLowerCase());
+    if (like) throw new CommandError("conflict", `there is a person "${like.id}" already`);
+    const token = newToken();
+    const operator = id === this.engine.operator || input.operator === true;
+    this.engine.tx(() => {
+      this.engine.run(
+        "insert into people (id, name, operator, created_at) values (?, ?, ?, ?) on conflict (id) do update set name = coalesce(excluded.name, name), operator = max(operator, excluded.operator)",
+        id, typeof input.name === "string" && input.name.trim() ? input.name.trim() : null, operator ? 1 : 0, this.engine.stamp(),
+      );
+      this.engine.run("insert into invitations (person, token, expires_at) values (?, ?, ?) on conflict (person) do update set token = excluded.token, expires_at = excluded.expires_at", id, hashed(token), this.after(INVITATION_DAYS));
+      this.engine.emit(null, null, by, "person.invited", { person: id });
+    });
+    return { person: this.list().find((p) => p.id === id)!, token };
+  }
+
+  /** Whom an invitation is for. */
+  invited(token: string): { id: string; name: string | null } {
+    const row = this.engine.one("select p.id, p.name from invitations i join people p on p.id = i.person where i.token = ? and i.expires_at > ?", hashed(token), this.engine.stamp());
+    if (!row || this.active !== "password") throw new CommandError("not_found", "this invitation has been used, has been replaced by a newer one, or is older than a week; ask for another");
+    return row as { id: string; name: string | null };
+  }
+
+  async accept(token: string, password: unknown, name: unknown): Promise<string> {
+    this.invited(token);
+    const stored = await this.turn(() => hashPassword(this.goodPassword(password)));
+    return this.engine.tx(() => {
+      const { id } = this.invited(token); // still, after the time that took
+      this.engine.run("delete from invitations where person = ?", id);
+      this.engine.run("update people set password = ?, name = coalesce(?, name) where id = ?", stored, typeof name === "string" && name.trim() ? name.trim() : null, id);
+      // Whoever knew the old password is out.
+      this.endAll(id);
+      this.engine.emit(null, null, asPerson(id), "person.joined", { person: id });
+      return id;
+    });
+  }
+
+  /** Checks a password. Wrong ones make the next try for that person wait, longer each time. */
+  async verify(id: string, password: string): Promise<void> {
+    if (this.active !== "password") throw new CommandError("invalid_state", `people log in through "${this.active}" here`);
+    const now = this.engine.now().getTime();
+    const failed = this.failures.get(id);
+    if (failed && failed.until > now) throw new CommandError("forbidden", `too many wrong passwords; try again in ${Math.ceil((failed.until - now) / 1000)} seconds`);
+    // Counted before it is known to be wrong, or a hundred tries at the same time would count as one.
+    const count = (failed?.count ?? 0) + 1;
+    this.failures.delete(id);
+    this.failures.set(id, { count, until: count < 5 ? 0 : now + Math.min(2 ** (count - 5), 60) * 1000 });
+    if (this.failures.size > 10_000) this.failures.delete(this.failures.keys().next().value!);
+    const stored = this.engine.one("select password from people where id = ?", id)?.password as string | null | undefined;
+    const right = await this.turn(async () => checkPassword(password.slice(0, 1000), stored ?? (await this.nobody)));
+    if (!stored || !right) throw new CommandError("unauthorized", "the name or the password is wrong");
+    this.failures.delete(id);
+  }
+
+  async changePassword(id: string, old: string, password: unknown): Promise<void> {
+    await this.verify(id, old);
+    const stored = await this.turn(() => hashPassword(this.goodPassword(password)));
+    this.engine.tx(() => {
+      this.engine.run("update people set password = ? where id = ?", stored, id);
+      this.endAll(id);
+    });
+  }
+
+  remove(id: string, by: Actor): void {
+    if (id === this.engine.operator) throw new CommandError("invalid_state", `"${id}" holds the operator token of this server and stays`);
+    this.engine.tx(() => {
+      this.endAll(id);
+      if (!this.engine.one("delete from people where id = ? returning id", id)) throw new CommandError("not_found", `there is no person "${id}"`);
+      this.engine.emit(null, null, by, "person.removed", { person: id });
+    });
+  }
+
+  /** Somebody came back from the login of a plugin: from now on they are a person of this server. */
+  welcome({ id, name, operator, expiresAt, session, keep }: LoggedIn): string {
+    if (typeof id !== "string" || !id || id === "*" || id.length > 255 || /\p{Cc}/u.test(id)) throw new Error("the login did not say who this is");
+    return this.engine.tx(() => {
+      this.engine.run(
+        "insert into people (id, name, operator, created_at) values (?, ?, ?, ?) on conflict (id) do update set name = excluded.name, operator = excluded.operator",
+        id, name ?? null, operator === true ? 1 : 0, this.engine.stamp(),
+      );
+      return this.begin(id, { endsAt: expiresAt?.toISOString(), session, keep });
+    });
+  }
+
+  /** A new login. Returns the token for the cookie; only its hash is stored. */
+  begin(id: string, { endsAt = null, session = null, keep }: { endsAt?: string | null; session?: string | null; keep?: unknown } = {}): string {
+    const token = newToken();
+    this.engine.run("insert into logins (token, person, source, session, keep, seen_at, ends_at) values (?, ?, ?, ?, ?, ?, ?)", hashed(token), id, this.active, session, keep === undefined ? null : JSON.stringify(keep), this.engine.stamp(), endsAt);
+    return token;
+  }
+
+  find(token: string): Login | null {
+    const now = this.engine.stamp();
+    const row = this.engine.one("select l.token, l.seen_at, p.id, p.name, p.operator from logins l join people p on p.id = l.person where l.token = ? and l.source = ? and l.seen_at > ? and (l.ends_at is null or l.ends_at > ?)", hashed(token), this.active, this.after(-LOGIN_DAYS), now);
+    if (!row) return null;
+    // To the hour is enough, and spares a write with every request.
+    if ((row.seen_at as string) < this.after(-1 / 24)) this.engine.run("update logins set seen_at = ? where token = ?", now, row.token as string);
+    return { id: row.token as string, identity: { kind: "person", id: row.id as string, ...(row.name ? { name: row.name as string } : {}), ...(row.operator === 1 ? { operator: true } : {}) } };
+  }
+
+  /** Ends a login and everything that is open for it. Returns what the plugin wanted to keep. */
+  end(login: string): unknown {
+    const row = this.engine.one("delete from logins where token = ? returning keep", login);
+    this.open.get(login)?.forEach((close) => close());
+    this.open.delete(login);
+    return row?.keep ? JSON.parse(row.keep as string) : undefined;
+  }
+
+  endAll(id: string): void {
+    for (const { token } of this.engine.all("select token from logins where person = ?", id)) this.end(token as string);
+  }
+
+  endSession(session: string): void {
+    for (const { token } of this.engine.all("select token from logins where session = ? and source = ?", session, this.active)) this.end(token as string);
+  }
+
+  /** Ends what is over. A stream is open for longer than the moment its login was looked at. */
+  sweep(): void {
+    for (const { token } of this.engine.all("select token from logins where seen_at <= ? or ends_at <= ? or source <> ?", this.after(-LOGIN_DAYS), this.engine.stamp(), this.active)) this.end(token as string);
+    this.engine.run("delete from invitations where expires_at <= ?", this.engine.stamp());
+  }
+
+  /** `close` is called when the login ends. Returns the function that forgets it. */
+  hold(login: string, close: () => void): () => void {
+    const held = this.open.get(login) ?? new Set();
+    this.open.set(login, held.add(close));
+    return () => void (held.delete(close) && !held.size && this.open.delete(login));
+  }
+
+  private after(days: number): string {
+    return new Date(this.engine.now().getTime() + days * DAY).toISOString();
+  }
+
+  private goodPassword(password: unknown): string {
+    if (typeof password !== "string" || password.length < SHORTEST_PASSWORD || password.length > 1000) throw new CommandError("invalid_input", `a password needs at least ${SHORTEST_PASSWORD} characters`);
+    return password;
+  }
+
+  /** One password at a time: each costs memory and a tenth of a second, and anybody can ask. */
+  private turn<T>(work: () => Promise<T>): Promise<T> {
+    if (this.queued >= 20) throw new CommandError("conflict", "too many people are logging in; try again in a moment");
+    this.queued++;
+    const result = this.queue.then(work);
+    this.queue = result.catch(() => {}).finally(() => this.queued--);
+    return result;
+  }
+}

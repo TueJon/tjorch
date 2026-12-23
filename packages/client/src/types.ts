@@ -19,6 +19,88 @@ export interface Identity {
   id: string;
   /** For display; `id` is what is stored. */
   name?: string;
+  /** May manage people and plugins. Everybody else is a member. */
+  operator?: boolean;
+}
+
+/** The parts of the plugin contract a plugin can use, as its manifest names them. */
+export type PluginPart = "events" | "checks" | "contexts" | "accounts" | "agents" | "login";
+
+/** `tjorch-plugin.json` in the folder of a plugin. */
+export interface PluginManifest {
+  /** Small letters, digits and hyphens. Also its `name`, its table `[plugin.<id>]` and the prefix of its checks. */
+  id: string;
+  version: string;
+  title?: string;
+  /** The version of the plugin contract. */
+  apiVersion: number;
+  /** The module, relative to the folder. */
+  main: string;
+  /** What it adds to tjorch. It gets no more than that. */
+  provides: PluginPart[];
+  /** What has to be there before it can run. */
+  needs?: {
+    /** Programs on the PATH of the server. */
+    programs?: string[];
+    /** Settings in `[plugin.<id>]`. */
+    settings?: string[];
+  };
+}
+
+export interface PluginState {
+  id: string;
+  title: string | null;
+  /** Null for a module that config.toml names and that has no manifest. */
+  version: string | null;
+  /** Null: not known, so everything. */
+  provides: PluginPart[] | null;
+  /** Where it came from. */
+  source: string;
+  /** `config`: named in config.toml, runs from where it lies. `added`: allowed in one version, runs from the server's own copy. */
+  origin: "config" | "added";
+  running: boolean;
+  /** Why it is switched off. */
+  problem: string | null;
+  /** Something about it that keeps nothing from working. */
+  note: string | null;
+}
+
+/** A plugin that was found and does not run. */
+export interface OfferedPlugin {
+  source: string;
+  /** Null if the manifest cannot be read. */
+  manifest: PluginManifest | null;
+  /** What keeps it from running, apart from nobody having added it. */
+  problem: string | null;
+  /** The version that was added; what is offered here is another one, or has other files. */
+  added: string | null;
+}
+
+/** Somebody who may log in. */
+export interface Person {
+  id: string;
+  name: string | null;
+  operator: boolean;
+  /** False while an invitation has not been accepted. */
+  joined: boolean;
+  /** Browsers they are logged in with. */
+  logins: number;
+  invitedUntil: string | null;
+}
+
+/** How people log in to this server. Exactly one way is active. */
+export interface LoginInfo {
+  /** `password`, or the id of the plugin that does it. */
+  login: string;
+  /**
+   * `password`: send name and password to `POST /login`. `redirect`: send the browser to `GET /login/start`.
+   * `request`: something in front of the server signs every request; there is nothing to do here.
+   */
+  kind: "password" | "redirect" | "request";
+  title: string | null;
+  /** Why nobody can log in this way now. The operator token always works. */
+  problem: string | null;
+  you: Identity | null;
 }
 
 /**

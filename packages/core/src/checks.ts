@@ -43,9 +43,11 @@ export class Checks {
     engine.checkExists = (name) => this.providers.has(name);
   }
 
-  register(name: string, provider: CheckProvider): void {
+  /** Returns the function that takes it away again. */
+  register(name: string, provider: CheckProvider): () => void {
     if (this.providers.has(name)) throw new Error(`the check "${name}" is already provided`);
     this.providers.set(name, provider);
+    return () => void this.providers.delete(name);
   }
 
   names(): string[] {

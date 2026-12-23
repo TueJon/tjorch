@@ -9,7 +9,8 @@ import { Accounts, Agents, Automations, Checkouts, Checks, Dispatcher, Engine, O
 import { createApi } from "./api.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
-import { loadPlugins, type PluginHost } from "./plugins.js";
+import { People } from "./people.js";
+import { Plugins } from "./plugins.js";
 import { serveTerminals, Terminals } from "./terminal.js";
 
 export interface ServeOptions {
@@ -52,6 +53,8 @@ export interface ServeOptions {
   stopWithinMs?: number;
   /** Seconds between polls of a check that names no interval. Default 30. */
   checkIntervalSeconds?: number;
+  /** How people log in: `password`, which is built in, or the id of a plugin. Default `password`. */
+  login?: string;
   /** Plugin modules: npm package names, or paths relative to the data directory. */
   plugins?: string[];
   /** Per-plugin configuration, keyed by plugin name. */
@@ -67,7 +70,7 @@ export interface Running {
   automations: Automations;
   checks: Checks;
   operatorToken: string;
-  plugins: PluginHost;
+  plugins: Plugins;
   terminals: Terminals;
   close(): Promise<void>;
 }
@@ -127,7 +130,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const db = openDb(join(options.dataDir, "tjorch.db"));
   const engine = new Engine(db, { attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, neverByRule: options.neverByRule, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   const token = operatorToken(options.dataDir);
-  const authentication = new Authentication({ token, person: engine.operator }, log);
+  const login = options.login ?? "password";
+  const authentication = new Authentication(new People(engine, login), login, { token, person: engine.operator }, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
   checks.register("git:commit", gitCommitCheck);
   const automations = new Automations(engine);
@@ -136,7 +140,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const hub = new OutputHub();
   const checkouts = new Checkouts(join(options.dataDir, "worktrees"));
   const contexts: ContextProvider[] = [directoryContext(options.directories)];
-  const pluginNames: string[] = [];
+  const plugins = new Plugins({ engine, checks, accounts, authentication, contexts, agents, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   let dispatcher!: Dispatcher;
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
 
@@ -151,7 +155,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     dispatcher: () => dispatcher,
     terminals,
     contexts: () => contexts,
-    plugins: () => pluginNames,
+    plugins,
     dataDir: options.dataDir,
     authentication,
     allowed,
@@ -159,6 +163,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     known: new Agents({ agents, accounts, running: (account) => dispatcher.running(account), environment: { passEnv: options.passEnv, binDir: options.binDir } }),
     defaultAgent: options.defaultAgent,
     version: VERSION,
+    log,
   });
   serveTerminals(api, { terminals, authentication, allowed });
   await new Promise<void>((resolve, reject) => {
@@ -172,6 +177,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   writeFileSync(join(options.dataDir, "url"), url + "\n");
 
   let prunedAt = 0;
+  let sweptAt = 0;
   dispatcher = new Dispatcher(engine, {
     agents,
     contexts,
@@ -189,13 +195,22 @@ export async function serve(options: ServeOptions): Promise<Running> {
     log,
     onTick: () => {
       if (Date.now() - prunedAt > 3_600_000) (prunedAt = Date.now()), engine.prune(options.keepEventsDays ?? null);
+      if (Date.now() - sweptAt > 60_000) (sweptAt = Date.now()), authentication.people.sweep();
       checks.poll();
       automations.runDue();
     },
   });
-  const plugins = await loadPlugins({ engine, checks, accounts, authentication, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
-  contexts.push(...plugins.contexts);
-  pluginNames.push(...plugins.names);
+  // What a plugin throws in a timer reaches nobody and would end the server. Anything else that nobody caught still does.
+  const uncaught = (err: unknown) => {
+    if (plugins.blame(err) || process.listenerCount("uncaughtException") > 1) return;
+    process.off("uncaughtException", uncaught);
+    setImmediate(() => {
+      throw err;
+    });
+  };
+  process.on("uncaughtException", uncaught);
+  await plugins.start();
+  if (!authentication.kind) log(`nobody but the operator can log in: config.toml names "${login}" as the login, and no plugin of that name provides one`);
   await dispatcher.start();
   terminals.ready();
 
@@ -212,7 +227,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
       await terminals.closeAll();
       // Probes, checks and plugins get a moment to finish; a hanging one must not keep the server from stopping.
       await within(Promise.all([automations.idle(), checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));
-      plugins.close();
+      await plugins.close();
+      process.off("uncaughtException", uncaught);
       api.closeAllConnections();
       await new Promise<void>((resolve) => api.close(() => resolve()));
       db.close();

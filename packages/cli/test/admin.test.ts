@@ -1,0 +1,76 @@
+// People, plugins and agents from the command line, against a server that runs as it does for everybody.
+import { spawn, execFile, type ChildProcess } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+
+const bin = join(import.meta.dirname, "../bin/tjorch");
+let running: ChildProcess | undefined;
+afterEach(async () => {
+  if (!running || running.exitCode !== null) return;
+  running.kill("SIGTERM");
+  await new Promise((resolve) => running!.once("exit", resolve));
+});
+
+async function start(config: string) {
+  const home = mkdtempSync(join(tmpdir(), "tjorch-admin-"));
+  writeFileSync(join(home, "config.toml"), `port = 0\nperson = "jo"\n${config}`);
+  const env = { ...process.env, TJORCH_HOME: home, NO_COLOR: "1" };
+  running = spawn(bin, ["serve"], { env, stdio: ["ignore", "pipe", "pipe"] });
+  let log = "";
+  await new Promise<void>((resolve, reject) => {
+    const read = (chunk: Buffer) => (log += chunk).includes("web UI") && resolve();
+    running!.stdout!.on("data", read);
+    running!.stderr!.on("data", read);
+    running!.once("exit", () => reject(new Error(log)));
+  });
+  /** Runs `tjorch …` in the data directory. */
+  const tjorch = (...args: string[]) => new Promise<{ code: number; text: string }>((resolve) => execFile(bin, args, { env, cwd: home }, (err, stdout, stderr) => resolve({ code: err ? Number(err.code) : 0, text: stdout + stderr })));
+  return { home, tjorch, log: () => log };
+}
+
+function plugin(home: string, body: string, provides = ["checks"]) {
+  mkdirSync(join(home, "probe"), { recursive: true });
+  writeFileSync(join(home, "probe/tjorch-plugin.json"), JSON.stringify({ id: "probe", version: "1.0.0", apiVersion: 2, main: "index.mjs", provides }));
+  writeFileSync(join(home, "probe/index.mjs"), `export default { name: "probe", apiVersion: 2, register(api) { ${body} } };`);
+}
+
+it("a plugin is checked, added, listed and removed", async () => {
+  const { home, tjorch } = await start("agents = {}");
+  plugin(home, 'api.checks.register("x", { poll: async () => ({ done: true }) });');
+  expect(await tjorch("plugin", "list")).toEqual({ code: 0, text: "no plugins\n" });
+  expect(await tjorch("plugin", "check", "./probe")).toMatchObject({ code: 0, text: expect.stringContaining("nothing is missing") });
+  expect(await tjorch("plugin", "add", "./probe")).toEqual({ code: 0, text: `probe 1.0.0: running\n    provides checks; from ${join(home, "probe")}\n` });
+  expect((await tjorch("plugin", "check")).code).toBe(0);
+  expect(await tjorch("plugin", "remove", "probe")).toEqual({ code: 0, text: "probe is removed\n" });
+  expect((await tjorch("plugin", "add", "./nothing")).code).toBe(1);
+}, 30_000);
+
+it("a plugin that fails in a timer is switched off, and the server runs on", async () => {
+  const { home, tjorch } = await start("agents = {}");
+  plugin(home, 'setTimeout(() => { throw new Error("boom"); }, 50); setTimeout(() => Promise.reject(new Error("again")), 80);', []);
+  await tjorch("plugin", "add", "./probe");
+  await new Promise((r) => setTimeout(r, 300));
+  const { code, text } = await tjorch("plugin", "list");
+  expect(code).toBe(0);
+  expect(text).toContain("probe 1.0.0: switched off: it failed where nobody could catch it: boom");
+  expect(running!.exitCode).toBeNull();
+}, 30_000);
+
+it("a person is invited, listed and removed", async () => {
+  const { tjorch } = await start("agents = {}");
+  expect((await tjorch("person", "invite", "kim", "--name", "Kim")).text).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#invitation=[\w-]+\n\nWith this link kim sets a password\. It works once, for a week\./);
+  expect((await tjorch("person", "list")).text).toMatch(/^people log in with a password\nkim \(Kim\): member, has not joined, invited until \d{4}-/);
+  expect((await tjorch("person", "remove", "kim")).code).toBe(0);
+  expect(await tjorch("person", "remove", "kim")).toEqual({ code: 1, text: 'tjorch: there is no person "kim"\n' });
+}, 30_000);
+
+it("agents are listed with what they lack and how to add others", async () => {
+  const { tjorch } = await start('[agents.none]\ncommand = "no-such-agent"\n\n[agents.echo]\ncommand = "echo"\nlistModels = ["big"]\n');
+  const { text } = await tjorch("agents");
+  expect(text).toContain('none: not installed: there is no program "no-such-agent"');
+  expect(text).toContain("echo: ready (whether somebody is logged in cannot be asked)");
+  expect(text).toContain("Gemini CLI is ");
+  expect(await tjorch("agents", "echo")).toEqual({ code: 0, text: "big\n" });
+}, 30_000);
