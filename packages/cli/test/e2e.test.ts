@@ -21,6 +21,12 @@ echo "--- brief ---"; echo "$brief"
 case "$brief" in
   *"FORGET"*"ended without a next action"*) tjorch turn done "remembered on the second try" ;;
   *"FORGET"*) echo "(agent stops without saying what is next)" ;;
+  *"EVIDENCE"*)
+    git init -q -b main . && git config user.name t && git config user.email t@t
+    printf 'a\\nb\\nc\\nd\\n' > "old name.txt"; echo one > größe.txt; git add . && git commit -qm 1
+    git mv "old name.txt" new.txt; echo two > größe.txt; git commit -qam 2
+    echo '{"reasoning": "smaller", "checks": [{"name": "tests", "state": "ok"}]}' > evidence.json
+    tjorch turn ask "Merge?" --notes n --recommend Merge --option Keep --evidence evidence.json --diff HEAD~1..HEAD ;;
   *"Answer: blue"*) tjorch turn done "painted it blue" ;;
   *"ASK"*) tjorch turn ask "Which colour?" --notes n --recommend red --option blue ;;
   *"children work"*) tjorch turn done "both children finished" ;;
@@ -36,7 +42,7 @@ esac
 
 let server: Running;
 let home: string;
-let workspace: string;
+let directory: string;
 
 beforeAll(async () => {
   await run("npx", ["tsc", "-b"], { cwd: root });
@@ -64,7 +70,7 @@ export default {
 async function start(withPlugin = false) {
   home = mkdtempSync(join(tmpdir(), "tjorch-e2e-home-"));
   if (withPlugin) writeFileSync(join(home, "recorder.mjs"), PLUGIN);
-  workspace = mkdtempSync(join(tmpdir(), "tjorch-e2e-ws-"));
+  directory = mkdtempSync(join(tmpdir(), "tjorch-e2e-ws-"));
   const agent = join(home, "fake-agent.sh");
   writeFileSync(agent, AGENT);
   chmodSync(agent, 0o755);
@@ -88,7 +94,7 @@ afterEach(async () => {
   await server?.close();
 });
 
-const tjorch = async (...args: string[]) => (await run(join(binDir, "tjorch"), args, { cwd: workspace, env: { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "" } })).stdout;
+const tjorch = async (...args: string[]) => (await run(join(binDir, "tjorch"), args, { cwd: directory, env: { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "" } })).stdout;
 async function until(check: () => boolean, what: string) {
   for (let i = 0; i < 400; i++) {
     if (check()) return;
@@ -122,6 +128,24 @@ describe("tjorch end to end", () => {
     expect(server.engine.getTask(1).result).toBe("painted it blue");
   });
 
+  it("shows what a question is based on: what the agent measured, and the changes of a git range", async () => {
+    await start();
+    await tjorch("task", "new", "EVIDENCE for the merge", "--agent", "fake");
+    await until(() => state(1) === "waiting", "decision");
+    expect(server.engine.getDecision(1).evidence).toMatchObject({
+      reasoning: "smaller",
+      checks: [{ name: "tests", state: "ok" }],
+      files: [
+        { path: "größe.txt", added: 1, removed: 1, diff: "@@ -1 +1 @@\n-one\n+two\n" },
+        { path: "new.txt", added: 4, removed: 0 },
+        { path: "old name.txt", added: 0, removed: 4 },
+      ],
+    });
+    const shown = await tjorch("decision", "show", "1");
+    for (const text of ["smaller", "tests", "größe.txt"]) expect(shown).toContain(text);
+    expect(await tjorch("search", "merge")).toContain("EVIDENCE for the merge");
+  });
+
   it("reminds an agent that forgot to say what is next", async () => {
     await start();
     await tjorch("task", "new", "FORGET the protocol", "--agent", "fake");
@@ -131,7 +155,7 @@ describe("tjorch end to end", () => {
 
   it("lets a parent create children and resumes it when they are done", async () => {
     await start();
-    await tjorch("task", "new", "PARENT job", "--agent", "fake", "--context", workspace);
+    await tjorch("task", "new", "PARENT job", "--agent", "fake", "--context", directory);
     await until(() => state(1) === "done", "parent done");
     const children = server.engine.listTasks({ parentId: 1 });
     expect(children.map((c) => c.state)).toEqual(["done", "done"]);

@@ -138,13 +138,15 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
 function readEvidence(file: string | undefined, range: string | undefined): Partial<Evidence> {
   const evidence = file ? (JSON.parse(readFileSync(file === "-" ? 0 : file, "utf8")) as Partial<Evidence>) : {};
   if (!range) return evidence;
-  const git = (...args: string[]) => execFileSync("git", ["diff", "--no-color", "--no-ext-diff", ...args, "--end-of-options", range], { encoding: "utf8", maxBuffer: 64_000_000 });
-  const diffs = new Map(git().split(/^(?=diff --git )/m).filter(Boolean).map((text) => [/^\+\+\+ b\/(.*)$/m.exec(text)?.[1] ?? /^--- a\/(.*)$/m.exec(text)?.[1] ?? "", text.slice(text.search(/^@@/m) >>> 0)]));
-  const files = git("--numstat").trim().split("\n").filter(Boolean).map((line) => {
+  // Unquoted names, and a renamed file as one removed and one added, so that both outputs name every file the same way.
+  const git = (...options: string[]) => execFileSync("git", ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", ...options, "--end-of-options", range], { encoding: "utf8", maxBuffer: 64_000_000 });
+  const diffs = git().split(/^(?=diff --git )/m).filter(Boolean);
+  const files = git("--numstat").split("\n").filter(Boolean).map((line, i) => {
     const [added, removed, path] = line.split("\t") as [string, string, string];
-    const diff = diffs.get(path) ?? "";
+    const hunks = diffs[i]!.search(/^@@/m); // none in a binary file
+    const diff = hunks < 0 ? null : diffs[i]!.slice(hunks);
     // A single huge file must not keep the question from being asked; its numbers say enough.
-    return { path, added: Number(added) || 0, removed: Number(removed) || 0, diff: diff.length > 60_000 ? null : diff || null };
+    return { path, added: Number(added) || 0, removed: Number(removed) || 0, diff: diff && diff.length <= 60_000 ? diff : null };
   });
   return { ...evidence, files: [...(evidence.files ?? []), ...files] };
 }
