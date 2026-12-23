@@ -823,6 +823,8 @@ export interface AutomationEvent {
 /** An automation as lists show it. */
 export type AutomationSummary = Automation & {
   lastRun: AutomationRun | null;
+  /** How the latest runs that are over went, at most 14, the latest first. */
+  recent: AutomationOutcome[];
   questionsThisMonth: number;
   /** When its schedule is due next; null without one, while it is switched off, and if that is more than a year away. */
   next: string | null;

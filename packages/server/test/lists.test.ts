@@ -116,7 +116,7 @@ describe("lists", () => {
     const { api, engine, automations, home, create, turn, done } = await start();
     const a = automations.create({ schedule: "0 0 1 1 *", goal: "look", agent: "a", writes: [] }, jo);
     await automations.run(a.id, jo);
-    expect((await api.automations()).items).toMatchObject([{ id: a.id, lastRun: { outcome: "task" }, questionsThisMonth: 0 }]);
+    expect((await api.automations()).items).toMatchObject([{ id: a.id, lastRun: { outcome: "task" }, recent: ["task"], questionsThisMonth: 0 }]);
     expect((await api.automationRuns(a.id)).items).toHaveLength(1);
     const task = create("t");
     turn(task.id, { kind: "stuck", reason: "one" });

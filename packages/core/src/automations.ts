@@ -253,11 +253,15 @@ export class Automations {
         order: ["id"],
         row: (r) => {
           const automation = rowToAutomation(r);
-          return { ...automation, lastRun: this.runs(automation.id, { limit: 1 }).items[0] ?? null, questionsThisMonth: this.engine.decisions.askedThisMonth(automation.id), next: this.next(automation) };
+          return { ...automation, lastRun: this.runs(automation.id, { limit: 1 }).items[0] ?? null, recent: this.recent(automation.id), questionsThisMonth: this.engine.decisions.askedThisMonth(automation.id), next: this.next(automation) };
         },
       },
       request,
     );
+  }
+
+  private recent(id: number): AutomationOutcome[] {
+    return this.engine.all("select outcome from automation_runs where automation_id = ? and outcome not in ('due', 'running') order by id desc limit 14", id).map((r) => r.outcome as AutomationOutcome);
   }
 
   private rowToRun(r: Row): AutomationRun {
