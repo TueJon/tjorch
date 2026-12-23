@@ -6,6 +6,7 @@ import { TURN_HELP, turnCommand } from "./agent.js";
 import { dataDir, loadConfig } from "./config.js";
 import { out, serverUrl, UsageError } from "./context.js";
 import { automationCommand, decisionCommand, overviewCommand, taskCommand } from "./human.js";
+import { sessionCommand } from "./session.js";
 
 const HELP = `tjorch — run coding agents on tasks
 
@@ -32,6 +33,10 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch workspaces                              where tasks can run
   tjorch events [--after <id>] [--follow]        the event log
 
+  tjorch session takeover <task id> [--now]      take the agent's session; by default after the running turn
+  tjorch session attach <task id>                open the session in this terminal (detach with Ctrl-])
+  tjorch session handback <task id> "<note>"     give it back; the note goes into the agent's next brief
+
   tjorch automation new "<goal>" --schedule "<cron>" [--agent <name>] [--workspace <dir>] [--title <text>]
   tjorch automation list
   tjorch automation enable|disable|run|remove <id>
@@ -46,6 +51,7 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "task" && command) return await taskCommand(command, rest);
     if (group === "decision" && command) return await decisionCommand(command, rest);
     if (group === "automation" && command) return await automationCommand(command, rest);
+    if (group === "session" && command) return await sessionCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);
     if (group && ["waits", "workspaces", "status", "events"].includes(group)) return await overviewCommand(group, argv.slice(1));
     process.stdout.write(HELP);

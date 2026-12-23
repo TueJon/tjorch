@@ -90,6 +90,22 @@ describe("dispatcher", () => {
     go("all");
   });
 
+  it("keeps other tasks out of a workspace in which a person holds a taken-over session", async () => {
+    const { engine, make, order, go, create } = setup();
+    const [mine, other] = [create("same"), create("same")];
+    make().start();
+    await until(() => engine.activeTurn(mine.id) !== null, "the first turn");
+    engine.noteSession(engine.activeTurn(mine.id)!.id, "native-1");
+    engine.takeOver(mine.id, "now", "jo");
+    await until(() => engine.activeWait(mine.id)?.kind === "takeover", "the take-over");
+    await sleep(100);
+    expect(engine.getTask(other.id).state).toBe("queued");
+    expect(order()).toEqual([`start ${mine.id}`]);
+    engine.handBack(mine.id, "done by hand", "jo");
+    await until(() => order().includes(`start ${other.id}`), "the other task, once the workspace is free");
+    go("all");
+  });
+
   it("parks a task that cannot start and goes on with the ones behind it", async () => {
     const { engine, make, order, go, create } = setup();
     const unknownAgent = create("a", { agent: "nope" });

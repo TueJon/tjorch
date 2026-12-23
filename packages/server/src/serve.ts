@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Automations, Checks, Dispatcher, Engine, OutputHub, directoryProvider, openDb, type AgentConfig, type Limits, type WorkspaceProvider } from "@tjorch/core";
 import { createApi } from "./api.js";
 import { loadPlugins, type PluginHost } from "./plugins.js";
+import { serveTerminals, Terminals } from "./terminal.js";
 
 export interface ServeOptions {
   dataDir: string;
@@ -46,6 +47,7 @@ export interface Running {
   checks: Checks;
   operatorToken: string;
   plugins: PluginHost;
+  terminals: Terminals;
   close(): Promise<void>;
 }
 
@@ -101,6 +103,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const providers: WorkspaceProvider[] = [directoryProvider({ worktreeRoot: join(options.dataDir, "worktrees"), directories: options.directories })];
   const pluginNames: string[] = [];
   let dispatcher!: Dispatcher;
+  const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs });
 
   const allowedHosts: string[] = [];
   const api: Server = createApi({
@@ -109,7 +112,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     checks,
     hub,
     dispatcher: () => dispatcher,
-    terminals: { end: async () => {} },
+    terminals,
     providers: () => providers,
     plugins: () => pluginNames,
     dataDir: options.dataDir,
@@ -119,6 +122,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     defaultAgent: options.defaultAgent,
     version: VERSION,
   });
+  serveTerminals(api, { terminals, operatorToken: token, allowedHosts });
   await new Promise<void>((resolve, reject) => {
     api.once("error", reject);
     api.listen(options.port ?? 4580, host, resolve);
@@ -158,8 +162,10 @@ export async function serve(options: ServeOptions): Promise<Running> {
     checks,
     operatorToken: token,
     plugins,
+    terminals,
     async close() {
       await dispatcher.stop();
+      await terminals.closeAll();
       // Plugins get a moment to catch up; a hanging one must not keep the server from stopping.
       await Promise.race([plugins.idle(), new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
       plugins.close();

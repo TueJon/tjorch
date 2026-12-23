@@ -1,2 +1,6 @@
 packages:
   - "packages/*"
+
+# node-pty compiles its native part on install (the terminal of a taken-over session needs a PTY).
+onlyBuiltDependencies:
+  - node-pty

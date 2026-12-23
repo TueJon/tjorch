@@ -17,7 +17,9 @@
   "dependencies": {
     "@tjorch/client": "workspace:*",
     "@tjorch/core": "workspace:*",
-    "@tjorch/plugin-api": "workspace:*"
+    "@tjorch/plugin-api": "workspace:*",
+    "node-pty": "^1.1.0",
+    "ws": "^8.23.4"
   },
   "repository": {
     "type": "git",
@@ -29,5 +31,8 @@
   "engines": {
     "node": ">=24"
   },
-  "description": "tjorch HTTP API, web UI and plugin loader."
+  "description": "tjorch HTTP API, web UI and plugin loader.",
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  }
 }

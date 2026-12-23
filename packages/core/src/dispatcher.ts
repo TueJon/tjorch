@@ -112,8 +112,10 @@ export class Dispatcher {
     return [...this.slots.values()].filter(match).length;
   }
 
+  /** A person working in a taken-over session occupies the workspace like a turn does. */
   private workspaceFull(lockKey: string, self?: Slot): boolean {
-    return this.count((s) => s !== self && s.lockKey === lockKey) >= (this.options.limits?.perWorkspace ?? 1);
+    const people = this.engine.takenOverLocks().filter((key) => key === lockKey).length;
+    return this.count((s) => s !== self && s.lockKey === lockKey) + people >= (this.options.limits?.perWorkspace ?? 1);
   }
 
   private async begin(task: Task, slot: Slot, config: AgentConfig, adapter: AgentAdapter, provider: WorkspaceProvider): Promise<void> {

@@ -1,0 +1,189 @@
+import type { IncomingMessage, Server } from "node:http";
+import type { Duplex } from "node:stream";
+import pty, { type IPty } from "node-pty";
+import { WebSocketServer, type WebSocket } from "ws";
+import { API_PREFIX, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
+import { CommandError, processStart, type Argv, type Engine } from "@tjorch/core";
+import { sameSecret } from "./api.js";
+
+export interface TerminalsOptions {
+  engine: Engine;
+  /** The command line that opens a task's session for a person; comes from the adapter and the workspace provider. */
+  command: (taskId: number) => Promise<Argv>;
+  /** Output kept for clients that connect later. Default 256 KB. */
+  replayBytes?: number;
+  /** Time between asking the CLI to end and killing it. Default 3000 ms. */
+  killGraceMs?: number;
+}
+
+interface Terminal {
+  process: IPty | null;
+  /** The end of everything the terminal has printed, replayed to a client that connects. */
+  replay: string;
+  clients: Set<WebSocket>;
+  controller: WebSocket | null;
+  cols: number;
+  rows: number;
+  exited: Promise<void>;
+}
+
+/**
+ * The terminals of taken-over sessions. A terminal is a PTY that belongs to the server, not to a
+ * connection: it starts when the first client connects after a take-over and runs until the CLI
+ * exits or the session is handed back. Clients come and go (phones drop a connection within
+ * seconds in the background); each one gets the screen so far and then the live output. One client
+ * at a time controls the terminal; the others watch.
+ */
+export class Terminals {
+  private terminals = new Map<number, Terminal>();
+  private starting = new Map<number, Promise<Terminal>>();
+
+  constructor(private readonly options: TerminalsOptions) {}
+
+  /** Connects a client to the terminal of a session, starting the CLI if it is not running. */
+  async attach(sessionId: number, socket: WebSocket): Promise<void> {
+    const send = (message: TerminalServerMessage) => socket.readyState === socket.OPEN && socket.send(JSON.stringify(message));
+    // Messages may arrive while the CLI is still starting; they are handled once the terminal exists.
+    let terminal: Terminal | undefined;
+    const early: TerminalClientMessage[] = [];
+    const handle = (message: TerminalClientMessage) => {
+      if (!terminal) return void early.push(message);
+      if (message.type === "control") return this.setController(terminal, socket);
+      if (terminal.controller !== socket || !terminal.process) return; // watchers cannot type
+      if (message.type === "input" && typeof message.data === "string") terminal.process.write(message.data);
+      if (message.type === "resize" && message.cols > 0 && message.rows > 0) {
+        terminal.cols = Math.min(Math.floor(message.cols), 500);
+        terminal.rows = Math.min(Math.floor(message.rows), 300);
+        terminal.process.resize(terminal.cols, terminal.rows);
+      }
+    };
+    socket.on("message", (data) => {
+      try {
+        handle(JSON.parse(String(data)) as TerminalClientMessage);
+      } catch {
+        // not a message of this protocol
+      }
+    });
+    try {
+      terminal = await this.open(sessionId);
+    } catch (err) {
+      return socket.close(4409, (err instanceof Error ? err.message : String(err)).slice(0, 120));
+    }
+    const t = terminal;
+    t.clients.add(socket);
+    if (!t.controller) t.controller = socket;
+    send({ type: "hello", replay: t.replay, controller: t.controller === socket, cols: t.cols, rows: t.rows, running: t.process !== null });
+    socket.on("close", () => {
+      // Losing a client changes nothing for the terminal. It keeps running; control passes on.
+      t.clients.delete(socket);
+      if (t.controller === socket) this.setController(t, [...t.clients][0] ?? null);
+    });
+    early.forEach(handle);
+  }
+
+  private setController(terminal: Terminal, socket: WebSocket | null): void {
+    terminal.controller = socket;
+    for (const client of terminal.clients) client.send(JSON.stringify({ type: "control", controller: client === socket } satisfies TerminalServerMessage));
+  }
+
+  /** The running terminal of the session, or a new one. Only a taken-over session has a terminal. */
+  private open(sessionId: number): Promise<Terminal> {
+    const running = this.terminals.get(sessionId);
+    if (running?.process) return Promise.resolve(running);
+    let starting = this.starting.get(sessionId);
+    if (!starting) {
+      starting = this.start(sessionId, running).finally(() => this.starting.delete(sessionId));
+      this.starting.set(sessionId, starting);
+    }
+    return starting;
+  }
+
+  private async start(sessionId: number, previous: Terminal | undefined): Promise<Terminal> {
+    const { engine } = this.options;
+    const session = engine.getSession(sessionId);
+    if (engine.currentSession(session.taskId)?.id !== sessionId || engine.activeWait(session.taskId)?.kind !== "takeover") {
+      throw new CommandError("invalid_state", "take the session over before opening its terminal");
+    }
+    const argv = await this.options.command(session.taskId);
+    const env = { ...process.env, ...argv.env } as Record<string, string>;
+    // A person at the terminal is not a turn: no turn token, in whatever environment the server was started.
+    delete env.TJORCH_TURN;
+    delete env.TJORCH_TOKEN;
+    const terminal: Terminal = previous ?? { process: null, replay: "", clients: new Set(), controller: null, cols: 120, rows: 40, exited: Promise.resolve() };
+    const child = pty.spawn(argv.command, argv.args, { name: "xterm-256color", cwd: argv.cwd, env, cols: terminal.cols, rows: terminal.rows });
+    terminal.process = child;
+    engine.setTerminal(sessionId, { pid: child.pid, startedAt: processStart(child.pid) });
+    const limit = this.options.replayBytes ?? 256 * 1024;
+    const broadcast = (message: TerminalServerMessage) => {
+      const text = JSON.stringify(message);
+      for (const client of terminal.clients) if (client.readyState === client.OPEN) client.send(text);
+    };
+    child.onData((data) => {
+      terminal.replay = (terminal.replay + data).slice(-limit);
+      broadcast({ type: "output", data });
+    });
+    terminal.exited = new Promise((resolve) =>
+      child.onExit(({ exitCode }) => {
+        terminal.process = null;
+        engine.setTerminal(sessionId, null);
+        broadcast({ type: "exit", code: exitCode });
+        resolve();
+      }),
+    );
+    this.terminals.set(sessionId, terminal);
+    return terminal;
+  }
+
+  /** Ends the CLI of a session's terminal and waits until it is gone. Clients are disconnected. */
+  async end(sessionId: number): Promise<void> {
+    await this.starting.get(sessionId)?.catch(() => {});
+    const terminal = this.terminals.get(sessionId);
+    if (!terminal) return;
+    const child = terminal.process;
+    if (child) {
+      // The PTY's process leads its own session, so the negative pid reaches everything it started.
+      const signal = (name: NodeJS.Signals) => {
+        try {
+          process.kill(-child.pid, name);
+        } catch {
+          // already gone
+        }
+      };
+      signal("SIGHUP");
+      const force = setTimeout(() => signal("SIGKILL"), this.options.killGraceMs ?? 3000);
+      await terminal.exited;
+      clearTimeout(force);
+    }
+    for (const client of terminal.clients) client.close(1000, "the session was handed back");
+    this.terminals.delete(sessionId);
+  }
+
+  /** Ends every terminal; for shutdown. The sessions stay taken over. */
+  async closeAll(): Promise<void> {
+    await Promise.all([...this.terminals.keys()].map((id) => this.end(id)));
+  }
+
+  /** Whether the CLI of the session's terminal is running. */
+  running(sessionId: number): boolean {
+    return !!this.terminals.get(sessionId)?.process;
+  }
+}
+
+/**
+ * Serves `GET /api/v1/sessions/:id/terminal` as a WebSocket. Browsers cannot set headers on a
+ * WebSocket, so the operator token travels as a subprotocol (`token.<token>`) next to
+ * `tjorch-terminal`; an Authorization header works too.
+ */
+export function serveTerminals(server: Server, options: { terminals: Terminals; operatorToken: string; allowedHosts: string[] }): void {
+  const wss = new WebSocketServer({ noServer: true, handleProtocols: (protocols) => (protocols.has("tjorch-terminal") ? "tjorch-terminal" : false) });
+  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    const refuse = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+    const match = new RegExp(`^${API_PREFIX}/sessions/(\\d+)/terminal$`).exec(new URL(req.url ?? "/", "http://local").pathname);
+    if (!options.allowedHosts.includes(req.headers.host ?? "")) return refuse("403 Forbidden");
+    if (!match) return refuse("404 Not Found");
+    const offered = String(req.headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim());
+    const token = offered.find((p) => p.startsWith("token."))?.slice(6) ?? (req.headers.authorization ?? "").replace(/^Bearer /, "");
+    if (!sameSecret(token, options.operatorToken)) return refuse("401 Unauthorized");
+    wss.handleUpgrade(req, socket, head, (ws) => void options.terminals.attach(Number(match[1]), ws));
+  });
+}

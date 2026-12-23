@@ -588,6 +588,12 @@ export class Engine {
     return row?.lease ? (JSON.parse(row.lease) as Lease) : null;
   }
 
+  /** Lock keys of the workspaces in which a person holds a taken-over session. */
+  takenOverLocks(): string[] {
+    const rows = this.all("select t.lease from waits w join tasks t on t.id = w.task_id where w.closed_at is null and w.kind = 'takeover' and t.lease is not null") as Array<{ lease: string }>;
+    return rows.map((r) => (JSON.parse(r.lease) as Lease).lockKey);
+  }
+
   // ---------------------------------------------------------------- checks
 
   /** The conditions open check waits hang on, one entry per distinct check and arguments. */
