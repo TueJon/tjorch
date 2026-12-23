@@ -1,10 +1,11 @@
+import { spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { person } from "@tjorch/core";
 import { TjorchClient, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
-import { readEntries } from "@tjorch/core";
+import { readEntries } from "../../core/test/helpers.js";
 import { EventEmitter } from "node:events";
 import WS from "ws";
 import { directoryDocks } from "../../core/test/docks.js";
@@ -43,19 +44,21 @@ case " $* " in
     echo "interactive $* in $PWD turn-token=\${TJORCH_TOKEN:-none} task=$TJORCH_TASK"
     while read -r line; do
       [ "$line" = exit ] && exit 0
+      [ "$line" = flood ] && yes "$(printf %0900d 0)" | head -c 80000000
       [ "$line" = helper ] && { (trap '' HUP TERM; exec sleep 300) & echo "helper=$!"; continue; }
       echo "you said: $line"
     done ;;
 esac
 `;
 
-async function start() {
+async function start({ login = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), "tjorch-term-home-"));
   const directory = mkdtempSync(join(tmpdir(), "tjorch-term-ws-"));
   const cli = join(home, "fake-cli");
   writeFileSync(cli, FAKE_CLI);
   chmodSync(cli, 0o755);
-  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: directory }), agents: { fake: { adapter: "claude", command: cli, terminalArgs: ["--fast"] } }, tickMs: 20, run: { killGraceMs: 200 }, log: () => {} });
+  writeFileSync(join(home, "login.mjs"), `export default { name: "login", apiVersion: 2, register(api) { api.identity.register(({ headers }) => (headers["x-login"] ? { kind: "person", id: String(headers["x-login"]) } : null)); } };`);
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: directory }), agents: { fake: { adapter: "claude", command: cli, terminalArgs: ["--fast"] } }, tickMs: 20, run: { killGraceMs: 200 }, log: () => {}, ...(login ? { login: "login", plugins: ["./login.mjs"] } : {}) });
   const api = new TjorchClient({ url: server.url, token: server.operatorToken });
   const { task } = await api.createTask({ goal: "fix it", agent: "fake" });
   const engine = server.engine;
@@ -215,6 +218,88 @@ describe("terminal of a taken-over session", () => {
     await api.handBack(session.id, "done");
     await new Promise((r) => setTimeout(r, 100));
     expect(() => process.kill(helper, 0)).toThrow();
+  });
+
+  it("lets go of a client that does not read, and does not keep for it what the CLI prints", async () => {
+    const { server, session, connect, takeOver } = await start();
+    await takeOver();
+    const reader = await connect();
+    const { url, protocols } = new TjorchClient({ url: server.url, token: server.operatorToken }).terminal(session.id);
+    const stuck = new WS(url, protocols);
+    let got = 0;
+    const closed = new Promise<void>((resolve) => stuck.on("close", () => resolve()));
+    stuck.on("message", (data: Buffer) => (got += data.length)).on("error", () => {});
+    await new Promise((resolve) => stuck.once("message", resolve));
+    stuck.pause();
+    reader.type("flood");
+    reader.type("after the flood");
+    await until(() => reader.screen().includes("you said: after the flood"), "the end of the output", 15_000);
+    stuck.resume();
+    await closed;
+    expect(got).toBeLessThan(40_000_000);
+    expect(reader.closed()).toBeNull();
+  });
+
+  it("shows nothing more to somebody who has left the space, and takes nothing from them", async () => {
+    const { server, engine, api, task, session, connect, takeOver } = await start({ login: true });
+    const { space } = await api.createSpace({ id: "team", title: "Team", dock: engine.getTask(task.id).dock, members: ["kim"] });
+    await takeOver();
+    await api.handBack(session.id, "it moves");
+    await until(() => engine.activeTurn(task.id) !== null, "the next turn");
+    await takeOver();
+    engine.run("update tasks set space_id = 'team' where id = ?", task.id);
+    const desk = await connect();
+    const kim = new WS(new TjorchClient({ url: server.url }).terminal(session.id).url, ["tjorch-terminal"], { headers: { "x-login": "kim" } });
+    let seen = "";
+    const closed = new Promise<number>((resolve) => kim.on("close", resolve));
+    kim.on("message", (data: Buffer) => (seen += data.toString()));
+    desk.type("for both");
+    await until(() => seen.includes("you said: for both"), "the watcher");
+    await api.updateSpace("team", { members: ["jo"], revision: space.revision });
+    desk.type("for jo alone");
+    expect(await closed).toBe(4409);
+    await until(() => desk.screen().includes("you said: for jo alone"), "the echo");
+    expect(seen).not.toContain("for jo alone");
+  });
+
+  it("does not hold up the end of the server when a client does not answer, connected or refused", async () => {
+    const { server: running, session, connect, takeOver } = await start();
+    const { url, protocols } = new TjorchClient({ url: running.url, token: running.operatorToken }).terminal(session.id);
+    /** Shakes hands and says nothing from then on. */
+    const mute = () => new Promise<void>((resolve) => {
+      const socket = new WS(url, protocols);
+      socket.on("error", () => {}).once("open", () => (socket.pause(), resolve()));
+    });
+    await mute(); // refused: nobody has taken the session over
+    await takeOver();
+    await connect();
+    await mute();
+    const began = Date.now();
+    await running.close();
+    server = undefined;
+    expect(Date.now() - began).toBeLessThan(4000);
+  });
+
+  it("tells whoever attached from the command line why it ended, also by the exit code", async () => {
+    const { server: running, home, task, takeOver } = await start();
+    await takeOver();
+    const attach = () => {
+      const child = spawn(join(import.meta.dirname, "../../cli/bin/tjorch"), ["session", "attach", String(task.id)], { env: { ...process.env, TJORCH_HOME: home, TJORCH_TURN: "" } });
+      const said = { text: "" };
+      for (const from of [child.stdout, child.stderr]) from.on("data", (data: Buffer) => (said.text += data));
+      return { child, said, code: new Promise<number | null>((resolve) => child.once("exit", resolve)) };
+    };
+    const first = attach();
+    await until(() => first.said.text.includes("interactive"), "the terminal");
+    first.child.stdin.write("\x1d");
+    expect(await first.code).toBe(0);
+    expect(first.said.text).toContain(`detached. The agent stays stopped until: tjorch session handback ${task.id}`);
+    const second = attach();
+    await until(() => second.said.text.includes("interactive"), "the terminal");
+    await running.close();
+    server = undefined;
+    expect(await second.code).toBe(1);
+    expect(second.said.text).toContain("tjorch: the server stops; the session stays taken over");
   });
 
   it("refuses a browser page of another origin", async () => {

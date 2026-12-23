@@ -1,9 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { adapterOf, checkAgent, CommandError, person, service, TJORCH, within, type Accounts, type AgentConfig, type Automations, type Checks, type Engine } from "@tjorch/core";
-import { PLUGIN_API_VERSION, type Actor, type OfferedPlugin, type PersonCommands, type PluginApi, type PluginPart, type PluginState, type Task, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
+import { adapterOf, checkAgent, CommandError, databaseFails, person, service, TJORCH, untilStored, within, type Accounts, type AgentConfig, type Automations, type Checks, type Engine } from "@tjorch/core";
+import { PLUGIN_API_VERSION, type Actor, type LoginProvider, type OfferedPlugin, type PersonCommands, type PluginApi, type PluginPart, type PluginState, type Task, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
 import type { Authentication } from "./identity.js";
 import { copyFolder, digestOf, foldersIn, MANIFEST, missing, readManifest, removeFolder } from "./manifest.js";
 
@@ -82,6 +83,9 @@ interface Loaded extends Described, Pick<PluginState, "running" | "note"> {
 
 const said = (err: unknown) => String((err as Error | undefined)?.message ?? err);
 
+/** The plugin whose code runs. Timers, sockets and promises it starts carry it on, so what goes wrong in them can be laid at its door. */
+const acting = new AsyncLocalStorage<Loaded>();
+
 /**
  * The plugins of the server. Whatever goes wrong with one switches that one off, with a reason, and stops
  * nothing else: not the server, not a task, not another plugin.
@@ -152,10 +156,11 @@ export class Plugins {
         throw new CommandError("invalid_input", err.message);
       });
       await this.unload(id);
-      engine.tx(() => {
+      // It is unloaded by now.
+      await untilStored(`what became of the plugin "${id}" could not be stored`, () => engine.tx(() => {
         engine.run("insert into plugins (id, version, digest, source, allowed_by, allowed_at) values (?, ?, ?, ?, ?, ?) on conflict (id) do update set version = excluded.version, digest = excluded.digest, source = excluded.source, allowed_by = excluded.allowed_by, allowed_at = excluded.allowed_at", id, version, digest, source, by.id, engine.stamp());
         engine.emit(null, null, by, "plugin.added", { plugin: id, version });
-      });
+      }), this.options.log);
       if (old && old !== this.folderOf(id)) removeFolder(old);
       await this.load(await this.added(id));
     });
@@ -167,11 +172,12 @@ export class Plugins {
       const folder = this.folderOf(id);
       if (!folder) throw new CommandError("not_found", this.plugins.some((p) => p.id === id) ? `config.toml names the plugin "${id}"; take it out there` : `there is no plugin "${id}"`);
       await this.unload(id);
-      engine.tx(() => {
+      // It is unloaded by now.
+      await untilStored(`what became of the plugin "${id}" could not be stored`, () => engine.tx(() => {
         engine.run("delete from plugins where id = ?", id);
         engine.run("delete from plugin_cursors where plugin = ?", id); // added again, it hears what happens from then on
         engine.emit(null, null, by, "plugin.removed", { plugin: id });
-      });
+      }), this.options.log);
       removeFolder(folder);
     });
   }
@@ -190,8 +196,11 @@ export class Plugins {
   /** Switches off the plugin an error that nobody caught came from. False if it was none. */
   blame(err: unknown): boolean {
     const stack = err instanceof Error ? (err.stack ?? "") : "";
-    const plugin = this.plugins.find((p) => stack.includes(pathToFileURL(p.place).href));
-    if (plugin?.running) void this.off(plugin, `it failed where nobody could catch it: ${said(err)}`);
+    const named = (place: string) => ["/", ":", "?"].some((end) => stack.includes(pathToFileURL(place).href + end));
+    const plugin = acting.getStore() ?? this.plugins.find((p) => p.place !== "" && named(p.place));
+    const reason = `it failed where nobody could catch it: ${said(err)}`;
+    if (plugin?.running) void this.off(plugin, reason);
+    else if (plugin) plugin.problem ??= reason; // it is still starting, or off already
     return plugin !== undefined;
   }
 
@@ -260,7 +269,7 @@ export class Plugins {
     plugin.running = false;
     plugin.problem = reason;
     log(`the plugin "${plugin.id}" is switched off: ${reason}`);
-    engine.tx(() => engine.emit(null, null, TJORCH, "plugin.off", { plugin: plugin.id, reason }));
+    await untilStored(`that the plugin "${plugin.id}" is off could not be stored`, () => engine.tx(() => engine.emit(null, null, TJORCH, "plugin.off", { plugin: plugin.id, reason })), log);
     await plugin.stop?.();
   }
 
@@ -275,7 +284,7 @@ export class Plugins {
     const { engine, authentication, agents, log, startTimeoutMs = 20_000 } = this.options;
     // Node keeps what it has imported, also what failed. Another address is another try.
     const address = pathToFileURL(plugin.main).href + (this.imports++ ? `?${this.imports}` : "");
-    const loaded = ((await within(import(address), startTimeoutMs, "loading it")) as { default?: TjorchPlugin }).default;
+    const loaded = ((await within(acting.run(plugin, () => import(address)), startTimeoutMs, "loading it")) as { default?: TjorchPlugin }).default;
     if (!loaded || typeof loaded.register !== "function" || !loaded.name) throw new Error("its module has no default export with a name and register()");
     if (loaded.apiVersion !== PLUGIN_API_VERSION) throw new Error(`it needs plugin API ${loaded.apiVersion}; this tjorch provides ${PLUGIN_API_VERSION}`);
     if (plugin.version !== null && loaded.name !== plugin.id) throw new Error(`its module is named "${loaded.name}", its manifest says "${plugin.id}"`);
@@ -295,7 +304,13 @@ export class Plugins {
       if (gone) throw new Error(`the plugin "${name}" is switched off`);
       if (part && plugin.provides && !plugin.provides.includes(part)) throw (broken = new Error(`it uses "${part}", which its manifest does not list under provides`));
     };
+    /** The server calls something of the plugin: a mistake in it, also a later one, is the plugin's. */
+    const its = <A extends unknown[], R>(run: (...args: A) => R) => (...args: A): R => acting.run(plugin, run, ...args);
+    /** The plugin calls something of the server: what that starts is the server's own. */
+    const ours = <T extends object>(calls: T): T =>
+      Object.fromEntries(Object.entries(calls).map(([key, call]) => [key, typeof call === "function" ? (...args: unknown[]) => acting.exit(() => (call as (...a: unknown[]) => unknown)(...args)) : call !== null && typeof call === "object" && key !== "config" ? ours(call as object) : call])) as T;
     const guarded = (c: PersonCommands) => Object.fromEntries(Object.entries(c).map(([key, run]) => [key, (...args: unknown[]) => (may(), (run as (...a: unknown[]) => unknown)(...args))])) as unknown as PersonCommands;
+    const asIts = (login: LoginProvider): LoginProvider => ({ title: login.title, start: its((r) => login.start(r)), finish: its((r) => login.finish(r)), end: login.end && its((r) => login.end!(r)), notify: login.notify && its((r) => login.notify!(r)) });
     /** Only the plugin config.toml names logs people in. */
     const asLogin = (register: () => () => void) => {
       may("login");
@@ -305,18 +320,30 @@ export class Plugins {
 
     const self = service(name);
     const handlers: Array<(event: TaskEvent) => void | Promise<void>> = [];
-    const api: PluginApi = {
-      onEvent: (handler) => (may("events"), void handlers.push(handler)),
-      onStop: (handler) => (may(), void undo.push(handler)),
+    const api: PluginApi = ours<PluginApi>({
+      onEvent: (handler) => (may("events"), void handlers.push(its(handler))),
+      onStop: (handler) => (may(), void undo.push(its(handler))),
       config: this.options.config[name] ?? {},
       log: (message) => log(`[${name}] ${message}`),
-      once: (key, commands) => (may(), engine.once(self, key, "plugin", commands)),
+      once: (key, commands) => {
+        may();
+        const refuse = () => {
+          throw new Error(`once("${key}") takes a function that waits for nothing: what comes after an await would no longer be part of it. Fetch what you need before`);
+        };
+        if (commands.constructor.name === "AsyncFunction") refuse();
+        return engine.once(self, key, "plugin", () => {
+          const result = its(commands)();
+          if (!(result instanceof Promise)) return result;
+          result.catch(() => {}); // what was done is taken back; how the rest ends is of no interest
+          return refuse();
+        });
+      },
       checks: {
-        register: (check, provider) => (may("checks"), void undo.push(this.options.checks.register(`${name}:${check}`, provider))),
+        register: (check, provider) => (may("checks"), void undo.push(this.options.checks.register(`${name}:${check}`, { intervalSeconds: provider.intervalSeconds, poll: its((args) => provider.poll(args)) }))),
         signal: (check, args, result) => (may("checks"), this.options.checks.signal(`${name}:${check}`, args, result)),
       },
       automations: { event: (event, about) => (may("automations"), void this.options.automations.raise(`${name}:${event}`, about)) },
-      accounts: { register: (choose) => (may("accounts"), void undo.push(this.options.accounts.register(choose))) },
+      accounts: { register: (choose) => (may("accounts"), void undo.push(this.options.accounts.register(its(choose)))) },
       agents: {
         register: (agentName, { adapter, command, args, terminalArgs, permissions, model, accounts, sharedSessions, env, login, loginCheck, listModels }) => {
           may("agents");
@@ -330,11 +357,11 @@ export class Plugins {
         },
       },
       tasks: guarded(commands(engine, this.options.agents, self)),
-      as: (id) => guarded(commands(engine, this.options.agents, person(id))),
-      identity: { register: (authenticate) => asLogin(() => authentication.register(authenticate)) },
-      login: { register: (login) => asLogin(() => authentication.setProvider(login)) },
-    };
-    await within(Promise.resolve(loaded.register(api)), startTimeoutMs, "starting it");
+      as: (id) => ours(guarded(commands(engine, this.options.agents, person(id)))),
+      identity: { register: (authenticate) => asLogin(() => authentication.register(its(authenticate))) },
+      login: { register: (login) => asLogin(() => authentication.setProvider(asIts(login))) },
+    });
+    await within(Promise.resolve(its(() => loaded.register(api))()), startTimeoutMs, "starting it");
     if (broken) throw broken; // it may have caught that itself
     plugin.pump = this.deliverTo(name, handlers, () => gone);
   }
@@ -358,6 +385,7 @@ export class Plugins {
             for (const handler of handlers) await within(Promise.resolve(handler(event)), this.options.handlerTimeoutMs ?? 60_000, "the event handler");
           } catch (err) {
             if (gone()) return;
+            if (databaseFails(err)) return retry(); // not the plugin's fault, and it passes
             const reason = `${event.kind}, event ${event.id}: ${said(err)}`;
             if (++failures < MAX_TRIES) {
               log(`[${name}] failed on ${reason}. It will be delivered again.`);
@@ -369,7 +397,7 @@ export class Plugins {
           }
           if (gone()) return;
           failures = 0;
-          engine.setPluginCursor(name, event.id);
+          await untilStored(`[${name}] what it has dealt with could not be stored`, () => void (gone() || engine.setPluginCursor(name, event.id)), log);
         }
       }
     };

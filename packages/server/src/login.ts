@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { API_PREFIX, type InvitationResponse, type InviteResponse, type LoggedInResponse, type LoginResponse, type LogoutResponse, type PeopleResponse, type RemovedPersonResponse } from "@tjorch/client";
-import { CommandError, within } from "@tjorch/core";
+import { CommandError, untilStored, within } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import type { Request, Router } from "./http.js";
 import { cookieName, cookieOf, type Authentication } from "./identity.js";
@@ -23,9 +23,15 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
   /** Encrypted where the page is, also if a proxy did not pass on under which name it was asked. */
   const cookie = (r: Request, what: string, value: string, seconds: number) =>
     r.res.appendHeader("set-cookie", `${cookieName(allowed, r.req.headers.host, what)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${`${origin(r)} ${r.req.headers.origin}`.includes("https:") ? "; Secure" : ""}`);
-  /** Logs this browser in, and the login it had before out. How long it lasts is for the server to say, not for the cookie. */
-  const enter = (r: Request, token: string): LoggedInResponse => {
-    if (r.login) people.end(r.login);
+  /**
+   * Logs this browser in, and the login it had before out. How long it lasts is for the server to say, not for the
+   * cookie. An invitation, an old password or the way back from a login service works only once, so this does not fail after it.
+   */
+  const enter = async (r: Request, begin: () => string): Promise<LoggedInResponse> => {
+    const token = await untilStored("a login could not be stored", () => {
+      if (r.login) people.end(r.login);
+      return begin();
+    }, log);
     const { identity } = people.find(token)!;
     cookie(r, "login", token, 400 * 86_400);
     if (authentication.kind === "password") cookie(r, "known", people.mark(identity.id), 400 * 86_400);
@@ -47,19 +53,20 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
 
   // ---- with a password
   route("POST", "/login", async (r) => {
-    const id = String(r.body.person ?? "").trim();
-    await people.verify(id, String(r.body.password ?? ""), people.marked(id, cookieOf(allowed, r.req, "known")));
-    return enter(r, people.begin(id));
+    const id = r.body.person.trim();
+    await people.verify(id, r.body.password, people.marked(id, cookieOf(allowed, r.req, "known")));
+    return enter(r, () => people.begin(id));
   }, anybody);
   route("POST", "/login/invitation", async (r): Promise<InvitationResponse> => {
-    const token = String(r.body.token ?? "");
+    const { token, password } = r.body;
     const { id, name } = people.invited(token);
-    if (r.body.password === undefined) return { person: id, name, you: null };
-    return { person: id, name, ...enter(r, people.begin(await people.accept(token, r.body.password, r.body.name))) };
+    if (password === undefined) return { person: id, name, you: null };
+    await people.accept(token, password, r.body.name);
+    return { person: id, name, ...(await enter(r, () => people.begin(id))) };
   }, anybody);
   route("POST", "/login/password", async (r): Promise<LoggedInResponse> => {
-    await people.changePassword(r.by.id, String(r.body.old ?? ""), r.body.new, r.login ?? "operator token");
-    return r.login ? enter(r, people.begin(r.by.id)) : { you: r.identity! };
+    await people.changePassword(r.by.id, r.body.old ?? "", r.body.new, r.login ?? "operator token");
+    return r.login ? enter(r, () => people.begin(r.by.id)) : { you: r.identity! };
   }, { external: true });
 
   // ---- at a login service, through a plugin
@@ -90,9 +97,8 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
       if (!began || began.until < Date.now() || began.browser !== cookieOf(allowed, r.req, "start")) throw new Error("this login was not started in this browser, or it took too long");
       const url = new URL(r.req.url!, began.callback);
       const who = await within(provider().finish({ url, callback: began.callback, state, keep: began.keep }), PATIENCE_MS, "the login");
-      const token = people.welcome(who);
+      await enter(r, () => people.welcome(who));
       cookie(r, "start", "", 0);
-      enter(r, token);
       goTo(r.res, began.returnTo);
     } catch (err) {
       log(`login failed: ${String(err instanceof Error ? err.message : err).replace(/\p{Cc}/gu, " ").slice(0, 500)}`); // the address can say what it wants
@@ -105,14 +111,12 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
     const over = await within(notify.call(provider(), { headers: r.req.headers, body: r.text }), PATIENCE_MS, "the login").catch((err: Error) => {
       throw new CommandError("invalid_input", err.message);
     });
-    if ("session" in over) people.endSession(over.session);
-    else people.endAll(over.person);
+    await untilStored("the end of a login could not be stored", () => ("session" in over ? people.endSession(over.session) : people.endAll(over.person)), log);
     return { ok: true };
   }, { webhook: true, maxBody: 50_000 });
 
   route("POST", "/logout", async (r): Promise<LogoutResponse> => {
-    const keep = r.login ? people.end(r.login) : undefined;
-    if (r.body.everywhere === true) people.endAll(r.by.id);
+    const keep = await untilStored("the end of a login could not be stored", () => people.signOut(r.by.id, r.login, r.body.everywhere === true), log);
     cookie(r, "login", "", 0);
     if (!r.login || !authentication.provider?.end) return { redirect: null };
     // Here it is over already, whatever the login service says.
@@ -130,7 +134,7 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
     if (r.by.kind !== "person") throw new CommandError("forbidden", "only people have a name to change");
     return { people: people.rename(r.by.id, r.body.name) };
   });
-  route("POST", "/people/remove", (r): RemovedPersonResponse => ({ stopped: people.remove(String(r.body.id ?? ""), r.by), people: people.list() }), operator);
+  route("POST", "/people/remove", (r): RemovedPersonResponse => ({ stopped: people.remove(r.body.id, r.by), people: people.list() }), operator);
 }
 
 function goTo(res: ServerResponse, location: string): void {

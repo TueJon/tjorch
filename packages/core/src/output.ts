@@ -1,27 +1,10 @@
-import { createWriteStream, existsSync, mkdirSync, readFileSync, type WriteStream } from "node:fs";
+import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
 import { dirname, join } from "node:path";
 import type { EntryBody } from "./adapters/types.js";
 import type { Entry } from "./types.js";
 
 /** Where the entries of a turn are stored: one JSON object per line. */
 export const turnOutputFile = (dataDir: string, turnId: number): string => join(dataDir, "turns", `${turnId}.jsonl`);
-
-/** The stored entries of a turn after `after`, oldest first. */
-export function readEntries(dataDir: string, turnId: number, after = 0): Entry[] {
-  const file = turnOutputFile(dataDir, turnId);
-  if (!existsSync(file)) return [];
-  const entries: Entry[] = [];
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (!line) continue;
-    try {
-      const entry = JSON.parse(line) as Entry;
-      if (entry.seq > after) entries.push(entry);
-    } catch {
-      // a line cut off by a crash; everything before it is still good
-    }
-  }
-  return entries;
-}
 
 type Listener = (entry: Entry | null) => void;
 

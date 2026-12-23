@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Automations, Engine, openDb, person, renderBrief, service, type NewSpace } from "../src/index.js";
+import { Automations, Engine, openDb, person, renderBrief, service, type EndTurn, type NewSpace, type TurnOutcome } from "../src/index.js";
 import { directoryDocks } from "./docks.js";
 import { jo, kim } from "./helpers.js";
 
@@ -85,6 +85,92 @@ describe("a space", () => {
     expect(engine.move(task.id, { space: "team", docks: ["shop"] }, jo)).toMatchObject({ space: "team", dock: "team", docks: ["lab", "shop"], writes: [{ directory: engine.docks.find("team")!.directory }] });
     engine.resume(task.id, jo);
     expect(claim(task.id).turn.mode).toBe("fresh");
+  });
+
+  it("keeps what comes of a task that was moved there: the agent it was created by, and whoever sees that one, only learn that it is over", () => {
+    const { engine, create, claim, team } = setup();
+    team();
+    const parent = create({ space: "team" });
+    const first = claim(parent.id);
+    const [moved, stays, stuck] = ["Secret plan", "Open plan", "Secret bill"].map((title) => engine.createChildTask(first.turn.id, first.token, { goal: title, title }));
+    // Between two turns a person takes two of them away.
+    for (const { id } of [moved!, stuck!]) engine.move(id, { space: engine.spaces.own("jo").id }, jo);
+    const refusal = () => {
+      try {
+        engine.endWith(first.turn.id, first.token, { kind: "done", result: "r", notes: "n" });
+      } catch (err) {
+        return (err as Error).message;
+      }
+      return "";
+    };
+    expect(refusal()).toContain(`(${moved!.id} in another space, ${stays!.id} "Open plan", ${stuck!.id} in another space)`);
+    const run = (id: number, ending: EndTurn, result: TurnOutcome = { exit: "ok" }) => {
+      const c = claim(id);
+      engine.endWith(c.turn.id, c.token, { notes: "n", ...ending } as EndTurn);
+      engine.endTurn(c.turn.id, result);
+    };
+    engine.endWith(first.turn.id, first.token, { kind: "wait", reason: "the three", forChildren: true, notes: "n" });
+    engine.endTurn(first.turn.id, { exit: "ok" });
+    run(moved!.id, { kind: "done", result: "The secret result" });
+    run(stays!.id, { kind: "done", result: "The open result" });
+    run(stuck!.id, { kind: "ask", decision: { title: "Pay the secret bill?", background: "Why now." } });
+    engine.tick();
+    // One of them needs a person. That is said, without the question.
+    const second = claim(parent.id);
+    expect(renderBrief(engine.briefs.of(second.turn.id))).toContain(`- task ${stuck!.id} needs a person\n`);
+    // A message there tells nothing of what goes on there either.
+    expect(engine.whenRead(engine.tell(second.turn.id, second.token, stuck!.id, "hello"))).toBe("the task is in another space; its agent reads it when it runs next");
+    engine.endWith(second.turn.id, second.token, { kind: "wait", reason: "the last one", forChildren: true, notes: "n" });
+    engine.endTurn(second.turn.id, { exit: "ok" });
+    engine.close(stuck!.id, "the secret reason", jo, "keep");
+    engine.tick();
+    const last = claim(parent.id);
+    expect(renderBrief(engine.briefs.of(last.turn.id))).toContain(`- task ${stuck!.id} was closed without a result\n`);
+    engine.endWith(last.turn.id, last.token, { kind: "wait", reason: "a day", until: "2099-01-01T00:00:00Z", notes: "n" });
+    const heard = [first, second, last].map((c) => renderBrief(engine.briefs.of(c.turn.id))).join("\n") + JSON.stringify([engine.events({ taskId: parent.id, limit: 1000 }).filter((e) => e.kind !== "task.created"), engine.all("select * from waits where task_id = ?", parent.id)]);
+    expect(heard).not.toMatch(/secret/i);
+  });
+
+  it("keeps the result of a task somebody waits for, when that was moved there", () => {
+    const { engine, create, claim, team } = setup();
+    team();
+    const [waiter, moved, other] = [create({ space: "team" }), create({ space: "team", title: "Secret plan" }), create({ space: "team", title: "Open plan" })];
+    for (const target of [moved, other]) {
+      const c = claim(waiter.id);
+      engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "that one", forTask: target.id, notes: "n" });
+      engine.endTurn(c.turn.id, { exit: "ok" });
+      if (target === moved) engine.move(moved.id, { space: engine.spaces.own("jo").id }, jo);
+      const t = claim(target.id);
+      engine.endWith(t.turn.id, t.token, { kind: "done", result: `Result of ${target.title}` });
+      engine.endTurn(t.turn.id, { exit: "ok" });
+      engine.tick();
+    }
+    const brief = renderBrief(engine.briefs.of(claim(waiter.id).turn.id));
+    expect(brief).toContain('"Open plan" is done: Result of Open plan');
+    const before = renderBrief(engine.briefs.of(engine.listTurns(waiter.id)[1]!.id));
+    expect(before).toContain(`- Task ${moved.id} is done. A person has moved it to another space, so what came of it is not for you to see.`);
+    expect(before + brief).not.toContain("Secret");
+  });
+
+  it("does not show an answer that was given in another one to the same question", () => {
+    const { engine, claim, team } = setup();
+    team();
+    const automations = new Automations(engine);
+    const a = automations.create({ title: "Look", goal: "g", schedule: "0 8 * * *", space: "team", writes: [] }, jo);
+    const ask = () => {
+      const task = engine.createTask({ goal: "g", writes: [], space: "team", automationId: a.id }, jo);
+      const c = claim(task.id);
+      engine.endWith(c.turn.id, c.token, { kind: "ask", decision: { title: "Pay?", background: "Why now." }, notes: "n" });
+      engine.endTurn(c.turn.id, { exit: "ok" });
+      return { task, decision: engine.activeDecision(task.id)! };
+    };
+    const one = ask();
+    engine.decisions.answer([{ decision: one.decision.id, revision: one.decision.revision, text: "only for the board" }], jo, 0);
+    engine.tick();
+    expect(ask().decision.earlier).toMatchObject({ answer: "only for the board" });
+    engine.move(one.task.id, { space: engine.spaces.own("jo").id }, jo);
+    expect(ask().decision.earlier).toBeNull();
+   
   });
 
   it("lets nobody reach a dock through a space of their making that they did not reach before", () => {

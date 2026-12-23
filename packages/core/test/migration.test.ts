@@ -37,6 +37,9 @@ it("a database of the first version goes through every migration with all that i
   for (const created_at of ["2025-12-31T00:00:00.000Z", at]) insert(old, "messages", { task_id: 3, actor: "person:jo", text: "go on", created_at, effective_at: at });
   insert(old, "rules", { title: "Merging", person: "jo", class: "merge", targets: ["x"], conditions: {}, created_at: at });
   insert(old, "rule_uses", { rule_id: 1, decision_id: 1, task_id: 1, at });
+  insert(old, "refs", { kind: "pull_request", ref_id: "acme/web#1", title: "Login", state: "open", updated_at: at });
+  insert(old, "refs", { kind: "issue", ref_id: "nobody", updated_at: at });
+  for (const id of [1, 2]) insert(old, "task_refs", { task_id: id, ref: 1 });
   old.close();
 
   const db = openDb(path);
@@ -51,6 +54,10 @@ it("a database of the first version goes through every migration with all that i
     expect.objectContaining({ ...own, checkout: "/src/the shop", path: "task-3/2-the shop" }),
   ]);
   expect(engine.one("select after_message from waits where task_id = 3")).toEqual({ after_message: 1 }); // the second one was said during the wait
+  for (const id of [1, 2]) expect(engine.references.of(id)).toMatchObject([{ kind: "pull_request", id: "acme/web#1", title: "Login", state: "open" }]);
+  expect(engine.references.link(1, { kind: "pull_request", id: "acme/web#1", state: "merged" }, jo)).toMatchObject({ title: "Login" });
+  expect(engine.references.of(2)).toMatchObject([{ state: "merged" }]); // one record for all tasks of the space
+  expect(db.prepare("select count(*) as n from refs").get()).toEqual({ n: 1 }); // one no task is about is dropped
   // Nobody has answered this question yet: rules are gone, and what one had said has not taken effect.
   expect(engine.getDecision(1)).toMatchObject({ state: "open", revision: 2, title: "Merge the login?", background: "", details: "Done so far: fixed it\nIt starts: goes live\nRisk (low): none known", options: [{ label: "Yes", effect: "" }, { label: "No" }] });
   engine.decisions.answer([{ decision: 1, revision: 2, option: "1" }], jo, 0);

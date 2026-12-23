@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
-import { MIGRATIONS } from "@tjorch/core";
+import { MIGRATIONS, whyUnreadable } from "@tjorch/core";
 import { agentdock } from "@tjorch/agentdock";
 import { firstDock } from "./first-dock.js";
 import { onPath } from "./manifest.js";
@@ -28,8 +28,8 @@ export async function checkSetup(options: Pick<ServeOptions, "dataDir" | "agents
   const notes: string[] = [];
   const add = (about: string, stops: boolean, problem: string) => void problems.push({ about, problem, stops });
 
-  const { schema, dock, added } = readDatabase(join(dataDir, "tjorch.db"));
-  if (schema > MIGRATIONS.length) add("the database", true, `it was written by a newer version of tjorch (schema ${schema}, this one knows ${MIGRATIONS.length})`);
+  const { unreadable, schema, dock, added } = readDatabase(join(dataDir, "tjorch.db"));
+  if (unreadable) add("the database", true, unreadable);
   else if (schema > 0 && schema < MIGRATIONS.length) notes.push(`the next start changes the schema of the database from ${schema} to ${MIGRATIONS.length}, after making a copy of it in ${join(dataDir, "backups")}`);
 
   const docks = agentdock();
@@ -55,12 +55,15 @@ export async function checkSetup(options: Pick<ServeOptions, "dataDir" | "agents
 }
 
 /** What the start will find in the database, read without changing it. */
-function readDatabase(path: string): { schema: number; dock?: string; added: Array<Record<string, unknown>> } {
-  if (!existsSync(path)) return { schema: 0, added: [] };
+function readDatabase(path: string): { unreadable: string | null; schema: number; dock?: string; added: Array<Record<string, unknown>> } {
+  if (!existsSync(path)) return { unreadable: null, schema: 0, added: [] };
   const db = new DatabaseSync(path, { readOnly: true, timeout: 5000 });
   try {
+    const unreadable = whyUnreadable(db);
+    if (unreadable) return { unreadable, schema: 0, added: [] };
     const has = (table: string) => db.prepare("select 1 from sqlite_master where name = ?").get(table) !== undefined;
     return {
+      unreadable,
       schema: Number(db.prepare("pragma user_version").get()!.user_version),
       dock: has("meta") ? (db.prepare("select value from meta where key = 'dock'").get()?.value as string | undefined) : undefined,
       added: has("plugins") ? db.prepare("select * from plugins order by allowed_at").all() : [],

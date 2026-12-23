@@ -41,7 +41,7 @@ export class Decisions {
   /** Whoever answered the same question before sees that, and what they said. */
   private earlier(taskId: number, title: string): Decision["earlier"] {
     const row = this.engine.one(
-      `select d.* from decisions d join tasks t on t.id = d.task_id join tasks own on own.id = ? where (t.id = own.id or t.automation_id = own.automation_id)
+      `select d.* from decisions d join tasks t on t.id = d.task_id join tasks own on own.id = ? where (t.id = own.id or t.automation_id = own.automation_id) and t.space_id = own.space_id
          and d.closed_at is not null and d.answer is not null and lower(d.title) = lower(?) order by d.id desc limit 1`,
       taskId, title,
     );
@@ -74,7 +74,7 @@ export class Decisions {
         if (!blank(item.option) && item.reject) throw new CommandError("invalid_input", `decision ${d.id}: a rejection chooses no option`);
         if (item.children !== undefined && !item.reject) throw new CommandError("invalid_input", `decision ${d.id}: only a rejection says what becomes of child tasks`);
         const applies = d.closedAt === null && d.revision === Number(item.revision);
-        if (applies && !d.answer && item.reject) engine.askAboutChildren(d.taskId, item.children);
+        if (applies && !d.answer && item.reject) engine.askAboutChildren(d.taskId, by, item.children);
         if (applies && !blank(item.option) && !d.options.some((o) => o.id === item.option)) {
           throw new CommandError("invalid_input", `decision ${d.id} has no option "${item.option}"; options: ${d.options.map((o) => o.id).join(", ") || "none, answer with a text"}`);
         }

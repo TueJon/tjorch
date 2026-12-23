@@ -58,14 +58,18 @@ describe("lists", () => {
     expect(all).toBe(8);
   });
 
-  it("give the tasks that are named, in whatever state and whomever they work for, but none of a space one is not in", async () => {
-    const { api, engine, create, done, home } = await start();
+  it("give the tasks that are named and the questions of one, in whatever state and whomever they work for, but none of a space one is not in", async () => {
+    const { api, engine, create, done, turn, home } = await start();
     const [mine, over, theirs] = [create("mine"), create("over"), create("theirs", { person: "kim" })];
     done(over.id);
     engine.spaces.create({ title: "closed", dock: home, members: ["kim"] }, person("kim"));
     const hidden = engine.createTask({ goal: "hidden", agent: "a", writes: [], space: "closed" }, person("kim"));
     expect((await api.tasks({ ids: [mine.id, over.id, theirs.id, hidden.id, 999].join() })).items.map((t) => [t.id, t.state])).toEqual([[theirs.id, "queued"], [over.id, "done"], [mine.id, "queued"]]);
     await expect(api.tasks({ ids: "1,x" })).rejects.toThrow(/ids must be numbers/);
+    for (const { id } of [mine, theirs, hidden]) turn(id, { kind: "ask", decision: { title: `Question ${id}?`, background: "Why now." } });
+    const asked = async (task: number) => (await api.decisions({ task, person: "*" })).items.map((d) => d.title);
+    expect(await asked(theirs.id)).toEqual([`Question ${theirs.id}?`]);
+    expect(await asked(hidden.id)).toEqual([]);
   });
 
   it("return finished tasks only when asked, the last finished first", async () => {
@@ -193,7 +197,7 @@ describe("search", () => {
     await expect(api.search("bericht", { limit: 0 })).rejects.toThrow(/from 1 to 200/);
     await expect(api.search("bericht", { cursor: (await api.tasks({ limit: 1 })).next! })).rejects.toThrow(/another list/);
     await expect(api.tasks({ limit: 0 })).rejects.toThrow(/from 1 to 200/);
-    await expect(api.events({ after: 0, limit: -1 })).rejects.toThrow(/from 1 to 2000/);
+    await expect(api.events({ after: 0, limit: 3000 })).rejects.toThrow(/from 1 to 2000/);
   });
 
   it("takes what is typed as words, never as a query language, and follows changes", async () => {
@@ -241,6 +245,7 @@ describe("attachments", () => {
     const { task } = await api.createTask({ goal: "read this", attachments: [file("a.txt"), file("b.txt")] });
     expect(engine.attachments.of(task.id).map((a) => a.name)).toEqual(["a.txt", "b.txt"]);
     await expect(api.createTask({ goal: "read that", attachments: [file("a.txt"), { name: "", data: "eA==" }] })).rejects.toThrow(/needs a file name/);
+    await expect(api.createTask({ goal: "x".repeat(1_000_001), attachments: [file("a.txt")] })).rejects.toThrow(/larger than 1000 kB without/);
     expect((await api.tasks()).items).toHaveLength(1);
   });
 

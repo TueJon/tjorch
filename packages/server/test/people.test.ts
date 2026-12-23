@@ -43,6 +43,7 @@ export default {
       return who.startsWith("bot-") ? { kind: "service", id: who } : { kind: "person", id: who };
     });
     api.identity.register(() => { throw new Error("this one is broken"); });
+    api.identity.register(() => ({ kind: "person", id: { no: "text" } }));
   },
 };
 `;

@@ -3,8 +3,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { acpAdapter, opensTerminal, readEntries, runTurn, type AgentConfig } from "../src/index.js";
-import { setup } from "./helpers.js";
+import { acpAdapter, opensTerminal, runTurn, type AgentConfig } from "../src/index.js";
+import { readEntries, setup } from "./helpers.js";
 
 /** An agent that speaks the protocol, does what `ACT` says and writes down what it was told. */
 const AGENT = `#!${process.execPath}

@@ -6,7 +6,8 @@ import type { Engine } from "./engine.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { Findings, parseReports, type Report } from "./findings.js";
 import { inSpaces, page, type PageRequest } from "./lists.js";
-import { insist } from "./patience.js";
+import { databaseFails } from "./mend.js";
+import { insist, untilStored } from "./patience.js";
 import { newMarker, supervise, type Supervised } from "./process.js";
 import { checkText, cut } from "./texts.js";
 import { rowToAutomation, rowToTask, type Row } from "./rows.js";
@@ -216,7 +217,7 @@ export class Automations {
     if (Buffer.byteLength(text) > MAX_EVENT) throw new CommandError("invalid_input", `the event is larger than ${MAX_EVENT / 1000} kB; send what the agent needs to begin, and where it finds the rest`);
     this.engine.run("insert or ignore into automation_runs (automation_id, slot, at, outcome, event) values (?, ?, ?, 'due', ?)", id, `event:${key}`, this.engine.stamp(), text);
     this.startDue();
-    return this.rowToRun(this.engine.one("select * from automation_runs where automation_id = ? and slot = ?", id, `event:${key}`)!);
+    return this.rowToRun(this.engine.one("select * from automation_runs where automation_id = ? and slot = ?", id, `event:${key}`)!, TJORCH);
   }
 
   /** An event of a plugin, for every automation that listens to it. */
@@ -237,9 +238,9 @@ export class Automations {
   }
 
   /** The automation with its latest runs, its findings and the questions its tasks asked this month. */
-  detail(id: number): { automation: Automation; runs: Page<AutomationRun>; findings: Finding[]; questionsThisMonth: number; next: string | null } {
+  detail(by: Actor, id: number): { automation: Automation; runs: Page<AutomationRun>; findings: Finding[]; questionsThisMonth: number; next: string | null } {
     const automation = this.get(id);
-    return { automation, runs: this.runs(id, { limit: 20 }), findings: this.findings.page(automation, { limit: 50 }).items, questionsThisMonth: this.engine.decisions.askedThisMonth(id), next: this.next(automation) };
+    return { automation, runs: this.runs(by, id, { limit: 20 }), findings: this.findings.page(automation, { limit: 50 }).items, questionsThisMonth: this.engine.decisions.askedThisMonth(id), next: this.next(automation) };
   }
 
   /** When the schedule is due next. */
@@ -247,13 +248,13 @@ export class Automations {
     return schedule !== null && enabled ? (nextDue(parseCron(schedule), this.now(), timezone)?.toISOString() ?? null) : null;
   }
 
-  /** The runs, newest first. */
-  runs(id: number, request: PageRequest = {}): Page<AutomationRun> {
-    return page(this.engine, { select: "select * from automation_runs", where: [["automation_id = ?", id]], order: ["id"], row: (r) => this.rowToRun(r) }, request);
+  /** The runs, newest first, with those of their tasks that somebody sees. */
+  runs(by: Actor, id: number, request: PageRequest = {}): Page<AutomationRun> {
+    return page(this.engine, { select: "select * from automation_runs", where: [["automation_id = ?", id]], order: ["id"], row: (r) => this.rowToRun(r, by) }, request);
   }
 
   /** Automations as clients list them, each with its last run. */
-  page(filter: { person?: string; spaces?: string[] }, request: PageRequest): Page<AutomationSummary> {
+  page(by: Actor, filter: { person?: string; spaces?: string[] }, request: PageRequest): Page<AutomationSummary> {
     return page(
       this.engine,
       {
@@ -262,7 +263,7 @@ export class Automations {
         order: ["id"],
         row: (r) => {
           const automation = rowToAutomation(r);
-          return { ...automation, lastRun: this.runs(automation.id, { limit: 1 }).items[0] ?? null, recent: this.recent(automation.id), questionsThisMonth: this.engine.decisions.askedThisMonth(automation.id), next: this.next(automation) };
+          return { ...automation, lastRun: this.runs(by, automation.id, { limit: 1 }).items[0] ?? null, recent: this.recent(automation.id), questionsThisMonth: this.engine.decisions.askedThisMonth(automation.id), next: this.next(automation) };
         },
       },
       request,
@@ -273,7 +274,7 @@ export class Automations {
     return this.engine.all("select outcome from automation_runs where automation_id = ? and outcome not in ('due', 'running') order by id desc limit 14", id).map((r) => r.outcome as AutomationOutcome);
   }
 
-  private rowToRun(r: Row): AutomationRun {
+  private rowToRun(r: Row, by: Actor): AutomationRun {
     const tasks = this.engine.all("select * from tasks where run_id = ? order by id", r.id as number).map(rowToTask);
     // What the run cost: the tasks it created and everything created from those.
     const cost = tasks.map((t) => this.engine.subtreeUsage(t.id)).reduce((sum, c) => ({ turns: sum.turns + c.turns, tokens: sum.tokens + c.tokens }), { turns: 0, tokens: 0 });
@@ -287,7 +288,8 @@ export class Automations {
       missedBefore: r.missed as number,
       reported: (r.reported as number | null) ?? null,
       output: (r.output as string | null) ?? null,
-      tasks: tasks.map(({ id, title, state, result }) => ({ id, title, state, result })),
+      // A person may have moved one to a space others do not see.
+      tasks: tasks.filter((t) => this.engine.spaces.sees(by, t.space)).map(({ id, title, state, result }) => ({ id, title, state, result })),
       cost,
     };
   }
@@ -304,7 +306,7 @@ export class Automations {
     if (!row) return this.start(automation, Number(this.engine.run("insert into automation_runs (automation_id, slot, at, outcome) values (?, ?, ?, 'due')", id, slot, this.engine.stamp()).lastInsertRowid), slot, by);
     const active = this.active.get(id);
     if (active?.slot === slot) await active.done;
-    return this.getRun(row.id as number);
+    return this.getRun(row.id as number, by);
   }
 
   /**
@@ -379,8 +381,8 @@ export class Automations {
     while (this.active.size) await Promise.all([...this.active.values()].map((a) => a.done));
   }
 
-  private getRun(id: number): AutomationRun {
-    return this.rowToRun(this.engine.one("select * from automation_runs where id = ?", id)!);
+  private getRun(id: number, by: Actor): AutomationRun {
+    return this.rowToRun(this.engine.one("select * from automation_runs where id = ?", id)!, by);
   }
 
   /** One run per automation at a time: a slow probe that overlaps with the next run would report the same finding twice. */
@@ -394,27 +396,28 @@ export class Automations {
   }
 
   private async execute(a: Automation, runId: number, by: Actor): Promise<AutomationRun> {
-    const event = this.getRun(runId).event;
+    const event = this.getRun(runId, by).event;
+    const end = (outcome: AutomationOutcome, r: Parameters<Automations["finish"]>[4]) => untilStored("the end of a run could not be stored", () => this.finish(a, runId, by, outcome, r));
     if (!a.probe) {
-      if (event) return this.finish(a, runId, by, "task", { event });
+      if (event) return end("task", { event });
       // Without a probe nothing tells one run's work from the next one's. A run while the last task is still at work would only pile up.
-      const last = this.engine.one("select id from tasks where automation_id = ? and run_id is not null and finished_at is null limit 1", a.id);
+      const last = this.engine.one("select id, space_id from tasks where automation_id = ? and run_id is not null and finished_at is null limit 1", a.id);
       if (last) {
         const wait = this.engine.activeWait(last.id as number);
-        return this.finish(a, runId, by, "skipped", { output: `task ${last.id} of an earlier run is not finished yet${wait ? `; it waits for ${wait.sentence}` : ""}` });
+        return end("skipped", { output: `task ${last.id} of an earlier run is not finished yet${wait && last.space_id === a.space ? `; it waits for ${wait.sentence}` : ""}` });
       }
-      return this.finish(a, runId, by, "task", {});
+      return end("task", {});
     }
     const probe = await this.probe(a, runId, event).catch((err: Error) => ({ stdout: "", error: err.message }));
-    if (!probe) return this.getRun(runId);
-    if (probe.error !== null) return this.finish(a, runId, by, "error", { output: probe.error.slice(-MAX_OUTPUT) });
+    if (!probe) return this.getRun(runId, by);
+    if (probe.error !== null) return end("error", { output: probe.error.slice(-MAX_OUTPUT) });
     let reports: Report[];
     try {
       reports = parseReports(probe.stdout);
     } catch (err) {
-      return this.finish(a, runId, by, "error", { output: (err as Error).message });
+      return end("error", { output: (err as Error).message });
     }
-    return this.finish(a, runId, by, "quiet", { reports, event });
+    return end("quiet", { reports, event });
   }
 
   /** How many of its latest runs were left out, one after the other. */
@@ -437,7 +440,7 @@ export class Automations {
     let printed = 0;
     let stopped: string | null = null;
     // Stored before it starts, so that a later server finds and ends it.
-    this.engine.run("update automation_runs set marker = ? where id = ?", marker, runId);
+    await untilStored("the start of a probe could not be stored", () => void this.engine.run("update automation_runs set marker = ? where id = ?", marker, runId));
     const probe = supervise({
       command: command!, args, marker, stdin: null, killGraceMs: PROBE_GRACE_MS,
       cwd: this.engine.docks.find(this.engine.spaces.get(a.space).dock)?.directory ?? null,
@@ -486,6 +489,7 @@ export class Automations {
           if (due.length > now.length) output = `${due.length - now.length} more findings wait for the next run; one run creates at most ${now.length} tasks`;
         }
       } catch (err) {
+        if (databaseFails(err)) throw err;
         outcome = "error";
         output = `the task could not be created: ${(err as Error).message}`;
       }
@@ -505,7 +509,7 @@ export class Automations {
         engine.run("update automations set error = null where id = ?", a.id);
       }
       engine.emit(null, null, by, "automation.run", { automationId: a.id, space: a.space, runId, outcome });
-      return this.getRun(runId);
+      return this.getRun(runId, by);
     });
   }
 }

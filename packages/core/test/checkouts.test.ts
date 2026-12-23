@@ -165,11 +165,11 @@ describe("the worktree of a task", () => {
     expect(git(path, "status", "--porcelain")).toBe("");
   });
 
-  it("is not shared by agents that run as different users", async () => {
+  it("is not shared by agents that run as different users, and whoever hears of it can read what to do", async () => {
     const { create, prepare, checkouts } = repository().install();
     const task = create();
     await prepare(task);
-    await expect(checkouts.prepare(task, "nobody")).rejects.toThrow(/exists but|belongs to agents that run as the server/);
+    await expect(checkouts.prepare(task, "nobody")).rejects.toThrow(/^an agent that runs as the user of the server has worked on this task in .*, and one that runs as the user "nobody" cannot go on there\. Give the task to an agent that runs as the user of the server\. Or, .* commit what is in it, remove it with `git -C .* worktree remove .*`, and send the task back to work/);
   });
 });
 

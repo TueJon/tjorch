@@ -8,6 +8,13 @@ import { CommandError, type Actor, type TaskEvent } from "./types.js";
 export const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
 export const blank = (text: string | undefined | null): text is undefined | null | "" => !text?.trim();
 
+/** What a database says that another program has locked, in words. Whatever was refused has changed nothing. */
+function inWords(err: unknown): unknown {
+  const { code, errcode } = (err ?? {}) as { code?: unknown; errcode?: number };
+  const isLocked = code === "ERR_SQLITE_ERROR" && [5, 6].includes((errcode ?? 0) & 0xff);
+  return isLocked ? new CommandError("busy", "another program is writing to the database of tjorch, so nothing was changed; try again in a moment") : err;
+}
+
 /**
  * The database with what every command needs: transactions, events that reach listeners only after
  * commit, and receipts that make a write repeatable.
@@ -47,12 +54,12 @@ export class Store {
   /** Runs `fn` in one transaction and delivers its events to listeners only after commit. */
   tx<T>(fn: () => T): T {
     if (this.inTx) return fn();
-    this.db.exec("begin immediate"); // if this throws, nothing has changed, here or in the database
+    this.ask(() => this.db.exec("begin immediate")); // if this throws, nothing has changed, here or in the database
     this.inTx = true;
     let result: T;
     try {
       result = fn();
-      this.db.exec("commit");
+      this.ask(() => this.db.exec("commit"));
     } catch (err) {
       this.pending = [];
       try {
@@ -124,15 +131,23 @@ export class Store {
   }
 
   run(sql: string, ...args: SQLInputValue[]) {
-    return this.prepare(sql).run(...args);
+    return this.ask(() => this.prepare(sql).run(...args));
   }
 
   one(sql: string, ...args: SQLInputValue[]): Row | undefined {
-    return this.prepare(sql).get(...args) as Row | undefined;
+    return this.ask(() => this.prepare(sql).get(...args)) as Row | undefined;
   }
 
   all(sql: string, ...args: SQLInputValue[]): Row[] {
-    return this.prepare(sql).all(...args) as Row[];
+    return this.ask(() => this.prepare(sql).all(...args)) as Row[];
+  }
+
+  private ask<T>(work: () => T): T {
+    try {
+      return work();
+    } catch (err) {
+      throw inWords(err);
+    }
   }
 
   private prepare(sql: string): StatementSync {

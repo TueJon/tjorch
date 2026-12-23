@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,7 +96,7 @@ afterEach(async () => {
   await server?.close();
 });
 
-const tjorch = async (...args: string[]) => (await run(join(binDir, "tjorch"), args, { cwd: directory, env: { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "" } })).stdout;
+const tjorch = async (...args: string[]) => (await run(join(binDir, "tjorch"), args, { cwd: directory, maxBuffer: 20_000_000, env: { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "" } })).stdout;
 async function until(check: () => boolean, what: string) {
   for (let i = 0; i < 400; i++) {
     if (check()) return;
@@ -233,6 +233,16 @@ describe("tjorch end to end", () => {
     expect(server.engine.listTurns(1)[0]!.stopRequested).toBe(false);
     const res = await fetch(server.url + "/api/v1/turn/tasks", { method: "POST", headers: { "idempotency-key": "k", authorization: "Turn 1.guess" }, body: JSON.stringify({ task: { goal: "x" } }) });
     expect(res.status).toBe(403);
+  });
+
+  it("shows the whole output of a turn, however long it is", async () => {
+    await start();
+    await tjorch("task", "new", "talk", "--agent", "fake");
+    await until(() => state(1) === "done", "task done");
+    const file = join(home, "turns", "1.jsonl");
+    const said = readFileSync(file, "utf8").trim().split("\n").length;
+    for (let i = 1; i <= 10; i++) appendFileSync(file, `${JSON.stringify({ seq: said + i, at: "2026-01-01T00:00:00Z", type: "text", text: `part ${i} ${"x".repeat(600_000)}`, stream: "stdout" })}\n`);
+    expect((await tjorch("task", "log", "1")).match(/part \d+/g)).toEqual(Array.from({ length: 10 }, (_, i) => `part ${i + 1}`));
   });
 
   it("allows only one server per data directory", async () => {

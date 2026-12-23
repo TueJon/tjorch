@@ -1,6 +1,6 @@
 import { TJORCH } from "./actors.js";
 import type { Engine } from "./engine.js";
-import type { Pause } from "./types.js";
+import { CommandError, type Pause } from "./types.js";
 
 /** Everything the server needs that is stored as JSON, and what it has to be. Lists may not be missing; the rest may. */
 const STORED = {
@@ -67,6 +67,7 @@ function mendPause(engine: Engine): number {
 
 /** The database itself does not work now: it is locked, full, or cannot be read or written. No record is to blame, and it passes. */
 export function databaseFails(err: unknown): boolean {
+  if (err instanceof CommandError) return err.code === "busy";
   const { code, errcode } = (err ?? {}) as { code?: unknown; errcode?: number };
   return code === "ERR_SQLITE_ERROR" && [5, 6, 7, 8, 10, 11, 13, 14].includes((errcode ?? 0) & 0xff);
 }

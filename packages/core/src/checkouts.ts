@@ -206,9 +206,12 @@ export class Checkouts {
     const git = gitOf(user);
     let own = this.owned(task.id, checkout);
     if (own?.state === "making") await this.discard(git, own);
+    if (own?.state === "there" && own.user !== user && (await isThere(gitOf(own.user), path))) {
+      const as = (name: string | null) => (name === null ? "the user of the server" : `the user "${name}"`);
+      throw new Error(`an agent that runs as ${as(own.user)} has worked on this task in ${path}, and one that runs as ${as(user)} cannot go on there. Give the task to an agent that runs as ${as(own.user)}. Or, as ${as(own.user)}, commit what is in it, remove it with \`git -C ${checkout} worktree remove ${path}\`, and send the task back to work; it goes on from the same branch then`);
+    }
     if (await isThere(git, path)) {
       if (own?.state !== "there") throw new Error(`${path} exists but is not the worktree of this task; move it away`);
-      if (own.user !== user) throw new Error(`the worktree ${path} belongs to agents that run as ${own.user === null ? "the server" : `the user "${own.user}"`}; give the task to one of those, or commit what is in it and remove it`);
       // The agent may have made a branch of its own, or have been cut off in the middle of a rebase: whatever is checked out, it is the task's.
       const [at, common] = await Promise.all([path, checkout].map((dir) => git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-cdup"))).catch(() => []);
       if (!at || at !== common?.split("\n")[0]) throw new Error(`${path} exists but is not a worktree of ${checkout} any more; move it away`);

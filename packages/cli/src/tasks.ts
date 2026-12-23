@@ -110,7 +110,14 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       const [turn] = (await api.turns(id, values.turn ? { limit: 200 } : { limit: 1 })).items.filter((t) => !values.turn || t.seq === needCount(values.turn, "turn"));
       if (!turn) throw new UsageError("this task has no such turn");
       if (values.follow) for await (const entry of api.followOutput(turn.id)) out(entryText(entry));
-      else for (const entry of (await api.output(turn.id)).entries) out(entryText(entry));
+      else {
+        for (let after = 0, more = true; more; ) {
+          const part = await api.output(turn.id, after);
+          for (const entry of part.entries) out(entryText(entry));
+          after = part.entries.at(-1)?.seq ?? after;
+          more = part.more;
+        }
+      }
       if (turn.raw) out(`\nIt failed: ${turn.diagnostic}. What it printed about that:\n${turn.raw}`);
       return 0;
     }

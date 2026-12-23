@@ -230,6 +230,7 @@ export class Engine extends Records {
       this.run("update tasks set space_id = ?, dock = ?, docks = ?, writes = ?, person = ?, fresh_next = 1, updated_at = ?, revision = revision + 1 where id = ?", space.id, space.dock, JSON.stringify(docks), JSON.stringify(writes), stays(task.person), this.stamp(), taskId);
       for (const { path } of this.all("select path from locks where task_id = ?", taskId)) if (!writes.some((w) => w.directory === path)) this.run("delete from locks where task_id = ? and path = ?", taskId, path as string);
       if (decision) this.run("update decisions set person = ? where id = ?", stays(decision.person), decision.id);
+      this.references.move(taskId, space.id);
       this.emit(taskId, null, by, "task.moved", { from: task.space, space: space.id, dock: space.dock, docks });
       return this.getTask(taskId);
     });
@@ -256,11 +257,12 @@ export class Engine extends Records {
     });
   }
 
-  /** When the agent reads a message, for whoever wrote it. */
+  /** When the agent reads a message, for whoever wrote it. An agent learns nothing of what goes on in another space. */
   whenRead({ taskId, state, effectiveAt, wake, from }: Message): string {
     if (state !== "queued") return "it has been read";
     const wait = this.activeWait(taskId);
     const task = this.getTask(taskId);
+    if (from.kind === "agent" && this.getTask(Number(from.id)).space !== task.space) return "the task is in another space; its agent reads it when it runs next";
     if (wait?.kind === "decision") return `the task waits for an answer to "${wait.reason}" (decision ${wait.decisionId}). The message is no answer; the agent reads it once somebody has answered`;
     if (wait?.kind === "takeover") return "the agent reads it once the session has been handed back";
     if (task.state === "running") return `the agent reads it in the turn after the one that runs${wake ? ", which follows at once" : ""}`;
@@ -375,7 +377,7 @@ export class Engine extends Records {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (finished(task)) throw new CommandError("invalid_state", `task is already ${task.state}`);
-      this.askAboutChildren(taskId, children);
+      this.askAboutChildren(taskId, by, children);
       this.shut(task, reason, by);
       if (children === "close") this.closeChildren(taskId, reason ?? `task ${taskId} was closed`, by);
       this.settling.waits();
@@ -392,17 +394,24 @@ export class Engine extends Records {
     } else this.finish(task.id, { state: "closed", cause: "closed", by, reason: text });
   }
 
-  /** Refuses to end a task without a result until somebody has said what becomes of the unfinished tasks created from it. */
-  askAboutChildren(taskId: number, children?: "close" | "keep"): void {
+  /**
+   * Refuses to end a task without a result until somebody has said what becomes of the unfinished tasks created from
+   * it. Those they do not see, because a person moved them to another space, are not theirs to close.
+   */
+  askAboutChildren(taskId: number, by: Actor, children?: "close" | "keep"): void {
     if (children !== undefined && children !== "close" && children !== "keep") throw new CommandError("invalid_input", 'children is "close" or "keep"');
-    const below = this.unfinishedDescendants(taskId);
-    if (below.length && children === undefined) throw new CommandError("unfinished_children", `${unfinished(below, `task ${taskId}`)}. Are they closed too, or do they go on?`);
+    const all = this.unfinishedDescendants(taskId);
+    const below = all.filter((child) => this.spaces.sees(by, child.space));
+    const hidden = all.length - below.length;
+    const elsewhere = `${hidden === 1 ? "one task" : `${hidden} tasks`} created from task ${taskId} ${hidden === 1 ? "is" : "are"} in a space you are not a member of`;
+    if (all.length && children === undefined) throw new CommandError("unfinished_children", `${[below.length && unfinished(below, `task ${taskId}`), hidden && `${elsewhere} and can only go on`].filter(Boolean).join(". ")}. ${below.length ? "Are they closed too, or do they go on?" : `Say that ${hidden === 1 ? "it goes" : "they go"} on`}`);
+    if (hidden && children === "close") throw new CommandError("forbidden", `${elsewhere}, so you cannot close all of them; let them go on, and close those you see one by one`);
     const open = children === "close" && below.find((child) => this.currentSession(child.id)?.terminal);
     if (open) throw new CommandError("invalid_state", `the session of task ${open.id}, which was created from task ${taskId}, is open in a terminal; hand it back first`);
   }
 
   closeChildren(taskId: number, reason: string, by: Actor): void {
-    for (const child of this.unfinishedDescendants(taskId)) this.shut(child, reason, by);
+    for (const child of this.unfinishedDescendants(taskId)) if (this.spaces.sees(by, child.space)) this.shut(child, reason, by);
   }
 
   /** Continues a finished task with new instructions. */
@@ -846,7 +855,11 @@ export class Engine extends Records {
     }
     // One follow-up turn that only asks for the missing ending.
     if (exit === "ok" && !turn.reminder) return this.setState(taskId, "queued");
-    if (unstarted && failure?.kind === "restart") return this.setState(taskId, "queued"); // the server was stopped, and nobody has begun anything
+    if (unstarted && failure?.kind === "restart") {
+      // The server was stopped before anybody had begun anything. All is as before, also a session that has to go on.
+      if (session && turn.mode === "resume") this.run("update sessions set resume_next = 1 where id = ?", session.id);
+      return this.setState(taskId, "queued");
+    }
     if (failure && accountHeld) {
       // Not the task's fault, and what a person has to do about it concerns the account. The next turn starts on another one, or on this one when it is free again.
       this.run("update turns set auto_resumed = 1 where id = ?", turn.id);
@@ -1068,7 +1081,7 @@ export class Engine extends Records {
       case "done":
         need(d.result, "result");
         const children = this.unfinishedChildren(taskId);
-        if (children.length && blank(d.childrenGoOn)) throw new CommandError("invalid_input", `${unfinished(children, "this one")}. Wait with: tjorch turn wait "<reason>" --for-children. Or say why the goal is reached all the same: --children-go-on "<why>"`);
+        if (children.length && blank(d.childrenGoOn)) throw new CommandError("invalid_input", `${unfinished(children, "this one", this.getTask(taskId).space)}. Wait with: tjorch turn wait "<reason>" --for-children. Or say why the goal is reached all the same: --children-go-on "<why>"`);
         return { kind: "done", result: checkResult(d.result, this.texts), ...(blank(d.childrenGoOn) ? {} : { childrenGoOn: d.childrenGoOn.trim() }) };
       case "stuck":
         need(d.reason, "reason");
@@ -1249,5 +1262,5 @@ export class Engine extends Records {
   }
 }
 
-/** What a refusal says about the unfinished tasks created from another one. */
-const unfinished = (tasks: Task[], from: string): string => `${tasks.length === 1 ? `a task created from ${from} is` : `${tasks.length} tasks created from ${from} are`} not finished (${tasks.slice(0, 5).map((t) => `${t.id} "${t.title}"`).join(", ")}${tasks.length > 5 ? ", …" : ""})`;
+/** What a refusal says about the unfinished tasks created from another one; of those outside of `space`, for whoever sees only that, no more than their numbers. */
+const unfinished = (tasks: Task[], from: string, space?: string): string => `${tasks.length === 1 ? `a task created from ${from} is` : `${tasks.length} tasks created from ${from} are`} not finished (${tasks.slice(0, 5).map((t) => (space === undefined || t.space === space ? `${t.id} "${t.title}"` : `${t.id} in another space`)).join(", ")}${tasks.length > 5 ? ", …" : ""})`;

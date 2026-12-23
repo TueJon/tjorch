@@ -1,6 +1,11 @@
 // One record that is broken keeps nothing else from going on.
+import { mkdtempSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Automations } from "../src/index.js";
+import { Automations, Engine, openDb } from "../src/index.js";
+import { directoryDocks } from "./docks.js";
 import { jo, setup } from "./helpers.js";
 
 describe("a record that cannot be read", () => {
@@ -62,6 +67,19 @@ describe("a record that cannot be read", () => {
     engine.run("update automations set probe = 'true' where id = ?", one!.id);
     engine.mend();
     expect(automations.list()).toMatchObject([{ id: one!.id, enabled: false, error: { text: expect.stringContaining("automations.probe was true.") } }, { id: two!.id, enabled: true }]);
+  });
+});
+
+describe("a database in which another program writes", () => {
+  it("refuses in words, and takes it when the other one is through", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "tjorch-busy-")), "tjorch.db");
+    const engine = new Engine(openDb(path), { docks: directoryDocks() });
+    const other = new DatabaseSync(path);
+    engine.db.exec("pragma busy_timeout = 10");
+    other.exec("begin immediate");
+    expect(() => engine.pause("a look", jo)).toThrow(expect.objectContaining({ code: "busy", message: expect.stringContaining("another program is writing to the database") }));
+    other.exec("rollback");
+    expect(engine.pause("a look", jo).reason).toBe("a look");
   });
 });
 

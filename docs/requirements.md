@@ -57,7 +57,7 @@ that every test named here exists.
 | 15 | Free places are counted from live turns, and always come back | **Yes** `dispatcher › frees the slot when a turn is over` `runner › frees its place only then` |
 | 16 | A pause stops new turns and leaves running ones alone | **Yes** `accounts › lets nothing start, with a reason and an owner` |
 | 17 | The end of a process is not the end of the work | **Yes** `lifecycle › gives one reminder turn when the agent chose nothing` |
-| 18 | The turn is closed before anything slower is written | **Yes**: closing the turn and moving the task on are one transaction `runner › settles the turn when the database accepts it again` |
+| 18 | The turn is closed before anything slower is written | **Yes**: closing the turn and moving the task on are one transaction `runner › settles the turn when the database accepts it again` `busy › no turn that ends is lost` |
 | 19 | Messages are consumed in the transaction that opens the turn | **Yes** `waits › go into exactly one brief` |
 | 20 | A task that cannot start blocks no other | **Yes** `dispatcher › parks a task that cannot start` |
 | 21 | Nothing unreadable stops the dispatcher | **Yes** `dispatcher › goes on with everything else when a record cannot be read` `mend › goes to a person, and the others go on` |

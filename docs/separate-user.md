@@ -67,8 +67,8 @@ Try it: `tjorch task new "Run id and say what it prints" --agent claude --writes
   checkout, that happens with your rights. git warns you before the second one, because the repository
   belongs to another user.
 - **Plugins** run in the server, as its user. The **probes of automations** run as the user of the automation's agent,
-  with the environment that agent gets. An agent without a user of its own has probes that run as the server's user:
-  keep those where no agent can change them, not in a checkout.
+  with the environment that agent gets. An agent without a user of its own has probes that run as the server's user.
+  Who can set one, and where to keep it: [login.md](login.md#what-to-know-before-letting-somebody-in).
 - The wall is as good as the machine's: other files that everybody can read, the agent can read too, and a
   user in a group such as `docker` can become anybody.
 - Agents of one user can see each other, the environment with the turn token of a running one included.

@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { directoryDocks, spaceAt } from "./docks.js";
-import { Accounts, Checkouts, Dispatcher, Engine, MARKER, endMarked, openDb, readEntries, renderBrief, type AgentConfig, type DispatcherOptions, type Ended, type Task, type Docks } from "../src/index.js";
-import { jo } from "./helpers.js";
+import { Accounts, Checkouts, CommandError, Dispatcher, Engine, MARKER, endMarked, openDb, renderBrief, type AgentConfig, type DispatcherOptions, type Ended, type Task, type Docks } from "../src/index.js";
+import { jo, readEntries } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(check: () => boolean, what: string, ms = 5000) {
@@ -334,6 +334,24 @@ describe("what happens while a start is being prepared", () => {
     await until(() => started.length === 2, "both starts");
     expect(started.map((s) => s.cwd).sort()).toEqual([ws("from"), ws("to")]);
     expect(engine.locks().map(({ path, task }) => [path, task.id]).sort()).toEqual([[ws("from"), other.id], [ws("to"), task.id]]);
+  });
+
+  it("a database that does not take the start is no failure of the task either: it starts as soon as that works, and leaves its checkout alone until then", async () => {
+    const { engine, make, create, started, release, begun } = preparing();
+    const task = create("x");
+    const [claim, leave] = [engine.claim.bind(engine), engine.leaveCheckouts.bind(engine)];
+    const busy = (times: number) => () => {
+      if (times-- > 0) throw new CommandError("busy", "another program is writing");
+    };
+    const [claims, leaves] = [busy(2), busy(1)];
+    engine.claim = (...args) => (claims(), claim(...args));
+    engine.leaveCheckouts = (id) => (leaves(), leave(id));
+    await make().start();
+    await begun();
+    release();
+    await until(() => started.length === 1, "the start");
+    expect(engine.listTurns(task.id)).toHaveLength(1);
+    expect(engine.events({ taskId: task.id }).map((e) => e.kind)).not.toContain("task.waiting");
   });
 
   it("a task that is given to another agent is started with that one, and its turn says so", async () => {

@@ -297,7 +297,8 @@ describe("a login", () => {
   it("changes nobody's name but that of whom it belongs to", async () => {
     const { url, operator } = await start();
     const kim = await joined(url, operator, "kim");
-    expect(await kim.post("/people/name", { name: " Kim Sommer ", id: "jo" })).toMatchObject({ status: 200, people: [{ id: "kim", name: "Kim Sommer", operator: false }] });
+    expect(await kim.post("/people/name", { name: "Jo", id: "jo" })).toMatchObject({ status: 400 });
+    expect(await kim.post("/people/name", { name: " Kim Sommer " })).toMatchObject({ status: 200, people: [{ id: "kim", name: "Kim Sommer", operator: false }] });
     expect(await kim.you()).toEqual({ kind: "person", id: "kim", name: "Kim Sommer" });
     for (const name of ["", "  ", "two\nlines", "x".repeat(101), 7]) expect(await kim.post("/people/name", { name })).toMatchObject({ status: 400 });
     // The operator has the token and was never invited.

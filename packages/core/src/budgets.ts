@@ -20,7 +20,8 @@ export function spentBudgets(records: Records, tasks: number[] | "queued", only?
       .all(
         `with recursive ${up},
            tree(owner, id) as (select id, id from tasks where id in up and (budget_turns is not null or budget_tokens is not null) union all select tree.owner, t.id from tree join tasks t on t.parent_id = tree.id)
-         select owner, ${USED} from tree join turns on turns.task_id = tree.id group by owner`,
+         select owner, sum(turns) turns, sum(tokens) tokens
+         from tree join (select task_id, ${USED} from turns where task_id in (select id from tree) group by task_id) on task_id = tree.id group by owner`,
         ...args,
       )
       .map((row) => [row.owner as number, row]),

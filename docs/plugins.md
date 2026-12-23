@@ -120,7 +120,8 @@ api.onEvent(async (event) => {
 A plugin hears every event of every space, one after the other in the order they happened, from the moment it was added.
 TJorch remembers how far it has come, also while the server is down. An event counts as handled when the
 handler returns. If it throws or takes longer than a minute, the same event comes again after 15 seconds; after five
-tries it is set aside, and `plugin.failed` says so. So throw when something did not work, and expect an event twice: the
+tries it is set aside, and `plugin.failed` says so. That the database could not be written to for a moment is not one
+of these tries. So throw when something did not work, and expect an event twice: the
 `event.id` stays the same.
 
 `tjorch events --follow` shows what there is. The ones used most:
@@ -154,6 +155,8 @@ api.onEvent((event) => {
 ```
 
 What `api.tasks` does is recorded as done by the plugin, a service. A service cannot answer questions.
+While another program writes to the database, a command throws an error with the code `busy` and has changed nothing. In a
+handler let that pass, and the event comes again; elsewhere try again later.
 
 | Command | |
 |---|---|
@@ -162,11 +165,11 @@ What `api.tasks` does is recorded as done by the plugin, a service. A service ca
 | `assign`, `restart` | give a task to another agent; let it begin anew with its notes |
 | `resume`, `stop`, `reopen`, `close`, `setUrgent` | as `tjorch task` does |
 | `reviseDecision` | change an open question because what it is about has moved on |
-| `link`, `updateReference` | say what outside of TJorch a task is about, and what has become of that |
+| `link`, `updateReference` | say what outside of TJorch a task is about, and what has become of that; `updateReference` throws if no task is about it |
 
 `api.once(key, …)` makes sure that commands happen once, all or none of them, however often the event comes. Take the key
-from the event. Only TJorch's own commands belong inside; it cannot take back what you have sent somewhere else, and it
-does not wait for anything asynchronous.
+from the event. Only TJorch's own commands belong inside; it cannot take back what you have sent somewhere else. The function
+waits for nothing: one that is `async` or returns a promise is refused, and nothing of it has happened.
 
 Watch out for circles: this handler would answer its own tasks for ever if they had the project it looks for.
 
@@ -369,9 +372,18 @@ it where you show it.
 ## When one breaks
 
 A plugin that cannot be loaded, takes longer than 20 seconds to start, uses what its manifest does not list, lacks what it needs, or
-throws in a timer is switched off, with the reason in `tjorch plugin list`, in the log and as the event `plugin.off`. Everything it
-had added is taken back. A task that waits for one of its checks keeps its deadline. The server, the tasks and the
-other plugins go on. What no wall inside one process can stop is a plugin that never gives the processor back.
+throws where nobody can catch it is switched off, with the reason in `tjorch plugin list`, in the log and as the event `plugin.off`.
+Everything it had added is taken back. A task that waits for one of its checks keeps its deadline. The server, the tasks and the
+other plugins go on.
+
+"Where nobody can catch it" is a timer, a promise nobody waits for, a socket or a child process without a listener for `error`:
+whatever began in the plugin's own code is counted as its own, also when the error has no trace of it. A plugin shares
+the process with the server, so this does not cover everything:
+
+- A loop that never ends stops the server, and so does `process.exit` or a crash in a native module.
+- An error that comes from work somebody else began, such as a connection pool that another plugin shares with yours, counts as theirs.
+- An error for which nobody can be found ends the server, as any mistake of its own does. The service manager starts it again,
+  and turns that were cut off go on. A plugin that keeps causing that is removed with `tjorch plugin remove <id>`.
 
 ## A private plugin for one company
 

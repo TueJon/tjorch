@@ -167,7 +167,7 @@ describe("schedules the server slept through", () => {
     setNow("2026-03-02T09:04:00");
     await due();
     expect(engine.listTasks()).toHaveLength(1);
-    expect(automations.runs(a.id, { limit: 10 }).items).toMatchObject([{ slot: new Date("2026-03-02T09:00:00").toISOString().slice(0, 16), outcome: "task" }]);
+    expect(automations.runs(jo, a.id, { limit: 10 }).items).toMatchObject([{ slot: new Date("2026-03-02T09:00:00").toISOString().slice(0, 16), outcome: "task" }]);
   });
 
   it("are recorded as missed when it is too late, so that nobody takes silence for all is well", async () => {
@@ -176,7 +176,7 @@ describe("schedules the server slept through", () => {
     setNow("2026-03-04T12:00:00");
     await due();
     expect(engine.listTasks()).toHaveLength(0);
-    expect(automations.runs(a.id, { limit: 10 }).items).toMatchObject([{ slot: new Date("2026-03-04T08:00:00").toISOString().slice(0, 16), outcome: "missed", output: "the server was not running", missedBefore: 2 }]);
+    expect(automations.runs(jo, a.id, { limit: 10 }).items).toMatchObject([{ slot: new Date("2026-03-04T08:00:00").toISOString().slice(0, 16), outcome: "missed", output: "the server was not running", missedBefore: 2 }]);
     expect(events.filter((e) => e.kind === "automation.missed")).toHaveLength(1);
   });
 
@@ -191,7 +191,7 @@ describe("schedules the server slept through", () => {
     const restarted = new Automations(engine, { now: () => new Date("2026-03-02T08:00:40") });
     restarted.runDue();
     await restarted.idle();
-    expect([a, b].map((x) => automations.runs(x.id, { limit: 10 }).items.map((r) => r.outcome))).toEqual([["task"], ["task"]]);
+    expect([a, b].map((x) => automations.runs(jo, x.id, { limit: 10 }).items.map((r) => r.outcome))).toEqual([["task"], ["task"]]);
     await due();
     expect(engine.listTasks()).toHaveLength(2);
   });
@@ -199,7 +199,7 @@ describe("schedules the server slept through", () => {
   it("are not lost to a clock that is set back, nor served twice", async () => {
     const { engine, automations, daily, setNow, due } = setup();
     automations.create({ ...daily, schedule: "0 * * * *", writes: [] }, jo);
-    const slots = () => automations.runs(1, { limit: 10 }).items.map((r) => new Date(`${r.slot}Z`).getHours());
+    const slots = () => automations.runs(jo, 1, { limit: 10 }).items.map((r) => new Date(`${r.slot}Z`).getHours());
     setNow("2026-03-02T12:00:05"); // wrong by hours for a moment
     await due();
     setNow("2026-03-02T08:00:05");
@@ -216,7 +216,7 @@ describe("schedules the server slept through", () => {
     automations.create(daily, jo);
     await due();
     expect(engine.listTasks()).toHaveLength(0);
-    expect(automations.runs(1, { limit: 10 }).items).toEqual([]);
+    expect(automations.runs(jo, 1, { limit: 10 }).items).toEqual([]);
   });
 });
 
@@ -241,7 +241,7 @@ describe("findings of a probe", () => {
   it("none: quiet, no agent is started", async () => {
     const { automations, hours, a } = probing();
     expect(await hours(1)).toEqual([]);
-    expect(automations.runs(a.id, { limit: 10 }).items).toMatchObject([{ outcome: "quiet", reported: 0, tasks: [], cost: { turns: 0, tokens: 0 } }]);
+    expect(automations.runs(jo, a.id, { limit: 10 }).items).toMatchObject([{ outcome: "quiet", reported: 0, tasks: [], cost: { turns: 0, tokens: 0 } }]);
   });
 
   it("get one task per new key, with what the probe said; a known key starts nothing while its task is at work", async () => {
@@ -253,7 +253,7 @@ describe("findings of a probe", () => {
     expect(two!.title).toBe("site-b failed");
     expect(await hours(5)).toEqual([]);
     expect(finding("site-a")).toMatchObject({ state: "open", taskId: one!.id });
-    expect(automations.runs(a.id, { limit: 1 }).items).toMatchObject([{ outcome: "quiet", reported: 2 }]);
+    expect(automations.runs(jo, a.id, { limit: 1 }).items).toMatchObject([{ outcome: "quiet", reported: 2 }]);
   });
 
   it("are not silenced by the open task of another one", async () => {
@@ -315,7 +315,7 @@ describe("findings of a probe", () => {
     const { automations, report, hours, a } = probing();
     report("1", "2", "3", "4", "5");
     expect((await hours(1)).map((t) => t.title)).toEqual(["1 failed", "2 failed", "3 failed"]);
-    expect(automations.runs(a.id, { limit: 1 }).items[0]!.output).toBe("2 more findings wait for the next run; one run creates at most 3 tasks");
+    expect(automations.runs(jo, a.id, { limit: 1 }).items[0]!.output).toBe("2 more findings wait for the next run; one run creates at most 3 tasks");
     expect((await hours(1)).map((t) => t.title)).toEqual(["4 failed", "5 failed"]);
   });
 
@@ -348,7 +348,7 @@ describe("findings of a probe", () => {
     for (const broken of ["not json", '{"title":"no key"}', '{"key":"k"}', '{"key":"k","title":"t"}\n{"key":"k","title":"t"}', "[1]"]) {
       writeFileSync(join(dir, "findings"), broken);
       await hours(1);
-      expect(automations.runs(a.id, { limit: 1 }).items[0]).toMatchObject({ outcome: "error", output: expect.stringMatching(/^line [12] of the probe's output is not a finding/) });
+      expect(automations.runs(jo, a.id, { limit: 1 }).items[0]).toMatchObject({ outcome: "error", output: expect.stringMatching(/^line [12] of the probe's output is not a finding/) });
     }
     expect(finding("site-a").state).toBe("open");
   });
@@ -380,7 +380,7 @@ describe("failing probes", () => {
     writeFileSync(join(dir, "fixed"), "");
     await after(1);
     expect(automations.get(a.id).error).toBeNull();
-    expect(automations.runs(a.id, { limit: 10 }).items.map((r) => r.outcome)).toEqual(["quiet", "error", "error", "error"]);
+    expect(automations.runs(jo, a.id, { limit: 10 }).items.map((r) => r.outcome)).toEqual(["quiet", "error", "error", "error"]);
     expect(engine.listTasks()).toHaveLength(0);
   });
 
@@ -440,7 +440,7 @@ describe("the program of a probe", () => {
     const next = new Automations(engine, { now: () => new Date("2026-03-02T08:00:10") });
     next.runDue();
     await next.idle();
-    expect(next.runs(a.id, { limit: 10 }).items.map((r) => r.outcome)).toEqual(["quiet"]);
+    expect(next.runs(jo, a.id, { limit: 10 }).items.map((r) => r.outcome)).toEqual(["quiet"]);
   });
 
   it("that a server before this one has left is found by its marker, and nothing runs beside it", async () => {
@@ -465,7 +465,7 @@ describe("overlapping runs", () => {
     automations.runDue();
     await automations.idle();
     expect(engine.listTasks()).toHaveLength(1);
-    expect(automations.runs(a.id, { limit: 10 }).items).toMatchObject([{ outcome: "skipped", output: "the run before is still going on" }, { outcome: "finding" }]);
+    expect(automations.runs(jo, a.id, { limit: 10 }).items).toMatchObject([{ outcome: "skipped", output: "the run before is still going on" }, { outcome: "finding" }]);
   });
 
   it("asked for twice at once under one name happen once", async () => {
@@ -481,7 +481,7 @@ describe("overlapping runs", () => {
     const { engine, automations, daily, after, due, setNow } = setup();
     const a = automations.create(daily, jo);
     const cutOff = (slot: string, attempts: number) => engine.run("insert into automation_runs (automation_id, slot, at, outcome, attempts) values (?, ?, 'then', 'running', ?)", a.id, slot, attempts);
-    const outcomes = () => Object.fromEntries(automations.runs(a.id, { limit: 10 }).items.map((r) => [r.slot, `${r.outcome}: ${r.output ?? ""}`]));
+    const outcomes = () => Object.fromEntries(automations.runs(jo, a.id, { limit: 10 }).items.map((r) => [r.slot, `${r.outcome}: ${r.output ?? ""}`]));
     setNow("2026-03-02T09:00:05");
     const slot = new Date("2026-03-02T08:30:00").toISOString().slice(0, 16);
     cutOff(slot, 1);
@@ -499,7 +499,7 @@ describe("overlapping runs", () => {
     await after(1);
     await after(1);
     expect(engine.listTasks()).toHaveLength(1);
-    expect(automations.runs(a.id, { limit: 1 }).items).toMatchObject([{ outcome: "skipped", output: "task 1 of an earlier run is not finished yet" }]);
+    expect(automations.runs(jo, a.id, { limit: 1 }).items).toMatchObject([{ outcome: "skipped", output: "task 1 of an earlier run is not finished yet" }]);
     expect(automations.get(a.id).error).toBeNull();
     turn(1, { kind: "done", result: "build is green again" });
     await after(1);
@@ -534,7 +534,7 @@ describe("automation runs", () => {
     engine.endTurn(claim.turn.id, { exit: "ok", usage: { inputTokens: 5000, cachedTokens: 4000, outputTokens: 200, contextTokens: 5200 } });
     turn(child.id, { kind: "done", result: "commit abc broke it" });
     turn(task!.id, { kind: "done", result: "reverted abc" });
-    expect(automations.detail(a.id).runs.items).toMatchObject([{ outcome: "task", tasks: [{ state: "done", result: "reverted abc" }], cost: { turns: 3, tokens: 7200 } }]);
+    expect(automations.detail(jo, a.id).runs.items).toMatchObject([{ outcome: "task", tasks: [{ state: "done", result: "reverted abc" }], cost: { turns: 3, tokens: 7200 } }]);
   });
 
   it("do not stop the others, or the caller, when one automation's directory is gone", async () => {
@@ -545,7 +545,7 @@ describe("automation runs", () => {
     rmSync(gone, { recursive: true });
     await after(1);
     expect(engine.listTasks().map((t) => t.automationId)).toEqual([2]);
-    expect(automations.runs(broken.id, { limit: 1 }).items).toMatchObject([{ outcome: "error", output: expect.stringContaining("the task could not be created") }]);
+    expect(automations.runs(jo, broken.id, { limit: 1 }).items).toMatchObject([{ outcome: "error", output: expect.stringContaining("the task could not be created") }]);
     await after(1);
     expect(automations.get(broken.id).error).not.toBeNull();
   });
@@ -571,9 +571,9 @@ describe("questions of an automation", () => {
     engine.endTurn(parent.turn.id, { exit: "ok" });
     for (const part of parts) turn(part.id, { kind: "ask", decision: { title: "Go on?", background: "Why now." } });
     expect(engine.openDecisions().map((d) => d.taskId)).toEqual(parts.map((p) => p.id));
-    expect(automations.detail(a.id).questionsThisMonth).toBe(12);
+    expect(automations.detail(jo, a.id).questionsThisMonth).toBe(12);
     setNow("2026-04-01T08:00:05");
-    expect(automations.detail(a.id).questionsThisMonth).toBe(0);
+    expect(automations.detail(jo, a.id).questionsThisMonth).toBe(0);
   });
 });
 
@@ -629,7 +629,7 @@ describe("what starts an automation", () => {
     for (const n of [1, 2, 3]) s.automations.webhook(a.id, { body: `{"n":${n}}`, bearer: s.automations.secretOf(a.id)!, key: `k${n}` });
     for (let i = 0; i < 3; i++) await s.automations.idle(), s.automations.runDue();
     await s.automations.idle();
-    expect(s.automations.runs(a.id).items.map((r) => [r.slot, r.outcome])).toEqual([["event:k3", "finding"], ["event:k2", "finding"], ["event:k1", "finding"]]);
+    expect(s.automations.runs(jo, a.id).items.map((r) => [r.slot, r.outcome])).toEqual([["event:k3", "finding"], ["event:k2", "finding"], ["event:k1", "finding"]]);
     expect(s.automations.findings.page(a, {}).items.map((f) => f.key).sort()).toEqual(["1", "2", "3"]); // the probe was told each time what happened
   });
 
@@ -686,9 +686,9 @@ describe("a deleted automation", () => {
     await s.after(24 * 60);
     expect(s.engine.listTasks()).toHaveLength(1);
     expect(s.automations.list()).toEqual([]);
-    expect(s.automations.page({}, {}).items).toEqual([]);
+    expect(s.automations.page(jo, {}, {}).items).toEqual([]);
     expect(s.engine.lists.search({ text: "nightly", kind: "automation" }, {}).items).toEqual([]);
-    expect(s.automations.detail(a.id)).toMatchObject({ automation: { removedAt: expect.any(String), enabled: false }, runs: { items: [{ id: run.id, tasks: [{ id: run.tasks[0]!.id }] }] } });
+    expect(s.automations.detail(jo, a.id)).toMatchObject({ automation: { removedAt: expect.any(String), enabled: false }, runs: { items: [{ id: run.id, tasks: [{ id: run.tasks[0]!.id }] }] } });
     expect(s.engine.getTask(run.tasks[0]!.id).automationId).toBe(a.id);
     await expect(s.automations.run(a.id, jo)).rejects.toThrow(/was deleted/);
     for (const change of [() => s.automations.setEnabled(a.id, true, jo), () => s.automations.update(a.id, { goal: "g", revision: 2 }, jo), () => s.automations.remove(a.id, jo)]) expect(change).toThrow(/was deleted/);

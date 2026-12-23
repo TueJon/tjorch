@@ -561,23 +561,61 @@ export const MIGRATIONS: string[] = [
   update waits set after_message = coalesce((select max(m.id) from messages m where m.task_id = waits.task_id and m.created_at < waits.created_at), 0) where closed_at is null;
   `,
 
+  // What is known about a thing outside belongs to a space, so that those of another neither read nor change it.
+  `
+  create table refs_of_spaces (
+    id integer primary key autoincrement,
+    space_id text references spaces(id),
+    kind text not null,
+    ref_id text not null,
+    url text,
+    title text,
+    state text,
+    updated_at text not null,
+    unique (space_id, kind, ref_id)
+  );
+  insert into refs_of_spaces (space_id, kind, ref_id, url, title, state, updated_at)
+    select distinct t.space_id, r.kind, r.ref_id, r.url, r.title, r.state, r.updated_at from refs r join task_refs x on x.ref = r.id join tasks t on t.id = x.task_id order by r.id;
+  create table task_refs_of_spaces (
+    task_id integer not null references tasks(id),
+    ref integer not null references refs_of_spaces(id),
+    primary key (task_id, ref)
+  ) without rowid;
+  insert into task_refs_of_spaces
+    select x.task_id, s.id from task_refs x join refs r on r.id = x.ref join tasks t on t.id = x.task_id join refs_of_spaces s on s.space_id is t.space_id and s.kind = r.kind and s.ref_id = r.ref_id;
+  drop table task_refs;
+  drop table refs;
+  alter table refs_of_spaces rename to refs;
+  alter table task_refs_of_spaces rename to task_refs;
+  create index task_refs_ref on task_refs(ref, task_id);
+  `,
+
   // Why a task needs a person, for clients that say it in the language of their reader.
   `
   alter table waits add column cause text;
   `,
 ];
 
+/** Why this version cannot work with a database, null if it can. */
+export function whyUnreadable(db: DatabaseSync): string | null {
+  const pragma = (name: string) => Number(Object.values(db.prepare(`pragma ${name}`).get()!)[0]);
+  const schema = pragma("user_version");
+  if (schema > 0 && pragma("application_id") !== APPLICATION_ID) return "it is from the first published source of tjorch or from another program, and nothing in it can be carried over. Keep the file if you want to look something up, and start with a new data directory (TJORCH_HOME)";
+  if (schema > MIGRATIONS.length) return `it was written by a newer version of tjorch (schema ${schema}, this one knows ${MIGRATIONS.length}). Update tjorch, or bring back the copy that was made before the update`;
+  return null;
+}
+
 /** Opens (and migrates) a tjorch database. Use ":memory:" in tests. `beforeMigration` gets one that is about to change, and the number of its new schema; what it throws keeps it as it is. */
 export function openDb(path: string, beforeMigration?: (db: DatabaseSync, schema: number) => void): DatabaseSync {
-  const db = new DatabaseSync(path);
-  // Foreign keys are a per-connection setting in SQLite; without this line they are not enforced.
-  db.exec("pragma journal_mode = WAL; pragma foreign_keys = ON; pragma busy_timeout = 5000;");
-  const pragma = (name: string) => Object.values(db.prepare(`pragma ${name}`).get() as Record<string, number>)[0]!;
-  const found = pragma("user_version");
-  if (found > MIGRATIONS.length || (found > 0 && pragma("application_id") !== APPLICATION_ID)) {
+  const db = new DatabaseSync(path, { timeout: 5000 });
+  const problem = whyUnreadable(db);
+  if (problem) {
     db.close();
-    throw new Error(`${path} was written by another version of tjorch, which this one does not read; start with a new data directory`);
+    throw new Error(`cannot use ${path}: ${problem}`);
   }
+  // Foreign keys are a per-connection setting in SQLite; without this line they are not enforced.
+  db.exec("pragma journal_mode = WAL; pragma foreign_keys = ON");
+  const found = Number(db.prepare("pragma user_version").get()!.user_version);
   if (found > 0 && found < MIGRATIONS.length) beforeMigration?.(db, MIGRATIONS.length);
   if (found < MIGRATIONS.length) {
     db.exec("begin immediate");
@@ -592,8 +630,6 @@ export function openDb(path: string, beforeMigration?: (db: DatabaseSync, schema
       throw err;
     }
   }
-  // At the start there is time to wait for another program that writes. Later everything stands still meanwhile, and whatever was refused is tried again.
-  db.exec("pragma busy_timeout = 250");
   return db;
 }
 

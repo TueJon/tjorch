@@ -39,6 +39,9 @@ address in `publicUrls`. The web UI logs nobody in over plain http, except on `l
 - **Whoever is logged in can run commands on this machine**, through the agents. If an agent runs as the server's own
   user, they can also read the operator token, and "member" is then no wall. Agents with a `user` of their own
   cannot ([separate-user.md](separate-user.md)).
+- **The probe of an automation is a program**, and if the agent has no `user` of its own, it runs as the server's. So
+  only operators say which one: a member can make, change and run automations, but not give one a probe, change it, copy such an
+  automation, give it to another agent or take it to another space. Keep the program and what it reads where no agent can write.
 - **Removing somebody** also stops their work; see below. If they could have read the operator token, delete
   `operator-token` and start the server again; it makes a new one.
 - **Give TJorch a host name of its own.** A browser sends a cookie to every port of a host, also to a page an agent

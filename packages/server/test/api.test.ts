@@ -1,10 +1,11 @@
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { Agent, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { person } from "@tjorch/core";
-import { API_PREFIX, TjorchClient, TjorchError, type Entry, type TaskEvent } from "@tjorch/client";
+import { API_PREFIX, BODIES, TjorchClient, TjorchError, type Entry, type TaskEvent } from "@tjorch/client";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
 
@@ -110,7 +111,7 @@ describe("API v1", () => {
   });
 
   it("shows the tasks again after one that cannot be read", async () => {
-    const { api, server, raw, create } = await start();
+    const { api, server, raw, create } = await start({ maxParallel: 0 });
     const [one, two] = [await create("one"), await create("two")];
     for (const { id } of [one, two]) await api.taskCommand(id, { command: "close", reason: "enough" });
     await until(async () => (await api.tasks({ state: "closed" })).items.length === 2, "both closed");
@@ -118,6 +119,59 @@ describe("API v1", () => {
     expect((await raw("GET", "/tasks?state=closed")).status).toBe(500);
     expect((await api.tasks({ state: "closed" })).items.map((t) => t.id)).toEqual([two.id, one.id]);
     expect((await raw("POST", "/tasks", { body: undefined, headers: { "idempotency-key": "k" } })).status).toBe(400);
+  });
+
+  it("refuses what it does not understand and names it, on every route and in every field", async () => {
+    const { api, raw, server, create } = await start({ maxParallel: 0 });
+    const task = await create();
+    await api.createAutomation({ goal: "g", writes: [] });
+    /** Something that fits a schema, as far as its shape goes. */
+    const right = (says: string): unknown => (/^\[/.test(says) ? [] : /^\{/.test(says) ? {} : /^"/.test(says) ? says.split('"')[1] : /number/.test(says) ? 1 : /^true/.test(says) ? true : "x");
+    const stay = ["POST /stop", "POST /logout", "POST /plugins/add"];
+    for (const [route, schema] of Object.entries(BODIES).filter(([name]) => !name.startsWith("POST /turn/") && !stay.includes(name))) {
+      const [method, path] = route.split(" ") as [string, string];
+      const fields = Object.entries((schema as { fields: Record<string, { says: string; optional?: true }> }).fields);
+      const body = { ...Object.fromEntries(fields.filter(([, f]) => !f.optional).map(([name, f]) => [name, right(f.says)])), ...(path.startsWith("/decisions/answers") ? { answers: [{ decision: 1, revision: 1 }] } : {}) };
+      const post = async (changed: object) => {
+        const res = await raw(method, path.replace(":id", "1").replace(":name", "space"), { headers: { "idempotency-key": randomUUID() }, body: { ...body, ...changed } });
+        return { status: res.status, error: ((await res.json()) as { error?: string }).error };
+      };
+      expect([route, await post({ nonsense: 1 })]).toEqual([route, { status: 400, error: expect.stringContaining('there is no field "nonsense"') }]);
+      for (const [name, { says }] of fields) {
+        for (const wrong of [null, 7, -1, "x", "a\0b", true, [], [null], {}, [{}], [[1]]]) {
+          const { status, error } = await post({ [name]: wrong });
+          expect([route, name, wrong, status < 500]).toEqual([route, name, wrong, true]);
+          if (typeof wrong !== typeof right(says)) expect([route, name, wrong, status, error]).toEqual([route, name, wrong, wrong === null && says.includes("null") ? expect.any(Number) : 400, wrong === null && says.includes("null") ? error : expect.stringContaining(name)]);
+        }
+      }
+    }
+    const { turn, token } = server.engine.claim((await create()).id, { adapter: "generic", account: "slow", cwd: "/" })!;
+    const agent = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token });
+    const ask = (more: object) => ({ kind: "ask", notes: "n", decision: { title: "Now?", background: "b", ...more } });
+    for (const [ending, said] of [
+      [null, "ending must be a JSON object"],
+      [{ kind: "perhaps" }, 'ending.kind must be "fresh" or "ask" or "wait" or "stuck" or "done"'],
+      [{ kind: "wait", reason: 7 }, "ending.reason must be a text"],
+      [{ kind: "done", result: ["x"] }, "ending.result must be a text"],
+      [{ kind: "stuck", reason: "r", result: "x" }, 'there is no field "result" in ending'],
+      [ask({ options: [{ label: 1, effect: "e" }] }), "ending.decision.options[0].label must be a text"],
+      [ask({ evidence: { checks: [{ name: "a", state: "fine" }] } }), 'ending.decision.evidence.checks[0].state must be "ok"'],
+    ] as const) await expect(agent.end(ending as never)).rejects.toMatchObject({ status: 400, message: expect.stringContaining(said) });
+    for (const query of ["/tasks?state=finished", "/tasks?limit=many", "/tasks?parent=x", "/tasks?needs=me", "/search?q=x&kind=dog", "/decisions?state=done", "/references?finished=yes"]) expect([query, (await raw("GET", query)).status]).toEqual([query, 400]);
+    expect(server.engine.getTask(task.id).state).toBe("queued");
+  });
+
+  it("answers a body that is too large while it is still being sent", async () => {
+    const { raw, server } = await start({ maxParallel: 0 });
+    const began = Date.now();
+    const res = await raw("POST", "/pause", { headers: { "idempotency-key": "k" }, body: { reason: "x".repeat(30_000_000) } });
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([400, "the request body is larger than 1000 kB"]);
+    expect(Date.now() - began).toBeLessThan(4000);
+    // The connection is as good as before, for whoever goes on using it.
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const send = (body: string) => new Promise<number>((resolve, reject) => request(`${server.url}${API_PREFIX}/pause`, { method: "POST", agent, headers: { authorization: `Bearer ${server.operatorToken}`, "content-type": "application/json", "idempotency-key": randomUUID() } }, (res) => res.resume().once("end", () => resolve(res.statusCode!))).once("error", reject).end(body));
+    expect([await send(`{"reason": "${"x".repeat(1_100_000)}"}`), await send('{"reason": "r"}')]).toEqual([400, 200]);
+    agent.destroy();
   });
 
   it("answers many decisions in one call with a result per item", async () => {
@@ -135,7 +189,7 @@ describe("API v1", () => {
     expect(results.map((r) => r.result)).toEqual(["answered", "answered", "changed"]);
     expect((await api.answer([{ decision: a!, revision: 1, option: "2" }])).results[0]!.result).toBe("already_answered");
     expect((await api.decisions()).items.map((d) => d.id)).toEqual([c]);
-    await expect(api.answer([])).rejects.toThrow(/at least one answer/);
+    await expect(api.answer([])).rejects.toThrow("answers must not be empty");
     void server;
   });
 
@@ -182,6 +236,35 @@ describe("API v1", () => {
     void server;
   });
 
+  it("says so when a client has seen more than there is, instead of leaving it to wait", async () => {
+    const { api, create, raw } = await start({ maxParallel: 0 });
+    await create();
+    const { cursor } = await api.events();
+    expect(await api.events({ after: cursor })).toEqual({ events: [], cursor });
+    // As after a restore: the client remembers events that never happened here.
+    const refused = { status: 409, code: "cursor_ahead", message: expect.stringContaining(`the last event is ${cursor}`) };
+    await expect(api.events({ after: cursor + 20 })).rejects.toMatchObject(refused);
+    await expect(api.followEvents(cursor + 20).next()).rejects.toMatchObject(refused);
+    for (const after of ["abc", "-5", "1.5"]) expect((await raw("GET", `/events?after=${after}`)).status).toBe(400);
+  });
+
+  it("ends a list of events where it becomes too long, with the cursor for the rest", async () => {
+    const { api, server } = await start({ maxParallel: 0 });
+    const { cursor } = await api.events();
+    server.engine.tx(() => {
+      for (let i = 0; i < 12; i++) server.engine.emit(null, null, jo, "big", { text: "x".repeat(900_000), i });
+    });
+    const seen: unknown[] = [];
+    for (let after = cursor; ; ) {
+      const page = await api.events({ after, limit: 2000 });
+      if (!page.events.length) break;
+      expect(page.events.length).toBeLessThan(6);
+      seen.push(...page.events.map((e) => e.payload.i));
+      after = page.cursor;
+    }
+    expect(seen).toEqual(Array.from({ length: 12 }, (_, i) => i));
+  });
+
   it("streams the output of a turn while it runs: stored entries first, then live ones, then the end", async () => {
     const { api, server, create, go } = await start();
     const task = await create();
@@ -197,6 +280,22 @@ describe("API v1", () => {
     expect(entries.map((e) => ("text" in e ? e.text : e.type))).toEqual(["working", "finished"]);
     expect(await api.output(1, 1)).toMatchObject({ running: false, entries: [{ seq: 2, text: "finished" }] });
     void server;
+  });
+
+  it("lists a long output in parts, which make up the whole", async () => {
+    const { api, server, create, directory, home } = await start({ maxParallel: 0 });
+    const { turn } = server.engine.claim((await create()).id, { adapter: "generic", account: "slow", cwd: directory })!;
+    mkdirSync(join(home, "turns"), { recursive: true });
+    writeFileSync(join(home, "turns", `${turn.id}.jsonl`), Array.from({ length: 30 }, (_, i) => `${JSON.stringify({ seq: i + 1, at: "2026-01-01T00:00:00Z", type: "text", text: "x".repeat(300_000), stream: "stdout" })}\n`).join(""));
+    const seen: number[] = [];
+    let parts = 0;
+    for (let more = true; more; parts++) {
+      const part = await api.output(turn.id, seen.at(-1));
+      expect(part.entries.length).toBeLessThan(16);
+      seen.push(...part.entries.map((e) => e.seq));
+      more = part.more;
+    }
+    expect([parts, seen]).toEqual([3, Array.from({ length: 30 }, (_, i) => i + 1)]);
   });
 
   it("lets a turn token work on its own task and do nothing else", async () => {
@@ -221,7 +320,8 @@ describe("API v1", () => {
     expect(reference).toMatchObject({ id: "acme/web#12", state: "open" });
     const { attachment } = await agent.attach({ name: "../../shot.png", mediaType: "image/png", data: Buffer.from("png").toString("base64") });
     expect(attachment).toMatchObject({ taskId: task.id, name: "shot.png", by: { kind: "agent", id: String(task.id) } });
-    const child = await agent.createTask({ goal: "part", runId: 7, automationId: 9 } as never);
+    await expect(agent.createTask({ goal: "part", runId: 7 } as never)).rejects.toMatchObject({ status: 400 }); // nor does it say what it is part of
+    const child = await agent.createTask({ goal: "part" });
     expect(child.task).toMatchObject({ parentId: task.id, automationId: null });
     await expect(agent.createTask({ goal: "part", agent: "nope" })).rejects.toThrow(/no agent named "nope"/);
     const wrong = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token: "guess" });
