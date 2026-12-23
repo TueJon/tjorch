@@ -271,7 +271,12 @@ export type Entry = { seq: number; at: string } & (
   | { type: "usage"; usage: Usage }
 );
 
-export type AutomationOutcome = "quiet" | "finding" | "task" | "probe_error" | "skipped";
+/**
+ * How one run of an automation went: the probe found nothing (`quiet`), found something and a task
+ * was created (`finding`), a task was created without a probe (`task`), the probe or the creation
+ * of the task failed (`error`), or the run was left out because the last one is still at work (`skipped`).
+ */
+export type AutomationOutcome = "quiet" | "finding" | "task" | "error" | "skipped";
 
 /** A schedule that creates ordinary tasks, optionally only when a probe command finds something. */
 export interface Automation {
@@ -279,6 +284,7 @@ export interface Automation {
   title: string;
   /** Five-field cron expression, read in `timezone` or the server's local time. */
   schedule: string;
+  /** An IANA time zone such as `Europe/Vienna`. */
   timezone: string | null;
   goal: string;
   agent: string;
@@ -293,7 +299,7 @@ export interface Automation {
   /** Questions a month it may put to a person one by one; beyond that they are grouped per day. */
   questionsPerMonth: number | null;
   enabled: boolean;
-  /** Set after two failed probes in a row; cleared by the next good one. */
+  /** Set after two failed runs in a row; cleared by the next good one. */
   error: { since: string; text: string } | null;
   lastSlot: string | null;
   revision: number;

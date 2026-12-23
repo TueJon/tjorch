@@ -181,14 +181,25 @@ export function createApi(options: ApiOptions): Server {
 
   // ---- automations
   route("GET", "/automations", () => ({ automations: automations.list() }));
-  route("POST", "/automations", ({ body }) => ({ automation: automations.create(body) }));
+  route("POST", "/automations", ({ body }) => {
+    if (!options.agents[body.agent]) throw new CommandError("invalid_input", `no agent named "${body.agent}"; configured: ${Object.keys(options.agents).join(", ") || "none"}`);
+    return automations.detail(automations.create(body).id);
+  });
+  route("GET", "/automations/:id", (ctx) => automations.detail(id(ctx)));
+  // A run may start a probe, which takes time and cannot be part of a transaction. The request key
+  // names the run instead: asking again with the same key returns the run that exists.
+  route("POST", "/automations/:id/run", () => undefined, {
+    prepare: async (ctx) => send(ctx.res, 200, { run: await automations.run(id(ctx), ctx.actor, `manual:${String(ctx.req.headers["idempotency-key"])}`) }),
+  });
   route("POST", "/automations/:id/:command", (ctx) => {
     switch (ctx.params.command) {
       case "enable":
       case "disable":
-        return { automation: automations.setEnabled(id(ctx), ctx.params.command === "enable") };
-      case "run":
-        return { task: automations.run(id(ctx), ctx.actor) };
+        automations.setEnabled(id(ctx), ctx.params.command === "enable");
+        return automations.detail(id(ctx));
+      case "update":
+        automations.update(id(ctx), ctx.body);
+        return automations.detail(id(ctx));
       case "remove":
         automations.remove(id(ctx));
         return { ok: true };

@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { AnswerInput, Entry, Task, TaskSummary, Turn, Wait } from "@tjorch/client";
+import type { AnswerInput, AutomationRun, Entry, Task, TaskSummary, Turn, Wait } from "@tjorch/client";
 import { childTask } from "./agent.js";
 import { loadConfig } from "./config.js";
 import { client, inTurn, needId, needText, out, UsageError } from "./context.js";
@@ -188,45 +188,95 @@ export async function decisionCommand(command: string, args: string[]): Promise<
   }
 }
 
+const describeRun = (r: AutomationRun) =>
+  `  ${r.at}  ${r.outcome.padEnd(8)}${r.taskId ? `  task ${r.taskId} (${r.task?.state}), ${r.cost.turns} turns, ${r.cost.tokens} tokens` : ""}${r.outcome === "error" || r.outcome === "skipped" ? `  ${r.output?.split("\n")[0] ?? ""}` : ""}`;
+
 export async function automationCommand(command: string, args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { schedule: { type: "string" }, agent: { type: "string" }, workspace: { type: "string" }, title: { type: "string" } },
+    options: {
+      schedule: { type: "string" },
+      timezone: { type: "string" },
+      agent: { type: "string" },
+      workspace: { type: "string" },
+      provider: { type: "string" },
+      title: { type: "string" },
+      goal: { type: "string" },
+      probe: { type: "string", multiple: true },
+      "no-probe": { type: "boolean" },
+      purpose: { type: "string" },
+      scope: { type: "string" },
+      questions: { type: "string" },
+    },
   });
   if (inTurn()) throw new UsageError("automations are managed by a person, not from inside a turn");
   const api = client();
+  const id = () => needId(positionals[0], "an automation id");
+  // What the options say about an automation; only what was given, so `update` changes nothing else.
+  const fields = {
+    schedule: values.schedule,
+    timezone: values.timezone,
+    agent: values.agent,
+    provider: values.provider,
+    workspace: values.workspace === undefined ? undefined : (values.provider ?? "directory") === "directory" ? resolve(values.workspace) : values.workspace,
+    title: values.title,
+    probe: values["no-probe"] ? null : values.probe,
+    purpose: values.purpose,
+    scope: values.scope,
+    questionsPerMonth: values.questions === undefined ? undefined : Number(values.questions),
+  };
   switch (command) {
     case "new": {
       const { automation } = await api.createAutomation({
+        ...fields,
         goal: needText(positionals[0], "a goal"),
         schedule: needText(values.schedule, 'a --schedule such as "0 8 * * 1-5"'),
         agent: values.agent ?? loadConfig().defaultAgent,
-        workspace: resolve(values.workspace ?? process.cwd()),
-        title: values.title,
+        workspace: fields.workspace ?? process.cwd(),
       });
       out(`automation ${automation.id} created: ${automation.title} (${automation.schedule})`);
+      return 0;
+    }
+    case "update": {
+      const current = (await api.automation(id())).automation;
+      const { automation } = await api.updateAutomation(current.id, { ...fields, goal: values.goal, revision: current.revision });
+      out(`automation ${automation.id} updated`);
       return 0;
     }
     case "list": {
       const { automations } = await api.automations();
       if (!automations.length) out("no automations");
-      for (const a of automations) out(`${String(a.id).padStart(4)}  ${(a.enabled ? "on" : "off").padEnd(3)}  ${a.schedule.padEnd(16)}  ${a.title}`);
+      for (const a of automations) out(`${String(a.id).padStart(4)}  ${(a.error ? "broken" : a.enabled ? "on" : "off").padEnd(6)}  ${a.schedule.padEnd(16)}  ${a.title}`);
+      return 0;
+    }
+    case "show": {
+      const { automation: a, runs, questionsThisMonth } = await api.automation(id());
+      out(`automation ${a.id}: ${a.title}`);
+      out(`schedule:  ${a.schedule}${a.timezone ? ` (${a.timezone})` : " (server time)"}, ${a.enabled ? "on" : "off"}`);
+      out(`runs in:   ${a.provider === "directory" ? "" : a.provider + ":"}${a.workspace} with ${a.agent}`);
+      if (a.purpose) out(`purpose:   ${a.purpose}`);
+      out(`probe:     ${a.probe ? a.probe.join(" ") : "none; every run starts an agent"}`);
+      out(`may alone: ${a.scope ?? "nothing stated"}`);
+      out(`questions: ${questionsThisMonth} this month${a.questionsPerMonth === null ? "" : ` of ${a.questionsPerMonth}; beyond that they are grouped into one per day`}`);
+      if (a.error) out(`BROKEN since ${a.error.since}: ${a.error.text}`);
+      out(`\ngoal:\n${a.goal}`);
+      if (runs.length) out(`\nruns, newest first:\n${runs.map(describeRun).join("\n")}`);
       return 0;
     }
     case "enable":
     case "disable":
-      await api.setAutomationEnabled(needId(positionals[0], "an automation id"), command === "enable");
+      await api.setAutomationEnabled(id(), command === "enable");
       out(`automation ${positionals[0]} ${command}d`);
       return 0;
     case "remove":
-      await api.removeAutomation(needId(positionals[0], "an automation id"));
+      await api.removeAutomation(id());
       out(`automation ${positionals[0]} removed`);
       return 0;
     case "run": {
-      const { task } = (await api.runAutomation(needId(positionals[0], "an automation id"))) as unknown as { task: Task };
-      out(`task ${task.id} created: ${task.title}`);
-      return 0;
+      const { run } = await api.runAutomation(id());
+      out(run.taskId ? `task ${run.taskId} created (${run.outcome})` : `${run.outcome}${run.output ? `: ${run.output}` : ": the probe found nothing, no task was created"}`);
+      return run.outcome === "error" ? 1 : 0;
     }
     default:
       process.stderr.write(`tjorch: unknown command "automation ${command}"\n`);

@@ -37,9 +37,16 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch session attach <task id>                open the session in this terminal (detach with Ctrl-])
   tjorch session handback <task id> "<note>"     give it back; the note goes into the agent's next brief
 
-  tjorch automation new "<goal>" --schedule "<cron>" [--agent <name>] [--workspace <dir>] [--title <text>]
+  tjorch automation new "<goal>" --schedule "<cron>" [--timezone <zone>] [--agent <name>] [--workspace <dir>]
+        [--title <text>] [--probe <program> --probe <argument> …] [--purpose <text>]
+        [--scope "<what its tasks may do without asking>"] [--questions <per month>]
+  tjorch automation update <id> [the same options, --goal <text>, --no-probe]
   tjorch automation list
+  tjorch automation show <id>                    purpose, scope, questions asked, runs with outcome and cost
   tjorch automation enable|disable|run|remove <id>
+
+A probe runs before any agent: exit 0 = nothing to do, exit 10 = a finding (its output goes into
+the task's goal), anything else = a failed run.
 
 ${TURN_HELP}`;
 

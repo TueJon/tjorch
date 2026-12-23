@@ -163,7 +163,7 @@ const MIGRATIONS: string[] = [
     automation_id integer not null references automations(id) on delete cascade,
     slot text not null,
     at text not null,
-    outcome text not null check (outcome in ('quiet','finding','task','probe_error','skipped')),
+    outcome text not null check (outcome in ('quiet','finding','task','error','skipped')),
     exit_code integer,
     output text,
     task_id integer references tasks(id),

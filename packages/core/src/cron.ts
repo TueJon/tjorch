@@ -1,5 +1,5 @@
-// Five-field cron expressions (minute hour day-of-month month day-of-week) in the server's local
-// time. Supports "*", numbers, lists "1,15", ranges "1-5" and steps "*/10". Sunday is 0 or 7.
+// Five-field cron expressions (minute hour day-of-month month day-of-week). Supports "*", numbers,
+// lists "1,15", ranges "1-5" and steps "*/10". Sunday is 0 or 7.
 const FIELDS: Array<[name: string, min: number, max: number]> = [
   ["minute", 0, 59],
   ["hour", 0, 23],
@@ -26,13 +26,35 @@ export function parseCron(expression: string): Array<Set<number>> {
   });
 }
 
-export function cronMatches(expression: string, at: Date): boolean {
+/**
+ * Checks that `timeZone` is an IANA zone this runtime knows. Without the check a misspelt zone
+ * would silently be read as some other time.
+ */
+export function assertTimeZone(timeZone: string): void {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone });
+  } catch {
+    throw new Error(`"${timeZone}" is not a time zone; use an IANA name such as Europe/Vienna`);
+  }
+}
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** The calendar fields of a moment in a time zone, or in the server's local time. */
+function fieldsOf(at: Date, timeZone?: string | null): { minute: number; hour: number; day: number; month: number; weekday: number } {
+  if (!timeZone) return { minute: at.getMinutes(), hour: at.getHours(), day: at.getDate(), month: at.getMonth() + 1, weekday: at.getDay() };
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", minute: "numeric", hour: "numeric", day: "numeric", month: "numeric", weekday: "short" }).formatToParts(at).map((p) => [p.type, p.value]));
+  return { minute: Number(parts.minute), hour: Number(parts.hour), day: Number(parts.day), month: Number(parts.month), weekday: WEEKDAYS.indexOf(parts.weekday!) };
+}
+
+export function cronMatches(expression: string, at: Date, timeZone?: string | null): boolean {
   const [minute, hour, day, month, weekday] = parseCron(expression);
-  const dayOk = day!.has(at.getDate());
-  const weekdayOk = weekday!.has(at.getDay());
+  const now = fieldsOf(at, timeZone);
+  const dayOk = day!.has(now.day);
+  const weekdayOk = weekday!.has(now.weekday);
   // As in cron: when both day fields are restricted, either one may match.
   const dayRestricted = day!.size < 31;
   const weekdayRestricted = weekday!.size < 7;
   const dateOk = dayRestricted && weekdayRestricted ? dayOk || weekdayOk : dayOk && weekdayOk;
-  return minute!.has(at.getMinutes()) && hour!.has(at.getHours()) && month!.has(at.getMonth() + 1) && dateOk;
+  return minute!.has(now.minute) && hour!.has(now.hour) && month!.has(now.month) && dateOk;
 }

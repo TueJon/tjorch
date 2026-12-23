@@ -166,6 +166,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     async close() {
       await dispatcher.stop();
       await terminals.closeAll();
+      await Promise.all([automations.idle(), checks.idle()]);
       // Plugins get a moment to catch up; a hanging one must not keep the server from stopping.
       await Promise.race([plugins.idle(), new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
       plugins.close();
