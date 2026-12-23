@@ -233,6 +233,20 @@ person refills it. A result that is already there is never refused.
 An index that holds every number needed answers this for 500,000 turns in a third of a second, and for a month
 in a tenth of that. Totals kept beside the turns would be a second truth to keep right.
 
+## Running it
+
+- **Health.** `GET /health` needs no login and says whether the tasks were looked through without an error in the last
+  minute. That is what stops when something is wrong, while everything else goes on answering.
+- **A nearly full disk** lets no turn start, and running ones go on: SQLite survives a full disk, the work of an agent
+  often does not.
+- **Stop.** `tjorch stop --when-idle` lets no turn start and gives the running ones time. It is kept in memory only,
+  unlike a pause: after the stop everything begins as usual.
+- **Copies.** The database is one file, and its schema only changes forward. So it is copied once a day, in a process
+  of its own, and always before the schema changes; if that copy cannot be made, nothing is changed.
+- **Memory** is limited by the operating system: a service file for all, a systemd scope around an agent for one turn.
+
+[docs/operation.md](docs/operation.md) has the commands.
+
 ## Agents and adapters
 
 An agent is configuration: an adapter, a program, arguments, a model, an account, and the OS `user` it runs as.
@@ -335,6 +349,7 @@ packages/
   server/            HTTP API, people and login, terminal, plugins, the small reference UI, serve()
   cli/               the `tjorch` binary
   agentdock/         a pinned copy of agentdock, and how docks are found and agents started in them
+contrib/             a service file for systemd
 examples/
   oidc-login/        a login at any OpenID Connect provider, as a plugin
 ```

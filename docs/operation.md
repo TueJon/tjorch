@@ -1,0 +1,126 @@
+# Running a server
+
+## As a service
+
+[contrib/tjorch.service](../contrib/tjorch.service) is an example for systemd. Copy it, correct the `PATH` and
+the path of `tjorch` (`command -v tjorch` tells it), and look over the memory limits:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp contrib/tjorch.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now tjorch
+loginctl enable-linger          # it runs while you are not logged in, too
+journalctl --user -u tjorch -f
+```
+
+What the service does not find on its `PATH` your agents do not find either. `tjorch agents` says what is missing.
+
+## Is it working?
+
+```sh
+curl -s http://127.0.0.1:4580/health
+{"ready":true,"build":"0.1.0+1a2b3c4","tickAgeSeconds":0}
+```
+
+This needs no login. The status is 200 when the server has looked through its tasks without an error in the last
+minute, and 503 otherwise, also while it is starting. `build` is the commit the running server was built from. Like
+everything else it is answered only under the server's own address and the `publicUrls`.
+
+`ready` does not mean that turns start. `tjorch status` says when somebody has paused everything, or when the disk
+is nearly full.
+
+## Update
+
+```sh
+git pull && pnpm install && pnpm build
+tjorch check                    # the configuration, the plugins, and whether the database will change
+tjorch stop --when-idle 30
+systemctl --user restart tjorch # starts it, in whatever state the stop has left the service
+```
+
+`tjorch check` starts nothing, runs no plugin and changes nothing. A wrong setting would keep the server from
+starting; a broken plugin only switches itself off. In both cases it exits with 1.
+
+After `tjorch stop --when-idle 30` no turn starts any more. The server stops when the running ones have ended, or
+after 30 minutes. Without `--when-idle` it stops at once, as with SIGTERM. A turn that is cut off goes on at the next
+start if its agent can resume a session; otherwise its task comes to you. A terminal somebody has open ends as well; the
+session stays taken over. `tjorch stop` returns when the server is gone; ending that command does not take the stop back,
+but asking again with another time replaces it.
+
+## Copies of the database
+
+The server makes one a day and keeps the last seven (`keepBackups`), in `backups/` of the data directory, for example
+`backups/daily-2026-01-31.db`; the days are those of UTC. Before an update changes the schema of the database it makes
+another one, `backups/before-schema-<number>.db`; without it the server does not start and changes nothing. The last
+two of these are kept.
+
+```sh
+tjorch backup /mnt/other/tjorch.db   # one more, at any time, on the machine of the server
+```
+
+A copy is complete, whatever is written while it is made. It has all that the database has: tasks, questions, events,
+hashes of passwords, secrets of webhooks. Only its owner can read it; keep it that way.
+
+These copies lie on the same disk. For the case that you lose it, let your backup program take the data directory
+to another machine: `backups/`, `config.toml`, `attachments/`, `turns/` (the output of the agents) and `plugins/`.
+Leave out `tjorch.db` itself, which cannot be copied while the server writes to it, and `worktrees/`, whose work is in the
+repositories once it is committed.
+
+### Restore
+
+```sh
+tjorch stop
+cd ~/.tjorch
+mkdir -p before-restore && mv tjorch.db* before-restore/    # tjorch.db-wal and tjorch.db-shm, too, if they are there
+cp backups/daily-2026-01-31.db tjorch.db
+tjorch serve
+```
+
+A `tjorch.db-wal` that stays behind belongs to the other database and would damage the restored one.
+
+What happened after the copy is gone from the server, but not from the world: commits, pushes and messages of the
+agents are still there. Turns that ran while the copy was made count as cut off by a crash; those tasks go on by
+themselves, so pause first if you want to look at them (start, then `tjorch pause "restored"`).
+
+To go back to an older version of tjorch after an update, build that version and restore `before-schema-<number>.db`:
+it cannot read the newer database.
+
+## Disk
+
+With less than `minFreeGb` (2 GB) free on the disk of the data directory no turn starts. Running ones go on, and
+turns start again by themselves when there is room. `tjorch status`, the web UI and the log say so, and plugins get
+the events `server.disk_low` and `server.disk_ok`. Only that one disk is looked at. If `/tmp` is small, give the agents
+another one: `env = { TMPDIR = "/var/tmp" }` in `[agents.<name>]`.
+
+Output and attachments of finished tasks are kept.
+
+## Memory
+
+The service file limits the server and all agents together. To limit each turn by itself, so that one that goes wild
+cannot take the memory of the others, start the agent in a systemd scope of its own. Put a program with the agent's
+name into a directory of its own, here `~/.tjorch/limited/claude`:
+
+```sh
+#!/bin/sh
+exec systemd-run --user --scope --quiet --collect --expand-environment=no \
+  -p MemoryMax=8G -p MemorySwapMax=1G -- /home/me/.local/bin/claude "$@"
+```
+
+Make it executable, and let the agent find it first:
+
+```toml
+[agents.claude]
+adapter = "claude"
+command = "claude"
+args = ["--dangerously-skip-permissions"]
+env = { PATH = "/home/me/.tjorch/limited:/home/me/.local/bin:/usr/local/bin:/usr/bin:/bin" }
+```
+
+- The name has to stay `claude` (or `codex`), because agentdock adds docks only to agents it knows by it.
+- `--expand-environment=no` needs systemd 254. Without it systemd-run replaces `$…` in the arguments.
+- tjorch still finds and ends everything the turn has started, because a scope keeps the environment of the process.
+- When the kernel ends the agent itself, the turn counts as killed from outside and goes on once by itself. When it ends
+  only something the agent had started, such as a build, the agent sees that and can go on.
+- It needs the systemd of the user: `XDG_RUNTIME_DIR` has to be set, as it is in a user service. For an agent with a `user`
+  of its own, that user needs lingering and its own `XDG_RUNTIME_DIR` in `env`.
