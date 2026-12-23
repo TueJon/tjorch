@@ -3,14 +3,14 @@ import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { directoryDocks, spaceAt } from "./docks.js";
+import { createTask, directoryDocks, spaceAt } from "./docks.js";
 import { Engine, OutputHub, adapterOf, agentEnvironment, endMarked, openDb, renderBrief, runTurn, type AgentConfig, type Entry, type RunContext, type RunningTurn } from "../src/index.js";
 import { jo, readEntries } from "./helpers.js";
 
 function setup(options: Partial<RunContext> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-runner-"));
   const engine = new Engine(openDb(":memory:"), { docks: directoryDocks() });
-  const task = engine.createTask({ goal: "say hello", space: spaceAt(engine, dir), agent: "sh" }, jo);
+  const task = createTask(engine, { goal: "say hello", space: spaceAt(engine, dir), agent: "sh" }, jo);
   const hub = new OutputHub();
   const logs: string[] = [];
   const start = (agent: AgentConfig, args?: string[]) => {

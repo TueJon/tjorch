@@ -232,6 +232,11 @@ lets those in and comes first again afterwards, but never beside a turn that run
 person at the terminal of a session. Who starts gets a checkout before anything is prepared and gives it back
 if nothing comes of it. `tjorch locks` shows who keeps which checkout since when, and who waits for it.
 
+Which checkout a directory is in, and whether that is git, is asked before a task or an automation is stored, so a
+wrong directory is refused at once. Only a plugin cannot wait for the answer: what it creates is stored as given, looked
+at before it starts, and goes to a person if the directory is wrong. From then on that stands in the task, and nobody looks
+at the disk to compare two tasks.
+
 With `worktree` a task gets a git worktree instead, starting where its parent's worktree stands, from the default
 branch or from a named base. Before it is made, `origin` is fetched, for 20 seconds at most; if that
 fails, the task starts from what is there and its brief says so. A space can make worktrees the default for its

@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import type { Row } from "./rows.js";
 import type { Store } from "./store.js";
 import { outputOf } from "./user.js";
-import { CommandError, type Checkout, type Task, type Write, type WriteInput } from "./types.js";
+import { CommandError, type Checkout, type Task } from "./types.js";
+import type { Looked, Place } from "./writes.js";
 
 /** Git in a directory, run by the user the agent runs as: what it creates belongs to them. */
 type Git = (dir: string, ...args: string[]) => Promise<string>;
@@ -40,60 +41,18 @@ function isCheckout(dir: string): boolean {
 }
 
 /** The root of the git checkout a directory is in, or the directory itself outside of git. */
-function checkoutOf(directory: string): { path: string; git: boolean } {
+function checkoutOf(directory: string): Place {
   for (let dir = directory; ; dir = dirname(dir)) {
     if (isCheckout(dir)) return { path: dir, git: true };
     if (dir === dirname(dir)) return { path: directory, git: false };
   }
 }
 
-/** Things that belong to checkouts, to be found by those that share files with one. */
-export class PerCheckout<T> {
-  private readonly at = new Map<string, T[]>();
-  private readonly below = new Map<string, T[]>();
-  private readonly plain = new Map<string, boolean>();
+/** Which checkout a directory is in. One that does not exist is refused. */
+export const checkoutAt = (directory: string): Place => checkoutOf(canonicalDirectory(directory));
 
-  add(path: string, value: T): void {
-    const put = (map: Map<string, T[]>, key: string) => void (map.get(key)?.push(value) ?? map.set(key, [value]));
-    put(this.at, path);
-    for (let dir = path; dir !== dirname(dir); ) put(this.below, (dir = dirname(dir)));
-  }
-
-  /** What was added for a checkout or for one that whoever writes here may change. A repository within a repository is not part of it; a plain directory has all that lies in it. */
-  near(path: string): T[] {
-    const found = [...(this.at.get(path) ?? [])];
-    for (let dir = path; dir !== dirname(dir); ) if (this.at.has((dir = dirname(dir))) && this.isPlain(dir)) found.push(...this.at.get(dir)!);
-    if (this.below.has(path) && this.isPlain(path)) found.push(...this.below.get(path)!);
-    return found;
-  }
-
-  private isPlain(path: string): boolean {
-    let plain = this.plain.get(path);
-    if (plain === undefined) this.plain.set(path, (plain = !isCheckout(path)));
-    return plain;
-  }
-}
-
-/**
- * Gives the writes of a task their stored shape. Two directories of one repository are one checkout,
- * because git's index and branch are shared. `dock` is the directory of the task's entry dock. A
- * directory that does not exist is refused now, not when the task starts. `worktree` is what the space says:
- * a write that says nothing itself gets a worktree then, wherever there is git.
- */
-export function normalizeWrites(writes: WriteInput[] | undefined, dock: string, worktree = false): Write[] {
-  if (writes !== undefined && !Array.isArray(writes)) throw new CommandError("invalid_input", "writes must be a list");
-  const result = (writes ?? [{ directory: "." }]).map((write): Write => {
-    if (typeof write?.directory !== "string" || !write.directory.trim()) throw new CommandError("invalid_input", 'a write needs a directory; "." is that of the entry dock');
-    const { path, git } = checkoutOf(canonicalDirectory(resolve(dock, write.directory)));
-    const own = write.worktree ?? (worktree && git);
-    if (write.base && !own) throw new CommandError("invalid_input", "only a worktree has a base");
-    if (write.worktree && !git) throw new CommandError("invalid_input", `${path} is not a git repository, so the task cannot get a worktree of its own`);
-    return { directory: path, worktree: own === true, base: write.base?.trim() || null };
-  });
-  const twice = result.find((w, i) => result.findIndex((other) => other.directory === w.directory) !== i);
-  if (twice) throw new CommandError("invalid_input", `the task names the checkout ${twice.directory} twice`);
-  return result;
-}
+/** The same of several, as the machine answers it. */
+export const lookAt = async (directories: string[]): Promise<Looked> => new Map(directories.map((directory) => [directory, checkoutAt(directory)]));
 
 /** A worktree as the database knows it. Only that says whose a directory and a branch are; their names say nothing. */
 interface Owned {

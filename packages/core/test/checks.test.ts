@@ -1,3 +1,4 @@
+import { createTask, move } from "./docks.js";
 import { describe, expect, it } from "vitest";
 import { Checks, person, renderBrief } from "../src/index.js";
 import { jo, setup } from "./helpers.js";
@@ -142,7 +143,7 @@ describe("checks", () => {
     checks.register("ci:run", { spaces: ({ pr }) => (pr === 1 ? allowed : []), poll: async () => (polls++, { done, evidence: "secret" }) });
     const other = engine.spaces.create({ id: "other", title: "Other", dock: ws("other"), members: ["jo"] }, person(engine.operator)).id;
     const wait = (args: object) => ({ kind: "wait" as const, reason: "r", check: { name: "ci:run", args: { ...args } }, until: later(3_600_000) });
-    const tasks = [create("here"), engine.createTask({ goal: "there", agent: "fake", space: other, writes: [] }, jo)].map((t) => t.id) as [number, number];
+    const tasks = [create("here"), createTask(engine, { goal: "there", agent: "fake", space: other, writes: [] }, jo)].map((t) => t.id) as [number, number];
     for (const id of tasks) turn(id, wait({ pr: 1 }));
     checks.poll();
     await checks.idle();
@@ -173,7 +174,7 @@ describe("checks", () => {
     const task = park("a", {});
     engine.spaces.create({ id: "other", title: "Other", dock: ws("other"), members: ["jo"] }, person(engine.operator));
     checks.poll();
-    engine.move(task.id, { space: "other" }, jo);
+    move(engine, task.id, { space: "other" }, jo);
     answer({ done: true });
     await checks.idle();
     expect(engine.activeWait(task.id)).toMatchObject({ kind: "check", evidence: null });

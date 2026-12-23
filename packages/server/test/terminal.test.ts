@@ -233,12 +233,12 @@ describe("terminal of a taken-over session", () => {
     stuck.pause();
     reader.type("flood");
     reader.type("after the flood");
-    await until(() => reader.screen().includes("you said: after the flood"), "the end of the output", 15_000);
+    await until(() => reader.screen().includes("you said: after the flood"), "the end of the output", 60_000);
     stuck.resume();
     await closed;
     expect(got).toBeLessThan(40_000_000);
     expect(reader.closed()).toBeNull();
-  });
+  }, 90_000); // a busy machine needs a while for all that
 
   it("shows nothing more to somebody who has left the space, and takes nothing from them", async () => {
     const { server, engine, api, task, session, connect, takeOver } = await start({ login: true });

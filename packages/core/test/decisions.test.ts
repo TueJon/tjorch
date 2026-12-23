@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { directoryDocks, spaceAt } from "./docks.js";
+import { createTask, directoryDocks, spaceAt } from "./docks.js";
 import { Automations, Checks, Engine, gitCommitCheck, openDb, renderBrief, type EndTurn } from "../src/index.js";
 import { ci, jo, kim, setup } from "./helpers.js";
 
@@ -91,7 +91,7 @@ describe("questions", () => {
     const { engine, create, turn } = setup();
     const automations = new Automations(engine);
     const [a, b] = ["a", "b"].map((title) => automations.create({ title, goal: "g", agent: "fake", writes: [], schedule: "0 8 * * *" }, jo).id);
-    const of = (automationId?: number) => engine.createTask({ goal: "g", writes: [], automationId }, jo).id;
+    const of = (automationId?: number) => createTask(engine, { goal: "g", writes: [], automationId }, jo).id;
     const asks = (task: number, title = "Restart the server?") => (turn(task, ask(title)), engine.activeDecision(task)!);
     const [first, second, other, alone] = [of(a), of(a), of(b), of()];
     const { id } = asks(first);
@@ -234,7 +234,7 @@ describe("the hold of an answer", () => {
     let t = Date.parse("2026-01-01T00:00:00Z");
     const engine = new Engine(openDb(":memory:"), { docks: directoryDocks(), holdSeconds: 0, now: () => new Date(t) });
     engine.checkProblem = () => null;
-    const task = engine.createTask({ goal: "g", agent: "a", space: spaceAt(engine, tmpdir()), writes: [] }, jo);
+    const task = createTask(engine, { goal: "g", agent: "a", space: spaceAt(engine, tmpdir()), writes: [] }, jo);
     const { turn, token } = engine.claim(task.id, { adapter: "fake", account: "acc", cwd: "/" })!;
     engine.endWith(turn.id, token, { ...ask("Merge?", { premise: { name: "test:head" } }), notes: "n" } as EndTurn);
     engine.endTurn(turn.id, { exit: "ok" });
