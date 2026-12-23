@@ -181,7 +181,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const accounts = new Accounts(engine, options.accounts);
   const agents = { ...options.agents }; // plugins may add some
   const hub = new OutputHub();
-  const checkouts = new Checkouts(join(options.dataDir, "worktrees"));
+  const checkouts = new Checkouts(engine, join(options.dataDir, "worktrees"));
   const plugins = new Plugins({ engine, checks, automations, accounts, authentication, agents, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   let dispatcher!: Dispatcher;
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });

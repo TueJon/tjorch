@@ -270,7 +270,7 @@ export interface LocksResponse {
   locks: Lock[];
 }
 
-/** GET /worktrees: those that outlived their tasks. They go by themselves once everything in them is committed or thrown away */
+/** GET /worktrees: those that outlived their tasks. They go by themselves once nothing in them would be lost */
 export interface WorktreesResponse {
   worktrees: LeftWorktree[];
 }

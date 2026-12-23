@@ -343,13 +343,13 @@ export class Dispatcher {
 
   /** Takes the worktrees of a finished task back. */
   private async release(taskId: number): Promise<void> {
-    const task = this.engine.getTask(taskId);
     if (this.releasing.has(taskId)) return;
     this.releasing.add(taskId);
-    const user = this.userOf(task);
+    const { checkouts } = this.options;
     try {
-      await this.answer(this.options.checkouts.release(task, user), "git");
-      for (const { directory, worktree } of task.writes) if (worktree) await this.forgetMerged(directory, user);
+      const repositories = this.engine.all("select checkout from worktrees where task_id = ?", taskId);
+      await this.answer(checkouts.release({ id: taskId }), "git");
+      for (const { checkout } of repositories) await this.answer(checkouts.forgetMerged(checkout as string), "git");
     } catch (err) {
       this.options.log?.(`the worktrees of task ${taskId} stay: ${err instanceof Error ? err.message.trim() : err}`);
     } finally {
@@ -357,32 +357,22 @@ export class Dispatcher {
     }
   }
 
-  private userOf = (task: Task): string | null => this.options.agents[task.agent]?.user ?? null;
-
-  private forgetMerged(directory: string, user: string | null): Promise<void> {
-    const isFinished = (id: number) => this.engine.one("select 1 from tasks where id = ? and finished_at is not null", id) !== undefined;
-    return this.answer(this.options.checkouts.forgetMerged(directory, isFinished, user), "git");
-  }
-
-  /** The worktrees finished tasks have left behind, because there is something in them that is not committed. */
+  /** The worktrees finished tasks have left behind, because there is something in them that is nowhere else. */
   async leftWorktrees(spaces?: string[]): Promise<LeftWorktree[]> {
     const left: LeftWorktree[] = [];
-    for (const id of this.options.checkouts.tasksWithWorktrees()) {
-      if (!this.engine.one("select 1 from tasks where id = ? and finished_at is not null", id) || this.releasing.has(id)) continue;
-      const task = this.engine.getTask(id);
-      if (spaces && !spaces.includes(task.space)) continue;
-      for (const worktree of await this.answer(this.options.checkouts.worktrees(task, this.userOf(task)), "git")) left.push({ task: { id, title: task.title }, ...worktree });
+    for (const { id, title, space_id } of this.engine.all("select id, title, space_id from tasks where finished_at is not null and id in (select task_id from worktrees where state != 'gone') order by id")) {
+      if (this.releasing.has(id as number) || (spaces && !spaces.includes(space_id as string))) continue;
+      for (const worktree of await this.answer(this.options.checkouts.worktrees({ id: id as number }), "git")) left.push({ task: { id: id as number, title: title as string }, ...worktree });
     }
     return left;
   }
 
   /** Removes what has become superfluous since the tasks ended: worktrees somebody has cleaned up, and branches that were merged later. Called now and then. */
   async tidy(): Promise<void> {
-    const failed = (what: string) => (err: unknown) => this.options.log?.(`${what}: ${err instanceof Error ? err.message.trim() : err}`);
-    const dirty = new Set((await this.leftWorktrees()).filter((w) => w.uncommitted > 0).map((w) => w.task.id));
-    for (const id of this.options.checkouts.tasksWithWorktrees()) if (!dirty.has(id) && this.engine.one("select 1 from tasks where id = ? and finished_at is not null", id)) await this.release(id);
-    for (const { agent, directory } of this.engine.all("select distinct t.agent, w.value ->> 'directory' directory from tasks t, json_each(t.writes) w where t.finished_at is not null and w.value ->> 'worktree' = 1")) {
-      if (existsSync(directory as string)) await this.forgetMerged(directory as string, this.options.agents[agent as string]?.user ?? null).catch(failed(`merged branches of ${directory} stay`));
+    const stay = new Set((await this.leftWorktrees()).filter((w) => w.why !== null).map((w) => w.task.id));
+    for (const { id } of this.engine.all("select id from tasks where finished_at is not null and id in (select task_id from worktrees where state != 'gone')")) if (!stay.has(id as number)) await this.release(id as number);
+    for (const { checkout } of this.engine.all("select distinct checkout from worktrees where state = 'gone'")) {
+      if (existsSync(checkout as string)) await this.answer(this.options.checkouts.forgetMerged(checkout as string), "git").catch((err: Error) => this.options.log?.(`merged branches of ${checkout} stay: ${err.message.trim()}`));
     }
   }
 

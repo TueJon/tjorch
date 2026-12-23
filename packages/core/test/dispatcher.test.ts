@@ -32,7 +32,7 @@ function setup(options: Partial<DispatcherOptions> = {}, docks: Partial<Docks> =
   chmodSync(script, 0o755);
   const agents: Record<string, AgentConfig> = { a: { command: script }, b: { command: script, accounts: ["shared"] }, c: { command: script, accounts: ["shared"] } };
   const make = (extra: Partial<DispatcherOptions> = {}) => {
-    const d = new Dispatcher(engine, { agents, checkouts: new Checkouts(join(root, "worktrees")), accounts: new Accounts(engine), dataDir: root, url: "http://127.0.0.1:0", tickMs: 20, killGraceMs: 100, maxParallel: 10, ...options, ...extra });
+    const d = new Dispatcher(engine, { agents, checkouts: new Checkouts(engine, join(root, "worktrees")), accounts: new Accounts(engine), dataDir: root, url: "http://127.0.0.1:0", tickMs: 20, killGraceMs: 100, maxParallel: 10, ...options, ...extra });
     dispatchers.push(d);
     return d;
   };
@@ -444,7 +444,7 @@ describe("worktrees", () => {
     writeFileSync(join(repo, "api/file.txt"), "hello\n");
     git("add", "."), git("commit", "-q", "-m", "main work");
     const create = (extra: object = {}, base?: string) => s.engine.createTask({ goal: "g", agent: "a", space: spaceAt(s.engine, repo), writes: [{ directory: ".", worktree: true, base }], ...extra }, jo);
-    const checkouts = new Checkouts(join(s.root, "worktrees"));
+    const checkouts = new Checkouts(s.engine, join(s.root, "worktrees"));
     const prepare = async (task: Task) => (await checkouts.prepare(task), checkouts.of(task)[0]!);
     return { ...s, repo, git, create, prepare, checkouts };
   }
@@ -481,7 +481,7 @@ describe("worktrees", () => {
     const branches = () => git("branch", "--list", "--format=%(refname:short)", "tjorch/*").split("\n");
     await dispatcher.tidy();
     expect(branches()).toEqual([`tjorch/task-${open.id}`, `tjorch/task-${dirty.id}`]);
-    expect(await dispatcher.leftWorktrees()).toEqual([{ task: { id: dirty.id, title: "g" }, path, branch: `tjorch/task-${dirty.id}`, uncommitted: 1 }]);
+    expect(await dispatcher.leftWorktrees()).toEqual([{ task: { id: dirty.id, title: "g" }, path, branch: `tjorch/task-${dirty.id}`, uncommitted: 1, why: "1 file is not committed" }]);
     expect(await dispatcher.leftWorktrees(["somewhere else"])).toEqual([]);
     rmSync(join(path, "new.txt"));
     await dispatcher.tidy();
@@ -525,7 +525,7 @@ describe("worktrees", () => {
     expect(brief(three)).toMatch(/What is new at origin could not be fetched \(fatal: .*gone\.git.*\), so it may start from an old state/);
     // A remote that does not answer is not waited for.
     git("remote", "set-url", "origin", "ext::sleep 60"), git("config", "protocol.ext.allow", "always");
-    const impatient = new Checkouts(join(root, "worktrees"), 200);
+    const impatient = new Checkouts(engine, join(root, "worktrees"), 200);
     const four = create();
     await impatient.prepare(four);
     expect(brief(four, impatient)).toContain("could not be fetched (no answer within 0.2 seconds)");
@@ -547,7 +547,7 @@ describe("worktrees", () => {
     const task = create();
     const checkout = await prepare(task);
     writeFileSync(join(checkout.path, "new.txt"), "not committed");
-    await expect(checkouts.release(task)).rejects.toThrow(/untracked|modified/);
+    await expect(checkouts.release(task)).rejects.toThrow(/repo: 1 file is not committed$/);
     expect(existsSync(join(checkout.path, "new.txt"))).toBe(true);
   });
 

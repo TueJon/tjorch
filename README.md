@@ -230,7 +230,7 @@ tjorch task new "Rename the field" --writes ../api --writes ../web
 ```
 
 A checkout is locked for its task from the first turn until the task is finished, so that nobody builds on
-half-done work. Tasks with `--worktree` get a git worktree of their own and work side by side;
+half-done work. Tasks with `--worktree` get a git worktree of their own and work side by side, on whatever branch their agent chooses;
 `tjorch space update <id> --worktree` makes that the default of a space. `tjorch locks` shows who keeps a checkout
 and who waits for it.
 

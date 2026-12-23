@@ -45,11 +45,21 @@ If only one task does not start, `tjorch task show <id>` has the reason. Often a
 
 ```sh
 tjorch locks        # which task keeps which checkout, since when, and who waits for it
-tjorch worktrees    # worktrees of finished tasks that are still there because something in them is not committed
+tjorch worktrees    # worktrees of finished tasks that are still there, and what in them is nowhere else
 ```
 
-A checkout is free when its task is finished: `tjorch task close <id>` if nothing comes of it any more. Commit or throw
-away what lies in a worktree, and it is removed within the hour.
+A checkout is free when its task is finished: `tjorch task close <id>` if nothing comes of it any more.
+
+A worktree of a finished task stays while something would be lost with it: files that are not committed, files that
+git ignores (`.env`, a report in an ignored directory), commits in a submodule that no remote has. Commit it, move it or
+delete it, and the worktree is removed within the hour; `git worktree remove --force <path>` throws all of it away at once.
+
+These do not keep a worktree, if git ignores them, because tools make them again: `node_modules`, `bower_components`,
+`vendor`, `.venv`, `venv`, `__pycache__`, `*.pyc`, `*.egg-info`, `.tox`, `.nox`, `.gradle`, `.terraform`, `dist`, `build`,
+`target`, `bin`, `obj`, `*.o`, `*.class`, `*.tsbuildinfo`, `.next`, `.nuxt`, `.svelte-kit`, `.astro`, `.turbo`, `.vite`,
+`.*cache`, `coverage`, `.nyc_output`, `.coverage`, `*.log`, `.DS_Store`; nor do links,
+and files that are the same in the shared checkout. An agent that writes something worth keeping into one of them has to
+attach it to its task.
 
 ## Update
 

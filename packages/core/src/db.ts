@@ -531,6 +531,32 @@ export const MIGRATIONS: string[] = [
   alter table locks add column since text not null default '';
   update locks set since = coalesce((select min(started_at) from turns where task_id = locks.task_id), '');
   `,
+  // Whose a worktree is, instead of guessing it from its name, and which messages a wait has not heard.
+  `
+  create table worktrees (
+    id integer primary key,
+    task_id integer not null references tasks(id),
+    checkout text not null,
+    path text not null unique, -- within the directory of all worktrees
+    branch text not null,
+    base text, -- the commit it began from; null for those from before
+    mark text not null, -- also beside its branches, in the configuration of the repository
+    user text, -- who made it, if not the server's own
+    state text not null, -- making, there, gone
+    outdated text,
+    unique (task_id, checkout)
+  );
+  create index worktrees_checkout on worktrees(checkout) where state = 'gone';
+  insert into worktrees (task_id, checkout, path, branch, mark, user, state)
+    select t.id, w.value ->> 'directory', 'task-' || t.id || '/' || iif(w.key > 0, (w.key + 1) || '-', '') || replace(w.value ->> 'directory', rtrim(w.value ->> 'directory', replace(w.value ->> 'directory', '/', '')), ''),
+      'tjorch/task-' || t.id, lower(hex(randomblob(8))),
+      (select iif(instr(marker, '@'), substr(marker, instr(marker, '@') + 1), null) from turns where task_id = t.id order by seq desc limit 1), 'there'
+    from tasks t, json_each(iif(json_valid(t.writes), t.writes, '[]')) w
+    where w.value ->> 'worktree' = 1 and exists (select 1 from turns where task_id = t.id);
+
+  alter table waits add column after_message integer not null default 0; -- the last message of its task when it began
+  update waits set after_message = coalesce((select max(m.id) from messages m where m.task_id = waits.task_id and m.created_at < waits.created_at), 0) where closed_at is null;
+  `,
 ];
 
 /** Opens (and migrates) a tjorch database. Use ":memory:" in tests. `beforeMigration` gets one that is about to change, and the number of its new schema; what it throws keeps it as it is. */
