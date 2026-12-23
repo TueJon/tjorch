@@ -1,9 +1,10 @@
 // People, plugins and agents from the command line, against a server that runs as it does for everybody.
 import { spawn, execFile, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { TjorchClient } from "@tjorch/client";
 
 const bin = join(import.meta.dirname, "../bin/tjorch");
 let running: ChildProcess | undefined;
@@ -57,6 +58,56 @@ it("a plugin that fails in a timer is switched off, and the server runs on", asy
   expect(code).toBe(0);
   expect(text).toContain("probe 1.0.0: switched off: it failed where nobody could catch it: boom");
   expect(running!.exitCode).toBeNull();
+}, 30_000);
+
+it("a plugin that makes a mistake where nobody can catch it is switched off for it, in whatever part of it that is", async () => {
+  const { home, log } = await start("agents = {}");
+  const read = (name: string) => readFileSync(join(home, name), "utf8").trim();
+  const api = new TjorchClient({ url: read("url"), token: read("operator-token") });
+  const imports = 'const [net, http, { spawn }] = await Promise.all(["net", "http", "child_process"].map((m) => import("node:" + m)));';
+  const event = (body: string) => `api.onEvent((e) => { if (e.kind === "server.paused") { ${body} } });`;
+  const mistakes: Record<string, [body: string, said: string]> = {
+    "a fetch nobody waits for": ['fetch("http://127.0.0.1:9/");', "fetch failed"],
+    "a socket without a listener": ['net.connect(9, "127.0.0.1");', "ECONNREFUSED"],
+    "a request without a listener": ['http.get("http://127.0.0.1:9/");', "ECONNREFUSED"],
+    "a program that is not there": ['spawn("no-such-program");', "ENOENT"],
+    "a rejection that is only a text": ['Promise.reject("just a text");', "just a text"],
+    "a rejection without anything": ["Promise.reject();", "undefined"],
+    "a function of Node in a timer": ['setTimeout(JSON.parse, 5, "{");', "JSON"],
+    "a timer in a timer": ['setTimeout(() => setImmediate(() => { throw new Error("deep"); }), 5);', "deep"],
+    "a mistake after an await": ['void (async () => { await new Promise((r) => setTimeout(r, 5)); await fetch("http://127.0.0.1:9/"); })();', "fetch failed"],
+  };
+  for (const [name, [body, said]] of Object.entries(mistakes)) {
+    for (const [where, code] of [["register", `setTimeout(() => { ${body} }, 50);`], ["a handler", event(body)]] as const) {
+      mkdirSync(join(home, "probe"), { recursive: true });
+      writeFileSync(join(home, "probe/tjorch-plugin.json"), JSON.stringify({ id: "probe", version: "1.0.0", apiVersion: 2, main: "index.mjs", provides: ["events"] }));
+      writeFileSync(join(home, "probe/index.mjs"), `${imports} export default { name: "probe", apiVersion: 2, register(api) { ${code} } };`);
+      const added = await api.addPlugin(join(home, "probe"));
+      expect([name, where, added.plugins]).toMatchObject([name, where, [{ id: "probe", running: true, problem: null }]]);
+      if (where === "a handler") await api.pause("p");
+      await vi.waitFor(async () => expect([name, where, (await api.plugins()).plugins]).toMatchObject([name, where, [{ running: false, problem: expect.stringContaining("it failed where nobody could catch it") }]]), { timeout: 5000 });
+      expect((await api.plugins()).plugins[0]!.problem).toContain(said);
+      await api.unpause();
+      await api.removePlugin("probe");
+    }
+  }
+  expect([running!.exitCode, log().match(/switched off/g)!.length]).toEqual([null, 2 * Object.keys(mistakes).length]);
+}, 60_000);
+
+it("a mistake of the server itself is not laid at the door of a plugin, not even of one that is missing or has called it", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tjorch-blame-"));
+  writeFileSync(join(home, "p.mjs"), 'export default { name: "p", apiVersion: 2, register(api) { api.onEvent((e) => { if (e.kind === "go") api.tasks.create({ goal: "g", writes: [] }); }); } };');
+  // The mistake lies in what the server does when a task is created, which the plugin asks for.
+  const program = `
+    const { serve } = await import(${JSON.stringify(join(import.meta.dirname, "../../server/dist/index.js"))});
+    const s = await serve({ dataDir: ${JSON.stringify(home)}, port: 0, person: "jo", maxParallel: 0, plugins: ["./gone.mjs", "./p.mjs"], agents: { a: { command: "true" } }, log: (line) => console.log(line) });
+    s.engine.onEvent((e) => { if (s.engine.listTasks().length) setTimeout(() => { throw new Error("our own"); }, 10); });
+    s.engine.tx(() => s.engine.emit(null, null, { kind: "tjorch", id: "tjorch" }, "go", {}));
+    setTimeout(() => console.log("goes on"), 3000);`;
+  const { code, text } = await new Promise<{ code: unknown; text: string }>((resolve) => execFile(process.execPath, ["--input-type=module", "-e", program], { cwd: import.meta.dirname, timeout: 15_000 }, (err, stdout, stderr) => resolve({ code: err?.code, text: stdout + stderr })));
+  expect(text).toContain("Error: our own");
+  expect(text).not.toContain('"p" is switched off');
+  expect([code, text.includes("goes on")]).toEqual([1, false]);
 }, 30_000);
 
 it("a person is invited, listed and removed", async () => {

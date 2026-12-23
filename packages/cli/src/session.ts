@@ -26,7 +26,7 @@ export async function sessionCommand(command: string, args: string[]): Promise<n
       out("session handed back; the agent continues with your note");
       return 0;
     case "attach":
-      return attach(api, session.id);
+      return attach(api, session.id, taskId);
     default:
       process.stderr.write(`tjorch: unknown command "session ${command}"\n`);
       return 2;
@@ -38,15 +38,16 @@ export async function sessionCommand(command: string, args: string[]): Promise<n
  * connection) ends nothing: the CLI keeps running there, and the agent stays stopped until
  * `tjorch session handback`.
  */
-function attach(api: TjorchClient, sessionId: number): Promise<number> {
+function attach(api: TjorchClient, sessionId: number, taskId: number): Promise<number> {
   return new Promise((resolve) => {
+    let left = false; // by whoever sits here, or because the program ended
     const { url, protocols } = api.terminal(sessionId);
     const socket = new WebSocket(url, protocols);
     const send = (message: TerminalClientMessage) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
     const resize = () => send({ type: "resize", cols: process.stdout.columns ?? 120, rows: process.stdout.rows ?? 40 });
     const onInput = (data: Buffer) => {
       const text = data.toString("utf8");
-      if (text === DETACH) return socket.close();
+      if (text === DETACH) return (left = true), socket.close();
       send({ type: "input", data: text });
     };
     const leave = (code: number, message: string) => {
@@ -72,9 +73,9 @@ function attach(api: TjorchClient, sessionId: number): Promise<number> {
         resize();
       } else if (message.type === "control" && message.controller) resize();
       else if (message.type === "output") process.stdout.write(message.data);
-      else if (message.type === "exit") socket.close();
+      else if (message.type === "exit") (left = true), socket.close();
     });
-    socket.addEventListener("close", (event) => leave(event.code === 4409 ? 1 : 0, event.code === 4409 ? `tjorch: ${event.reason}` : "detached. The agent stays stopped until: tjorch session handback <task id> \"<note>\""));
+    socket.addEventListener("close", ({ reason }) => (left ? leave(0, `detached. The agent stays stopped until: tjorch session handback ${taskId} "<note>"`) : leave(1, `tjorch: ${reason || `the connection was lost. The program goes on; come back with: tjorch session attach ${taskId}`}`)));
     socket.addEventListener("error", () => {});
   });
 }

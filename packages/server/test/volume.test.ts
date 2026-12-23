@@ -1,6 +1,6 @@
 // What an app needs all the time stays fast after a year of work: 5,000 finished and 100 open tasks,
 // 500,000 turns and a million events.
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -14,16 +14,20 @@ const LIMIT_MS = 50;
 const MONTH_LIMIT_MS = 200;
 const YEAR_LIMIT_MS = 1500;
 
+let home: string;
 let server: Running;
 let api: TjorchClient;
 
 beforeAll(async () => {
-  const home = mkdtempSync(join(tmpdir(), "tjorch-volume-"));
+  home = mkdtempSync(join(tmpdir(), "tjorch-volume-"));
   server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: home }), maxParallel: 0, turnBudget: null, tickMs: 60_000, agents: { a: { command: "true" } }, log: () => {} });
   api = new TjorchClient({ url: server.url, token: server.operatorToken });
   fillWithAYear(server.engine, server.automations, "a", home);
 }, 120_000);
-afterAll(() => server?.close());
+afterAll(async () => {
+  await server?.close();
+  rmSync(home, { recursive: true, force: true }); // a quarter of a gigabyte, and /tmp may be memory
+});
 
 /** The median of several calls; the first may still find a cold cache. */
 async function measure(call: () => Promise<unknown>): Promise<number> {

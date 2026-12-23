@@ -6,34 +6,33 @@
  *   agent calls them with `Authorization: Turn <id>.<token>`, both from its environment.
  * - Every write (POST, DELETE) carries an `Idempotency-Key` header. Sending the same key again
  *   returns the first response and changes nothing; the same key with another request is a 409.
+ * - What a write takes is described in `requests.ts`; the server checks every body with the same schemas and refuses
+ *   a field it does not know. Values in the query are refused as well if they make no sense.
  * - Errors are `{ error, code }` with status 400 (invalid_input), 401 (unauthorized), 403 (forbidden),
- *   404 (not_found) or 409 (invalid_state, conflict, unfinished_children).
+ *   404 (not_found) or 409 (invalid_state, conflict, cursor_ahead, unfinished_children).
+ * - A stream carries a comment every 25 seconds. It ends for whoever may not see it any more, and the server lets go
+ *   of a client that takes nothing.
  */
 import type {
   AccountQuotas,
   AccountState,
   Actor,
   AgentState,
-  AnswerInput,
   AnswerResult,
   Attachment,
   Automation,
   AutomationRun,
   Checkout,
   Decision,
-  DecisionInput,
   DockInfo,
-  EndTurn,
   Entry,
   Finding,
   InstructionsText,
   LeftWorktree,
   Lock,
   Message,
-  NewAutomation,
   Identity,
   LoginInfo,
-  NewTask,
   OfferedAgent,
   OfferedPlugin,
   Page,
@@ -41,9 +40,7 @@ import type {
   Person,
   PluginState,
   Reference,
-  ReferenceInput,
   Session,
-  SnoozeInput,
   Space,
   TakeBackResult,
   Task,
@@ -242,9 +239,6 @@ export interface TaskResponse {
   decision: Decision | null;
 }
 
-/** POST /tasks */
-export type CreateTaskRequest = NewTask;
-
 /** GET /tasks/:id */
 export interface TaskDetail extends TaskResponse {
   /** Where the task writes, its worktrees included. */
@@ -313,20 +307,15 @@ export interface DocksResponse {
   docks: DockInfo[];
 }
 
-/** POST /tasks/:id/resume | stop | reopen | urgent | close | restart | assign | move → TaskResponse */
-export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean } | { command: "close"; reason?: string; /** What becomes of unfinished tasks created from it; needed if there are any. */ children?: "close" | "keep" } | { command: "restart" } | { command: "assign"; agent?: string; model?: string | null } | { command: "move"; space: string; docks?: string[] };
-
-/** POST /tasks/:id/attachments, GET /attachments/:id (the file itself). `data` is base64; at most 25 MB. */
-export interface NewAttachment {
-  name: string;
-  mediaType?: string;
-  data: string;
-}
+/** POST /tasks/:id/attachments, GET /attachments/:id (the file itself) */
 export interface AttachmentResponse {
   attachment: Attachment;
 }
 
-/** POST /tasks/:id/references links a task and says what is known; POST /references only says it. DELETE /tasks/:id/references { kind, id } */
+/**
+ * POST /tasks/:id/references links a task and says what is known; POST /references only says it, and is a 404 if no task you
+ * can see is about it. DELETE /tasks/:id/references { kind, id }. Each space has its own record of such a thing.
+ */
 export interface ReferenceResponse {
   reference: Reference;
 }
@@ -350,11 +339,6 @@ export interface DecisionResponse {
 }
 
 /** POST /decisions/answers: one or many; each gets its own result, all take effect after the same hold */
-export interface AnswersRequest {
-  answers: AnswerInput[];
-  /** How long the answers can be taken back. Default 8, at most 300 unless configured otherwise. */
-  holdSeconds?: number;
-}
 export interface AnswersResponse {
   results: AnswerResult[];
 }
@@ -364,31 +348,13 @@ export interface TakeBackResponse {
   results: TakeBackResult[];
 }
 
-/** POST /decisions/snooze: put questions off; POST /decisions/unsnooze { decisions } brings them back → { decisions } */
-export type SnoozeRequest = SnoozeInput & { decisions: number[] };
-
-/** POST /decisions/:id/revise → { decision }. `person` hands the question to somebody else. */
-export type ReviseDecisionRequest = Partial<DecisionInput> & { person?: string };
-
 /** GET /sessions/:id */
 export interface SessionResponse {
   session: Session;
   task: Task;
 }
 
-/** POST /sessions/:id/takeover → TaskResponse. `after_turn` (default) lets a running turn end first. */
-export interface TakeOverRequest {
-  when?: "now" | "after_turn";
-  /** Takes the session from the person who holds it, who has to be named. */
-  from?: string;
-}
-
-/** POST /sessions/:id/handback → TaskResponse. Ends the terminal; the note goes into the agent's next brief. */
-export interface HandBackRequest {
-  note: string;
-}
-
-/** GET /automations/:id; POST /automations; POST /automations/:id/enable | disable | update | duplicate | secret */
+/** GET /automations/:id; POST /automations; POST /automations/:id/enable | disable | update | duplicate | secret. Only operators set, change, copy or move a probe. */
 export interface AutomationDetail {
   automation: Automation;
   /** The latest, newest first. */
@@ -415,9 +381,6 @@ export interface WebhookResponse {
   outcome: AutomationRun["outcome"];
 }
 
-/** POST /automations/:id/update: `revision` is the one the edit was based on. */
-export type UpdateAutomationRequest = Partial<NewAutomation> & { revision: number };
-
 /** POST /automations/:id/run → { run } */
 export interface AutomationRunResponse {
   run: AutomationRun;
@@ -426,7 +389,8 @@ export interface AutomationRunResponse {
 /**
  * GET /events?after=&task=&limit= → the event log after the cursor.
  * With `Accept: text/event-stream` the response stays open: each event is one SSE message whose
- * `id` is the cursor, so `Last-Event-ID` resumes where the connection broke.
+ * `id` is the cursor, so `Last-Event-ID` resumes where the connection broke. A list ends early where it gets long (4 MB).
+ * A cursor after the last event is a 409 (cursor_ahead): the server was restored from a copy, so load everything anew.
  */
 export interface EventsResponse {
   events: TaskEvent[];
