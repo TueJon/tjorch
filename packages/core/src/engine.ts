@@ -10,7 +10,7 @@ import { Decisions, normalizeQuestion } from "./decisions.js";
 import { noDocks, type Docks } from "./docks.js";
 import { Holds } from "./holds.js";
 import { Instructions } from "./instructions.js";
-import { Lists } from "./lists.js";
+import { inSpaces, Lists } from "./lists.js";
 import { databaseFails, mend } from "./mend.js";
 import { newMarker } from "./process.js";
 import { finished, NEEDS_PERSON, Records } from "./records.js";
@@ -19,7 +19,7 @@ import { rowToTask, rowToWait } from "./rows.js";
 import { Spaces } from "./spaces.js";
 import { blank, hash } from "./store.js";
 import { checkResult, checkText, cut, TEXT_LIMITS } from "./texts.js";
-import { CommandError, type Actor, type Attachment, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Message, type NewTask, type Pause, type Session, type Space, type Task, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause } from "./types.js";
+import { CommandError, type Actor, type Attachment, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause } from "./types.js";
 
 export interface EngineOptions {
   /** The docks of this machine. */
@@ -163,7 +163,7 @@ export class Engine extends Records {
       if (by.kind === "agent" && space.id !== parent?.space) throw new CommandError("forbidden", `a child task stays in the space of its parent, "${parent?.space}"; only a person moves it`);
       const { agent, model } = this.agentFor(space, input);
       const docks = this.spaces.reach(space, input.docks);
-      const writes = normalizeWrites(input.writes, this.spaces.directoryOf(space.dock));
+      const writes = normalizeWrites(input.writes, this.spaces.directoryOf(space.dock), space.worktree);
       const at = this.stamp();
       const title = this.titleFor(input, by);
       const person = this.spaces.member(space, input.person?.trim() || this.personFor(space, parent?.person, by));
@@ -909,7 +909,7 @@ export class Engine extends Records {
     const paths = lockedPaths(task);
     if (this.one("select count(*) n from locks where task_id = ? and admitted = 1", task.id)!.n === paths.length) return null; // it is already in
     const others = this.all(
-      `select l.id, l.path, l.task_id, l.admitted, l.admitted or exists (select 1 from waits w where w.task_id = l.task_id and w.closed_at is null and w.kind = 'takeover') busy
+      `select l.id, l.path, l.task_id, l.since, l.admitted, l.admitted or exists (select 1 from waits w where w.task_id = l.task_id and w.closed_at is null and w.kind = 'takeover') busy
        from locks l where l.task_id != ? order by l.id`,
       task.id,
     );
@@ -918,7 +918,20 @@ export class Engine extends Records {
       return others.filter((o) => overlap(o.path as string, path) && (o.busy === 1 || ((own === undefined || (o.id as number) < own) && !this.waitsFor(o.task_id as number, task.id))));
     });
     if (!obstacles.length) return null;
-    return { reason: `task ${obstacles[0]!.task_id} is working in ${obstacles[0]!.path}`, soon: obstacles.every((o) => o.admitted === 1) };
+    return { reason: `task ${obstacles[0]!.task_id} is working in ${obstacles[0]!.path} since ${obstacles[0]!.since}`, soon: obstacles.every((o) => o.admitted === 1) };
+  }
+
+  /** Who keeps which checkout since when, and who waits for it; of one task, or of some spaces. */
+  locks({ task, spaces }: { task?: number; spaces?: string[] } = {}): Lock[] {
+    const [seen, ...values] = inSpaces("t.space_id", spaces) || ["1"];
+    const rows = this.all(`select l.path, l.since, t.id, t.title, t.state from locks l join tasks t on t.id = l.task_id where t.id = coalesce(?, t.id) and ${seen} order by l.id`, task ?? null, ...values);
+    const queue = rows.length ? this.queue() : [];
+    return rows.map(({ path, since, id, title, state }) => ({
+      path: path as string,
+      task: { id: id as number, title: title as string, state: state as TaskState },
+      since: since as string,
+      waiting: queue.filter((t) => t.id !== id && lockedPaths(t).some((other) => overlap(other, path as string))).map((t) => t.id),
+    }));
   }
 
   isAdmitted(taskId: number): boolean {
@@ -930,7 +943,7 @@ export class Engine extends Records {
     return this.tx(() => {
       const obstacle = this.inTheWay(task);
       if (obstacle) return this.setBlocked(task.id, obstacle.reason), false;
-      for (const path of lockedPaths(task)) this.run("insert into locks (path, task_id, admitted) values (?, ?, 1) on conflict (path, task_id) do update set admitted = 1", path, task.id);
+      for (const path of lockedPaths(task)) this.run("insert into locks (path, task_id, admitted, since) values (?, ?, 1, ?) on conflict (path, task_id) do update set admitted = 1", path, task.id, this.stamp());
       return true;
     });
   }

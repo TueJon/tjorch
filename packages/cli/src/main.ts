@@ -36,9 +36,10 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch task new "<goal>" [--agent <name>] [--model <name>] [--title <text>] [--parent <id>] [--project <name>] [--urgent] [--turns <n>] [--tokens <n>]
         [--space <id>]                           the space it lives in; default: your own
         [--dock <id> …]                          docks it needs besides those every task of the space has
-        [--writes <dir> …] [--worktree [--base <branch>]] [--read-only]
+        [--writes <dir> …] [--worktree [--base <branch>] | --in-place] [--read-only]
                                                  the checkouts it changes (default: this directory), locked for it until
-                                                 it is finished, or in a git worktree of its own
+                                                 it is finished, or in a git worktree of its own; the space says
+                                                 which of the two it is without either option
   tjorch task list [--state <state>[,<state>…]] [--space <id>] [--project <name>] [--all] [--limit <n>]
                                                  your unfinished tasks; done and closed ones only by --state; --all: everybody's
   tjorch task show <id>
@@ -69,11 +70,13 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch search <words> [--finished]             tasks, questions and automations; --finished: also what is over
   tjorch references                              what unfinished tasks are about, grouped
   tjorch waits                                   what tasks hang on, and since when
+  tjorch locks                                   which checkouts tasks keep for themselves, since when, and who waits for them
   tjorch space list
   tjorch space new <id> --entry <dock> [--with <dock> …] [--on-request <dock> …] [--member <person> …]
-        [--title <text>] [--agent <name> [--model <name>]] [--language <tag>]
+        [--title <text>] [--agent <name> [--model <name>]] [--language <tag>] [--worktree | --in-place]
                                                  where tasks live: every one starts in the entry dock and has those named by
-                                                 --with; one that asks for it gets those named by --on-request. Members see it
+                                                 --with; one that asks for it gets those named by --on-request. Members see it.
+                                                 --worktree: tasks work in a git worktree of their own unless they say otherwise
   tjorch space show|update <id> [the options of new]
   tjorch instructions show [--space <id>]        what tjorch tells every agent, besides its dock: the protocol, the text of the
                                                  installation and that of the space, with their sizes

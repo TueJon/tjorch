@@ -139,7 +139,7 @@ export class Automations {
       agent: this.engine.agentFor(space, input).agent,
       space: space.id,
       docks: input.docks ?? [],
-      writes: normalizeWrites(input.writes, this.engine.spaces.directoryOf(space.dock)), // a directory that does not exist is refused now, not at three in the morning
+      writes: normalizeWrites(input.writes, this.engine.spaces.directoryOf(space.dock), space.worktree), // a directory that does not exist is refused now, not at three in the morning
       probe: input.probe ?? null,
       purpose: text(input.purpose),
       scope: text(input.scope),

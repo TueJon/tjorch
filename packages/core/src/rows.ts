@@ -111,7 +111,7 @@ export function rowToDecision(r: Row): Decision {
 }
 
 export function rowToSpace(r: Row, members: string[]): Space {
-  return { id: r.id as string, title: r.title as string, owner: text(r.owner), members, dock: r.dock as string, docks: json(r.docks) ?? [], agent: text(r.agent), model: text(r.model), language: text(r.language), revision: r.revision as number, createdAt: r.created_at as string };
+  return { id: r.id as string, title: r.title as string, owner: text(r.owner), members, dock: r.dock as string, docks: json(r.docks) ?? [], agent: text(r.agent), model: text(r.model), language: text(r.language), worktree: r.worktree === 1, revision: r.revision as number, createdAt: r.created_at as string };
 }
 
 export function rowToMessage(r: Row): Message {

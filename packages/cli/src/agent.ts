@@ -26,7 +26,7 @@ export const TURN_HELP = `Inside a turn. End it with exactly one of these; the f
 
 While you work:
   tjorch turn checkpoint "<state and next steps>"   saves your notes; does not end the turn
-  tjorch task new "<goal>" [--title <text>] [--agent <name>] [--model <name>] [--urgent] [--dock <id> …] [--read-only | --writes <dir> … [--worktree]]
+  tjorch task new "<goal>" [--title <text>] [--agent <name>] [--model <name>] [--urgent] [--dock <id> …] [--read-only | --writes <dir> … [--worktree | --in-place]]
                                                     creates a child task; it writes where you do and has your docks unless you say otherwise
 
   tjorch turn attach <file>                         keeps a file with the task, for the person or as evidence

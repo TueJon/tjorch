@@ -3,7 +3,7 @@ import { childTask } from "./agent.js";
 
 import { AGENT_ONLY, client, inTurn, needCount, needId, needText, out, readFile, readOptions, UsageError } from "./context.js";
 import { PLACE_NAMES, PLACE_OPTIONS, readPlace } from "./place.js";
-import { describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
+import { describeLock, describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
 
 export async function taskCommand(command: string, args: string[]): Promise<number> {
   const { values, positionals } = readOptions(
@@ -80,7 +80,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       return 0;
     }
     case "show": {
-      const { task, wait, decision, checkouts, references, attachments, turns, children, messages, session, usage } = await api.task(needId(first));
+      const { task, wait, decision, checkouts, locks, references, attachments, turns, children, messages, session, usage } = await api.task(needId(first));
       out(`task ${task.id}: ${task.title}`);
       out(`state:     ${describeState(task, wait)}`);
       out(`agent:     ${task.agent}${task.model ? ` (${task.model})` : ""}   space: ${task.space}   docks: ${[task.dock, ...task.docks].join(", ")}   writes: ${describeWrites(task.writes)}`);
@@ -94,7 +94,8 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       if (task.closed) out(`${(task.closed.cause + ":").padEnd(11)}by ${describeActor(task.closed.by)}${task.closed.reason ? `: ${task.closed.reason}` : ""}`);
       out(`\ngoal:\n${task.goal}`);
       if (decision) (out(""), printDecision(decision, task));
-      for (const c of checkouts.filter((c) => c.branch)) out(`worktree:  ${c.path} on ${c.branch}`);
+      for (const c of checkouts.filter((c) => c.branch)) out(`worktree:  ${c.path} on ${c.branch}${c.outdated ? ` (made without what is new at origin: ${c.outdated})` : ""}`);
+      for (const l of locks) out(`keeps:     ${describeLock(l)}`);
       for (const r of references) out(`about:     ${r.kind} ${r.id}${r.state ? ` (${r.state})` : ""}${r.title ? ` ${r.title}` : ""}${r.url ? `  ${r.url}` : ""}`);
       for (const a of attachments) out(`file:      ${a.id}  ${a.name} (${a.size} bytes)`);
       const queued = messages.items.filter((m) => m.state === "queued");

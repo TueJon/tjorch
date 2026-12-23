@@ -51,16 +51,18 @@ export function overlap(a: string, b: string): boolean {
 /**
  * Gives the writes of a task their stored shape. Two directories of one repository are one checkout,
  * because git's index and branch are shared. `dock` is the directory of the task's entry dock. A
- * directory that does not exist is refused now, not when the task starts.
+ * directory that does not exist is refused now, not when the task starts. `worktree` is what the space says:
+ * a write that says nothing itself gets a worktree then, wherever there is git.
  */
-export function normalizeWrites(writes: WriteInput[] | undefined, dock: string): Write[] {
+export function normalizeWrites(writes: WriteInput[] | undefined, dock: string, worktree = false): Write[] {
   if (writes !== undefined && !Array.isArray(writes)) throw new CommandError("invalid_input", "writes must be a list");
   const result = (writes ?? [{ directory: "." }]).map((write): Write => {
     if (typeof write?.directory !== "string" || !write.directory.trim()) throw new CommandError("invalid_input", 'a write needs a directory; "." is that of the entry dock');
-    if (write.base && !write.worktree) throw new CommandError("invalid_input", "only a worktree has a base");
     const { path, git } = checkoutOf(canonicalDirectory(resolve(dock, write.directory)));
+    const own = write.worktree ?? (worktree && git);
+    if (write.base && !own) throw new CommandError("invalid_input", "only a worktree has a base");
     if (write.worktree && !git) throw new CommandError("invalid_input", `${path} is not a git repository, so the task cannot get a worktree of its own`);
-    return { directory: path, worktree: write.worktree === true, base: write.base?.trim() || null };
+    return { directory: path, worktree: own === true, base: write.base?.trim() || null };
   });
   const twice = result.find((w, i) => result.findIndex((other) => other.directory === w.directory) !== i);
   if (twice) throw new CommandError("invalid_input", `the task names the checkout ${twice.directory} twice`);

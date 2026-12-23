@@ -330,6 +330,8 @@ export interface Space {
   model: string | null;
   /** The language its people read, as a tag such as `de`; null when nothing is said about it. */
   language: string | null;
+  /** Its tasks change git repositories in a worktree of their own, unless they say otherwise. */
+  worktree: boolean;
   revision: number;
   createdAt: string;
 }
@@ -359,6 +361,7 @@ export interface NewSpace {
   agent?: string | null;
   model?: string | null;
   language?: string | null;
+  worktree?: boolean;
 }
 
 /** `revision` is the one the edit was based on. */
@@ -384,6 +387,15 @@ export interface Write {
 }
 
 export type WriteInput = Pick<Write, "directory"> & Partial<Write>;
+
+/** A checkout a task keeps for itself until it is finished. */
+export interface Lock {
+  path: string;
+  task: { id: number; title: string; state: TaskState };
+  since: string;
+  /** The queued tasks that want to change something there. */
+  waiting: number[];
+}
 
 /** Where a task really writes. */
 export interface Checkout {

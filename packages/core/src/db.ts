@@ -516,13 +516,17 @@ export const MIGRATIONS: string[] = [
   ) without rowid;
   `,
 
-  // Accounts that do not work, and notes.
+  // Accounts that do not work, notes, worktrees as a default, and since when a checkout is locked.
   `
   alter table accounts add column trouble text; -- why it is held, if not for its quota: {text, since}
   alter table accounts add column failures integer not null default 0; -- in a row, at the provider
   alter table accounts add column failed_at text;
 
   alter table messages add column wake integer not null default 1; -- 0: a note that starts no turn
+
+  alter table spaces add column worktree integer not null default 0; -- tasks get a worktree unless they say otherwise
+  alter table locks add column since text not null default '';
+  update locks set since = coalesce((select min(started_at) from turns where task_id = locks.task_id), '');
   `,
 ];
 

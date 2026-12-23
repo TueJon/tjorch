@@ -79,6 +79,7 @@ export function createApi(options: ApiOptions): Server {
   const detail = (taskId: number): TaskDetail => ({
     ...answer(taskId),
     checkouts: options.checkouts.of(engine.getTask(taskId)),
+    locks: engine.locks({ task: taskId }),
     references: references.of(taskId),
     attachments: attachments.of(taskId),
     turns: lists.turns(taskId, { limit: 20 }),
@@ -238,6 +239,7 @@ export function createApi(options: ApiOptions): Server {
     commands[r.params.command!]!();
     return answer(id(r));
   });
+  route("GET", "/locks", (r) => ({ locks: engine.locks({ spaces: seen(r) }) }));
   route("GET", "/references", (r) => references.groups({ kind: text(r, "kind"), state: text(r, "state"), finished: r.query.get("finished") === "true", spaces: seen(r) }, paging(r)));
   route("POST", "/references", ({ body, by }) => ({ reference: references.update(body, by) }));
 

@@ -27,6 +27,7 @@ import type {
   Entry,
   Finding,
   InstructionsText,
+  Lock,
   Message,
   NewAutomation,
   Identity,
@@ -224,6 +225,8 @@ export type CreateTaskRequest = NewTask;
 export interface TaskDetail extends TaskResponse {
   /** Where the task writes, its worktrees included. */
   checkouts: Checkout[];
+  /** The checkouts it keeps for itself now, and who waits for them. */
+  locks: Lock[];
   references: Reference[];
   attachments: Attachment[];
   /** The latest, newest first; their own routes have the rest. */
@@ -236,6 +239,11 @@ export interface TaskDetail extends TaskResponse {
   takeOverRequestedBy: string | null;
   /** Turns and tokens of this task and the tasks created from it. */
   usage: { turns: number; tokens: number };
+}
+
+/** GET /locks: the checkouts tasks of your spaces keep for themselves, the oldest first */
+export interface LocksResponse {
+  locks: Lock[];
 }
 
 /** GET /spaces: those you are a member of, your own first */

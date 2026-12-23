@@ -132,7 +132,7 @@ function taskRow(task, wait) {
 }
 
 async function taskView(id) {
-  const { task, wait, decision, references, attachments, turns: { items: turns }, children: { items: children }, messages: { items: messages }, session } = await api("GET", `/tasks/${id}`);
+  const { task, wait, decision, locks, references, attachments, turns: { items: turns }, children: { items: children }, messages: { items: messages }, session } = await api("GET", `/tasks/${id}`);
   const act = (path, body) => async () => {
     await api("POST", `/tasks/${id}/${path}`, body ?? {});
     render();
@@ -232,6 +232,10 @@ async function taskView(id) {
     (references.length > 0 || attachments.length > 0) && [
       h("h2", null, "About"),
       h("div", { class: "panel" }, references.map((r) => h("a", { class: "row", href: r.url ?? "#", target: "_blank", rel: "noreferrer" }, h("span", { class: "title" }, `${r.kind} ${r.id} ${r.title ?? ""}`), r.state && h("span", { class: "badge" }, r.state))), attachments.map((a) => h("div", { class: "row" }, h("span", { class: "title" }, a.name), h("span", { class: "sub" }, `${Math.ceil(a.size / 1000)} KB`)))),
+    ],
+    locks.length > 0 && [
+      h("h2", null, "Keeps for itself"),
+      h("div", { class: "panel" }, locks.map((l) => h("div", { class: "row" }, h("span", { class: "title" }, l.path), h("span", { class: "sub" }, `since ${ago(l.since)}${l.waiting.length ? `; ${count(l.waiting.length, "task")} waiting: ${l.waiting.map((n) => `#${n}`).join(", ")}` : ""}`)))),
     ],
     h("h2", null, "Goal"),
     h("div", { class: "panel box text" }, task.goal),

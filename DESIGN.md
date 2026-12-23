@@ -202,7 +202,8 @@ person at the terminal of a session. Who starts gets a checkout before anything 
 if nothing comes of it. With `worktree` a task gets a git worktree on the branch
 `tjorch/task-<id>` instead, starting from its parent's branch, the default branch or a named base; a worktree
 with uncommitted work is never removed. Before it is made, `origin` is fetched, for 20 seconds at most. If that fails,
-the task starts from what is there and its brief says so.
+the task starts from what is there and its brief says so. A space can make worktrees the default for its tasks;
+`--in-place` is the exception then. `tjorch locks` shows who keeps which checkout since when, and who waits for it.
 
 ## What starts, and when
 

@@ -2,10 +2,11 @@ import { parseArgs } from "node:util";
 import type { Actor } from "@tjorch/client";
 import { stringify } from "smol-toml";
 import { describeActor } from "@tjorch/core";
+import { describeLock } from "./print.js";
 import { quotasCommand, usageCommand } from "./usage.js";
 import { AGENT_ONLY, client, inTurn, needText, out, UsageError } from "./context.js";
 
-export const OVERVIEW = ["agents", "waits", "docks", "status", "usage", "quotas", "events", "release", "pause", "unpause", "search", "references"];
+export const OVERVIEW = ["agents", "waits", "locks", "docks", "status", "usage", "quotas", "events", "release", "pause", "unpause", "search", "references"];
 
 /** Commands of one word: what is going on, all in all. */
 export async function overviewCommand(command: string, args: string[]): Promise<number> {
@@ -18,6 +19,12 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       items.sort((x, y) => (x.since < y.since ? -1 : 1));
       if (!items.length) out("nothing is waiting");
       for (const w of items) out(`task${w.tasks.length > 1 ? "s" : ""} ${w.tasks.join(", ")}: ${w.sentence} (since ${w.since})`);
+      return 0;
+    }
+    case "locks": {
+      const { locks } = await api.locks();
+      if (!locks.length) out("no checkout is locked");
+      for (const l of locks) out(`task ${l.task.id} (${l.task.state}) "${l.task.title}" keeps ${describeLock(l)}`);
       return 0;
     }
     case "docks": {

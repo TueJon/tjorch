@@ -52,7 +52,7 @@ describe("dispatcher", () => {
     await until(() => order().length === 2, "two starts");
     expect(order().sort()).toEqual([`start ${one.id}`, `start ${other.id}`]);
     await until(() => engine.getTask(two.id).blocked !== null, "the reason");
-    expect(engine.getTask(two.id)).toMatchObject({ state: "queued", blocked: `task ${one.id} is working in ${one.dock}` });
+    expect(engine.getTask(two.id)).toMatchObject({ state: "queued", blocked: expect.stringContaining(`task ${one.id} is working in ${one.dock} since 20`) });
     finish(one.id);
     await until(() => order().includes(`start ${two.id}`), "the second task in the same checkout");
     expect(engine.getTask(two.id).blocked).toBeNull();
@@ -142,7 +142,7 @@ describe("trouble in the dispatcher itself", () => {
     await sleep(100);
     expect(engine.getTurn(claim.turn.id).endedAt).toBeNull();
     expect(engine.getTask(task.id)).toMatchObject({ state: "running", blocked: "its last turn ended with the server, but not all it started: the running processes cannot be listed: no ps" });
-    expect(engine.getTask(same.id).blocked).toBe(`task ${task.id} is working in ${task.dock}`);
+    expect(engine.getTask(same.id).blocked).toContain(`task ${task.id} is working in ${task.dock}`);
     expect(engine.leftoverMarkers()).toContain(claim.marker);
     answer = () => ({ killed: 1, left: [] });
     await until(() => engine.getTurn(claim.turn.id).endedAt !== null, "the recovery");
@@ -212,6 +212,22 @@ describe("locks", () => {
     await until(() => order().includes(`start ${two.id}`), "the task with both");
   });
 
+  it("can be looked up: who keeps one, since when, and who waits for it", () => {
+    const { engine, create, ws } = setup();
+    const [holder, next, apart] = [create("same"), create("same"), create("other")];
+    const before = new Date().toISOString();
+    for (const task of [holder, next, apart]) engine.lockCheckouts(engine.getTask(task.id));
+    const [lock, other] = engine.locks();
+    expect(lock).toMatchObject({ path: ws("same"), task: { id: holder.id, title: "g", state: "queued" }, waiting: [next.id] });
+    expect(lock!.since >= before && lock!.since <= new Date().toISOString()).toBe(true);
+    expect(other).toMatchObject({ path: ws("other"), waiting: [] });
+    expect(engine.locks({ task: holder.id })).toEqual([lock]);
+    expect(engine.locks({ spaces: [] })).toEqual([]);
+    expect(engine.getTask(next.id).blocked).toBe(`task ${holder.id} is working in ${ws("same")} since ${lock!.since}`);
+    engine.close(holder.id, null, jo);
+    expect(engine.locks({ task: holder.id })).toEqual([]);
+  });
+
   it("let those in whom the holder waits for, and the holder comes first again when it is woken", () => {
     const { engine, create } = setup();
     const parent = create("same");
@@ -254,7 +270,7 @@ describe("one writer per checkout", () => {
     await until(() => engine.one("select 1 from locks where admitted = 1") !== undefined, "the child being prepared");
     engine.run("update waits set until = '2020-01-01' where task_id = ?", parent.id);
     await until(() => engine.getTask(parent.id).blocked !== null, "the parent to be woken by its deadline");
-    expect(engine.getTask(parent.id)).toMatchObject({ state: "queued", blocked: `task ${child.id} is working in ${ws("repo")}` });
+    expect(engine.getTask(parent.id)).toMatchObject({ state: "queued", blocked: expect.stringContaining(`task ${child.id} is working in ${ws("repo")}`) });
     expect(engine.claim(parent.id, { adapter: "generic", account: "a", cwd: "/" })).toBeNull(); // whoever asks
     release();
     await until(() => started.length === 1, "the start");
@@ -387,7 +403,7 @@ describe("docks", () => {
     await make({ maxParallel: 2, answerTimeoutMs: 80 }).start();
     await until(() => order().includes(`start ${fine.id}`), "the task behind the two that hang");
     expect(engine.activeWait(one.id)!.reason).toBe("could not start: agentdock (open) did not answer within 0.08 seconds");
-    expect(engine.activeWait(two.id)!.kind).toBe("person");
+    await until(() => engine.activeWait(two.id)?.kind === "person", "the second one that hangs");
   });
 
   it("does not start an agent whose turn was stopped while its command was being prepared", async () => {
