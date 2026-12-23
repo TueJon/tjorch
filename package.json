@@ -6,7 +6,8 @@
   "scripts": {
     "build": "pnpm -r build",
     "test": "vitest run",
-    "typecheck": "tsc -b && tsc -p tsconfig.test.json"
+    "typecheck": "tsc -b && tsc -p tsconfig.test.json",
+    "load-test": "node scripts/load-test.ts"
   },
   "devDependencies": {
     "@types/node": "^24",
