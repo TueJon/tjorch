@@ -170,12 +170,15 @@ export interface PauseResponse {
 }
 
 /**
- * GET /health, without the prefix of the API and open to everybody, for whoever watches the server from outside.
- * The status is 200 when `ready`, otherwise 503: while the server starts, and when tasks have not been looked
- * through for a minute.
+ * GET /health and GET /alive, without the prefix of the API and open to everybody, for whoever watches the server from
+ * outside. The status of /health is 200 when `ready`, otherwise 503: while the server starts, when tasks have not been
+ * looked through for a minute, and when the disk is too full for turns or takes nothing at all. /alive answers the same
+ * with 200 in every case. When it does not answer, a restart helps; when only `ready` is false, somebody has to look.
  */
 export interface HealthResponse {
   ready: boolean;
+  /** Why it is not ready. */
+  reason: string | null;
   build: string;
   /** Seconds since the tasks were last looked through without an error; null before the first time. */
   tickAgeSeconds: number | null;

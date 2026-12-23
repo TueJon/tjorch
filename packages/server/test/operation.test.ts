@@ -53,7 +53,35 @@ describe("GET /health", () => {
     const { url, api } = await start();
     const { status, body } = await health(url);
     expect(status).toBe(200);
-    expect(body).toEqual({ ready: true, build: (await api.status()).build, tickAgeSeconds: 0 });
+    expect(body).toEqual({ ready: true, reason: null, build: (await api.status()).build, tickAgeSeconds: 0 });
+  });
+
+  it("says 503 and why while the disk has too little room for turns or takes nothing, and /alive says 200 all the same", async () => {
+    const { url, home, create, engine, api, logs } = await start({ minFreeGb: 2 });
+    const not = async (reason: string) => {
+      await until(async () => (await health(url)).status === 503, reason);
+      expect((await health(url)).body).toMatchObject({ ready: false, reason });
+      expect((await health(url)).body.reason).not.toContain(home);
+      const alive = await fetch(`${url}/alive`);
+      expect([alive.status, await alive.json()]).toMatchObject([200, { ready: false, reason }]);
+    };
+    disk.free = 1;
+    await not("the disk is nearly full, so no turn starts");
+    disk.free = 100;
+    await until(async () => (await health(url)).status === 200, "room");
+
+    mkdirSync(join(home, "write-test")); // whatever the reason is, the file that is tried cannot be written
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 11_000 });
+    await not("nothing can be written to the disk: EISDIR: illegal operation on a directory");
+    expect((await api.status()).blocked).toContain(`nothing can be written to ${home}`);
+    const task = create();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(engine.getTask(task).state).toBe("queued");
+    rmSync(join(home, "write-test"), { recursive: true });
+    await until(() => engine.getTask(task).state === "running", "the turn");
+    expect((await health(url)).status).toBe(200);
+    expect(readdirSync(home)).not.toContain("write-test");
+    expect(logs.filter((l) => l.includes("nothing can be written"))).toHaveLength(1);
   });
 
   it("says 503 once the tasks have not been looked through for a minute, and 200 when they are again", async () => {

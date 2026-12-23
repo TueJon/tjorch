@@ -20,14 +20,18 @@ What the service does not find on its `PATH` your agents do not find either. `tj
 
 ```sh
 curl -s http://127.0.0.1:4580/health
-{"ready":true,"build":"0.1.0+1a2b3c4","tickAgeSeconds":0}
+{"ready":true,"reason":null,"build":"0.1.0+1a2b3c4","tickAgeSeconds":0}
 ```
 
 This needs no login. The status is 200 when the server has looked through its tasks without an error in the last
-minute, and 503 otherwise, also while it is starting. `build` is the commit the running server was built from. Like
-everything else it is answered only under the server's own address and the `publicUrls`.
+minute and its disk has room for turns, and 503 otherwise, also while it is starting; `reason` says why. `build` is the
+commit the running server was built from. Like everything else it is answered only under the server's own address and the
+`publicUrls`.
 
-`ready` does not mean that turns start; for that see the next section.
+`/alive` gives the same answer, always with the status 200. That is the address for whatever restarts the server
+when it does not answer, such as the health check of a container: a restart makes no room on a disk.
+
+`ready` does not mean that turns start: somebody may have paused them, or an account may not work. For that see the next section.
 
 ## Why does nothing start?
 
@@ -37,6 +41,7 @@ everything else it is answered only under the server's own address and the `publ
 |---|---|---|
 | `PAUSED by …` | somebody has paused everything | `tjorch unpause` |
 | `NO TURN STARTS: only … GB are free` | the disk is nearly full ([below](#disk)) | by itself, when there is room |
+| `NO TURN STARTS: nothing can be written to …` | the disk is full, read-only or out of inodes | by itself, when it can be written again |
 | `NO TURN STARTS: the server stops …` | an operator has asked for a stop | with the stop |
 | `… used up until …` | the quota of an account is used up | by itself, or with `tjorch release <account>` after you have bought more |
 | `… NEEDS YOU since …` | an account does not work: its login or bill was refused, or its provider is down | one turn an hour tries it; `tjorch release <account>` once it works again |

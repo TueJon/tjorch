@@ -58,6 +58,20 @@ describe("API v1", () => {
     expect((await raw("GET", "/status")).status).toBe(200);
   });
 
+  it("answers HEAD like GET, without the body and without a stream that never ends", async () => {
+    const { server, raw } = await start();
+    const head = async (path: string, headers = {}) => {
+      const res = await fetch(server.url + path, { method: "HEAD", headers: { authorization: `Bearer ${server.operatorToken}`, ...headers } });
+      return [res.status, res.headers.get("content-type"), await res.text()];
+    };
+    expect(await head("/")).toEqual([200, "text/html; charset=utf-8", ""]);
+    expect(await head("/health")).toEqual([200, "application/json", ""]);
+    expect(await head("/api/v1/tasks")).toEqual([200, "application/json", ""]);
+    expect(await head("/api/v1/events", { accept: "text/event-stream" })).toEqual([200, "application/json", ""]);
+    expect((await head("/api/v1/tasks/999"))[0]).toBe(404);
+    expect((await raw("HEAD", "/tasks", { token: "wrong" })).status).toBe(401);
+  });
+
   it("refuses every write without a request key", async () => {
     const { raw, directory } = await start();
     const res = await raw("POST", "/tasks", { body: { goal: "g", agent: "slow" } });
