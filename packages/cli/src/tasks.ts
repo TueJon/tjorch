@@ -1,7 +1,7 @@
 import { describeActor } from "@tjorch/core";
 import { childTask } from "./agent.js";
 
-import { AGENT_ONLY, client, inTurn, needCount, needId, needText, out, readFile, readOptions, UsageError } from "./context.js";
+import { AGENT_ONLY, CHILDREN_OPTIONS, client, endWithChildren, inTurn, needCount, needId, needText, out, readFile, readOptions, UsageError } from "./context.js";
 import { PLACE_NAMES, PLACE_OPTIONS, readPlace } from "./place.js";
 import { describeLock, describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
 
@@ -20,8 +20,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       urgent: { type: "boolean" },
       off: { type: "boolean" },
       "no-wake": { type: "boolean" },
-      "with-children": { type: "boolean" },
-      "keep-children": { type: "boolean" },
+      ...CHILDREN_OPTIONS,
       turns: { type: "string" },
       tokens: { type: "string" },
       state: { type: "string" },
@@ -154,15 +153,10 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       out(`task ${task.id} is in the space ${task.space} now and starts anew in ${task.dock}`);
       return 0;
     }
-    case "close": {
-      if (values["with-children"] && values["keep-children"]) throw new UsageError("--with-children and --keep-children are opposites");
-      const children = values["with-children"] ? "close" : values["keep-children"] ? "keep" : undefined;
-      await api.taskCommand(needId(first), { command: "close", reason: second, children }).catch((err) => {
-        throw err.code === "unfinished_children" ? new UsageError(`${err.message} Repeat it with --with-children or --keep-children`) : err;
-      });
+    case "close":
+      await endWithChildren(values, (children) => api.taskCommand(needId(first), { command: "close", reason: second, children }));
       out("task closed without a result");
       return 0;
-    }
     case "reopen":
       await api.taskCommand(needId(first), { command: "reopen", instructions: needText(second, "instructions") });
       out("task reopened");

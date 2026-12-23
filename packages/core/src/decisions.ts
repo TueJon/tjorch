@@ -72,7 +72,9 @@ export class Decisions {
         this.mayDecide(d, by);
         if (blank(item.option) && blank(item.text) && item.reject !== true) throw new CommandError("invalid_input", `decision ${d.id}: an answer needs an option, a text or a rejection`);
         if (!blank(item.option) && item.reject) throw new CommandError("invalid_input", `decision ${d.id}: a rejection chooses no option`);
+        if (item.children !== undefined && !item.reject) throw new CommandError("invalid_input", `decision ${d.id}: only a rejection says what becomes of child tasks`);
         const applies = d.closedAt === null && d.revision === Number(item.revision);
+        if (applies && !d.answer && item.reject) engine.askAboutChildren(d.taskId, item.children);
         if (applies && !blank(item.option) && !d.options.some((o) => o.id === item.option)) {
           throw new CommandError("invalid_input", `decision ${d.id} has no option "${item.option}"; options: ${d.options.map((o) => o.id).join(", ") || "none, answer with a text"}`);
         }
@@ -81,7 +83,7 @@ export class Decisions {
         const d = engine.getDecision(Number(item.decision)); // read again: an earlier item of this batch may have answered it
         if (d.answer) return { decision: d.id, result: "already_answered", current: d };
         if (d.closedAt !== null || d.revision !== Number(item.revision)) return { decision: d.id, result: "changed", current: d };
-        this.hold(d, { option: blank(item.option) ? null : item.option, text: blank(item.text) ? null : item.text.trim(), reject: item.reject === true, by }, holdSeconds);
+        this.hold(d, { option: blank(item.option) ? null : item.option, text: blank(item.text) ? null : item.text.trim(), reject: item.reject === true, children: item.children, by }, holdSeconds);
         return { decision: d.id, result: "answered", current: d };
       });
       this.applyDue();
@@ -133,8 +135,9 @@ export class Decisions {
     const answer = d.answer!;
     engine.run("update decisions set closed_at = ? where id = ?", engine.stamp(), d.id);
     engine.emit(d.taskId, null, answer.by, "decision.answered", { decisionId: d.id, answer, ...(evidence === undefined ? {} : { evidence }) });
-    if (answer.reject) engine.finish(d.taskId, { state: "closed", cause: "rejected", by: answer.by, reason: answer.text ?? `rejected: ${d.title}` });
-    else engine.wake(engine.activeWait(d.taskId)!, answer.by, "answered");
+    if (!answer.reject) return engine.wake(engine.activeWait(d.taskId)!, answer.by, "answered");
+    engine.finish(d.taskId, { state: "closed", cause: "rejected", by: answer.by, reason: answer.text ?? `rejected: ${d.title}` });
+    if (answer.children === "close") engine.closeChildren(d.taskId, answer.text ?? `task ${d.taskId} was rejected`, answer.by);
   }
 
   /** Answers whose hold is over and whose premise has to be checked now. */

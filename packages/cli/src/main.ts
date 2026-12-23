@@ -68,7 +68,8 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch decision show <id>                      with its evidence
   tjorch decision answer <id>@<revision>=<option or text> […]   answer one or many in one go; the revision
                                                  is the one the list showed, so an answer never lands on a changed question
-  tjorch decision reject <id>@<revision> ["<why>"]   you do not want this done: the task is closed
+  tjorch decision reject <id>@<revision> ["<why>"] [--with-children | --keep-children]
+                                                 you do not want this done: the task is closed, as by \`tjorch task close\`
   tjorch decision take-back <id>@<revision> […]  take answers back within the seconds before they take effect
   tjorch decision later <id> […] --until <time> | --for-task <id> | --check <name> [--arg key=value] [--reason <text>]
   tjorch decision now <id> […]                   bring questions back that you put off

@@ -238,6 +238,8 @@ export interface Answer {
   text: string | null;
   /** The person does not want this done: the task is closed, and whoever waits for it learns that. */
   reject: boolean;
+  /** With a rejection: what becomes of unfinished tasks created from the task. */
+  children?: "close" | "keep";
   by: Actor;
   at: string;
   /** From then on it cannot be taken back. */
@@ -251,6 +253,8 @@ export interface AnswerInput {
   option?: string;
   text?: string;
   reject?: boolean;
+  /** With a rejection, which closes the task: what becomes of unfinished tasks created from it; needed if there are any. */
+  children?: "close" | "keep";
 }
 
 /** `changed`: the decision was changed or withdrawn after it was shown; nothing was applied. */

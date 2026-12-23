@@ -88,8 +88,8 @@ read (after a mistake in an earlier version, or an edit by hand) is emptied when
 in the way. The event `record.mended` keeps what stood there. If the database itself does not answer, nobody is asked
 and everything is tried again.
 
-**A task with unfinished children** is done only if the agent says why they go on without it. Whoever closes one
-is asked once whether all that was created from it is closed too.
+**A task with unfinished children** is done only if the agent says why they go on without it. Whoever closes one, or
+rejects its question, is asked once whether all that was created from it is closed too.
 
 ## Waits
 

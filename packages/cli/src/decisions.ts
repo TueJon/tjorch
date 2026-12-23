@@ -1,5 +1,5 @@
 import type { AnswerInput, DecisionQuery } from "@tjorch/client";
-import { AGENT_ONLY, belongs, client, inTurn, needId, out, parseTime, readArgs, readOptions, UsageError } from "./context.js";
+import { AGENT_ONLY, belongs, CHILDREN_OPTIONS, client, endWithChildren, inTurn, needId, out, parseTime, readArgs, readOptions, UsageError } from "./context.js";
 import { printDecision } from "./print.js";
 
 /** `<id>@<revision>`, as `decision list` shows it, and what follows after `=`. */
@@ -28,11 +28,11 @@ async function send(answers: AnswerInput[]): Promise<number> {
 
 export async function decisionCommand(command: string, args: string[]): Promise<number> {
   if (inTurn()) throw new UsageError(`${AGENT_ONLY}; decisions are answered by a person`);
-  const { values, positionals } = readOptions("decision", command, args, { until: { type: "string" }, "for-task": { type: "string" }, check: { type: "string" }, arg: { type: "string", multiple: true }, reason: { type: "string" }, state: { type: "string" }, all: { type: "boolean" } }, {
+  const { values, positionals } = readOptions("decision", command, args, { until: { type: "string" }, "for-task": { type: "string" }, check: { type: "string" }, arg: { type: "string", multiple: true }, reason: { type: "string" }, state: { type: "string" }, all: { type: "boolean" }, ...CHILDREN_OPTIONS }, {
     list: [0, "state", "all"],
     show: [1],
     answer: [Infinity],
-    reject: [2],
+    reject: [2, "with-children", "keep-children"],
     "take-back": [Infinity],
     later: [Infinity, "until", "for-task", "check", "arg", "reason"],
     now: [Infinity],
@@ -67,7 +67,7 @@ export async function decisionCommand(command: string, args: string[]): Promise<
     }
     case "reject": {
       const { decision, revision } = readRef(positionals[0] ?? "", "<decision id>@<revision>");
-      return send([{ decision, revision, reject: true, text: positionals[1] }]);
+      return endWithChildren(values, (children) => send([{ decision, revision, reject: true, text: positionals[1], children }]));
     }
     case "take-back": {
       if (!positionals.length) throw new UsageError("expected one or more <decision id>@<revision>");

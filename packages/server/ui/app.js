@@ -159,14 +159,15 @@ async function taskView(id) {
     );
   };
 
-  /** One question about all that was created from it. */
-  const closeTask = async () => {
-    if (!confirm("Close this task without a result?")) return;
-    await act("close")().catch((err) => {
+  /** Ends the task without a result, with one question about all that was created from it. */
+  const endTask = async (send) => {
+    await send({}).catch((err) => {
       if (err.code !== "unfinished_children") throw err;
-      return act("close", { children: confirm(`${err.message}\n\nOK closes them too, Cancel lets them go on.`) ? "close" : "keep" })();
+      return send({ children: confirm(`${err.message}\n\nOK closes them too, Cancel lets them go on.`) ? "close" : "keep" });
     });
+    render();
   };
+  const closeTask = () => confirm("Close this task without a result?") && endTask((more) => api("POST", `/tasks/${id}/close`, more));
 
   let needs = null;
   if (decision) {
@@ -193,7 +194,7 @@ async function taskView(id) {
         : [
             d.options.map((o) => h("div", { class: "options" }, h("button", { class: o.recommended ? "primary" : "", onclick: async () => (await answer({ option: o.id }), render()) }, o.recommended ? `${o.label} (recommended)` : o.label), h("span", null, o.effect))),
             textForm(d.options.length ? "Or answer in your own words" : "Your answer", "Answer", (text) => answer({ text })),
-            h("div", { class: "options" }, h("button", { class: "danger", onclick: async () => (await answer({ reject: true }), render()) }, "Reject: do not do this")),
+            h("div", { class: "options" }, h("button", { class: "danger", onclick: () => endTask((more) => answer({ reject: true, ...more })) }, "Reject: do not do this")),
           ],
     );
   } else if (task.state === "waiting" && wait?.kind === "takeover") {
