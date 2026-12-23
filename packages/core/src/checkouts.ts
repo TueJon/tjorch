@@ -36,10 +36,13 @@ export function directoryContext(directories: string[] = []): ContextProvider {
   };
 }
 
+/** As git sees it: a file that points to the repository, or a directory with a HEAD. Sandboxes leave empty `.git` directories behind. */
+const isCheckout = (dir: string): boolean => existsSync(join(dir, ".git", "HEAD")) || (statSync(join(dir, ".git"), { throwIfNoEntry: false })?.isFile() ?? false);
+
 /** The root of the git checkout a directory is in, or the directory itself outside of git. */
 function checkoutOf(directory: string): { path: string; git: boolean } {
   for (let dir = directory; ; dir = dirname(dir)) {
-    if (existsSync(join(dir, ".git"))) return { path: dir, git: true };
+    if (isCheckout(dir)) return { path: dir, git: true };
     if (dir === dirname(dir)) return { path: directory, git: false };
   }
 }

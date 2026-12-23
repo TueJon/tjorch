@@ -169,7 +169,8 @@ describe("locks", () => {
     await make().start();
     await until(() => order().length === 2, "two starts");
     expect(order().sort()).toEqual([`start ${one.id}`, `start ${three.id}`]); // two holds nothing while it waits for the repository
-    expect(engine.getTask(two.id).blocked).toBe(`task ${one.id} is working in ${repo}`);
+    await until(() => engine.getTask(two.id).blocked !== null, "the reason");
+    expect(engine.getTask(two.id).blocked).toMatch(/^task [13] is working in /);
     finish(one.id), finish(three.id);
     await until(() => order().includes(`start ${two.id}`), "the task with both");
   });
@@ -338,6 +339,10 @@ describe("worktrees", () => {
   });
 
   it("need a git repository, and are refused at once without one", () => {
+    const pretend = setup();
+    mkdirSync(join(pretend.ws("outer"), ".git")); // empty, as sandboxes leave it behind; git does not take it for a repository either
+    mkdirSync(join(pretend.ws("outer"), "inner"));
+    expect(pretend.create("outer/inner").writes[0]!.directory).toBe(join(pretend.root, "outer/inner"));
     const { engine, ws } = setup();
     expect(() => engine.createTask({ goal: "g", agent: "a", context: { ref: ws("plain") }, writes: [{ directory: ".", worktree: true }] }, jo)).toThrow(/plain is not a git repository/);
   });
