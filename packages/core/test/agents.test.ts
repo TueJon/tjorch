@@ -26,7 +26,7 @@ describe("an agent", () => {
 
   it("is not logged in when its program finds no login, whatever the exit code; one that cannot be asked is not judged", async () => {
     const { known, program } = setup({ opencode: { adapter: "opencode", command: "opencode" }, mine: { command: "mine" }, asks: { command: "mine", login: "mine enter", loginCheck: ["whoami"] }, slow: { command: "slow", loginCheck: ["x"] } });
-    program("opencode", "echo '[]'");
+    program("opencode", "[ $1 = run ] && echo --standalone || echo '[]'");
     program("mine", "exit 1");
     program("slow", "exec sleep 5");
     const [opencode, mine, asks, slow] = await known.list();
@@ -34,9 +34,18 @@ describe("an agent", () => {
     expect(mine).toMatchObject({ title: null, accounts: [{ loggedIn: null }], usable: true, problem: null });
     expect(asks).toMatchObject({ accounts: [{ loggedIn: false }], problem: "not logged in; a person does that with: mine enter" });
     expect(slow).toMatchObject({ accounts: [{ loggedIn: null }], usable: true });
-    program("opencode", "echo '[{\"id\":\"acme\"}]'");
+    program("opencode", "[ $1 = run ] && echo --standalone || echo '[{\"id\":\"acme\"}]'");
     expect((await known.list())[0]!.accounts[0]!.loggedIn).toBe(false); // for a minute
     expect((await known.list(true))[0]!.accounts[0]!.loggedIn).toBe(true); // asked anew
+  });
+
+  it("is called too old, not logged out, when it does not know what tjorch needs of it", async () => {
+    const { known, program } = setup({ opencode: { adapter: "opencode", command: "opencode" } });
+    // OpenCode 1: an option it does not know makes it print its help and end with 1.
+    program("opencode", 'case "$*" in "run --help") echo "  --auto  approve";; *) echo "opencode auth list" >&2; exit 1;; esac');
+    expect((await known.list())[0]).toMatchObject({ usable: false, accounts: [{ loggedIn: null }], problem: "too old: tjorch needs OpenCode 2 (on npm: @opencode/cli) or newer" });
+    program("opencode", 'case "$*" in "run --help") echo "  --standalone  alone";; *) echo "[{}]";; esac');
+    expect((await known.list(true))[0]).toMatchObject({ usable: true, accounts: [{ loggedIn: true }], problem: null });
   });
 
   it("is not usable while its account is used up", async () => {
