@@ -131,7 +131,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const engine = new Engine(db, { attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, neverByRule: options.neverByRule, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   const token = operatorToken(options.dataDir);
   const login = options.login ?? "password";
-  const authentication = new Authentication(new People(engine, login), login, { token, person: engine.operator }, log);
+  const allowed = new AllowedHosts(options.publicUrls);
+  const authentication = new Authentication(new People(engine, login), login, { token, person: engine.operator }, allowed, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
   checks.register("git:commit", gitCommitCheck);
   const automations = new Automations(engine);
@@ -144,7 +145,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
   let dispatcher!: Dispatcher;
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
 
-  const allowed = new AllowedHosts(options.publicUrls);
   const api: Server = createApi({
     engine,
     automations,

@@ -5,14 +5,16 @@
 export class AllowedHosts {
   /** From the host to the address a browser uses for it. */
   private origins = new Map<string, string>();
+  /** The addresses themselves: http and https of the same host are two, and only one of them may be ours. */
+  private readonly pages = new Set<string>();
 
   /** `publicUrls`: under which addresses a proxy, a tunnel or a VPN makes the server reachable. */
   constructor(private readonly publicUrls: string[] = []) {
-    for (const url of publicUrls) this.origins.set(new URL(url).host, new URL(url).origin);
+    for (const { host, origin } of publicUrls.map((url) => new URL(url))) this.origins.set(host, origin), this.pages.add(origin);
   }
 
   add(...hosts: string[]): void {
-    for (const host of hosts) if (!this.origins.has(host)) this.origins.set(host, `http://${host}`);
+    for (const host of hosts) if (!this.origins.has(host)) this.origins.set(host, `http://${host}`), this.pages.add(`http://${host}`);
   }
 
   host(header: string | undefined): boolean {
@@ -31,6 +33,6 @@ export class AllowedHosts {
 
   /** Whether a page may send this. No Origin at all is fine: the caller is no browser page. */
   page(origin: string | undefined): boolean {
-    return origin === undefined || this.origins.has(URL.parse(origin)?.host ?? "");
+    return origin === undefined || this.pages.has(origin);
   }
 }

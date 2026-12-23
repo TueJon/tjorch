@@ -310,10 +310,20 @@ describe("a login", () => {
   it("cannot be used by a page of another site", async () => {
     const { url, operator } = await start();
     const kim = await joined(url, operator, "kim");
-    for (const origin of ["https://evil.example", "http://127.0.0.1:1", "null"]) expect(await kim.post("/pause", { reason: "x" }, { origin }), origin).toMatchObject({ status: 403, error: "a page of another site cannot do this" });
+    for (const origin of ["https://evil.example", "http://127.0.0.1:1", "null", url.replace("http:", "https:")]) expect(await kim.post("/pause", { reason: "x" }, { origin }), origin).toMatchObject({ status: 403, error: "a page of another site cannot do this" });
+    // Nor can a page log somebody in as somebody else.
+    expect(await new Browser(url).post("/login", { person: "kim", password: PASSWORD }, { origin: "https://evil.example" })).toMatchObject({ status: 403 });
     expect((await kim.post("/pause", { reason: "x" })).status).toBe(200);
     const socket = new WS(`${url.replace("http", "ws")}${API_PREFIX}/sessions/1/terminal`, ["tjorch-terminal"], { headers: { cookie: kim.cookie, origin: "https://evil.example" } });
     expect(await new Promise((resolve) => socket.on("error", (err) => resolve(err.message)))).toContain("403");
+  });
+
+  it("is taken from no cookie another name of the same domain has set", async () => {
+    const { url, operator } = await start({ publicUrls: ["https://tjorch.example"] });
+    const token = (await joined(url, operator, "kim")).cookies.values().next().value!;
+    const { request } = await import("node:http");
+    const status = (name: string) => new Promise((resolve) => request(`${url}${API_PREFIX}/tasks`, { headers: { host: "tjorch.example", cookie: `${name}=${token}` } }, (res) => (res.resume(), resolve(res.statusCode))).end());
+    expect([await status("tjorch_login"), await status("__Host-tjorch_login")]).toEqual([401, 200]);
   });
 
   it("has a cookie no script can read, and only travels encrypted where the address is", async () => {
@@ -328,7 +338,8 @@ describe("a login", () => {
       });
     };
     await new Browser(url).post("/login/invitation", { token: secretOf(link), password: PASSWORD });
-    expect(await accept({ host: "tjorch.example" })).toMatch(/^tjorch_login=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
+    expect(await accept({ host: "tjorch.example" })).toMatch(/^__Host-tjorch_login=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
+    expect(await accept({ origin: "https://tjorch.example" })).toMatch(/; Secure$/); // a proxy that says its own name for the server
     expect(await accept({})).toMatch(/^tjorch_login\d+=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+$/); // a name per port, or two servers on one machine sign each other's people out
   });
 });

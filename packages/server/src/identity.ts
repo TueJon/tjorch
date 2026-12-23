@@ -3,16 +3,20 @@ import type { IncomingMessage } from "node:http";
 import type { Identity } from "@tjorch/client";
 import { within } from "@tjorch/core";
 import type { Authenticate, LoginProvider } from "@tjorch/plugin-api";
+import type { AllowedHosts } from "./hosts.js";
 import type { People } from "./people.js";
 
 /** Compares secrets without telling by timing how much of one was right. */
 export const sameSecret = (a: string, b: string): boolean => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
-/** Cookies are shared by all ports of a host, so two servers on one machine need two names. */
-export const cookieName = (host = "", what = "login") => `tjorch_${what}${/:(\d+)$/.exec(host)?.[1] ?? ""}`;
+/**
+ * Cookies are shared by all ports of a host, so two servers on one machine need two names. With `__Host-`,
+ * which needs HTTPS, a browser takes the cookie from nobody but this host, also not from another name of the domain.
+ */
+export const cookieName = (allowed: AllowedHosts, host = "", what = "login") => `${allowed.origin(host)?.startsWith("https:") ? "__Host-" : ""}tjorch_${what}${/:(\d+)$/.exec(host)?.[1] ?? ""}`;
 
-export const cookieOf = (req: IncomingMessage, what?: string): string | undefined => {
-  const name = cookieName(req.headers.host, what);
+export const cookieOf = (allowed: AllowedHosts, req: IncomingMessage, what?: string): string | undefined => {
+  const name = cookieName(allowed, req.headers.host, what);
   return (req.headers.cookie ?? "").split(";").map((c) => c.trim()).find((c) => c.startsWith(`${name}=`))?.slice(name.length + 1);
 };
 
@@ -32,7 +36,7 @@ export class Authentication {
   /** The login of the plugin that `login` names. */
   provider: LoginProvider | null = null;
 
-  constructor(readonly people: People, readonly active: string, private readonly operator: { token: string; person: string }, private readonly log: (message: string) => void) {}
+  constructor(readonly people: People, readonly active: string, private readonly operator: { token: string; person: string }, private readonly allowed: AllowedHosts, private readonly log: (message: string) => void) {}
 
   register(hook: Authenticate): () => void {
     this.hooks.push(hook);
@@ -55,7 +59,7 @@ export class Authentication {
     const offered = String(req.headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim());
     const token = offered.find((p) => p.startsWith("token."))?.slice(6) ?? /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
     if (token !== undefined && sameSecret(token, this.operator.token)) return { identity: { kind: "person", id: this.operator.person, operator: true }, login: null };
-    const cookie = cookieOf(req);
+    const cookie = cookieOf(this.allowed, req);
     const login = cookie && this.kind && this.kind !== "request" ? this.people.find(cookie) : null;
     if (login) return { identity: login.identity, login: login.id };
     for (const hook of this.hooks) {

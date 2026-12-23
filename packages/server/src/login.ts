@@ -20,8 +20,9 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
   const operator = { external: true, operator: true };
   const origin = (r: Request) => allowed.origin(r.req.headers.host)!;
 
+  /** Encrypted where the page is, also if a proxy did not pass on under which name it was asked. */
   const cookie = (r: Request, what: string, value: string, seconds: number) =>
-    r.res.appendHeader("set-cookie", `${cookieName(r.req.headers.host, what)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${origin(r).startsWith("https:") ? "; Secure" : ""}`);
+    r.res.appendHeader("set-cookie", `${cookieName(allowed, r.req.headers.host, what)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${`${origin(r)} ${r.req.headers.origin}`.includes("https:") ? "; Secure" : ""}`);
   /** Logs this browser in, and the login it had before out. How long it lasts is for the server to say, not for the cookie. */
   const enter = (r: Request, token: string): LoggedInResponse => {
     if (r.login) people.end(r.login);
@@ -47,7 +48,7 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
   // ---- with a password
   route("POST", "/login", async (r) => {
     const id = String(r.body.person ?? "").trim();
-    await people.verify(id, String(r.body.password ?? ""), people.marked(id, cookieOf(r.req, "known")));
+    await people.verify(id, String(r.body.password ?? ""), people.marked(id, cookieOf(allowed, r.req, "known")));
     return enter(r, people.begin(id));
   }, anybody);
   route("POST", "/login/invitation", async (r): Promise<InvitationResponse> => {
@@ -86,7 +87,7 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
       const began = away.get(state);
       away.delete(state); // once
       // Or somebody could be made to log in as somebody else, by a link.
-      if (!began || began.until < Date.now() || began.browser !== cookieOf(r.req, "start")) throw new Error("this login was not started in this browser, or it took too long");
+      if (!began || began.until < Date.now() || began.browser !== cookieOf(allowed, r.req, "start")) throw new Error("this login was not started in this browser, or it took too long");
       const url = new URL(r.req.url!, began.callback);
       const who = await within(provider().finish({ url, callback: began.callback, state, keep: began.keep }), PATIENCE_MS, "the login");
       const token = people.welcome(who);
