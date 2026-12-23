@@ -14,6 +14,16 @@ const PREFIX = "/plugins/";
 /** A page of a plugin lies beside the web UI, so a script in it could do whatever its reader may. */
 const NO_SCRIPTS = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
+const isBrowser = (req: IncomingMessage): boolean => !!req.headers.accept?.includes("text/html");
+const escape = (text: string): string => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+/** What the server itself says to somebody who sees it as a page. As an app on a phone there is no button to go back, so it has a link. */
+function page(res: ServerResponse, status: number, html: string): void {
+  if (res.headersSent) return void res.destroy();
+  res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": NO_SCRIPTS, "x-content-type-options": "nosniff" });
+  res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>TJorch</title>${html}`);
+}
+
 export interface PluginHttpOptions {
   engine: Engine;
   authentication: Authentication;
@@ -52,7 +62,11 @@ export class PluginHttp {
   /** Answers a request if its path is one of plugins. */
   handle(req: IncomingMessage, res: ServerResponse, url: URL): boolean {
     if (!url.pathname.startsWith(PREFIX)) return false;
-    this.answer(req, res, url).catch((err: Error) => send(res, err instanceof CommandError ? STATUS[err.code] : 500, { error: err.message, ...(err instanceof CommandError ? { code: err.code } : {}) }));
+    this.answer(req, res, url).catch((err: Error) => {
+      const status = err instanceof CommandError ? STATUS[err.code] : 500;
+      if (isBrowser(req)) return page(res, status, `<p>${escape(err.message)}</p><p><a href="/">Back to TJorch</a></p>`);
+      send(res, status, { error: err.message, ...(err instanceof CommandError ? { code: err.code } : {}) });
+    });
     return true;
   }
 
@@ -104,9 +118,8 @@ export class PluginHttp {
 
   /** Sends a browser to the login, and tells everything else that it needs one. */
   private unknown(req: IncomingMessage, res: ServerResponse, url: URL): void {
-    if (req.method !== "GET" || !req.headers.accept?.includes("text/html")) throw new CommandError("unauthorized", "the server does not know who you are; present the operator token or log in");
+    if (req.method !== "GET" || !isBrowser(req)) throw new CommandError("unauthorized", "the server does not know who you are; present the operator token or log in");
     if (this.options.authentication.kind === "redirect") return void res.writeHead(302, { location: `${API_PREFIX}/login/start?return=${encodeURIComponent(url.pathname + url.search)}`, "cache-control": "no-store" }).end();
-    res.writeHead(401, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": NO_SCRIPTS, "x-content-type-options": "nosniff" });
-    res.end('<!doctype html><meta charset="utf-8"><title>TJorch</title><p>You are not logged in here. <a href="/">Log in</a> with your name and password, then open this page again. The operator token in the web UI does not count for this page: whoever uses that invites themself first (<code>tjorch person invite</code>).</p>');
+    page(res, 401, '<p>You are not logged in here. <a href="/">Log in</a> with your name and password, then open this page again. The operator token in the web UI does not count for this page: whoever uses that invites themself first (<code>tjorch person invite</code>).</p>');
   }
 }

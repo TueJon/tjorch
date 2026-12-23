@@ -57,6 +57,18 @@ describe("the pages of a plugin", () => {
     for (const path of ["/plugins/", "/plugins/echoes/", "/plugins/login/", "/plugins/%65cho/"]) expect([path, (await at(path, kim)).status]).toEqual([path, 404]);
   });
 
+  it("come before the web UI, whatever that has in its directory", async () => {
+    const ui = temp("ui");
+    mkdirSync(join(ui, "plugins/echo"), { recursive: true });
+    for (const file of ["index.html", "plugins/echo/index.html", "plugins/echo/a"]) writeFileSync(join(ui, file), "the web UI");
+    const { at, api } = await start({ ui });
+    await api.addPlugin(plugin("echo", ECHO));
+    expect((await at("/", kim)).text).toBe("the web UI");
+    expect(JSON.parse((await at("/plugins/echo/a", kim)).text)[1]).toBe("/a");
+    await api.removePlugin("echo");
+    expect((await at("/plugins/echo/a", kim)).status).toBe(404);
+  });
+
   it("take nothing from a page of another site, and answer only under the names of the server", async () => {
     const { at, api, url } = await start();
     await api.addPlugin(plugin("echo", ECHO));
@@ -86,6 +98,11 @@ describe("the pages of a plugin", () => {
       api.http.webhook("task", () => ({ body: api.tasks.get(99).title }));`));
     for (const path of ["slow", "throws", "nothing", "object"]) expect(await at(`/plugins/odd/${path}`, kim)).toMatchObject({ status: 500, text: expect.stringContaining('the plugin \\"odd\\" could not answer; the log of the server says why') });
     expect(log.join("\n")).toMatch(/\[odd\] did not answer GET \/plugins\/odd\/slow: .*within 0.2 seconds[^]*the password is x/);
+    // As an app on a phone a page has no button to go back.
+    const shown = await at("/plugins/odd/throws", { ...kim, accept: "text/html" });
+    expect([shown.status, shown.headers.get("content-type")]).toEqual([500, "text/html; charset=utf-8"]);
+    expect(shown.text).toMatch(/could not answer; .*<a href="\/">Back to TJorch<\/a>/);
+    expect(await at("/plugins/<b>/", { ...kim, accept: "text/html" })).toMatchObject({ status: 404, text: expect.stringContaining('<a href="/">') });
     // What a command refuses, a person reads; a stranger does not.
     expect(await at("/plugins/odd/task", kim)).toMatchObject({ status: 404, text: expect.stringContaining("task 99 does not exist") });
     expect(await at("/plugins/odd/task", {}, { method: "POST" })).toMatchObject({ status: 500, text: expect.not.stringContaining("99") });

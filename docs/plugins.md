@@ -311,6 +311,7 @@ api.http.register(({ method, by }) => {
 - The answer is plain text unless you say `text/html`, and then you escape what others have written. A page runs no scripts and
   is shown in no frame, because it would act with the login of whoever looks at it. Forms and links are enough for most things; a
   `content-security-policy` of your own replaces that.
+- On a phone the web UI may run as an app, where no button leads back: give a page a link to `/`.
 
 A service that calls you has no login. It gets a path of its own:
 
