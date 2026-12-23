@@ -151,10 +151,12 @@ export interface Rule {
   /** For the tasks of an automation, of a project, or for a task and those created from it. All null: for everything. */
   for: { automation: number | null; project: string | null; task: number | null };
   class: string;
-  /** Exact, or with `*` for any text. Every target of an action has to match one. */
+  /** Exact, or with `*` for any text; `\*` and `\\` are those characters themselves. Every target of an action has to match one. */
   targets: string[];
   /** By fact. A fact the asker does not state is unknown, and then the rule does not apply. */
   conditions: Record<string, Condition>;
+  /** The check the question has to name as its premise, with at least these arguments. The server then looks itself before the rule's answer takes effect. */
+  premise: CheckRef | null;
   expiresAt: string | null;
   maxUses: number | null;
   uses: number;
@@ -165,6 +167,9 @@ export interface Rule {
   createdAt: string;
 }
 
+/** What a rule would allow, before there is one. */
+export type RuleDraft = Pick<Rule, "title" | "person" | "for" | "class" | "targets" | "conditions" | "premise" | "expiresAt" | "maxUses">;
+
 /** With `fromDecision` everything not given is taken from that question, as narrow as it was asked. */
 export interface NewRule {
   fromDecision?: number;
@@ -173,6 +178,7 @@ export interface NewRule {
   class?: string;
   targets?: string[];
   conditions?: Record<string, Condition>;
+  premise?: { name: string; args?: Record<string, unknown> } | null;
   expiresAt?: string | null;
   maxUses?: number | null;
 }

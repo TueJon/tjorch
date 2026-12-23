@@ -138,11 +138,43 @@ describe("a rule from an answered question", () => {
     expect(engine.rules.create({ fromDecision: asked.decision.id, targets: ["acme/web#*"], conditions: { ci: "green" } }, jo)).toMatchObject({ targets: ["acme/web#*"], conditions: { ci: "green" }, for: { project: "shop" } });
   });
 
+  it("allows no more than the answer did: an asterisk of the agent is an asterisk, and the premise stays a condition", () => {
+    const { engine, ask } = harness();
+    const premise = (args: object) => ({ premise: { name: "test:head", args } });
+    const asked = ask(merge(undefined, ["releases/*", "a\\b"], premise({ branch: "main", commit: "abc" })), { project: "shop" });
+    engine.decisions.answer([{ decision: asked.decision.id, revision: 1, option: "1" }], jo);
+    engine.decisions.recordPremise(engine.decisions.duePremises()[0]!, { done: true });
+    const draft = engine.rules.draft({ fromDecision: asked.decision.id }, jo);
+    expect(draft).toMatchObject({ targets: ["releases/\\*", "a\\\\b"], premise: { name: "test:head", args: { branch: "main", commit: "abc" } } });
+    expect(engine.one("select count(*) n from rules")!.n).toBe(0); // a draft is only looked at
+    const rule = engine.rules.create({ fromDecision: asked.decision.id }, jo);
+    const note = (targets: string[], extra = {}) => ask(merge(undefined, targets, extra), { project: "shop" }).decision;
+    expect(note(["releases/new"], premise({ branch: "main", commit: "abc" })).ruleNote).toContain("releases/new is not among its targets");
+    expect(note(["releases/*"]).ruleNote).toContain("the question has to name the premise test:head (branch=main, commit=abc)");
+    expect(note(["releases/*"], premise({ branch: "main", commit: "def" })).ruleNote).toContain("has to name the premise");
+    expect(note(["releases/*", "a\\b"], premise({ branch: "main", commit: "abc", more: 1 }))).toMatchObject({ state: "held", answer: { by: { kind: "rule" } } });
+    // Wider only where the person says so.
+    engine.rules.update(rule.id, { revision: 1, targets: ["releases/*"], premise: { name: "test:head", args: { branch: "main" } } }, jo);
+    expect(note(["releases/new"], premise({ branch: "main", commit: "def" })).state).toBe("held");
+    engine.rules.update(rule.id, { revision: 2, premise: null }, jo);
+    expect(note(["releases/new"]).state).toBe("answered");
+  });
+
+  it("needs an answer that has taken effect, given by whoever makes the rule", () => {
+    const { engine, ask, clock } = harness({ holdSeconds: 60 });
+    const asked = ask();
+    engine.decisions.answer([{ decision: asked.decision.id, revision: 1, option: "1" }], jo);
+    expect(() => engine.rules.create({ fromDecision: asked.decision.id }, jo)).toThrow(/has not taken effect yet/);
+    clock.advance(60_000), engine.tick();
+    expect(() => engine.rules.create({ fromDecision: asked.decision.id }, kim)).toThrow(/you have not answered/);
+    expect(engine.rules.create({ fromDecision: asked.decision.id }, jo).state).toBe("active");
+  });
+
   it("needs an answer by a person that allowed the action", () => {
     const { engine, ask } = harness();
     const [held, plain] = [ask(), ask({ kind: "ask", decision: { question: "Which name?", options } })];
     engine.decisions.answer([{ decision: held.decision.id, revision: 1, option: "2" }, { decision: plain.decision.id, revision: 1, option: "1" }], jo);
-    expect(() => engine.rules.create({ fromDecision: held.decision.id }, jo)).toThrow(/not answered by a person with the option that allows/);
+    expect(() => engine.rules.create({ fromDecision: held.decision.id }, jo)).toThrow(/was not answered with the option that allows/);
     expect(() => engine.rules.create({ fromDecision: plain.decision.id }, jo)).toThrow(/names no action/);
   });
 });

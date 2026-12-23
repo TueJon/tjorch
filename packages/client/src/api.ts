@@ -32,6 +32,7 @@ import type {
   Reference,
   ReferenceInput,
   Rule,
+  RuleDraft,
   RuleUse,
   Session,
   SnoozeInput,
@@ -190,6 +191,11 @@ export type SnoozeRequest = SnoozeInput & { decisions: number[] };
 
 /** POST /decisions/:id/revise → { decision }. `person` hands the question to somebody else. */
 export type ReviseDecisionRequest = Partial<DecisionInput> & { person?: string };
+
+/** POST /rules/draft (NewRule) → what the rule would allow; nothing is stored */
+export interface RuleDraftResponse {
+  draft: RuleDraft;
+}
 
 /** GET /rules/:id; POST /rules (NewRule); POST /rules/:id/update (RulePatch) | pause | activate | revoke */
 export interface RuleResponse {

@@ -125,6 +125,7 @@ export function rowToRule(r: Row, now: string): Rule {
     class: r.class as string,
     targets: json(r.targets) ?? [],
     conditions: json(r.conditions) ?? {},
+    premise: json(r.premise),
     expiresAt,
     maxUses,
     uses,

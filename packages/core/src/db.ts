@@ -141,6 +141,7 @@ const MIGRATIONS: string[] = [
     class text not null,
     targets text not null,
     conditions text not null,
+    premise text,
     expires_at text,
     max_uses integer,
     from_decision integer references decisions(id),

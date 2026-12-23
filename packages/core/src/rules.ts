@@ -2,7 +2,8 @@ import { byRule } from "./actors.js";
 import type { Engine } from "./engine.js";
 import { rowToRule, type Row } from "./rows.js";
 import { blank } from "./store.js";
-import { CommandError, type Action, type Actor, type Condition, type Decision, type DecisionInput, type NewRule, type Rule, type RulePatch, type RuleUse, type Task } from "./types.js";
+import { canonical, describeCheck } from "./waits.js";
+import { CommandError, type Action, type Actor, type CheckRef, type Condition, type Decision, type DecisionInput, type NewRule, type Rule, type RuleDraft, type RulePatch, type RuleUse, type Task } from "./types.js";
 
 /**
  * Standing permissions. A person allows a class of actions on named targets under conditions; when
@@ -16,19 +17,22 @@ export class Rules {
   constructor(private readonly engine: Engine, private readonly never: string[] = []) {}
 
   /**
-   * Allows something. `from` is a decision the person has just answered: whatever is not given is
-   * taken from it, as narrow as it was asked.
+   * What `create` would allow, for the person to look at first. `fromDecision` is a question they have
+   * answered: whatever is not given is taken from it, as narrow as it was asked.
    */
+  draft({ fromDecision, ...input }: NewRule, by: Actor): RuleDraft {
+    if (by.kind !== "person") throw new CommandError("forbidden", "only a person can allow something by a rule");
+    return { ...this.validate({ ...(fromDecision === undefined ? {} : this.asAnswered(fromDecision, by)), ...defined(input) }), person: by.id };
+  }
+
   create(input: NewRule, by: Actor): Rule {
     const { engine } = this;
-    if (by.kind !== "person") throw new CommandError("forbidden", "only a person can allow something by a rule");
     return engine.tx(() => {
-      const base = input.fromDecision === undefined ? {} : this.asAnswered(input.fromDecision);
-      const rule = this.validate({ ...base, ...defined(input) });
+      const rule = this.draft(input, by);
       const id = Number(
         engine.run(
-          "insert into rules (title, person, automation_id, project, task_id, class, targets, conditions, expires_at, max_uses, from_decision, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          rule.title, by.id, rule.for.automation, rule.for.project, rule.for.task, rule.class, JSON.stringify(rule.targets), JSON.stringify(rule.conditions), rule.expiresAt, rule.maxUses, input.fromDecision ?? null, engine.stamp(),
+          "insert into rules (title, person, automation_id, project, task_id, class, targets, conditions, premise, expires_at, max_uses, from_decision, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          rule.title, rule.person, rule.for.automation, rule.for.project, rule.for.task, rule.class, JSON.stringify(rule.targets), JSON.stringify(rule.conditions), rule.premise && JSON.stringify(rule.premise), rule.expiresAt, rule.maxUses, input.fromDecision ?? null, engine.stamp(),
         ).lastInsertRowid,
       );
       engine.emit(rule.for.task, null, by, "rule.changed", { change: "created", rule: this.get(id) });
@@ -36,19 +40,22 @@ export class Rules {
     });
   }
 
-  /** The rule that would have given this answer: same class, same targets, same facts, same origin. */
-  private asAnswered(decisionId: number): NewRule {
+  /** The rule that would have given this answer: same class, same targets, same facts, same premise, same origin. */
+  private asAnswered(decisionId: number, by: Actor): NewRule {
     const { engine } = this;
     const d = engine.getDecision(decisionId);
     if (!d.action) throw new CommandError("invalid_input", `decision ${d.id} names no action, so there is nothing a rule could allow`);
-    if (d.answer?.by.kind !== "person" || d.answer.option !== d.action.option) throw new CommandError("invalid_state", `decision ${d.id} was not answered by a person with the option that allows its action`);
+    if (d.state === "held") throw new CommandError("invalid_state", `the answer to decision ${d.id} has not taken effect yet`);
+    if (d.answer?.by.kind !== by.kind || d.answer.by.id !== by.id) throw new CommandError("forbidden", `you have not answered decision ${d.id}, so no rule of yours can come from it`);
+    if (d.answer.option !== d.action.option) throw new CommandError("invalid_state", `decision ${d.id} was not answered with the option that allows its action`);
     const task = engine.getTask(d.taskId);
     return {
       title: d.rule ?? `${d.action.class}: ${d.action.targets.join(", ")}`,
       for: task.automationId !== null ? { automation: task.automationId } : task.project !== null ? { project: task.project } : { task: task.id },
       class: d.action.class,
-      targets: d.action.targets,
+      targets: d.action.targets.map(literally),
       conditions: d.action.facts,
+      premise: d.premise,
     };
   }
 
@@ -59,8 +66,8 @@ export class Rules {
       const { fromDecision: _, ...rule } = current;
       const r = this.validate({ ...rule, ...defined(patch) });
       this.engine.run(
-        "update rules set title = ?, automation_id = ?, project = ?, task_id = ?, class = ?, targets = ?, conditions = ?, expires_at = ?, max_uses = ? where id = ?",
-        r.title, r.for.automation, r.for.project, r.for.task, r.class, JSON.stringify(r.targets), JSON.stringify(r.conditions), r.expiresAt, r.maxUses, id,
+        "update rules set title = ?, automation_id = ?, project = ?, task_id = ?, class = ?, targets = ?, conditions = ?, premise = ?, expires_at = ?, max_uses = ? where id = ?",
+        r.title, r.for.automation, r.for.project, r.for.task, r.class, JSON.stringify(r.targets), JSON.stringify(r.conditions), r.premise && JSON.stringify(r.premise), r.expiresAt, r.maxUses, id,
       );
     });
   }
@@ -84,7 +91,7 @@ export class Rules {
     });
   }
 
-  private validate(input: NewRule): Required<Pick<Rule, "title" | "for" | "class" | "targets" | "conditions" | "expiresAt" | "maxUses">> {
+  private validate(input: NewRule): Omit<RuleDraft, "person"> {
     const fail = (message: string): never => {
       throw new CommandError("invalid_input", message);
     };
@@ -98,6 +105,7 @@ export class Rules {
       const known = typeof condition === "object" && condition !== null ? Object.keys(condition).length > 0 && Object.keys(condition).every((k) => ["atLeast", "atMost", "oneOf"].includes(k)) : ["string", "number", "boolean"].includes(typeof condition);
       if (!known) fail(`the condition on "${fact}" must be a value, or atLeast, atMost or oneOf`);
     }
+    if (input.premise != null && blank(input.premise.name)) fail("a premise needs the name of a check");
     if (input.maxUses != null && (!Number.isInteger(input.maxUses) || input.maxUses < 1)) fail("maxUses must be a whole number, 1 or more");
     return {
       title: input.title?.trim() || `${action.class}: ${action.targets.join(", ")}`,
@@ -105,6 +113,7 @@ export class Rules {
       class: action.class,
       targets: action.targets,
       conditions: input.conditions ?? {},
+      premise: input.premise ? { name: input.premise.name, args: input.premise.args ?? {} } : null,
       expiresAt: input.expiresAt == null ? null : this.engine.future(input.expiresAt),
       maxUses: input.maxUses ?? null,
     };
@@ -144,7 +153,7 @@ export class Rules {
     const near = this.engine.all(SELECT + " where r.class = ? and r.person = ? and r.state != 'revoked' order by r.id", action.class, d.person).map((r) => this.toRule(r));
     const notes: string[] = [];
     for (const rule of near.filter((r) => this.isFor(r, task))) {
-      const obstacle = whyNot(rule, action);
+      const obstacle = whyNot(rule, action, d.premise);
       if (obstacle === null) return { rule };
       notes.push(`rule ${rule.id} (${rule.title}) does not apply: ${obstacle}`);
     }
@@ -169,7 +178,7 @@ export class Rules {
     const rule = this.toRule(row);
     const why =
       (this.never.includes(d.action!.class) ? `"${d.action!.class}" never goes by rule` : null) ??
-      whyNot(rule, d.action!) ??
+      whyNot(rule, d.action!, d.premise) ??
       (rule.person !== d.person ? "the question is for somebody else" : this.isFor(rule, this.engine.getTask(d.taskId)) ? null : "it is for something else");
     return why && `rule ${rule.id} (${rule.title}) does not apply any more: ${why}`;
   }
@@ -195,11 +204,15 @@ const SELECT = "select r.*, (select count(*) from rule_uses u where u.rule_id = 
 
 const defined = <T extends object>(value: T): Partial<T> => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Partial<T>;
 
-/** `*` stands for any text; everything else has to be the same. */
-const matches = (pattern: string, target: string): boolean => new RegExp(`^${pattern.split("*").map((text) => text.replace(/[^\w\s]/g, "\\$&")).join(".*")}$`, "s").test(target);
+/** A pattern that matches this text only. */
+const literally = (text: string): string => text.replace(/[\\*]/g, "\\$&");
+
+/** `*` stands for any text, a backslash takes the meaning of the character after it; everything else has to be the same. */
+const matches = (pattern: string, target: string): boolean =>
+  new RegExp(`^${pattern.replace(/\\?[^]/g, (part) => (part === "*" ? ".*" : part.slice(-1).replace(/[^\w\s]/, "\\$&")))}$`, "s").test(target);
 
 /** What keeps a rule from allowing an action, or null if nothing does. */
-function whyNot(rule: Rule, action: Action): string | null {
+function whyNot(rule: Rule, action: Action, premise: CheckRef | null): string | null {
   if (rule.state !== "active") return `it is ${rule.state.replace("_", " ")}`;
   const outside = action.targets.find((target) => !rule.targets.some((pattern) => matches(pattern, target)));
   if (outside !== undefined) return `${outside} is not among its targets`;
@@ -208,6 +221,8 @@ function whyNot(rule: Rule, action: Action): string | null {
     if (value === undefined) return `the fact "${fact}" is unknown`;
     if (!holds(condition, value)) return `"${fact}" is ${value}, not ${describeCondition(condition)}`;
   }
+  const wanted = rule.premise;
+  if (wanted && (premise?.name !== wanted.name || Object.entries(wanted.args).some(([key, value]) => canonical(premise.args[key]) !== canonical(value)))) return `the question has to name the premise ${describeCheck(wanted)}`;
   return null;
 }
 

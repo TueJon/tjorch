@@ -16,6 +16,7 @@ import {
   type PauseResponse,
   type ReferenceResponse,
   type ReviseDecisionRequest,
+  type RuleDraftResponse,
   type RuleResponse,
   type SessionResponse,
   type StatusResponse,
@@ -118,6 +119,7 @@ export class TjorchClient {
   reviseDecision = (id: number, patch: ReviseDecisionRequest, o?: WriteOptions) => this.post<{ decision: Decision }>(`/decisions/${id}/revise`, patch, o);
   rules = (query: PageQuery & { person?: string; revoked?: boolean } = {}) => this.get<Page<Rule>>("/rules", query);
   rule = (id: number) => this.get<RuleResponse>(`/rules/${id}`);
+  draftRule = (rule: NewRule, o?: WriteOptions) => this.post<RuleDraftResponse>("/rules/draft", rule, o);
   createRule = (rule: NewRule, o?: WriteOptions) => this.post<RuleResponse>("/rules", rule, o);
   updateRule = (id: number, patch: RulePatch, o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/update`, patch, o);
   ruleCommand = (id: number, command: "pause" | "activate" | "revoke", o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/${command}`, {}, o);

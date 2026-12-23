@@ -204,6 +204,7 @@ export function createApi(options: ApiOptions): Server {
   const rule = (ruleId: number) => ({ rule: rules.get(ruleId), uses: rules.uses(ruleId) });
   route("GET", "/rules", (r) => lists.rules({ person: person(r), revoked: r.query.get("revoked") === "true" }, paging(r)));
   route("GET", "/rules/:id", (r) => rule(id(r)));
+  route("POST", "/rules/draft", ({ body, by }) => ({ draft: rules.draft(body, by) }));
   route("POST", "/rules", ({ body, by }) => rule(rules.create(body, by).id));
   route("POST", "/rules/:id/:command", (r) => {
     const { command } = r.params;
