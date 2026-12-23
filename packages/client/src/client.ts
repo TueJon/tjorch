@@ -1,5 +1,7 @@
 import {
   API_PREFIX,
+  type AgentModelsResponse,
+  type AgentsResponse,
   type AnswersResponse,
   type AttachmentResponse,
   type AutomationDetail,
@@ -90,6 +92,9 @@ export class TjorchClient {
   constructor(private readonly options: ClientOptions) {}
 
   status = () => this.get<StatusResponse>("/status");
+  /** The configured agents, whether each can work now, and those that could be added. */
+  agents = (fresh = false) => this.get<AgentsResponse>("/agents", { fresh });
+  agentModels = (agent: string) => this.get<AgentModelsResponse>("/agents/models", { agent });
   pause = (reason: string, o?: WriteOptions) => this.post<PauseResponse>("/pause", { reason }, o);
   unpause = (of?: string, o?: WriteOptions) => this.post<PauseResponse>("/unpause", { of }, o);
 

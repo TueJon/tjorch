@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, directoryContext, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type ContextProvider } from "@tjorch/core";
+import { Accounts, Agents, Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, directoryContext, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type ContextProvider } from "@tjorch/core";
 import { createApi } from "./api.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
@@ -132,6 +132,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   checks.register("git:commit", gitCommitCheck);
   const automations = new Automations(engine);
   const accounts = new Accounts(engine, options.accounts);
+  const agents = { ...options.agents }; // plugins may add some
   const hub = new OutputHub();
   const checkouts = new Checkouts(join(options.dataDir, "worktrees"));
   const contexts: ContextProvider[] = [directoryContext(options.directories)];
@@ -154,7 +155,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
     dataDir: options.dataDir,
     authentication,
     allowed,
-    agents: options.agents,
+    agents,
+    known: new Agents({ agents, accounts, running: (account) => dispatcher.running(account), environment: { passEnv: options.passEnv, binDir: options.binDir } }),
     defaultAgent: options.defaultAgent,
     version: VERSION,
   });
@@ -171,7 +173,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
 
   let prunedAt = 0;
   dispatcher = new Dispatcher(engine, {
-    agents: options.agents,
+    agents,
     contexts,
     checkouts,
     maxParallel: options.maxParallel,

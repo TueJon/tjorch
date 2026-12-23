@@ -17,6 +17,8 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch serve                                   start the server (API, dispatcher, web UI)
   tjorch open                                    print the link to the web UI
   tjorch status                                  agents, accounts, kinds of contexts, checks, plugins
+  tjorch agents [<name>]                         which agents are installed, logged in and usable, and how to add others;
+                                                 with a name: the models it can be told to use
   tjorch pause "<reason>"                        let no turn start; running ones go on
   tjorch unpause [<whose>]                       somebody else's pause is lifted by naming them
 

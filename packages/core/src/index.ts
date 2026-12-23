@@ -22,6 +22,8 @@ export { Checks, type CheckResult, type ChecksOptions } from "./checks.js";
 export type { Argv, CheckProvider, CommandRequest, ContextProvider } from "@tjorch/plugin-api";
 export { Accounts, type AccountConfig, type Refusal } from "./accounts.js";
 export { Dispatcher, type DispatcherOptions } from "./dispatcher.js";
+export { Agents } from "./agents.js";
+export { CATALOGUE } from "./catalogue.js";
 export { gitCommitCheck } from "./git-check.js";
 export { asUser, checkUser, type Program } from "./user.js";
 export { cronMatches, fieldsOf, isDue, parseCron } from "./cron.js";

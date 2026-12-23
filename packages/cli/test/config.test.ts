@@ -1,7 +1,8 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parse } from "smol-toml";
+import { CATALOGUE } from "@tjorch/core";
+import { parse, stringify } from "smol-toml";
 import { describe, expect, it } from "vitest";
 import { loadConfig, readConfig } from "../src/config.js";
 
@@ -14,6 +15,14 @@ describe("config.toml", () => {
     expect(Object.keys(agents)).toEqual(["claude", "codex"]);
     expect(loadConfig(dir)).toEqual({ agents, ...written }); // the file is there now
     expect(readFileSync(join(dir, "config.toml"), "utf8")).toContain("maxParallel = 2");
+  });
+
+  it("takes every agent of the catalogue as `tjorch agents` says to write it, and writes the first two itself", () => {
+    const { agents } = loadConfig(mkdtempSync(join(tmpdir(), "tjorch-config-")));
+    for (const { name, config } of CATALOGUE) {
+      expect(readConfig(parse(stringify({ agents: { [name]: config } }))).agents[name]).toEqual(config);
+      if (agents[name]) expect(agents[name]).toEqual(config);
+    }
   });
 
   it("stops the start when a setting is misspelt, malformed or names what does not exist", () => {
@@ -30,6 +39,9 @@ describe("config.toml", () => {
     expect(refusal('plugins = "a.js"')).toBe("config.toml: plugins must be a list");
     expect(refusal("holdSeconds = -1")).toBe("config.toml: holdSeconds must not be negative");
     expect(refusal("[agents.x]\nadapter = 'claude'")).toBe("config.toml: agents.x.command is missing");
+    expect(refusal("[agents.x]\ncommand = 'x'\nadapter = 'clude'")).toBe('config.toml: agents.x.adapter is "clude", which tjorch does not know');
+    expect(refusal("[agents.x]\ncommand = 'x'\npermissions = 'allow'")).toContain('is for the adapter "acp"');
+    expect(refusal("[agents.x]\ncommand = 'x'\nadapter = 'acp'\npermissions = 'yes'")).toContain('must be "allow" or "reject"');
     expect(refusal("[agents.x]\ncommand = 'x'\nusr = 'agent'")).toContain('there is no setting "usr" in [agents.x]');
     expect(refusal("[agents.x]\ncommand = 'x'\nuser = '-u root'")).toBe("config.toml: agents.x.user must be the name of a user");
     expect(refusal("[accounts.x]\nreserv = 0.2")).toContain('there is no setting "reserv" in [accounts.x]');

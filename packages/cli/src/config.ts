@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
-import type { AccountConfig, AgentConfig } from "@tjorch/core";
+import { adapterOf, type AccountConfig, type AgentConfig } from "@tjorch/core";
 import { UsageError } from "./context.js";
 
 /** Every setting with its default. A budget of 0 and `keepEventsDays = 0` mean "no limit". */
@@ -62,9 +62,11 @@ plugins = []               # npm packages or paths (relative to this directory) 
 # reserve = 0.2            # agents leave this share of its quota to you
 # env = { CLAUDE_CONFIG_DIR = "/home/me/.claude-work" }
 
-# An agent is a program. "claude" and "codex" have adapters: tjorch resumes their sessions, reads their
-# output and lets you take a session over in a terminal. Any other CLI works with the generic adapter:
-# it gets the brief on stdin (or in place of {prompt}) and ends its turn by running \`tjorch turn …\`.
+# An agent is a program. "claude", "codex" and "opencode" have adapters: tjorch resumes their sessions, reads
+# their output and lets you take a session over in a terminal. The adapter "acp" runs every agent that speaks
+# the Agent Client Protocol. Any other CLI works with the generic adapter: it gets the brief on stdin (or in
+# place of {prompt}) and ends its turn by running \`tjorch turn …\`. \`tjorch agents\` says which are installed and
+# logged in, and what to write here for others.
 # With \`user = "tjorch-agent"\` an agent runs as another user of this machine and cannot read what the server
 # can, the token of this server included; docs/separate-user.md has the few steps that needs.
 
@@ -95,7 +97,7 @@ export function loadConfig(dir = dataDir()): Config {
   return readConfig(parse(readFileSync(file, "utf8")));
 }
 
-const AGENT_KEYS: Array<keyof AgentConfig> = ["adapter", "command", "user", "args", "model", "terminalArgs", "env", "account", "silenceWarnMinutes", "silenceStopMinutes", "timeoutMinutes"];
+const AGENT_KEYS: Array<keyof AgentConfig> = ["adapter", "command", "user", "args", "model", "terminalArgs", "permissions", "login", "loginCheck", "listModels", "env", "account", "silenceWarnMinutes", "silenceStopMinutes", "timeoutMinutes"];
 const ACCOUNT_KEYS: Array<keyof AccountConfig> = ["parallel", "reserve", "env"];
 
 /** A misspelt `user` or `reserve` would be a protection that is not there. */
@@ -121,6 +123,8 @@ export function readConfig(raw: Record<string, unknown>): Config {
     const { command, user } = agent;
     checkKeys(`agents.${name}`, agent, AGENT_KEYS);
     if (user !== undefined && (typeof user !== "string" || !/^[\w.-]+$/.test(user))) throw new UsageError(`config.toml: agents.${name}.user must be the name of a user`);
+    if (agent.adapter !== undefined && !adapterOf(agent)) throw new UsageError(`config.toml: agents.${name}.adapter is "${agent.adapter}", which tjorch does not know`);
+    if (agent.permissions !== undefined && !(agent.adapter === "acp" && ["allow", "reject"].includes(agent.permissions))) throw new UsageError(`config.toml: agents.${name}.permissions is for the adapter "acp" and must be "allow" or "reject"`);
     if (typeof command !== "string" || !command) throw new UsageError(`config.toml: agents.${name}.command is missing`);
   }
   for (const [name, account] of Object.entries(config.accounts)) checkKeys(`accounts.${name}`, account, ACCOUNT_KEYS);

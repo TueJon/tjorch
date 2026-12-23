@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { NewTask, SearchHit, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
-import { adapterOf, CommandError, opensTerminal, pageLimit, readEntries, type Accounts, type AgentConfig, type Automations, type Checkouts, type Checks, type ContextProvider, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
+import { adapterOf, CommandError, opensTerminal, pageLimit, readEntries, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type ContextProvider, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
@@ -23,6 +23,8 @@ export interface ApiOptions {
   authentication: Authentication;
   allowed: AllowedHosts;
   agents: Record<string, AgentConfig>;
+  /** What is known about them. */
+  known: Agents;
   defaultAgent?: string;
   plugins: () => string[];
   version: string;
@@ -105,6 +107,8 @@ export function createApi(options: ApiOptions): Server {
     checks: options.checks.names(),
     plugins: options.plugins(),
   }));
+  route("GET", "/agents", async (r) => ({ agents: await options.known.list(r.query.get("fresh") === "true"), offered: await options.known.offered() }));
+  route("GET", "/agents/models", async (r) => ({ models: await options.known.models(text(r, "agent") ?? "") }));
   route("POST", "/pause", ({ body, by }) => ({ pause: engine.pause(String(body.reason ?? ""), by) }));
   route("POST", "/unpause", ({ body, by }) => (engine.unpause(by, body.of), { pause: engine.getPause() }));
   route("GET", "/contexts", async ({ by }) => {

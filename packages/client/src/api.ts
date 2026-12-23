@@ -12,6 +12,7 @@
 import type {
   AccountState,
   Actor,
+  AgentState,
   AnswerInput,
   AnswerResult,
   Attachment,
@@ -27,6 +28,7 @@ import type {
   Message,
   NewAutomation,
   NewTask,
+  OfferedAgent,
   Page,
   Pause,
   Reference,
@@ -66,6 +68,17 @@ export interface StatusResponse {
   /** Conditions a task can wait on, as `<plugin>:<name>`. */
   checks: string[];
   plugins: string[];
+}
+
+/** GET /agents?fresh=true: asks every program anew instead of using what is known since a minute ago. */
+export interface AgentsResponse {
+  agents: AgentState[];
+  /** Agents of the catalogue that are not configured. */
+  offered: OfferedAgent[];
+}
+/** GET /agents/models?agent=<name> */
+export interface AgentModelsResponse {
+  models: string[];
 }
 
 /** POST /pause { reason }; POST /unpause { of? }: `of` names whose pause it is, unless it is your own → { pause } */

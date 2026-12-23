@@ -677,6 +677,65 @@ export interface AutomationRun {
   cost: { turns: number; tokens: number };
 }
 
+/** What can be written about an agent in the configuration; `AgentConfig` of the core has all of it. */
+export interface AgentDefinition {
+  /** `claude`, `codex`, `opencode`, `acp` or `generic`. */
+  adapter?: string;
+  command: string;
+  args?: string[];
+  terminalArgs?: string[];
+  permissions?: "allow" | "reject";
+  model?: string;
+  account?: string;
+  env?: Record<string, string>;
+  login?: string;
+  loginCheck?: string[];
+  listModels?: string[];
+}
+
+/** An agent tjorch knows how to run. */
+export interface KnownAgent {
+  name: string;
+  title: string;
+  /** What to write into config.toml. */
+  config: AgentDefinition & { adapter: string };
+  /** What a person types to log in, at the provider and with the provider's own program. */
+  login: string;
+  /** Arguments with which the program exits with 0, and names something, if somebody is logged in. Absent if it cannot be asked. */
+  loginCheck?: string[];
+  listModels?: string[];
+  /** The environment variable that selects another login; set it in `[accounts.<name>] env`. */
+  homeVariable?: string;
+  docs: string;
+}
+export type OfferedAgent = KnownAgent & { installed: boolean };
+
+/** A configured agent and whether it can work now. */
+export interface AgentState {
+  name: string;
+  /** Null for one the catalogue does not know. */
+  title: string | null;
+  adapter: string;
+  command: string;
+  model: string | null;
+  account: string;
+  /** The OS user it runs as, if not the server's. */
+  user: string | null;
+  /** Whether a person can open its sessions in a terminal. */
+  takeOver: boolean;
+  /** Whether `GET /agents/models` can be asked. */
+  listsModels: boolean;
+  /** Where the program is; null if it is not installed. */
+  path: string | null;
+  /** Null if the program cannot be asked. */
+  loggedIn: boolean | null;
+  /** The command a person logs in with. */
+  login: string | null;
+  usable: boolean;
+  /** Why it is not usable. */
+  problem: string | null;
+}
+
 /** An account at a provider that agents run on. */
 export interface AccountState {
   name: string;

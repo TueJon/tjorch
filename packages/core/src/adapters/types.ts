@@ -15,6 +15,10 @@ export interface AgentConfig {
   terminalArgs?: string[];
   /** What an agent of the `acp` adapter hears when it asks whether it may do something. Nobody is there to ask, so it is `reject` unless you say `allow`. */
   permissions?: "allow" | "reject";
+  /** What tjorch cannot know about an agent that is not in its catalogue: what a person types to log in, and the arguments with which the program exits with 0 if somebody has, and with which it lists its models, one per line. */
+  login?: string;
+  loginCheck?: string[];
+  listModels?: string[];
   /** Extra environment for the agent process. */
   env?: Record<string, string>;
   /** The account at the provider, whose limits and quota the agent shares with others. Default: the agent's name. */
