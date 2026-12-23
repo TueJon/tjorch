@@ -170,7 +170,7 @@ export function createApi(options: ApiOptions): Server {
     return {
       space,
       parts: { protocol: sized({ text: protocol(engine.texts) }), installation: sized(engine.instructions.get(null)), space: sized(engine.instructions.get(space)) },
-      brief: sized({ text: renderBrief(engine.briefPreview(task !== undefined ? { task } : { space }), task === undefined ? undefined : options.checkouts.of(engine.getTask(task)), { user }) }),
+      brief: sized({ text: renderBrief(engine.briefs.preview(task !== undefined ? { task } : { space }), task === undefined ? undefined : options.checkouts.of(engine.getTask(task)), { user }) }),
     };
   });
   route("GET", "/instructions/:name/versions", (r) => engine.instructions.versions(partOf(r, text(r, "space")), paging(r)));

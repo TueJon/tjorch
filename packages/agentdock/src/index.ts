@@ -80,17 +80,33 @@ export function agentdock({ registry = registryPath(), python = PYTHON }: { regi
       await dock(...runArgs(id, docks), "--dry-run");
       return { directory: list().find((d) => d.id === id)!.directory };
     },
-    async command(_cwd, { dock: id, docks, command, args, mode, sessionId }) {
+    async command(cwd, { dock: id, docks, command, args, mode, sessionId }) {
+      // `dock run` changes into the dock itself.
+      const elsewhere = cwd === list().find((d) => d.id === id)?.directory ? [] : ["-c", START_IN, cwd];
       return {
         command: python,
-        args: ["-B", join(BIN, "dock"), ...runArgs(id, COMPOSED.includes(command) ? docks : []), "--agent", command, "--", ...args],
-        cwd: "/", // `dock run` changes into the dock itself
+        args: ["-B", ...elsewhere, join(BIN, "dock"), ...runArgs(id, COMPOSED.includes(command) ? docks : []), "--agent", command, "--", ...args],
+        cwd: "/",
         // One agentdock session per agent session, for turns and terminals alike. Unattended turns are nobody's working time.
         env: { ...env, AGENTDOCK_SESSION_ID: `tjorch-${sessionId}`, ...(mode === "headless" ? { AGENTDOCK_TIME_DISABLED: "1" } : {}) },
       };
     },
   };
 }
+
+/**
+ * `dock run` starts agents in the directory of the dock and knows no other. A task with a worktree of its own starts
+ * there, with all that the dock gives it: this program is `dock`, but goes to the directory in its first argument
+ * right before it becomes the agent. docs/agentdock.md has what would make it superfluous.
+ */
+const START_IN = `import os, runpy, sys
+cwd, sys.argv = sys.argv[1], sys.argv[2:]
+become = os.execvpe
+def start(file, args, env):
+    os.chdir(cwd)
+    become(file, args, {**env, "PWD": cwd})
+os.execvpe = start
+runpy.run_path(sys.argv[0], run_name="__main__")`;
 
 /** What the first dock begins with. */
 const FIRST_FILES = {

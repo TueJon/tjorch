@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { directoryDocks, spaceAt } from "./docks.js";
-import { Automations, cronMatches, Engine, fieldsOf, isDue, nextDue, openDb, parseCron, parseReports, renderBrief, type EndTurn, type TaskEvent } from "../src/index.js";
+import { Automations, cronMatches, Engine, fieldsOf, isDue, lastDue, nextDue, openDb, parseCron, parseReports, renderBrief, type EndTurn, type TaskEvent } from "../src/index.js";
 import { jo, kim } from "./helpers.js";
 
 describe("cron", () => {
@@ -49,6 +49,26 @@ describe("cron", () => {
     expect(served("30 * * * *", "2026-10-25")).toHaveLength(24); // every hour is every hour
     expect(served("30 * * * *", "2026-03-29")).toHaveLength(24);
     expect(served("30 2 * * *", "2026-06-01")).toEqual(["00:30"]);
+  });
+  it.each([["Africa/Cairo", "2026-04-23T22:00"], ["America/Santiago", "2026-09-06T04:00"], ["Asia/Beirut", "2026-03-28T22:00"], ["America/Havana", "2026-03-08T05:00"], ["Australia/Lord_Howe", "2026-04-04T15:00", "45 1 * * *"], ["America/Scoresbysund", "2026-03-29T01:00"]])(
+    "serves a daily time once a day wherever and however clocks change (%s)",
+    (zone, change, expression = "30 0 * * *") => {
+      const schedule = parseCron(expression);
+      const from = Date.parse(`${change}:00Z`) / 60_000 - 1440 * 2 - 720;
+      const due = Array.from({ length: 1440 * 4 }, (_, i) => from + i).filter((minute) => isDue(schedule, new Date(minute * 60_000), zone));
+      expect(due).toHaveLength(4);
+      expect(lastDue(schedule, from, from + 1440 * 4 - 1, zone)).toEqual({ minute: due.at(-1), count: 4 });
+    },
+  );
+  it("finds the same runs as a look at each minute, after a long time as well", () => {
+    for (const expression of ["30 7 1 * *", "*/20 * * * *", "30 2 * * *", "0 3 * * 0", "15 0,23 13 * 5"]) {
+      for (const zone of ["Europe/Vienna", "Asia/Kathmandu", "America/Santiago", null]) {
+        const schedule = parseCron(expression);
+        const [from, to] = ["2026-08-20T03:07:00Z", "2026-10-28T11:41:00Z"].map((at) => Date.parse(at) / 60_000) as [number, number];
+        const due = Array.from({ length: to - from + 1 }, (_, i) => from + i).filter((minute) => isDue(schedule, new Date(minute * 60_000), zone));
+        expect(lastDue(schedule, from, to, zone)).toEqual({ minute: due.at(-1), count: due.length });
+      }
+    }
   });
 });
 
@@ -474,7 +494,7 @@ describe("automation runs", () => {
     const a = automations.create({ ...daily, scope: "Restart the build once. Read anything.", project: "shop" }, jo);
     const [task] = (await automations.run(a.id, jo)).tasks;
     const claim = engine.claim(task!.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
-    expect(renderBrief(engine.briefData(claim.turn.id))).toContain("## What you may do without asking\nRestart the build once. Read anything.\nAsk before anything beyond that.");
+    expect(renderBrief(engine.briefs.of(claim.turn.id))).toContain("## What you may do without asking\nRestart the build once. Read anything.\nAsk before anything beyond that.");
     expect(engine.createChildTask(claim.turn.id, claim.token, { goal: "part" })).toMatchObject({ automationId: a.id, project: "shop" });
   });
 });

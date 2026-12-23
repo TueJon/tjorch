@@ -45,7 +45,7 @@ describe("checks", () => {
     expect(calls).toHaveLength(2);
     expect([a, b].map((t) => engine.getTask(t.id).state)).toEqual(["queued", "queued"]);
     expect(engine.listTurns(a.id)).toHaveLength(1);
-    expect(renderBrief(engine.briefData(claim(a.id).turn.id))).toContain('Evidence: {"state":"success"}');
+    expect(renderBrief(engine.briefs.of(claim(a.id).turn.id))).toContain('Evidence: {"state":"success"}');
   });
 
   it("polls at once when the plugin signals a change", async () => {

@@ -138,6 +138,7 @@ export class Decisions {
     if (!answer.reject) return engine.wake(engine.activeWait(d.taskId)!, answer.by, "answered");
     engine.finish(d.taskId, { state: "closed", cause: "rejected", by: answer.by, reason: answer.text ?? `rejected: ${d.title}` });
     if (answer.children === "close") engine.closeChildren(d.taskId, answer.text ?? `task ${d.taskId} was rejected`, answer.by);
+    engine.settling.waits();
   }
 
   /** Answers whose hold is over and whose premise has to be checked now. */
@@ -185,13 +186,14 @@ export class Decisions {
       if (d.closedAt !== null) throw new CommandError("invalid_state", `decision ${id} is no longer open`);
       if (d.answer) throw new CommandError("invalid_state", `decision ${id} has just been answered`);
       const q = normalizeQuestion({ ...d, ...given(patch) }, engine.texts);
+      const until = question.until === undefined ? d.until : engine.future(question.until);
       if (patch.person !== undefined && blank(patch.person)) throw new CommandError("invalid_input", "person must not be empty");
       if (person !== undefined) engine.spaces.member(engine.spaces.get(engine.getTask(d.taskId).space), person.trim());
       engine.run(
         "update decisions set person = ?, title = ?, background = ?, details = ?, options = ?, evidence = ?, premise = ?, until = ?, revision = revision + 1 where id = ?",
-        patch.person?.trim() ?? d.person, q.title, q.background, q.details, JSON.stringify(q.options), json(q.evidence), json(q.premise), q.until ?? d.until, id,
+        patch.person?.trim() ?? d.person, q.title, q.background, q.details, JSON.stringify(q.options), json(q.evidence), json(q.premise), until, id,
       );
-      engine.run("update waits set reason = ?, until = ? where decision_id = ?", q.title, q.until ?? d.until, id);
+      engine.run("update waits set reason = ?, until = ? where decision_id = ?", q.title, until, id);
       engine.emit(d.taskId, null, by, "decision.revised", { decision: this.forEvent(id) });
       return engine.getDecision(id);
     });

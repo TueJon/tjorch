@@ -153,7 +153,7 @@ class World {
     this.automations = new Automations(engine);
 
     this.dispatcher = new Dispatcher(engine, {
-      agents: { fake: { command: "fake" }, other: { command: "other" } }, accounts, checkouts: new Checkouts(join(this.root, "worktrees")), dataDir: this.root, url: "http://x", maxParallel: 3, tickMs: 2e9,
+      agents: { fake: { command: "fake" }, other: { command: "other" } }, accounts, checkouts: new Checkouts(this.engine, join(this.root, "worktrees")), dataDir: this.root, url: "http://x", maxParallel: 3, tickMs: 2e9,
       onTick: () => (this.checks.poll(), this.automations.runDue()),
       runTurn: (_engine, claim, launch) => this.launch(engine, claim, launch.stdin ?? ""),
       endProcesses: async (markers) => {

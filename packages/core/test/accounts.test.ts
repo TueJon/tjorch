@@ -29,7 +29,7 @@ function setup(accounts: Record<string, AccountConfig> = {}, agents: Record<stri
   writeFileSync(script, `#!/bin/sh\necho "$TJORCH_TASK on $ACCOUNT" >> ${root}/order\nwhile [ ! -e ${root}/go-$TJORCH_TASK ] && [ ! -e ${root}/go ]; do sleep 0.02; done\n`, { mode: 0o755 });
   const registry = new Accounts(engine, accounts);
   const configured = Object.fromEntries(Object.entries({ a: {}, ...agents }).map(([name, config]) => [name, { command: script, ...config }]));
-  const dispatcher = new Dispatcher(engine, { agents: configured, checkouts: new Checkouts(join(root, "worktrees")), accounts: registry, dataDir: root, url: "http://x", tickMs: 20, killGraceMs: 100, maxParallel: 10 });
+  const dispatcher = new Dispatcher(engine, { agents: configured, checkouts: new Checkouts(engine, join(root, "worktrees")), accounts: registry, dataDir: root, url: "http://x", tickMs: 20, killGraceMs: 100, maxParallel: 10 });
   dispatchers.push(dispatcher);
   mkdirSync(join(root, "ws"));
   const create = (agent = "a") => engine.createTask({ goal: "g", agent, space: spaceAt(engine, join(root, "ws")), writes: [] }, jo);

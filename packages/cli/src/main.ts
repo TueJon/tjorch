@@ -78,8 +78,8 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch references                              what unfinished tasks are about, grouped
   tjorch waits                                   what tasks hang on, and since when
   tjorch locks                                   which checkouts tasks keep for themselves, since when, and who waits for them
-  tjorch worktrees                               what finished tasks have left behind because it is not committed; commit it or
-                                                 throw it away, and the worktree goes by itself
+  tjorch worktrees                               what finished tasks have left behind because it is nowhere else; commit it, move
+                                                 it or throw it away, and the worktree goes by itself
   tjorch space list
   tjorch space new <id> --entry <dock> [--with <dock> …] [--on-request <dock> …] [--member <person> …]
         [--title <text>] [--agent <name> [--model <name>]] [--language <tag>] [--worktree | --in-place]

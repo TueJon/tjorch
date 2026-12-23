@@ -28,6 +28,13 @@ it("a database of the first version goes through every migration with all that i
   const decision = { task_id: 1, person: "jo", options: [{ id: "1", label: "Yes", recommended: true }, { id: "2", label: "No", recommended: false }], until: "2099-01-01T00:00:00.000Z", asked_at: at, action: { class: "merge", targets: ["x"], facts: {}, option: "1" }, rule: "always", group_key: "g" };
   insert(old, "decisions", { ...decision, question: "Merge the login?", done: "fixed it", effect: "goes live", risk: { level: "low", text: "none known" }, answer: { option: "1", text: null, reject: false, by: { kind: "rule", id: "1" }, at, effectiveAt: at }, effective_at: at, premise: { name: "git:commit", args: {} } });
   insert(old, "waits", { task_id: 1, kind: "decision", reason: "Merge the login?", until: decision.until, decision_id: 1, created_at: at });
+  // A task that worked in worktrees, the second one of a repository with a space in its name, and one that never began.
+  const writes = [{ directory: "/src/api", worktree: true, base: null }, { directory: "/src/the shop", worktree: true, base: null }, { directory: "/src/web", worktree: false, base: null }];
+  insert(old, "tasks", { ...task, title: "Both", goal: "g", state: "waiting", writes });
+  insert(old, "tasks", { ...task, title: "Later", goal: "g", state: "queued", writes });
+  insert(old, "turns", { task_id: 3, seq: 1, agent: "a", account: "a", token_hash: "h", marker: "123@agent", started_at: at, ended_at: at, exit: "ok" });
+  insert(old, "waits", { task_id: 3, kind: "time", reason: "later", until: decision.until, created_at: at });
+  for (const created_at of ["2025-12-31T00:00:00.000Z", at]) insert(old, "messages", { task_id: 3, actor: "person:jo", text: "go on", created_at, effective_at: at });
   insert(old, "rules", { title: "Merging", person: "jo", class: "merge", targets: ["x"], conditions: {}, created_at: at });
   insert(old, "rule_uses", { rule_id: 1, decision_id: 1, task_id: 1, at });
   old.close();
@@ -38,6 +45,12 @@ it("a database of the first version goes through every migration with all that i
   expect(engine.getTask(1)).toMatchObject({ space: "jo", dock: dir, docks: [], state: "waiting" });
   expect(engine.getTask(2)).toMatchObject({ space: "jo", dock: "shop", docks: ["lab"], result: "Repaired" });
   expect(new Automations(engine).get(1)).toMatchObject({ space: "jo", trigger: "schedule", schedule: "0 3 * * *", docks: ["lab"], removedAt: null });
+  const own = { task_id: 3, user: "agent", state: "there", branch: "tjorch/task-3", mark: expect.stringMatching(/^[0-9a-f]{16}$/) };
+  expect(engine.all("select * from worktrees order by id")).toEqual([
+    expect.objectContaining({ ...own, checkout: "/src/api", path: "task-3/api" }),
+    expect.objectContaining({ ...own, checkout: "/src/the shop", path: "task-3/2-the shop" }),
+  ]);
+  expect(engine.one("select after_message from waits where task_id = 3")).toEqual({ after_message: 1 }); // the second one was said during the wait
   // Nobody has answered this question yet: rules are gone, and what one had said has not taken effect.
   expect(engine.getDecision(1)).toMatchObject({ state: "open", revision: 2, title: "Merge the login?", background: "", details: "Done so far: fixed it\nIt starts: goes live\nRisk (low): none known", options: [{ label: "Yes", effect: "" }, { label: "No" }] });
   engine.decisions.answer([{ decision: 1, revision: 2, option: "1" }], jo, 0);

@@ -109,7 +109,7 @@ function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent 
   const server = () => {
     const engine = new Engine(openDb(join(root, "tjorch.db")), { docks: directoryDocks(), holdSeconds: 0, defaultAgent: "x", now: () => new Date(Date.now() + clock.ahead) });
     const registry = new Accounts(engine, config);
-    const dispatcher = new Dispatcher(engine, { agents, checkouts: new Checkouts(join(root, "worktrees")), accounts: registry, dataDir: root, url: "http://x", tickMs: 20, killGraceMs: 200, maxParallel: 10 });
+    const dispatcher = new Dispatcher(engine, { agents, checkouts: new Checkouts(engine, join(root, "worktrees")), accounts: registry, dataDir: root, url: "http://x", tickMs: 20, killGraceMs: 200, maxParallel: 10 });
     closing.push(() => dispatcher.stop());
     return { engine, registry, dispatcher };
   };

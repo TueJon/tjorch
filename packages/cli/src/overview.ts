@@ -30,7 +30,7 @@ export async function overviewCommand(command: string, args: string[]): Promise<
     case "worktrees": {
       const { worktrees } = await api.worktrees();
       if (!worktrees.length) out("no finished task has left a worktree");
-      for (const w of worktrees) out(`task ${w.task.id} "${w.task.title}" left ${w.path} on ${w.branch}, ${w.uncommitted} file${w.uncommitted === 1 ? "" : "s"} not committed`);
+      for (const w of worktrees) out(`task ${w.task.id} "${w.task.title}" left ${w.path} on ${w.branch}: ${w.why ?? "it goes with the next look"}`);
       return 0;
     }
     case "docks": {

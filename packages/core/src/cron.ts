@@ -38,59 +38,118 @@ export function assertTimeZone(timeZone: string): void {
   }
 }
 
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-/** Making one takes much longer than using it. */
-const formats = new Map<string, Intl.DateTimeFormat>();
-
-/** The calendar fields of a moment in a time zone, or in the server's local time. */
-export function fieldsOf(at: Date, timeZone?: string | null): { minute: number; hour: number; day: number; month: number; weekday: number } {
-  if (!timeZone) return { minute: at.getMinutes(), hour: at.getHours(), day: at.getDate(), month: at.getMonth() + 1, weekday: at.getDay() };
-  let format = formats.get(timeZone);
-  if (!format) formats.set(timeZone, (format = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", minute: "numeric", hour: "numeric", day: "numeric", month: "numeric", weekday: "short" })));
-  const parts = Object.fromEntries(format.formatToParts(at).map((p) => [p.type, p.value]));
-  return { minute: Number(parts.minute), hour: Number(parts.hour), day: Number(parts.day), month: Number(parts.month), weekday: WEEKDAYS.indexOf(parts.weekday!) };
+type Schedule = ReturnType<typeof parseCron>;
+interface Fields {
+  minute: number;
+  hour: number;
+  day: number;
+  month: number;
+  weekday: number;
 }
 
-/** Whether a parsed expression matches the given calendar fields. */
-export function cronMatches([minute, hour, day, month, weekday]: ReturnType<typeof parseCron>, now: ReturnType<typeof fieldsOf>): boolean {
+const DAY = 1440;
+
+/** How many minutes the clocks of a time zone, or of the server, are ahead of UTC in a minute. Asking for it takes long, so it is asked twice a day. */
+const zones = new Map<string, { format: Intl.DateTimeFormat | null; days: Map<number, { from: number; to: number; changes: number }> }>();
+function offsetOf(minute: number, timeZone?: string | null): number {
+  const name = timeZone || "";
+  let zone = zones.get(name);
+  if (!zone) zones.set(name, (zone = { format: name ? new Intl.DateTimeFormat("en-US", { timeZone: name, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }) : null, days: new Map() }));
+  const { format, days } = zone;
+  const ask = (m: number): number => {
+    const at = new Date(m * 60_000);
+    if (!format) return -at.getTimezoneOffset();
+    const p = Object.fromEntries(format.formatToParts(at).map(({ type, value }) => [type, Number(value)]));
+    return Date.UTC(p.year!, p.month! - 1, p.day, p.hour, p.minute) / 60_000 - m;
+  };
+  const number = Math.floor(minute / DAY);
+  let day = days.get(number);
+  if (!day) {
+    let [before, changes] = [number * DAY, (number + 1) * DAY];
+    const [from, to] = [ask(before), ask(changes)];
+    // Clocks change once in a day at most; this finds the first minute of the new time.
+    while (from !== to && changes - before > 1) {
+      const middle = Math.floor((before + changes) / 2);
+      if (ask(middle) === from) before = middle;
+      else changes = middle;
+    }
+    days.set(number, (day = { from, to, changes }));
+  }
+  return minute < day.changes ? day.from : day.to;
+}
+
+/** The calendar fields of what clocks show, in minutes since 1970 on these clocks. */
+function fieldsAt(shown: number): Fields {
+  const at = new Date(shown * 60_000);
+  return { minute: at.getUTCMinutes(), hour: at.getUTCHours(), day: at.getUTCDate(), month: at.getUTCMonth() + 1, weekday: at.getUTCDay() };
+}
+
+const minuteOf = (at: Date): number => Math.floor(at.getTime() / 60_000);
+
+/** The calendar fields of a moment in a time zone, or in the server's local time. */
+export const fieldsOf = (at: Date, timeZone?: string | null): Fields => fieldsAt(minuteOf(at) + offsetOf(minuteOf(at), timeZone));
+
+function dateMatches([, , day, month, weekday]: Schedule, now: Fields): boolean {
   const dayOk = day!.has(now.day);
   const weekdayOk = weekday!.has(now.weekday);
   // As in cron: when both day fields are restricted, either one may match.
-  const dayRestricted = day!.size < 31;
-  const weekdayRestricted = weekday!.size < 7;
-  const dateOk = dayRestricted && weekdayRestricted ? dayOk || weekdayOk : dayOk && weekdayOk;
-  return minute!.has(now.minute) && hour!.has(now.hour) && month!.has(now.month) && dateOk;
+  return month!.has(now.month) && (day!.size < 31 && weekday!.size < 7 ? dayOk || weekdayOk : dayOk && weekdayOk);
 }
 
-const YEAR_MINUTES = 366 * 1440;
-/** The first minute after `from` at which a schedule is due, within a year. */
-export function nextDue(schedule: ReturnType<typeof parseCron>, from: Date, timeZone?: string | null): Date | null {
-  const first = Math.floor(from.getTime() / 60_000) + 1;
-  for (let minute = first; minute < first + YEAR_MINUTES; ) {
-    const at = new Date(minute * 60_000);
-    if (isDue(schedule, at, timeZone)) return at;
-    const now = fieldsOf(at, timeZone);
-    // In an hour in which it is not due at all, only the half hours matter, at which clocks are changed.
-    minute += cronMatches([new Set([now.minute]), ...schedule.slice(1)] as typeof schedule, now) ? 1 : 30 - (now.minute % 30);
-  }
-  return null;
-}
+/** Whether a parsed expression matches the given calendar fields. */
+export const cronMatches = (schedule: Schedule, now: Fields): boolean => schedule[0]!.has(now.minute) && schedule[1]!.has(now.hour) && dateMatches(schedule, now);
 
-/** The time of day on the clocks of a time zone, in minutes. */
-const timeOfDay = ({ hour, minute }: ReturnType<typeof fieldsOf>): number => hour * 60 + minute;
+const everyHour = (schedule: Schedule): boolean => schedule[1]!.size === 24;
 
 /**
  * Whether a schedule is due in a minute. When clocks are set forward, the times they leave out are
  * due in the minute they go on with. When they are set back, a time of day that comes twice is due
  * the first time only; a schedule for every hour goes on every hour.
  */
-export function isDue(schedule: ReturnType<typeof parseCron>, at: Date, timeZone?: string | null): boolean {
-  const now = fieldsOf(at, timeZone);
-  const everyHour = schedule[1]!.size === 24;
-  if (cronMatches(schedule, now)) return everyHour || timeOfDay(fieldsOf(new Date(at.getTime() - 3_600_000), timeZone)) !== timeOfDay(now);
-  if (everyHour || now.minute % 30 !== 0) return false; // clocks go on with a full hour, on one island with a half
-  const before = fieldsOf(new Date(at.getTime() - 60_000), timeZone);
-  for (let minute = timeOfDay(before) + 1; minute < timeOfDay(now); minute++) if (cronMatches(schedule, { ...now, hour: Math.floor(minute / 60), minute: minute % 60 })) return true;
+export function isDue(schedule: Schedule, at: Date, timeZone?: string | null): boolean {
+  const minute = minuteOf(at);
+  const shown = minute + offsetOf(minute, timeZone);
+  if (cronMatches(schedule, fieldsAt(shown))) {
+    const yesterday = offsetOf(minute - DAY, timeZone);
+    // When clocks showed this time before, if they have been set back since.
+    const earlier = shown - yesterday;
+    return everyHour(schedule) || earlier >= minute || offsetOf(earlier, timeZone) !== yesterday;
+  }
+  if (everyHour(schedule)) return false;
+  for (let left = minute + offsetOf(minute - 1, timeZone); left < shown; left++) if (cronMatches(schedule, fieldsAt(left))) return true;
   return false;
+}
+
+/** The last minute in which a schedule was due between two, both included, and how often it was; null if it was not. */
+export function lastDue(schedule: Schedule, from: number, to: number, timeZone?: string | null): { minute: number; count: number } | null {
+  let last: number | null = null;
+  let count = 0;
+  for (let minute = to; minute >= from; minute--) {
+    const offset = offsetOf(minute, timeZone);
+    const shown = minute + offset;
+    const now = fieldsAt(shown);
+    // Days and hours that do not match are left out as a whole, unless clocks change in them.
+    const span = !dateMatches(schedule, now) ? DAY : !schedule[1]!.has(now.hour) ? 60 : 1;
+    const begin = minute - (shown % span);
+    if (span > 1 && offsetOf(begin - 1, timeZone) === offset) minute = begin;
+    else if (isDue(schedule, new Date(minute * 60_000), timeZone)) (last ??= minute), count++;
+  }
+  return last === null ? null : { minute: last, count };
+}
+
+/** The first minute after `from` in which a schedule is due, within a year. */
+export function nextDue(schedule: Schedule, from: Date, timeZone?: string | null): Date | null {
+  const first = minuteOf(from) + 1;
+  for (let minute = first; minute < first + 366 * DAY; ) {
+    const offset = offsetOf(minute, timeZone);
+    const shown = minute + offset;
+    const now = fieldsAt(shown);
+    // As in lastDue: days and hours that do not match are left out as a whole, unless clocks change in them.
+    const span = !dateMatches(schedule, now) ? DAY : !schedule[1]!.has(now.hour) ? 60 : 1;
+    const end = minute + span - (shown % span);
+    if (span > 1 && offsetOf(minute - 1, timeZone) === offset && offsetOf(end, timeZone) === offset) minute = end;
+    else if (isDue(schedule, new Date(minute * 60_000), timeZone)) return new Date(minute * 60_000);
+    else minute++;
+  }
+  return null;
 }

@@ -48,7 +48,7 @@ describe("a space", () => {
     const c = claim(create({ space: "team" }).id);
     expect(() => engine.createChildTask(c.turn.id, c.token, { goal: "g", docks: ["home"] })).toThrow(why);
     expect(engine.createChildTask(c.turn.id, c.token, { goal: "g", docks: ["shop"] })).toMatchObject({ space: "team", docks: ["lab", "shop"] });
-    expect(renderBrief(engine.briefData(c.turn.id))).toContain("shop"); // the agent reads what it may ask for
+    expect(renderBrief(engine.briefs.of(c.turn.id))).toContain("shop"); // the agent reads what it may ask for
   });
 
   it("keeps child tasks: an agent cannot start one anywhere else", () => {

@@ -8,17 +8,17 @@ describe("instructions", () => {
     engine.instructions.save(null, { text: "Tests first.", revision: 0 }, { kind: "person", id: "ann" });
     engine.instructions.save("ws", { text: "  Use the staging server.\n", revision: 0 }, jo);
     const c = claim(create().id);
-    expect(renderBrief(engine.briefData(c.turn.id))).toContain("## Instructions\nTests first.\n\nUse the staging server.\n\n");
+    expect(renderBrief(engine.briefs.of(c.turn.id))).toContain("## Instructions\nTests first.\n\nUse the staging server.\n\n");
     // Without a text there is no empty heading.
     engine.instructions.save(null, { text: "", revision: 1 }, { kind: "person", id: "ann" });
     engine.instructions.save("ws", { text: "", revision: 1 }, jo);
     const other = create("t", { writes: [] });
-    expect(renderBrief(engine.briefData(claim(other.id).turn.id))).not.toContain("## Instructions");
+    expect(renderBrief(engine.briefs.of(claim(other.id).turn.id))).not.toContain("## Instructions");
   });
 
   it("say in which language people read", () => {
     const { engine, create, claim } = setup();
-    const brief = (id: number) => renderBrief(engine.briefData(claim(id).turn.id));
+    const brief = (id: number) => renderBrief(engine.briefs.of(claim(id).turn.id));
     expect(brief(create().id)).not.toContain("Whatever people read");
     engine.spaces.update("ws", { language: "de-AT", revision: 1 }, jo);
     expect(brief(create("t", { writes: [] }).id)).toMatch(/\n\nWhatever people read, write it in Austrian German\.$/);
@@ -55,7 +55,7 @@ describe("instructions", () => {
 
   it("leave a brief small", () => {
     const { engine } = setup();
-    const brief = renderBrief(engine.briefPreview({ space: "ws" }));
+    const brief = renderBrief(engine.briefs.preview({ space: "ws" }));
     expect(brief).toContain(protocol(TEXT_LIMITS));
     expect(brief).toContain("## Goal\n<goal>");
     expect(Buffer.byteLength(brief)).toBeLessThan(2300);
@@ -66,7 +66,7 @@ describe("instructions", () => {
     const task = create("Repair the login");
     turn(task.id, { kind: "stuck", reason: "no access" });
     engine.message(task.id, "the password is changed", jo, { holdSeconds: 0 });
-    const brief = renderBrief(engine.briefPreview({ task: task.id }));
+    const brief = renderBrief(engine.briefs.preview({ task: task.id }));
     for (const part of ["Turn 2.", "## Goal\nRepair the login", "the password is changed"]) expect(brief).toContain(part);
     expect(engine.getTask(task.id).notes === null || brief.includes(engine.getTask(task.id).notes!)).toBe(true);
     expect(engine.listTurns(task.id)).toHaveLength(1); // looking starts nothing

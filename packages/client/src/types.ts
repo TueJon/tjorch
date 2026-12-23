@@ -415,13 +415,15 @@ export interface Lock {
   waiting: number[];
 }
 
-/** A worktree that outlived its task, because there is something in it that is not committed. */
+/** A worktree that outlived its task, because there is something in it that is nowhere else. */
 export interface LeftWorktree {
   task: { id: number; title: string };
   path: string;
   branch: string;
   /** How many files are not committed. */
   uncommitted: number;
+  /** What would be lost with it, in words. Null when nothing would be: it goes with the next look, once an hour. */
+  why: string | null;
 }
 
 /** Where a task really writes. */
@@ -429,8 +431,9 @@ export interface Checkout {
   checkout: string;
   /** The checkout itself, or the task's worktree of it. */
   path: string;
-  /** The worktree's branch; null when the task works in the checkout itself. */
+  /** The worktree's branch, the agent's own if it has made one; null when the task works in the checkout itself. */
   branch: string | null;
+  /** The commit the worktree began from; before it is made, what the task names. */
   base: string | null;
   /** Why the repository could not be brought up to date when the worktree was made; it may start from an old state. */
   outdated: string | null;

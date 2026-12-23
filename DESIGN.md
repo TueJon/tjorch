@@ -29,6 +29,7 @@ TJorch runs coding agents on tasks. One server process, one SQLite file, any age
 | Automation | what starts it, goal, probe, purpose, scope; its runs and findings |
 | Instructions | the text of the installation or of a space, every version |
 | Reference, attachment | what a task is about outside of TJorch; files it was given |
+| Worktree | whose it is: task, checkout, path, branch, the commit it began from, who made it, whether it is there |
 | Event | increasing id, task, turn, actor, kind, payload: the audit log and the feed of clients and plugins |
 | Person, login, invitation | who may use the server, and the browsers they are logged in with |
 | Plugin | which version an operator allowed, and the digest of its files |
@@ -210,12 +211,25 @@ lets those in and comes first again afterwards, but never beside a turn that run
 person at the terminal of a session. Who starts gets a checkout before anything is prepared and gives it back
 if nothing comes of it. `tjorch locks` shows who keeps which checkout since when, and who waits for it.
 
-With `worktree` a task gets a git worktree on the branch `tjorch/task-<id>` instead, starting from its parent's
-branch, the default branch or a named base. Before it is made, `origin` is fetched, for 20 seconds at most; if that
+With `worktree` a task gets a git worktree instead, starting where its parent's worktree stands, from the default
+branch or from a named base. Before it is made, `origin` is fetched, for 20 seconds at most; if that
 fails, the task starts from what is there and its brief says so. A space can make worktrees the default for its
-tasks, and `--in-place` is the exception then. When a task ends its worktree goes, and its branch once all of it is
-in the default branch. What git cannot recognise stays: a branch that was squashed, and a worktree with files that
-are not committed, which `tjorch worktrees` lists.
+tasks, and `--in-place` is the exception then.
+
+- **Whose a worktree is** stands in the database and is never guessed from a name. It begins on a new branch,
+  `tjorch/task-<id>` or, if there is one already, `tjorch/task-<id>-2`: an old branch of that name may be the work of
+  an installation before this one. Beside each branch it makes, TJorch writes its mark into the configuration of the
+  repository (`branch.<name>.tjorch`), and it deletes no branch without it.
+- **What is checked out there is the agent's business.** It may make a branch of its own or stand on none in the
+  middle of a rebase; the worktree stays the task's, and a task that is reopened goes on where it was.
+- **The agent starts in it**, at the place its dock has in the repository, with everything the dock gives it.
+- **When the task ends** the worktree goes, and a branch TJorch made for it once all of it is in the default branch.
+  Commits on no branch get one first. A branch that was squashed is not recognised by git and stays.
+- **Nothing goes that is nowhere else.** A worktree stays with files that are not committed, with commits in a
+  submodule that are at no remote, and with files git ignores, such as a report or a key somebody typed.
+  Of those only what tools make again (`node_modules`, `dist`, caches; the list is in
+  [docs/operation.md](docs/operation.md)), links, and copies of what is in the shared checkout go with it: otherwise
+  every worktree would stay for ever. `tjorch worktrees` says of each one what keeps it.
 
 ## What starts, and when
 
@@ -224,6 +238,16 @@ Budget, checkouts and account are looked at before a task takes a place. A task 
 not start says why. One that cannot start goes to a person and blocks no other. Once a task has waited for
 an hour and only running turns are in its way, its checkouts are kept for it, so that others do not take
 them in turns.
+
+**A look at the queue is one calculation** over all queued tasks: budgets, checkouts and accounts are read once, and
+the tasks are gone through in memory. 10,000 tasks that cannot start take some hundredths of a second. If a look takes
+long, the next one waits at least as long, so that half of the time stays for everything else.
+
+**A turn begins in one step.** Preparing it takes time: a dock is opened, `origin` fetched. Meanwhile the
+task may be moved, stopped or given to another agent, all may be paused, the account held, the server
+stopped. So everything that was known when the preparation began is checked again in the transaction that begins the
+turn, against the task's revision. If anything has changed, nothing has happened: the task is still in the queue, and
+the next look starts it from what holds then. That is never a failure and never a question to anybody.
 
 An **account** is a login at a provider: how many turns at once, the environment that selects it, and a
 `reserve` of its quota that agents leave to people. The adapters read how much is used of each window, five

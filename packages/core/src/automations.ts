@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { assertTimeZone, isDue, nextDue, parseCron } from "./cron.js";
+import { assertTimeZone, lastDue, nextDue, parseCron } from "./cron.js";
 import { TJORCH } from "./actors.js";
 import { normalizeWrites } from "./checkouts.js";
 import type { Engine } from "./engine.js";
@@ -328,15 +328,9 @@ export class Automations {
       return; // it was checked when it was stored; what cannot be read must not keep the others from their time
     }
     const created = Math.floor(Date.parse(a.createdAt) / 60_000);
-    let last: number | null = null;
-    let count = 0;
-    for (let m = to; m >= Math.max(from, created + 1, to - LOOK_BACK_MINUTES); m--) {
-      if (!isDue(schedule, new Date(m * 60_000), a.timezone)) continue;
-      last ??= m;
-      count++;
-    }
-    if (last === null) return;
-    this.engine.run("insert or ignore into automation_runs (automation_id, slot, at, outcome, missed) values (?, ?, ?, 'due', ?)", a.id, new Date(last * 60_000).toISOString().slice(0, 16), this.engine.stamp(), count - 1);
+    const due = lastDue(schedule, Math.max(from, created + 1, to - LOOK_BACK_MINUTES), to, a.timezone);
+    if (!due) return;
+    this.engine.run("insert or ignore into automation_runs (automation_id, slot, at, outcome, missed) values (?, ?, ?, 'due', ?)", a.id, new Date(due.minute * 60_000).toISOString().slice(0, 16), this.engine.stamp(), due.count - 1);
   }
 
   /** Starts the runs that are due. One that was cut off, by the end of the server or a database that took no writes, happens once more. */

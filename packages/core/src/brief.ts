@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { describeActor } from "./actors.js";
-import type { BriefData } from "./engine.js";
+import type { BriefData } from "./briefs.js";
 import type { Checkout, Task, TextLimits, Turn } from "./types.js";
 
 /**

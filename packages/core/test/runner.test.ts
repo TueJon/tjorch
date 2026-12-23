@@ -16,7 +16,7 @@ function setup(options: Partial<RunContext> = {}) {
   const start = (agent: AgentConfig, args?: string[]) => {
     const adapter = adapterOf(agent)!;
     const claim = engine.claim(task.id, { adapter: adapter.id, account: "acc", cwd: dir })!;
-    const headless = adapter.headless(agent, { brief: renderBrief(engine.briefData(claim.turn.id)), resume: null, model: null });
+    const headless = adapter.headless(agent, { brief: renderBrief(engine.briefs.of(claim.turn.id)), resume: null, model: null });
     const env = agentEnvironment({}, agent.env, { TJORCH_TASK: String(task.id), TJORCH_TURN: String(claim.turn.id), TJORCH_TOKEN: claim.token });
     const running = runTurn(
       engine,

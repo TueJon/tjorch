@@ -50,19 +50,33 @@ describe("agentdock", () => {
   });
 
   it("starts agents through `dock run`, turns and terminals alike, so that the dock's own rules apply", async () => {
-    const { docks, registry } = machine();
-    const start = await docks.command("/", request());
+    const { docks, registry, paths } = machine();
+    const start = await docks.command(paths.work, request());
     expect(start).toMatchObject({ command: "python3", env: { AGENTDOCK_REGISTRY: registry, AGENTDOCK_SESSION_ID: "tjorch-3", AGENTDOCK_TIME_DISABLED: "1" } });
     expect(start.args.slice(2)).toEqual(["run", "work", "--agent", "claude", "--", "-p", "--resume", "abc"]);
     // A person at the terminal is working time; an unattended turn is not.
-    expect((await docks.command("/", request({ mode: "terminal" }))).env).toEqual({ AGENTDOCK_REGISTRY: registry, AGENTDOCK_SESSION_ID: "tjorch-3" });
+    expect((await docks.command(paths.work, request({ mode: "terminal" }))).env).toEqual({ AGENTDOCK_REGISTRY: registry, AGENTDOCK_SESSION_ID: "tjorch-3" });
   });
 
   it("attaches docks to the agents it can do that for, and does not claim to for others", async () => {
-    const { docks } = machine();
-    const args = async (command: string) => (await docks.command("/", request({ command, docks: ["lab"] }))).args.slice(2, -6);
+    const { docks, paths } = machine();
+    const args = async (command: string) => (await docks.command(paths.work, request({ command, docks: ["lab"] }))).args.slice(2, -6);
     expect(await args("claude")).toEqual(["run", "work", "--with", "lab", "--with-mcp"]);
     expect(await args("other-agent")).toEqual(["run", "work"]); // it reads in its brief where they are
+  });
+
+  it("starts them somewhere else as well, with all the dock gives them, and does not hide that a directory is gone", async () => {
+    const { root, docks } = machine();
+    const place = join(root, "a worktree");
+    mkdirSync(place);
+    const start = async (cwd: string) => {
+      const { command, args, env } = await docks.command(cwd, request({ docks: ["lab"] }));
+      return execFileSync(command, args, { cwd: "/", env: { ...process.env, ...env }, input: "", encoding: "utf8", stdio: "pipe" });
+    };
+    const said = await start(place);
+    expect(said).toContain(`in ${place} as tjorch-3: `);
+    expect(said).toContain(join(root, "lab")); // it is attached
+    await expect(start(join(root, "gone"))).rejects.toThrow(/No such file or directory: '.*gone'/);
   });
 
   it("knows which docks there are, and passes on why one cannot be used", async () => {
