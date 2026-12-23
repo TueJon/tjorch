@@ -294,6 +294,19 @@ describe("a login", () => {
     expect(terminals.running(id)).toBe(true);
   });
 
+  it("changes nobody's name but that of whom it belongs to", async () => {
+    const { url, operator } = await start();
+    const kim = await joined(url, operator, "kim");
+    expect(await kim.post("/people/name", { name: "Jo", id: "jo" })).toMatchObject({ status: 400 });
+    expect(await kim.post("/people/name", { name: " Kim Sommer " })).toMatchObject({ status: 200, people: [{ id: "kim", name: "Kim Sommer", operator: false }] });
+    expect(await kim.you()).toEqual({ kind: "person", id: "kim", name: "Kim Sommer" });
+    for (const name of ["", "  ", "two\nlines", "x".repeat(101), 7]) expect(await kim.post("/people/name", { name })).toMatchObject({ status: 400 });
+    // The operator has the token and was never invited.
+    expect((await operator.rename("Jo Berger")).people).toMatchObject([{ id: "jo", name: "Jo Berger", operator: true, joined: false }, { id: "kim" }]);
+    expect((await operator.login()).you).toEqual({ kind: "person", id: "jo", name: "Jo Berger", operator: true });
+    expect((await operator.events()).events.filter((e) => e.kind === "person.renamed").map((e) => e.payload.person)).toEqual(["kim", "jo"]);
+  });
+
   it("ends when the person is removed; the operator of the machine cannot be", async () => {
     const { url, operator } = await start();
     const kim = await joined(url, operator, "kim");
@@ -400,6 +413,20 @@ describe("the server", () => {
     const dataDir = mkdtempSync(join(tmpdir(), "tjorch-login-"));
     writeFileSync(join(dataDir, "operator-token"), "\n");
     await expect(start({ dataDir })).rejects.toThrow("operator-token is empty or too short to be safe");
+  });
+
+  it("is used by a client in a browser for coming in and going out", async () => {
+    const { url, operator } = await start();
+    const browser = new Browser(url);
+    const kim = new TjorchClient({ url, fetch: ((path: string, init: RequestInit) => browser.fetch(path, { method: init.method, headers: { ...(init.headers as Record<string, string>) }, body: init.body === undefined ? undefined : JSON.parse(init.body as string) })) as typeof fetch });
+    const token = secretOf((await operator.invite("kim", { name: "Kim" })).link);
+    expect(await kim.invitation(token)).toEqual({ person: "kim", name: "Kim", you: null });
+    expect((await kim.invitation(token, { password: PASSWORD })).you).toMatchObject({ id: "kim" });
+    await kim.logOut();
+    expect((await kim.login()).you).toBeNull();
+    await expect(kim.logIn("kim", "something else")).rejects.toThrow();
+    expect((await kim.logIn("kim", PASSWORD)).you).toMatchObject({ id: "kim" });
+    expect(kim.loginStart("/#/task/3")).toBe(`${url}${API_PREFIX}/login/start?return=%2F%23%2Ftask%2F3`);
   });
 
   it("tells browsers to keep no answers, and to run and send nothing but its own", async () => {

@@ -63,6 +63,14 @@ What the fields mean, and what every route returns, stands in
 }
 ```
 
+### POST /people/name
+
+```
+{
+  name: text
+}
+```
+
 ### POST /people/remove
 
 ```
@@ -196,6 +204,7 @@ What the fields mean, and what every route returns, stands in
   model?: name or null
   project?: name or null
   person?: name
+  attachments?: [{ name: text; mediaType?: name; data: text }, …]
 }
 ```
 
@@ -381,6 +390,12 @@ What the fields mean, and what every route returns, stands in
   when?: "now" or "after_turn"
   from?: name
 }
+```
+
+### POST /sessions/:id/takeover/cancel
+
+```
+{}
 ```
 
 ### POST /sessions/:id/handback

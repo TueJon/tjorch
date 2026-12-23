@@ -66,6 +66,8 @@ export interface TaskFilter {
   /** Only tasks that wait for a person. */
   needsPerson?: boolean;
   reference?: { kind: string; id: string };
+  /** Only these, in any state unless `states` says otherwise. */
+  ids?: number[];
 }
 
 /** What clients list. Finished tasks are only returned when asked for; there are thousands. */
@@ -73,7 +75,8 @@ export class Lists {
   constructor(private readonly engine: Engine) {}
 
   tasks(filter: TaskFilter, request: PageRequest): Page<TaskSummary> {
-    const states = filter.states ?? ["queued", "running", "waiting"];
+    if (filter.ids?.some((id) => !Number.isInteger(id))) throw new CommandError("invalid_input", "ids must be numbers of tasks, separated by commas");
+    const states = filter.states ?? (filter.ids ? ["queued", "running", "waiting", "done", "closed"] : ["queued", "running", "waiting"]);
     // Finished tasks come in the order they were finished, the others in the order they were created.
     const past = states.length > 0 && states.every((s) => s === "done" || s === "closed");
     return page(
@@ -85,6 +88,7 @@ export class Lists {
           !states.some((s) => s === "done" || s === "closed") && ["t.finished_at is null"],
           past && ["t.finished_at is not null"],
           [`t.state in (${states.map(() => "?").join(", ")})`, ...states],
+          filter.ids !== undefined && ["t.id in (select value from json_each(?))", JSON.stringify(filter.ids)],
           filter.person !== undefined && ["t.person = ?", filter.person],
           inSpaces("+t.space_id", filter.spaces),
           filter.project !== undefined && ["t.project = ?", filter.project],
@@ -116,7 +120,7 @@ export class Lists {
   }
 
   /** `open` includes answers that are still held; they can be taken back. */
-  decisions(filter: { state?: "open" | "snoozed" | "answered" | "withdrawn"; person?: string; spaces?: string[]; project?: string; text?: string }, request: PageRequest): Page<DecisionSummary> {
+  decisions(filter: { state?: "open" | "snoozed" | "answered" | "withdrawn"; task?: number; person?: string; spaces?: string[]; project?: string; text?: string }, request: PageRequest): Page<DecisionSummary> {
     const past = filter.state === "answered" || filter.state === "withdrawn";
     return page(
       this.engine,
@@ -124,6 +128,7 @@ export class Lists {
         select: "select d.*, t.title task_title, t.project task_project, t.state task_state from decisions d join tasks t on t.id = d.task_id",
         where: [
           { open: ["d.closed_at is null and d.snooze is null"], snoozed: ["d.closed_at is null and d.snooze is not null"], answered: ["d.closed_at is not null and d.answer is not null"], withdrawn: ["d.closed_at is not null and d.answer is null"] }[filter.state ?? "open"] as [string],
+          filter.task !== undefined && ["d.task_id = ?", filter.task],
           filter.person !== undefined && ["d.person = ?", filter.person],
           inSpaces("t.space_id", filter.spaces),
           filter.project !== undefined && ["t.project = ?", filter.project],

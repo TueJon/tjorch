@@ -590,6 +590,11 @@ export const MIGRATIONS: string[] = [
   create index task_refs_ref on task_refs(ref, task_id);
   `,
 
+  // Why a task needs a person, for clients that say it in the language of their reader.
+  `
+  alter table waits add column cause text;
+  `,
+
   // What stands between a thing outside and its end.
   "alter table refs add column details text",
 ];

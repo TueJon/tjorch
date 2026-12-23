@@ -17,9 +17,11 @@ import {
   type InstructionsPart,
   type InstructionsResponse,
   type InstructionsSaved,
+  type InvitationResponse,
   type InviteResponse,
   type LoggedInResponse,
   type LoginResponse,
+  type LogoutResponse,
   type LocksResponse,
   type WorktreesResponse,
   type MessageResponse,
@@ -49,6 +51,7 @@ import type {
   DecisionSummary,
   Entry,
   ErrorCode,
+  Finding,
   InstructionsText,
   Message,
   Page,
@@ -62,7 +65,7 @@ import type {
   WaitGroup,
 } from "./types.js";
 
-import type { AnswerInput, AnswerRef, ChildTask, EndTurn, NewAttachment, NewAutomation, NewSpace, NewTask, ReferenceInput, ReviseDecisionRequest, SnoozeInput, SpacePatch, TaskCommand, UpdateAutomationRequest } from "./requests.js";
+import type { AnswerInput, AnswerRef, ChildTask, CreateTaskRequest, EndTurn, NewAttachment, NewAutomation, NewSpace, ReferenceInput, ReviseDecisionRequest, SnoozeInput, SpacePatch, TaskCommand, UpdateAutomationRequest } from "./requests.js";
 
 /** The server says something at least every 25 seconds. A connection that is silent for longer than this is none any more. */
 const SILENCE_MS = 60_000;
@@ -136,9 +139,18 @@ export class TjorchClient {
 
   /** How people log in here, and who you are. */
   login = () => this.get<LoginResponse>("/login");
+  /** Logs this browser in: the answer sets its cookie. */
+  logIn = (person: string, password: string) => this.post<LoggedInResponse>("/login", { person, password });
+  /** Where to send the browser when a login service does it, and the path here it comes back to. */
+  loginStart = (returnTo = "/"): string => `${this.options.url}${API_PREFIX}/login/start?return=${encodeURIComponent(returnTo)}`;
+  /** Whom an invitation is for. With a password it is accepted, and this browser logged in. */
+  invitation = (token: string, accept?: { password: string; name?: string }) => this.post<InvitationResponse>("/login/invitation", { token, ...accept });
+  logOut = (everywhere = false) => this.post<LogoutResponse>("/logout", { everywhere });
   /** Changes your own password. */
   changePassword = (old: string, password: string) => this.post<LoggedInResponse>("/login/password", { old, new: password });
   people = () => this.get<PeopleResponse>("/people");
+  /** Changes how you are called. */
+  rename = (name: string) => this.post<PeopleResponse>("/people/name", { name });
   invite = (id: string, options: { name?: string; operator?: boolean } = {}) => this.post<InviteResponse>("/people/invite", { id, ...options });
   removePerson = (id: string) => this.post<RemovedPersonResponse>("/people/remove", { id });
 
@@ -162,7 +174,7 @@ export class TjorchClient {
   docks = () => this.get<DocksResponse>("/docks");
 
   tasks = (query: TaskQuery = {}) => this.get<Page<TaskSummary>>("/tasks", query);
-  createTask = (task: NewTask, o?: WriteOptions) => this.post<TaskResponse>("/tasks", task, o);
+  createTask = (task: CreateTaskRequest, o?: WriteOptions) => this.post<TaskResponse>("/tasks", task, o);
   task = (id: number) => this.get<TaskDetail>(`/tasks/${id}`);
   turns = (taskId: number, query: PageQuery = {}) => this.get<Page<Turn>>(`/tasks/${taskId}/turns`, query);
   messages = (taskId: number, query: PageQuery = {}) => this.get<Page<Message>>(`/tasks/${taskId}/messages`, query);
@@ -191,6 +203,8 @@ export class TjorchClient {
 
   session = (id: number) => this.get<SessionResponse>(`/sessions/${id}`);
   takeOver = (sessionId: number, when: "now" | "after_turn" = "after_turn", o?: WriteOptions & { from?: string }) => this.post<TaskResponse>(`/sessions/${sessionId}/takeover`, { when, from: o?.from }, o);
+  /** Takes back the wish to take the session over when the running turn ends. */
+  cancelTakeOver = (sessionId: number, o?: WriteOptions) => this.post<TaskResponse>(`/sessions/${sessionId}/takeover/cancel`, {}, o);
   handBack = (sessionId: number, note: string, o?: WriteOptions) => this.post<TaskResponse>(`/sessions/${sessionId}/handback`, { note }, o);
   /** Where the terminal of a session is served, and the subprotocols that authenticate the WebSocket. */
   terminal(sessionId: number): { url: string; protocols: string[] } {
@@ -199,6 +213,7 @@ export class TjorchClient {
 
   automations = (query: PageQuery & { person?: string; space?: string } = {}) => this.get<Page<AutomationSummary>>("/automations", query);
   automationRuns = (id: number, query: PageQuery = {}) => this.get<Page<AutomationRun>>(`/automations/${id}/runs`, query);
+  automationFindings = (id: number, query: PageQuery = {}) => this.get<Page<Finding>>(`/automations/${id}/findings`, query);
   automation = (id: number) => this.get<AutomationDetail>(`/automations/${id}`);
   createAutomation = (automation: NewAutomation, o?: WriteOptions) => this.post<AutomationDetail>("/automations", automation, o);
   updateAutomation = (id: number, patch: UpdateAutomationRequest, o?: WriteOptions) => this.post<AutomationDetail>(`/automations/${id}/update`, patch, o);
@@ -216,8 +231,10 @@ export class TjorchClient {
    * The event log as a stream, after `after` or from now on, until `signal` ends it. A connection that breaks is opened again
    * where it was, and nothing is skipped. Throws what the server refuses; `cursor_ahead` means that its log ends before
    * `after`, because its database was brought back from a copy: load anew what you know, and follow without a cursor.
+   * `alive` hears `true` whenever something arrives, which is every 25 seconds at the latest, and `false` when a connection
+   * breaks.
    */
-  followEvents = (after?: number, signal?: AbortSignal) => this.follow<TaskEvent>("/events", after, signal);
+  followEvents = (after?: number, signal?: AbortSignal, alive?: (connected: boolean) => void) => this.follow<TaskEvent>("/events", after, signal, alive);
   output = (turnId: number, after = 0) => this.get<OutputResponse>(`/turns/${turnId}/output`, { after });
   /** A turn's output as a stream: what is stored, then live entries until the turn ends. It goes on over connections that break. */
   followOutput = (turnId: number, after = 0, signal?: AbortSignal) => this.follow<Entry>(`/turns/${turnId}/output`, after, signal);
@@ -295,12 +312,13 @@ export class TjorchClient {
   }
 
   /** The messages of a stream, over as many connections as it takes. Only the first one has to succeed. */
-  private async *follow<T>(path: string, after?: number, signal?: AbortSignal): AsyncGenerator<T> {
+  private async *follow<T>(path: string, after?: number, signal?: AbortSignal, alive?: (connected: boolean) => void): AsyncGenerator<T> {
     let cursor = after;
     let connected = false;
     for (let pause: number = PAUSE_MS[0]; ; pause = Math.min(pause * 2, PAUSE_MS[1])) {
       try {
         for await (const { id, data, end } of this.stream(path + (cursor === undefined ? "" : `?after=${cursor}`), signal)) {
+          alive?.(true);
           if (end) return;
           connected = true;
           pause = PAUSE_MS[0];
@@ -310,6 +328,7 @@ export class TjorchClient {
       } catch (err) {
         if (!connected || signal?.aborted || (err instanceof TjorchError && err.status >= 400 && err.status < 500)) throw err;
       }
+      alive?.(false);
       await sleep(pause, signal);
     }
   }

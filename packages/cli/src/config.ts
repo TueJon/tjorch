@@ -28,6 +28,7 @@ const DEFAULTS = {
   passEnv: [] as string[],
   publicUrls: [] as string[],
   login: "password",
+  ui: undefined as string | undefined,
   plugins: [] as string[],
   plugin: {} as Record<string, Record<string, unknown>>,
   accounts: {} as Record<string, AccountConfig>,
@@ -63,6 +64,7 @@ checkIntervalSeconds = 30  # how often a condition tasks wait on is checked, unl
 passEnv = []               # environment variables of the server that agents get besides PATH, HOME and the like, e.g. ["ANTHROPIC_API_KEY"]
 publicUrls = []            # addresses under which a proxy or tunnel makes the server reachable, e.g. ["https://tjorch.example.com"]
 login = "password"         # how people log in: "password", or the id of the plugin that does it (\`tjorch person\` invites them)
+# ui = "/srv/my-ui/dist"  # the built files of a web UI of your own, served instead of the one that comes along
 plugins = []               # npm packages or paths (relative to this directory) of tjorch plugins
 
 # How long the texts may be that you read about a task, in characters; longer ones are refused.

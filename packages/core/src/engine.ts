@@ -22,7 +22,7 @@ import { Settling } from "./settling.js";
 import { Spaces } from "./spaces.js";
 import { blank, hash } from "./store.js";
 import { checkResult, checkText, cut, TEXT_LIMITS } from "./texts.js";
-import { CommandError, type Actor, type Attachment, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write } from "./types.js";
+import { CommandError, type Actor, type Attachment, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type PersonCause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write } from "./types.js";
 
 export interface EngineOptions {
   /** The docks of this machine. */
@@ -100,7 +100,7 @@ export interface Queued {
 /** What happens to a running task as soon as its turn has ended, whatever the agent chose. */
 type Intent = { kind: "takeover"; person: string } | { kind: "restart" } | { kind: "stop"; reason: string } | { kind: "close"; by: Actor; reason: string | null };
 
-type NewWait = { kind: WaitKind; reason: string; until?: string; forTask?: number; check?: CheckRef; decisionId?: number; budgetOf?: number; replaces?: number };
+type NewWait = { kind: WaitKind; reason: string; cause?: PersonCause; until?: string; forTask?: number; check?: CheckRef; decisionId?: number; budgetOf?: number; replaces?: number };
 
 /** How long to wait before trying again after trouble at the provider; after the last one a person is asked. */
 const RETRY_MINUTES = [1, 5, 15];
@@ -310,7 +310,7 @@ export class Engine extends Records {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (task.state === "running") this.requestStop(taskId, by, "stop");
-      else if (task.state === "queued") this.park(taskId, { kind: "person", reason: `stopped by ${describeActor(by)}` }, by);
+      else if (task.state === "queued") this.park(taskId, { kind: "person", cause: "stopped", reason: `stopped by ${describeActor(by)}` }, by);
       else throw new CommandError("invalid_state", `task is ${task.state}; nothing to stop`);
       return this.getTask(taskId);
     });
@@ -477,6 +477,17 @@ export class Engine extends Records {
     });
   }
 
+  /** Takes back the wish to take the session over when the running turn ends. The agent goes on as if nobody had asked. */
+  cancelTakeOver(taskId: number, by: Actor): Task {
+    return this.tx(() => {
+      if (this.pendingTakeOver(taskId) !== by.id || by.kind !== "person") throw new CommandError("invalid_state", "you have not asked to take this session over, or it has happened already");
+      if (this.activeTurn(taskId)?.stopRequested) throw new CommandError("invalid_state", "the turn is being stopped for it already; hand the session back when you have it");
+      this.setIntent(taskId, null);
+      this.emit(taskId, this.activeTurn(taskId)?.id ?? null, by, "session.takeover_cancelled", {});
+      return this.getTask(taskId);
+    });
+  }
+
   /** Ends a take-over. The note goes into the next brief, and the next turn continues the same session. */
   handBack(taskId: number, note: string, by: Actor): Task {
     return this.tx(() => {
@@ -538,7 +549,7 @@ export class Engine extends Records {
     const wait = this.activeWait(task.id);
     if (wait && NEEDS_PERSON.includes(wait.kind)) return false;
     if (wait) this.closeWait(wait, "stopped");
-    this.park(task.id, { kind: "person", reason, replaces: wait?.id }, by);
+    this.park(task.id, { kind: "person", cause: "handed_over", reason, replaces: wait?.id }, by);
     return true;
   }
 
@@ -655,7 +666,7 @@ export class Engine extends Records {
   failStart(taskId: number, diagnostic: string): void {
     this.tx(() => {
       this.leaveCheckouts(taskId);
-      if (this.getTask(taskId).state === "queued") this.park(taskId, { kind: "person", reason: `could not start: ${diagnostic}` }, TJORCH);
+      if (this.getTask(taskId).state === "queued") this.park(taskId, { kind: "person", cause: "failed", reason: `could not start: ${diagnostic}` }, TJORCH);
     });
   }
 
@@ -824,9 +835,9 @@ export class Engine extends Records {
     if (pending?.kind === "close") return this.finish(taskId, { state: "closed", cause: "closed", by: pending.by, reason: pending.reason });
     if (pending?.kind === "restart") return this.setState(taskId, "queued");
     if (pending?.kind === "takeover" && session) return this.beginTakeover(taskId, session, pending.person);
-    if (pending?.kind === "stop") return this.park(taskId, { kind: "person", reason: pending.reason }, TJORCH);
+    if (pending?.kind === "stop") return this.park(taskId, { kind: "person", cause: "handed_over", reason: pending.reason }, TJORCH);
     if (exit === "ok" && ending) {
-      if (this.wouldWaitInCircle(taskId, ending)) return this.park(taskId, { kind: "person", reason: "the agent chose to wait for a task that is itself waiting for this one" }, TJORCH);
+      if (this.wouldWaitInCircle(taskId, ending)) return this.park(taskId, { kind: "person", cause: "circle", reason: "the agent chose to wait for a task that is itself waiting for this one" }, TJORCH);
       // Whoever ends its work hears everybody first; whoever goes on later anyway only a person, and the task it is about to wait for.
       const from = ending.kind === "done" || ending.kind === "stuck" ? "%" : "person:%";
       const awaited = ending.kind === "wait" && ending.forTask !== undefined ? actorText(agentOf(ending.forTask)) : "";
@@ -871,7 +882,7 @@ export class Engine extends Records {
     }
     // Anything else is a person's call. What the agent wanted is kept on the turn and named here.
     const what = exit === "ok" ? "the agent ended twice without choosing how to end its turn" : `the turn ${exit === "failed" ? "failed" : "was " + exit}`;
-    this.park(taskId, { kind: "person", reason: `${what}${diagnostic ? `: ${diagnostic}` : ""}${ending ? ` (the agent had chosen "${ending.kind}")` : ""}` }, TJORCH);
+    this.park(taskId, { kind: "person", cause: exit === "ok" ? "no_ending" : exit === "stopped" ? "stopped" : "failed", reason: `${what}${diagnostic ? `: ${diagnostic}` : ""}${ending ? ` (the agent had chosen "${ending.kind}")` : ""}` }, TJORCH);
   }
 
   /**
@@ -946,7 +957,7 @@ export class Engine extends Records {
     if (task.state === "running") return void this.halt(task, reason, TJORCH);
     if (wait) this.closeWait(wait, "stopped");
     this.decisions.withdraw(taskId, TJORCH, reason);
-    this.park(taskId, { kind: "person", reason, replaces: wait && !NEEDS_PERSON.includes(wait.kind) ? wait.id : undefined }, TJORCH);
+    this.park(taskId, { kind: "person", cause: "failed", reason, replaces: wait && !NEEDS_PERSON.includes(wait.kind) ? wait.id : undefined }, TJORCH);
   }
 
   /** Records the marker of a session's terminal, or that it is gone. While one runs, the session cannot be handed back. */
@@ -1118,7 +1129,7 @@ export class Engine extends Records {
       case "ask":
         return this.decisions.ask(taskId, normalizeQuestion(d.decision, this.texts), by);
       case "stuck":
-        return this.park(taskId, { kind: "person", reason: d.reason }, by);
+        return this.park(taskId, { kind: "person", cause: "stuck", reason: d.reason }, by);
       case "wait": {
         const kind = d.forTask !== undefined ? "task" : d.forChildren ? "children" : d.check ? "check" : "time";
         return this.park(taskId, { kind, reason: d.reason, until: d.until, forTask: d.forTask, check: d.check && { name: d.check.name, args: d.check.args ?? {} } }, by);
@@ -1131,8 +1142,8 @@ export class Engine extends Records {
     const until = w.until ?? this.hoursFromNow(this.options.personWaitHours ?? 168);
     const waitId = Number(
       this.run(
-        "insert into waits (task_id, kind, reason, until, for_task, check_name, check_args, decision_id, budget_of, replaces, created_at, after_message) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (select coalesce(max(id), 0) from messages))",
-        taskId, w.kind, w.reason, until, w.forTask ?? null, w.check?.name ?? null, w.check ? JSON.stringify(w.check.args) : null, w.decisionId ?? null, w.budgetOf ?? null, w.replaces ?? null, this.stamp(),
+        "insert into waits (task_id, kind, reason, cause, until, for_task, check_name, check_args, decision_id, budget_of, replaces, created_at, after_message) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (select coalesce(max(id), 0) from messages))",
+        taskId, w.kind, w.reason, w.cause ?? null, until, w.forTask ?? null, w.check?.name ?? null, w.check ? JSON.stringify(w.check.args) : null, w.decisionId ?? null, w.budgetOf ?? null, w.replaces ?? null, this.stamp(),
       ).lastInsertRowid,
     );
     this.setState(taskId, "waiting");
@@ -1201,11 +1212,11 @@ export class Engine extends Records {
     this.tx(() => {
       const owner = this.getTask(spent.of);
       const waiting = this.activeWait(owner.id);
-      if (owner.id === taskId || finished(owner)) return this.park(taskId, { kind: "person", reason: spent.text, budgetOf: spent.of }, TJORCH);
+      if (owner.id === taskId || finished(owner)) return this.park(taskId, { kind: "person", cause: "budget", reason: spent.text, budgetOf: spent.of }, TJORCH);
       this.setBlocked(taskId, outOfBudget(owner.id));
       if (!waiting || NEEDS_PERSON.includes(waiting.kind)) return; // it is found when the owner itself starts next, or already lies with a person
       this.closeWait(waiting, "budget");
-      this.park(owner.id, { kind: "person", reason: spent.text, budgetOf: spent.of, replaces: waiting.id }, TJORCH);
+      this.park(owner.id, { kind: "person", cause: "budget", reason: spent.text, budgetOf: spent.of, replaces: waiting.id }, TJORCH);
     });
   }
 

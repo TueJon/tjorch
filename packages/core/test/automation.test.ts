@@ -5,10 +5,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { directoryDocks, spaceAt } from "./docks.js";
-import { Automations, cronMatches, Engine, fieldsOf, isDue, lastDue, openDb, parseCron, parseReports, renderBrief, type EndTurn, type TaskEvent } from "../src/index.js";
+import { Automations, cronMatches, Engine, fieldsOf, isDue, lastDue, nextDue, openDb, parseCron, parseReports, renderBrief, type EndTurn, type TaskEvent } from "../src/index.js";
 import { jo, kim } from "./helpers.js";
 
 describe("cron", () => {
+  it("knows when a schedule is due next, also over a change of the clocks and never for a day that does not come", () => {
+    const next = (expression: string, from: string, zone = "Europe/Vienna") => nextDue(parseCron(expression), new Date(from), zone)?.toISOString() ?? null;
+    expect(next("0 7 * * 1-5", "2026-01-02T06:00:00Z")).toBe("2026-01-05T06:00:00.000Z"); // it is seven now: the next time is Monday
+    expect(next("*/15 * * * *", "2026-01-02T06:01:30Z")).toBe("2026-01-02T06:15:00.000Z");
+    expect(next("30 2 * * *", "2026-03-28T12:00:00Z")).toBe("2026-03-29T01:00:00.000Z"); // there is no half past two that night
+    expect(next("0 0 1 6 *", "2026-06-01T12:00:00Z")).toBe("2027-05-31T22:00:00.000Z");
+    expect(next("0 0 31 2 *", "2026-01-01T00:00:00Z")).toBeNull();
+  });
+
   const at = (iso: string) => new Date(iso); // local time
   const matches = (expression: string, date: Date, timeZone?: string) => cronMatches(parseCron(expression), fieldsOf(date, timeZone));
   it("matches minutes, hours, steps, lists and ranges", () => {
