@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { Actor, AnswerInput, AutomationRun, ContextRef, Decision, Entry, NewTask, Task, TaskSummary, Turn, Wait, Write } from "@tjorch/client";
+import type { Actor, AnswerInput, AutomationRun, Condition, ContextRef, Decision, Entry, NewTask, RuleResponse, Task, TaskSummary, Turn, Wait, Write } from "@tjorch/client";
 import { describeActor } from "@tjorch/core";
 import { childTask } from "./agent.js";
 import { loadConfig } from "./config.js";
@@ -61,6 +61,8 @@ function printDecision(d: Decision, task: Task): void {
   if (d.done) out(`  done so far:  ${d.done}`);
   if (d.effect) out(`  it starts:    ${d.effect}`);
   if (d.risk) out(`  risk (${d.risk.level}): ${d.risk.text}`);
+  if (d.action) out(`  action:       ${d.action.class} ${d.action.targets.join(", ")} (${Object.entries(d.action.facts).map(([k, v]) => `${k}=${v}`).join(", ") || "no facts"})`);
+  if (d.ruleNote) out(`  no rule:      ${d.ruleNote}`);
   if (d.rule) out(`  proposed rule: ${d.rule}`);
   for (const o of d.options) out(`    ${o.id}) ${o.label}${o.recommended ? "  (recommended)" : ""}`);
   if (d.answer) out(`  answered by ${describeActor(d.answer.by)}; takes effect at ${d.answer.effectiveAt} (take it back with: tjorch decision take-back ${d.id})`);
@@ -75,6 +77,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       ...PLACE_OPTIONS,
       title: { type: "string" },
       parent: { type: "string" },
+      project: { type: "string" },
       urgent: { type: "boolean" },
       off: { type: "boolean" },
       turns: { type: "string" },
@@ -98,6 +101,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
         context: { ref: process.cwd() },
         ...readPlace(values),
         title: values.title,
+        project: values.project,
         parentId: values.parent ? needId(values.parent) : undefined,
         urgent: values.urgent,
         budget: values.turns || values.tokens ? { turns: values.turns ? Number(values.turns) : undefined, tokens: values.tokens ? Number(values.tokens) : undefined } : undefined,
@@ -250,6 +254,65 @@ export async function decisionCommand(command: string, args: string[]): Promise<
   }
 }
 
+/** `ci=green`, `files<=10`, `score>=0.9`, `branch=main|next`. */
+function readCondition(text: string): [string, Condition] {
+  const match = /^([\w.-]+)(<=|>=|=)(.+)$/.exec(text);
+  if (!match) throw new UsageError(`cannot read the condition "${text}"; write fact=value, fact=one|other, fact<=number or fact>=number`);
+  const [, fact, operator, rest] = match as unknown as [string, string, string, string];
+  const values = rest.split("|").map((value) => readArgs([`v=${value}`]).v as string | number);
+  return [fact, operator === "<=" ? { atMost: Number(rest) } : operator === ">=" ? { atLeast: Number(rest) } : values.length > 1 ? { oneOf: values } : values[0]!];
+}
+
+const describeCondition = ([fact, c]: [string, Condition]) => (typeof c !== "object" ? `${fact}=${c}` : [c.oneOf && `${fact}=${c.oneOf.join("|")}`, c.atLeast !== undefined && `${fact}>=${c.atLeast}`, c.atMost !== undefined && `${fact}<=${c.atMost}`].filter(Boolean).join(" "));
+
+export async function ruleCommand(command: string, args: string[]): Promise<number> {
+  if (inTurn()) throw new UsageError("rules are given by a person, not from inside a turn");
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { from: { type: "string" }, class: { type: "string" }, target: { type: "string", multiple: true }, if: { type: "string", multiple: true }, automation: { type: "string" }, project: { type: "string" }, task: { type: "string" }, everywhere: { type: "boolean" }, until: { type: "string" }, uses: { type: "string" }, title: { type: "string" } },
+  });
+  const api = client();
+  const id = () => needId(positionals[0], "a rule id");
+  const scoped = values.automation || values.project || values.task || values.everywhere;
+  const fields = {
+    title: values.title,
+    class: values.class,
+    targets: values.target,
+    conditions: values.if ? Object.fromEntries(values.if.map(readCondition)) : undefined,
+    for: scoped ? { automation: values.automation ? needId(values.automation) : null, project: values.project ?? null, task: values.task ? needId(values.task) : null } : undefined,
+    expiresAt: values.until ? parseTime(values.until) : undefined,
+    maxUses: values.uses ? Number(values.uses) : undefined,
+  };
+  const print = ({ rule: r, uses }: RuleResponse) => {
+    const scope = [r.for.automation !== null && `automation ${r.for.automation}`, r.for.project !== null && `project ${r.for.project}`, r.for.task !== null && `task ${r.for.task} and what is created from it`].filter(Boolean).join(", ") || "everything";
+    out(`rule ${r.id} (revision ${r.revision}, ${r.state.replace("_", " ")}): ${r.title}`);
+    out(`  allows:  ${r.class} on ${r.targets.join(", ")}${Object.keys(r.conditions).length ? ` if ${Object.entries(r.conditions).map(describeCondition).join(" and ")}` : ""}`);
+    out(`  for:     ${scope}, in the name of ${r.person}`);
+    out(`  used:    ${r.uses}${r.maxUses ? ` of ${r.maxUses}` : ""} times${r.lastUsedAt ? `, last ${r.lastUsedAt}` : ""}${r.expiresAt ? `; ends ${r.expiresAt}` : ""}`);
+    for (const u of uses) out(`    ${u.at}  task ${u.taskId}: ${u.action.targets.join(", ")} (${Object.entries(u.action.facts).map(([k, v]) => `${k}=${v}`).join(", ")})`);
+  };
+  switch (command) {
+    case "new":
+      print(await api.createRule({ ...fields, fromDecision: values.from ? needId(values.from, "a decision id") : undefined }));
+      return 0;
+    case "show":
+      print(await api.rule(id()));
+      return 0;
+    case "update":
+      print(await api.updateRule(id(), { ...fields, revision: (await api.rule(id())).rule.revision }));
+      return 0;
+    case "pause":
+    case "activate":
+    case "revoke":
+      print(await api.ruleCommand(id(), command));
+      return 0;
+    default:
+      process.stderr.write(`tjorch: unknown command "rule ${command}"\n`);
+      return 2;
+  }
+}
+
 const describeRun = (r: AutomationRun) =>
   `  ${r.at}  ${r.outcome.padEnd(8)}${r.taskId ? `  task ${r.taskId} (${r.task?.state}), ${r.cost.turns} turns, ${r.cost.tokens} tokens` : ""}${r.outcome === "error" || r.outcome === "skipped" ? `  ${r.output?.split("\n")[0] ?? ""}` : ""}`;
 
@@ -263,6 +326,7 @@ export async function automationCommand(command: string, args: string[]): Promis
       agent: { type: "string" },
       ...PLACE_OPTIONS,
       title: { type: "string" },
+      project: { type: "string" },
       goal: { type: "string" },
       probe: { type: "string", multiple: true },
       "no-probe": { type: "boolean" },
@@ -281,6 +345,7 @@ export async function automationCommand(command: string, args: string[]): Promis
     agent: values.agent,
     ...readPlace(values),
     title: values.title,
+    project: values.project,
     probe: values["no-probe"] ? null : values.probe,
     purpose: values.purpose,
     scope: values.scope,

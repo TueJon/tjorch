@@ -50,9 +50,9 @@ export class Automations {
     return this.change(null, by, "created", () => {
       const a = this.validate(input);
       const res = this.engine.run(
-        `insert into automations (title, schedule, timezone, goal, agent, context, writes, probe, purpose, scope, questions_per_month, person, created_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        a.title, a.schedule, a.timezone, a.goal, a.agent, JSON.stringify(a.context), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.person || by.id, this.engine.stamp(),
+        `insert into automations (title, schedule, timezone, goal, agent, context, writes, probe, purpose, scope, questions_per_month, project, person, created_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        a.title, a.schedule, a.timezone, a.goal, a.agent, JSON.stringify(a.context), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.project, a.person || by.id, this.engine.stamp(),
       );
       return this.get(Number(res.lastInsertRowid));
     });
@@ -66,8 +66,8 @@ export class Automations {
       // Fields the patch does not name keep their value, the time zone included.
       const a = this.validate({ ...current, ...Object.fromEntries(Object.entries(patch).filter(([key, value]) => key !== "revision" && value !== undefined)) });
       this.engine.run(
-        "update automations set title = ?, schedule = ?, timezone = ?, goal = ?, agent = ?, context = ?, writes = ?, probe = ?, purpose = ?, scope = ?, questions_per_month = ?, person = ?, revision = revision + 1 where id = ?",
-        a.title, a.schedule, a.timezone, a.goal, a.agent, JSON.stringify(a.context), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.person, id,
+        "update automations set title = ?, schedule = ?, timezone = ?, goal = ?, agent = ?, context = ?, writes = ?, probe = ?, purpose = ?, scope = ?, questions_per_month = ?, project = ?, person = ?, revision = revision + 1 where id = ?",
+        a.title, a.schedule, a.timezone, a.goal, a.agent, JSON.stringify(a.context), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.project, a.person, id,
       );
       return this.get(id);
     });
@@ -101,6 +101,7 @@ export class Automations {
       purpose: text(input.purpose),
       scope: text(input.scope),
       questionsPerMonth: input.questionsPerMonth ?? null,
+      project: text(input.project),
       person: input.person?.trim() ?? "",
     };
   }
@@ -248,7 +249,7 @@ export class Automations {
       let output = r.output ?? null;
       if (r.goal !== undefined) {
         try {
-          taskId = engine.createTask({ title: a.title, goal: r.goal, agent: a.agent, context: a.context, writes: a.writes, automationId: a.id, person: a.person }, by).id;
+          taskId = engine.createTask({ title: a.title, goal: r.goal, agent: a.agent, context: a.context, writes: a.writes, automationId: a.id, project: a.project, person: a.person }, by).id;
         } catch (err) {
           outcome = "error";
           output = `the task could not be created: ${(err as Error).message}`;

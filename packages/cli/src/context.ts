@@ -46,12 +46,12 @@ export function parseTime(value: string): string {
   return new Date(time).toISOString();
 }
 
-/** `--arg key=value`: numbers, true, false and null are read as such, everything else as text. */
+/** `--arg key=value` and the like: numbers, true, false and null are read as such, everything else as text. */
 export function readArgs(pairs: string[] = []): Record<string, unknown> {
   return Object.fromEntries(
     pairs.map((pair) => {
       const at = pair.indexOf("=");
-      if (at < 1) throw new UsageError(`--arg needs key=value, got "${pair}"`);
+      if (at < 1) throw new UsageError(`expected key=value, got "${pair}"`);
       const value = pair.slice(at + 1);
       return [pair.slice(0, at), /^(-?\d+(\.\d+)?|true|false|null)$/.test(value) ? JSON.parse(value) : value];
     }),

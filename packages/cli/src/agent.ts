@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import type { EndTurn, NewTask, RiskLevel } from "@tjorch/client";
+import type { Action, EndTurn, NewTask, RiskLevel } from "@tjorch/client";
 import { client, inTurn, needId, needText, out, parseTime, readArgs, UsageError } from "./context.js";
 
 export const TURN_HELP = `Inside a turn. End it with exactly one of these; the first one counts. All but \`done\` also need
@@ -8,6 +8,8 @@ export const TURN_HELP = `Inside a turn. End it with exactly one of these; the f
   tjorch turn ask "<question>" [--recommend "<option>" --option "<other>" …]
         [--done "<what you did>"] [--effect "<what the answer starts>"]
         [--risk low|medium|high --risk-text "<what could go wrong>"]
+        [--action <class> --target <what> … [--fact key=value …]]
+                                               what the recommended option does, so that a standing rule can allow it
         [--rule "<standing rule you propose>"] [--group <key>] [--until <time after which an answer is useless>]
         [--premise <check> --arg key=value …]  what must still be true when the answer takes effect
                                                a person decides; without options the answer is free text
@@ -44,6 +46,9 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       "for-children": { type: "boolean" },
       check: { type: "string" },
       premise: { type: "string" },
+      action: { type: "string" },
+      target: { type: "string", multiple: true },
+      fact: { type: "string", multiple: true },
       notes: { type: "string" },
       arg: { type: "string", multiple: true },
     },
@@ -71,6 +76,7 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
           done: values.done,
           effect: values.effect,
           risk: values.risk ? { level: values.risk as RiskLevel, text: values["risk-text"] ?? "" } : undefined,
+          action: values.action ? { class: values.action, targets: values.target ?? [], facts: readArgs(values.fact) as Action["facts"] } : undefined,
           rule: values.rule,
           group: values.group,
           premise: values.premise ? { name: values.premise, args: readArgs(values.arg) } : undefined,

@@ -165,6 +165,18 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/decisions/:id/revise", (ctx) => ({ decision: engine.decisions.revise(id(ctx), ctx.body, ctx.by) }));
   route("GET", "/waits", () => ({ waits: engine.waitGroups() }));
 
+  // ---- rules
+  const rule = (ruleId: number) => ({ rule: engine.rules.get(ruleId), uses: engine.rules.uses(ruleId) });
+  route("GET", "/rules/:id", (ctx) => rule(id(ctx)));
+  route("POST", "/rules", ({ body, by }) => rule(engine.rules.create(body, by).id));
+  route("POST", "/rules/:id/:command", (ctx) => {
+    const { command } = ctx.params;
+    if (command === "update") engine.rules.update(id(ctx), ctx.body, ctx.by);
+    else if (command === "pause" || command === "activate" || command === "revoke") engine.rules.setState(id(ctx), command, ctx.by);
+    else throw new CommandError("not_found", `unknown rule command "${command}"`);
+    return rule(id(ctx));
+  });
+
   // ---- sessions
   route("GET", "/sessions/:id", (ctx) => {
     const session = engine.getSession(id(ctx));

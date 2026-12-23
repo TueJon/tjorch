@@ -1,0 +1,217 @@
+import { byRule } from "./actors.js";
+import type { Engine } from "./engine.js";
+import { rowToRule, type Row } from "./rows.js";
+import { blank } from "./store.js";
+import { CommandError, type Action, type Actor, type Condition, type Decision, type DecisionInput, type NewRule, type Rule, type RulePatch, type RuleUse, type Task } from "./types.js";
+
+/**
+ * Standing permissions. A person allows a class of actions on named targets under conditions; when
+ * an agent asks for exactly that, the server answers in the name of the rule and keeps what it was
+ * based on. Whatever is unknown or outside of it goes to the person. A rule only ever permits.
+ *
+ * The facts an action states are the agent's word. What has to be certain belongs into the premise
+ * of the question, which the server checks itself before the answer takes effect, also a rule's.
+ */
+export class Rules {
+  constructor(private readonly engine: Engine, private readonly never: string[] = []) {}
+
+  /**
+   * Allows something. `from` is a decision the person has just answered: whatever is not given is
+   * taken from it, as narrow as it was asked.
+   */
+  create(input: NewRule, by: Actor): Rule {
+    const { engine } = this;
+    if (by.kind !== "person") throw new CommandError("forbidden", "only a person can allow something by a rule");
+    return engine.tx(() => {
+      const base = input.fromDecision === undefined ? {} : this.asAnswered(input.fromDecision);
+      const rule = this.validate({ ...base, ...defined(input) });
+      const id = Number(
+        engine.run(
+          "insert into rules (title, person, automation_id, project, task_id, class, targets, conditions, expires_at, max_uses, from_decision, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          rule.title, by.id, rule.for.automation, rule.for.project, rule.for.task, rule.class, JSON.stringify(rule.targets), JSON.stringify(rule.conditions), rule.expiresAt, rule.maxUses, input.fromDecision ?? null, engine.stamp(),
+        ).lastInsertRowid,
+      );
+      engine.emit(rule.for.task, null, by, "rule.changed", { change: "created", rule: this.get(id) });
+      return this.get(id);
+    });
+  }
+
+  /** The rule that would have given this answer: same class, same targets, same facts, same origin. */
+  private asAnswered(decisionId: number): NewRule {
+    const { engine } = this;
+    const d = engine.getDecision(decisionId);
+    if (!d.action) throw new CommandError("invalid_input", `decision ${d.id} names no action, so there is nothing a rule could allow`);
+    if (d.answer?.by.kind !== "person" || d.answer.option !== d.action.option) throw new CommandError("invalid_state", `decision ${d.id} was not answered by a person with the option that allows its action`);
+    const task = engine.getTask(d.taskId);
+    return {
+      title: d.rule ?? `${d.action.class}: ${d.action.targets.join(", ")}`,
+      for: task.automationId !== null ? { automation: task.automationId } : task.project !== null ? { project: task.project } : { task: task.id },
+      class: d.action.class,
+      targets: d.action.targets,
+      conditions: d.action.facts,
+    };
+  }
+
+  /** Changes a rule. `revision` is the one the edit was based on. */
+  update(id: number, patch: RulePatch, by: Actor): Rule {
+    return this.change(id, by, "updated", (current) => {
+      if (patch.revision !== current.revision) throw new CommandError("conflict", `rule ${id} was changed meanwhile (it is at revision ${current.revision}); load it again`);
+      const { fromDecision: _, ...rule } = current;
+      const r = this.validate({ ...rule, ...defined(patch) });
+      this.engine.run(
+        "update rules set title = ?, automation_id = ?, project = ?, task_id = ?, class = ?, targets = ?, conditions = ?, expires_at = ?, max_uses = ? where id = ?",
+        r.title, r.for.automation, r.for.project, r.for.task, r.class, JSON.stringify(r.targets), JSON.stringify(r.conditions), r.expiresAt, r.maxUses, id,
+      );
+    });
+  }
+
+  /** `pause` can be undone with `activate`; `revoke` cannot. */
+  setState(id: number, command: "pause" | "activate" | "revoke", by: Actor): Rule {
+    return this.change(id, by, command, () => void this.engine.run("update rules set state = ? where id = ?", { pause: "paused", activate: "active", revoke: "revoked" }[command], id));
+  }
+
+  /** A rule speaks for one person, so nobody else changes it. */
+  private change(id: number, by: Actor, what: string, command: (current: Rule) => void): Rule {
+    const { engine } = this;
+    return engine.tx(() => {
+      const current = this.get(id);
+      if (by.kind !== "person" || by.id !== current.person) throw new CommandError("forbidden", `rule ${id} was given by ${current.person}, who alone can change it`);
+      if (current.state === "revoked") throw new CommandError("invalid_state", `rule ${id} has been revoked; allow it anew if you want it back`);
+      command(current);
+      engine.run("update rules set revision = revision + 1 where id = ?", id);
+      engine.emit(current.for.task, null, by, "rule.changed", { change: what, rule: this.get(id) });
+      return this.get(id);
+    });
+  }
+
+  private validate(input: NewRule): Required<Pick<Rule, "title" | "for" | "class" | "targets" | "conditions" | "expiresAt" | "maxUses">> {
+    const fail = (message: string): never => {
+      throw new CommandError("invalid_input", message);
+    };
+    const action = normalizeAction({ class: input.class ?? "", targets: input.targets ?? [] }, null);
+    if (this.never.includes(action.class)) fail(`"${action.class}" never goes by rule here (neverByRule in the configuration)`);
+    const scope = { automation: input.for?.automation ?? null, project: input.for?.project ?? null, task: input.for?.task ?? null };
+    if (!input.for) fail("say what the rule is for: an automation, a project, a task, or {} for everything");
+    if (scope.task !== null) this.engine.getTask(scope.task);
+    if (scope.automation !== null && !this.engine.one("select 1 from automations where id = ?", scope.automation)) fail(`automation ${scope.automation} does not exist`);
+    for (const [fact, condition] of Object.entries(input.conditions ?? {})) {
+      const known = typeof condition === "object" && condition !== null ? Object.keys(condition).length > 0 && Object.keys(condition).every((k) => ["atLeast", "atMost", "oneOf"].includes(k)) : ["string", "number", "boolean"].includes(typeof condition);
+      if (!known) fail(`the condition on "${fact}" must be a value, or atLeast, atMost or oneOf`);
+    }
+    if (input.maxUses != null && (!Number.isInteger(input.maxUses) || input.maxUses < 1)) fail("maxUses must be a whole number, 1 or more");
+    return {
+      title: input.title?.trim() || `${action.class}: ${action.targets.join(", ")}`,
+      for: scope,
+      class: action.class,
+      targets: action.targets,
+      conditions: input.conditions ?? {},
+      expiresAt: input.expiresAt == null ? null : this.engine.future(input.expiresAt),
+      maxUses: input.maxUses ?? null,
+    };
+  }
+
+  get(id: number): Rule {
+    const row = this.engine.one(SELECT + " where r.id = ?", id);
+    if (!row) throw new CommandError("not_found", `rule ${id} does not exist`);
+    return this.toRule(row);
+  }
+
+  private toRule(row: Row): Rule {
+    return rowToRule(row, this.engine.stamp());
+  }
+
+  /** What a rule has allowed, newest first. */
+  uses(id: number, limit = 20): RuleUse[] {
+    return this.engine.all("select u.*, d.action, d.question from rule_uses u join decisions d on d.id = u.decision_id where u.rule_id = ? order by u.id desc limit ?", id, limit).map((r) => ({
+      id: r.id as number,
+      decisionId: r.decision_id as number,
+      taskId: r.task_id as number,
+      question: r.question as string,
+      action: JSON.parse(r.action as string) as Action,
+      at: r.at as string,
+    }));
+  }
+
+  /**
+   * The rule that allows what a question asks for. Without one: why the rules that come close do not
+   * apply, for the person who has to answer now.
+   */
+  match(d: Decision): { rule: Rule } | { rule: null; note: string | null } {
+    const { action } = d;
+    if (!action) return { rule: null, note: null };
+    if (this.never.includes(action.class)) return { rule: null, note: `"${action.class}" never goes by rule` };
+    const task = this.engine.getTask(d.taskId);
+    const near = this.engine.all(SELECT + " where r.class = ? and r.person = ? and r.state != 'revoked' order by r.id", action.class, d.person).map((r) => this.toRule(r));
+    const notes: string[] = [];
+    for (const rule of near.filter((r) => this.isFor(r, task))) {
+      const obstacle = whyNot(rule, action);
+      if (obstacle === null) return { rule };
+      notes.push(`rule ${rule.id} (${rule.title}) does not apply: ${obstacle}`);
+    }
+    return { rule: null, note: notes.join("; ") || null };
+  }
+
+  private isFor({ for: scope }: Rule, task: Task): boolean {
+    if (scope.automation !== null && scope.automation !== task.automationId) return false;
+    if (scope.project !== null && scope.project !== task.project) return false;
+    if (scope.task === null) return true;
+    for (let t: Task | null = task; t; t = t.parentId === null ? null : this.engine.getTask(t.parentId)) if (t.id === scope.task) return true;
+    return false;
+  }
+
+  /** Records that a rule has answered a question. */
+  use(rule: Rule, d: Decision): void {
+    this.engine.run("insert into rule_uses (rule_id, decision_id, task_id, at) values (?, ?, ?, ?)", rule.id, d.id, d.taskId, this.engine.stamp());
+    this.engine.emit(d.taskId, null, byRule(rule.id), "rule.used", { ruleId: rule.id, decisionId: d.id, action: d.action, person: rule.person });
+  }
+
+  /** Its answer came to nothing, because the premise of the question no longer held. */
+  unuse(decisionId: number): void {
+    this.engine.run("delete from rule_uses where decision_id = ?", decisionId);
+  }
+}
+
+const SELECT = "select r.*, (select count(*) from rule_uses u where u.rule_id = r.id) uses, (select max(at) from rule_uses u where u.rule_id = r.id) last_used_at from rules r";
+
+const defined = <T extends object>(value: T): Partial<T> => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Partial<T>;
+
+/** `*` stands for any text; everything else has to be the same. */
+const matches = (pattern: string, target: string): boolean => new RegExp(`^${pattern.split("*").map((text) => text.replace(/[^\w\s]/g, "\\$&")).join(".*")}$`, "s").test(target);
+
+/** What keeps a rule from allowing an action, or null if nothing does. */
+function whyNot(rule: Rule, action: Action): string | null {
+  if (rule.state !== "active") return `it is ${rule.state.replace("_", " ")}`;
+  const outside = action.targets.find((target) => !rule.targets.some((pattern) => matches(pattern, target)));
+  if (outside !== undefined) return `${outside} is not among its targets`;
+  for (const [fact, condition] of Object.entries(rule.conditions)) {
+    const value = action.facts[fact];
+    if (value === undefined) return `the fact "${fact}" is unknown`;
+    if (!holds(condition, value)) return `"${fact}" is ${value}, not ${describeCondition(condition)}`;
+  }
+  return null;
+}
+
+function holds(condition: Condition, value: string | number | boolean): boolean {
+  if (typeof condition !== "object") return condition === value;
+  if (condition.oneOf && !condition.oneOf.includes(value as never)) return false;
+  if ((condition.atLeast !== undefined || condition.atMost !== undefined) && typeof value !== "number") return false;
+  return (condition.atLeast === undefined || (value as number) >= condition.atLeast) && (condition.atMost === undefined || (value as number) <= condition.atMost);
+}
+
+function describeCondition(condition: Condition): string {
+  if (typeof condition !== "object") return String(condition);
+  return [condition.oneOf && `one of ${condition.oneOf.join(", ")}`, condition.atLeast !== undefined && `at least ${condition.atLeast}`, condition.atMost !== undefined && `at most ${condition.atMost}`].filter(Boolean).join(" and ");
+}
+
+/** Checks the action an agent asks for. `options` are those of its question; the action belongs to one of them. */
+export function normalizeAction(input: NonNullable<DecisionInput["action"]>, options: Decision["options"] | null): Action {
+  const fail = (message: string): never => {
+    throw new CommandError("invalid_input", message);
+  };
+  if (blank(input.class)) fail('an action needs a class, such as "merge"');
+  if (!Array.isArray(input.targets) || !input.targets.length || input.targets.some(blank)) fail("an action needs at least one target, such as a repository or a server");
+  for (const [fact, value] of Object.entries(input.facts ?? {})) if (!["string", "number", "boolean"].includes(typeof value)) fail(`the fact "${fact}" must be a text, a number, true or false`);
+  const option = input.option ?? options?.find((o) => o.recommended)?.id;
+  if (options && !options.some((o) => o.id === option)) fail("a question about an action needs options, and the action belongs to one of them");
+  return { class: input.class.trim(), targets: input.targets.map((t) => t.trim()), facts: input.facts ?? {}, option: option ?? "" };
+}

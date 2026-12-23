@@ -1,5 +1,9 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Checks, renderBrief, type EndTurn } from "../src/index.js";
+import { Checks, gitCommitCheck, renderBrief, type EndTurn } from "../src/index.js";
 import { ci, jo, kim, setup } from "./helpers.js";
 
 const ask = (question = "Merge now?", extra: object = {}): EndTurn => ({
@@ -34,6 +38,8 @@ describe("questions", () => {
         effect: "main is deployed",
         risk: { level: "medium", text: "no second reviewer" },
         options: [{ id: "1", label: "Merge", recommended: true }, { id: "2", label: "Wait for review", recommended: false }],
+        action: null,
+        ruleNote: null,
         rule: "merge green dependency updates without asking",
         group: "pr-12",
         premise: null,
@@ -232,6 +238,21 @@ describe("a premise", () => {
     other.answer();
     for (let i = 0; i < 5; i++) await other.poll();
     expect(other.engine.getDecision(other.id)).toMatchObject({ state: "open", changed: { evidence: { error: "github is down" } } });
+  });
+});
+
+describe("the check git:commit", () => {
+  it("is true while a branch is at the commit the question was about", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "tjorch-git-"));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: repo, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main"), git("commit", "-q", "--allow-empty", "-m", "one");
+    const commit = git("rev-parse", "HEAD");
+    const args = { directory: repo, ref: "main", commit: commit.slice(0, 10) };
+    expect(await gitCommitCheck.poll(args)).toEqual({ done: true, evidence: { ref: "main", commit } });
+    git("commit", "-q", "--allow-empty", "-m", "two");
+    expect(await gitCommitCheck.poll(args)).toMatchObject({ done: false, evidence: { commit: git("rev-parse", "HEAD") } });
+    await expect(gitCommitCheck.poll({ ...args, ref: "gone" })).rejects.toThrow();
+    await expect(gitCommitCheck.poll({ ...args, commit: "" })).rejects.toThrow(/needs directory, ref and commit/);
   });
 });
 

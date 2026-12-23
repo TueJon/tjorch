@@ -5,7 +5,7 @@ import { operatorToken, serve, type Running } from "@tjorch/server";
 import { TURN_HELP, turnCommand } from "./agent.js";
 import { dataDir, loadConfig } from "./config.js";
 import { inTurn, out, serverUrl, UsageError } from "./context.js";
-import { automationCommand, decisionCommand, overviewCommand, taskCommand } from "./person.js";
+import { automationCommand, decisionCommand, overviewCommand, ruleCommand, taskCommand } from "./person.js";
 import { sessionCommand } from "./session.js";
 
 const HELP = `tjorch — run coding agents on tasks
@@ -14,7 +14,7 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch open                                    print the link to the web UI
   tjorch status                                  agents, kinds of contexts, checks, plugins
 
-  tjorch task new "<goal>" [--agent <name>] [--title <text>] [--parent <id>] [--urgent] [--turns <n>] [--tokens <n>]
+  tjorch task new "<goal>" [--agent <name>] [--title <text>] [--parent <id>] [--project <name>] [--urgent] [--turns <n>] [--tokens <n>]
         [--context <dir>]                        where its instructions come from; default: this directory
         [--provider <id> --context <name>]       the same from a plugin
         [--writes <dir> …] [--worktree [--base <branch>]] [--read-only]
@@ -38,6 +38,12 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch decision take-back <id> […]             take answers back within the seconds before they take effect
   tjorch decision later <id> […] --until <time> | --for-task <id> | --check <name> [--arg key=value] [--reason <text>]
   tjorch decision now <id> […]                   bring questions back that you put off
+  tjorch rule new --from <decision id>           allow without asking what you have just allowed: same class, targets and facts
+  tjorch rule new --class <class> --target <what, * for any text> … [--if <fact>=<value> | <fact><=<n> …]
+        (--automation <id> | --project <name> | --task <id> | --everywhere) [--until <time>] [--uses <n>] [--title <text>]
+  tjorch rule show|pause|activate|revoke <id>    what it allows and what it was used for
+  tjorch rule update <id> [the options of new]
+
   tjorch waits                                   what tasks hang on, and since when
   tjorch contexts                                where instructions can come from
   tjorch events [--after <id>] [--follow]        the event log
@@ -47,7 +53,7 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch session handback <task id> "<note>"     give it back; the note goes into the agent's next brief
 
   tjorch automation new "<goal>" --schedule "<cron>" [--timezone <zone>] [--agent <name>]
-        [--context … --writes … as for a task] [--title <text>] [--probe <program> --probe <argument> …] [--purpose <text>]
+        [--context … --writes … as for a task] [--title <text>] [--project <name>] [--probe <program> --probe <argument> …] [--purpose <text>]
         [--scope "<what its tasks may do without asking>"] [--questions <per month>]
   tjorch automation update <id> [the same options, --goal <text>, --no-probe]
   tjorch automation list
@@ -69,6 +75,7 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "task" && command) return await taskCommand(command, rest);
     if (group === "decision" && command) return await decisionCommand(command, rest);
     if (group === "automation" && command) return await automationCommand(command, rest);
+    if (group === "rule" && command) return await ruleCommand(command, rest);
     if (group === "session" && command) return await sessionCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);
     if (group && ["waits", "contexts", "status", "events"].includes(group)) return await overviewCommand(group, argv.slice(1));

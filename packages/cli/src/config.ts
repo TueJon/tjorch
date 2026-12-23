@@ -15,6 +15,7 @@ export interface Config {
   resumeBelowTokens: number;
   person: string | undefined;
   holdSeconds: number;
+  neverByRule: string[];
   waitHours: number;
   personWaitHours: number;
   directories: string[];
@@ -37,6 +38,7 @@ tokenBudget = 0            # the same in tokens (input plus output); 0 = no limi
 resumeWithinMinutes = 30   # a turn continues the agent's session only this soon after the last one …
 resumeBelowTokens = 60000  # … and only while the session's context is smaller than this; otherwise it starts fresh
 holdSeconds = 8            # an answer can be taken back this long before it takes effect
+neverByRule = []           # classes of actions no standing rule may allow, e.g. ["deploy", "payment"]
 waitHours = 24             # deadline of a wait that names none
 personWaitHours = 168      # an unanswered question goes back to the agent, and other things that wait for you are brought up again, after this long
 # person = "jo"            # who you are in the records; default: your user name on this machine
@@ -96,6 +98,7 @@ export function loadConfig(dir = dataDir()): Config {
     resumeBelowTokens: raw.resumeBelowTokens ?? 60_000,
     person: raw.person,
     holdSeconds: raw.holdSeconds ?? 8,
+    neverByRule: raw.neverByRule ?? [],
     waitHours: raw.waitHours ?? 24,
     personWaitHours: raw.personWaitHours ?? 168,
     directories: raw.directories ?? [],

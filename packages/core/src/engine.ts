@@ -6,6 +6,7 @@ import { canonicalDirectory, normalizeWrites } from "./checkouts.js";
 import { Decisions, normalizeQuestion } from "./decisions.js";
 import { finished, NEEDS_PERSON, Records } from "./records.js";
 import { rowToTask, rowToWait } from "./rows.js";
+import { Rules } from "./rules.js";
 import { blank, hash } from "./store.js";
 import { CommandError, type Actor, type CheckEvidence, type CheckRef, type ContextInput, type ContextRef, type EndTurn, type Ending, type Failure, type Message, type NewTask, type Session, type Task, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write, type WriteInput } from "./types.js";
 
@@ -28,6 +29,8 @@ export interface EngineOptions {
   waitHours?: number;
   /** After this long without an answer the agent goes on without one; other waits for a person remind them this often. Default 168, a week. */
   personWaitHours?: number;
+  /** Classes of actions no rule may allow; a person decides about them every time. */
+  neverByRule?: string[];
   /** Clock, injectable for tests. */
   now?: () => Date;
 }
@@ -82,6 +85,7 @@ const RETRY_MINUTES = [1, 5, 15];
  */
 export class Engine extends Records {
   readonly decisions: Decisions;
+  readonly rules: Rules;
   readonly operator: string;
   readonly holdSeconds: number;
   private readonly holdLimitSeconds: number;
@@ -93,6 +97,7 @@ export class Engine extends Records {
     this.operator = options.operator ?? "operator";
     this.holdSeconds = options.holdSeconds ?? 8;
     this.holdLimitSeconds = options.holdLimitSeconds ?? 300;
+    this.rules = new Rules(this, options.neverByRule);
     this.decisions = new Decisions(this, { holdSeconds: this.holdSeconds, holdLimitSeconds: this.holdLimitSeconds, personWaitHours: options.personWaitHours ?? 168 });
   }
 
@@ -115,10 +120,10 @@ export class Engine extends Records {
       }
       const id = Number(
         this.run(
-          `insert into tasks (title, goal, context, writes, agent, person, parent_id, automation_id, state, urgent,
+          `insert into tasks (title, goal, context, writes, agent, project, person, parent_id, automation_id, state, urgent,
              budget_turns, budget_tokens, created_by, created_at, updated_at, queued_at)
-           values (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
-          title, input.goal, JSON.stringify(context), JSON.stringify(writes), input.agent, person,
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
+          title, input.goal, JSON.stringify(context), JSON.stringify(writes), input.agent, input.project === undefined ? (parent?.project ?? null) : input.project?.trim() || null, person,
           input.parentId ?? null, input.automationId ?? null, input.urgent ? 1 : 0, turns, tokens, `${by.kind}:${by.id}`, at, at, at,
         ).lastInsertRowid,
       );

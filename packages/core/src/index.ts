@@ -3,6 +3,7 @@ export { openDb } from "./db.js";
 export { Store } from "./store.js";
 export { actorOf, actorText, describeActor, person, service, TJORCH } from "./actors.js";
 export { Decisions } from "./decisions.js";
+export { Rules } from "./rules.js";
 export { Engine, type BriefData, type ClaimedTurn, type EngineOptions, type TurnOutcome } from "./engine.js";
 export { PROTOCOL, renderBrief, describeTurn } from "./brief.js";
 export { describeCheck, describeWait, waitKey, checkKey, canonical } from "./waits.js";
@@ -17,4 +18,5 @@ export { Checkouts, canonicalDirectory, directoryContext, startDirectory } from 
 export { Checks, type CheckResult, type ChecksOptions } from "./checks.js";
 export type { Argv, CheckProvider, CommandRequest, ContextProvider } from "@tjorch/plugin-api";
 export { Dispatcher, type DispatcherOptions, type Limits } from "./dispatcher.js";
+export { gitCommitCheck } from "./git-check.js";
 export { parseCron, cronMatches } from "./cron.js";

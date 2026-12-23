@@ -11,6 +11,7 @@ import {
   type MessageResponse,
   type OutputResponse,
   type ReviseDecisionRequest,
+  type RuleResponse,
   type SessionResponse,
   type StatusResponse,
   type TakeBackResponse,
@@ -20,7 +21,7 @@ import {
   type UpdateAutomationRequest,
   type WaitsResponse,
 } from "./api.js";
-import type { AnswerInput, Decision, EndTurn, Entry, ErrorCode, NewAutomation, SnoozeInput, TaskEvent, TaskState } from "./types.js";
+import type { AnswerInput, Decision, EndTurn, Entry, ErrorCode, NewAutomation, NewRule, RulePatch, SnoozeInput, TaskEvent, TaskState } from "./types.js";
 
 /** A request the server refused, with its explanation. */
 export class TjorchError extends Error {
@@ -71,6 +72,10 @@ export class TjorchClient {
   snooze = (decisions: number[], until: SnoozeInput, o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/snooze", { ...until, decisions }, o);
   unsnooze = (decisions: number[], o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/unsnooze", { decisions }, o);
   reviseDecision = (id: number, patch: ReviseDecisionRequest, o?: WriteOptions) => this.post<{ decision: Decision }>(`/decisions/${id}/revise`, patch, o);
+  rule = (id: number) => this.get<RuleResponse>(`/rules/${id}`);
+  createRule = (rule: NewRule, o?: WriteOptions) => this.post<RuleResponse>("/rules", rule, o);
+  updateRule = (id: number, patch: RulePatch, o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/update`, patch, o);
+  ruleCommand = (id: number, command: "pause" | "activate" | "revoke", o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/${command}`, {}, o);
   waits = () => this.get<WaitsResponse>("/waits");
 
   session = (id: number) => this.get<SessionResponse>(`/sessions/${id}`);

@@ -13,6 +13,7 @@ const MIGRATIONS: string[] = [
     context text not null,
     writes text not null,
     agent text not null,
+    project text,
     person text not null,
     parent_id integer references tasks(id),
     automation_id integer references automations(id) on delete set null,
@@ -100,6 +101,8 @@ const MIGRATIONS: string[] = [
     effect text,
     risk text,
     options text not null,
+    action text,
+    rule_note text,
     rule text,
     group_key text,
     premise text,
@@ -114,6 +117,34 @@ const MIGRATIONS: string[] = [
   );
   create index decisions_open on decisions(id) where closed_at is null;
   create index decisions_task on decisions(task_id, id);
+
+  create table rules (
+    id integer primary key autoincrement,
+    title text not null,
+    person text not null,
+    state text not null default 'active',
+    automation_id integer references automations(id) on delete cascade,
+    project text,
+    task_id integer references tasks(id),
+    class text not null,
+    targets text not null,
+    conditions text not null,
+    expires_at text,
+    max_uses integer,
+    from_decision integer references decisions(id),
+    revision integer not null default 1,
+    created_at text not null
+  );
+  create index rules_class on rules(class);
+
+  create table rule_uses (
+    id integer primary key autoincrement,
+    rule_id integer not null references rules(id) on delete cascade,
+    decision_id integer not null unique references decisions(id),
+    task_id integer not null references tasks(id),
+    at text not null
+  );
+  create index rule_uses_rule on rule_uses(rule_id, id);
 
   create table waits (
     id integer primary key autoincrement,
@@ -185,6 +216,7 @@ const MIGRATIONS: string[] = [
     purpose text,
     scope text,
     questions_per_month integer,
+    project text,
     person text not null,
     enabled integer not null default 1,
     error text,

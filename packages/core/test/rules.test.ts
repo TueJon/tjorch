@@ -1,0 +1,168 @@
+import { describe, expect, it } from "vitest";
+import { Automations, Checks, renderBrief, type EndTurn, type NewRule } from "../src/index.js";
+import { ci, jo, kim, setup } from "./helpers.js";
+
+const options = [{ label: "Merge", recommended: true }, { label: "Hold" }];
+const merge = (facts: object = { ci: "green", files: 3 }, targets = ["acme/web#12"], extra: object = {}): EndTurn => ({
+  kind: "ask",
+  decision: { question: "Merge it?", options, action: { class: "merge", targets, facts: facts as Record<string, string | number> }, ...extra },
+});
+const RULE: NewRule = { for: {}, class: "merge", targets: ["acme/web#*"], conditions: { ci: "green", files: { atMost: 10 } } };
+
+/** Asks from a new task and says what came of it. */
+function harness(engineOptions: Parameters<typeof setup>[0] = {}) {
+  const s = setup(engineOptions);
+  let n = 0;
+  const ask = (ending: EndTurn = merge(), extra: object = {}) => {
+    const task = s.create("t", { workspace: `w${n++}`, ...extra });
+    s.turn(task.id, ending);
+    const row = s.engine.one("select id from decisions where task_id = ?", task.id)!;
+    return { task: s.engine.getTask(task.id), decision: s.engine.getDecision(row.id as number) };
+  };
+  return { ...s, ask };
+}
+
+describe("a rule", () => {
+  it("answers in its own name what it allows: nobody is asked, the use is counted and the evidence kept", () => {
+    const { engine, ask, claim } = harness();
+    const rule = engine.rules.create(RULE, jo);
+    expect(rule).toMatchObject({ person: "jo", state: "active", uses: 0, title: "merge: acme/web#*" });
+    const { task, decision } = ask();
+    expect(task.state).toBe("queued");
+    expect(decision).toMatchObject({ state: "answered", answer: { option: "1", by: { kind: "rule", id: "1" } } });
+    expect(engine.rules.get(rule.id)).toMatchObject({ uses: 1, lastUsedAt: expect.any(String) });
+    expect(engine.rules.uses(rule.id)).toMatchObject([{ decisionId: decision.id, taskId: task.id, action: { class: "merge", targets: ["acme/web#12"], facts: { ci: "green", files: 3 } } }]);
+    const kinds = engine.events({ taskId: task.id }).map((e) => e.kind);
+    expect(kinds).toContain("rule.used");
+    expect(kinds).not.toContain("decision.asked"); // no notification for a person
+    expect(renderBrief(engine.briefData(claim(task.id).turn.id))).toContain("rule 1 answered your question.\nQuestion: Merge it?\nAnswer: Merge");
+  });
+
+  it("does not apply to anything outside or unknown: the person is asked, and sees why", () => {
+    const { engine, ask } = harness();
+    engine.rules.create(RULE, jo);
+    const note = (ending: EndTurn) => {
+      const { task, decision } = ask(ending);
+      expect(task.state).toBe("waiting");
+      expect(decision.state).toBe("open");
+      return decision.ruleNote;
+    };
+    expect(note(merge({ ci: "green", files: 30 }))).toBe('rule 1 (merge: acme/web#*) does not apply: "files" is 30, not at most 10');
+    expect(note(merge({ files: 3 }))).toContain('the fact "ci" is unknown');
+    expect(note(merge({ ci: "green", files: "3" }))).toContain('"files" is 3, not at most 10'); // a text is no number
+    expect(note(merge({ ci: "green", files: 3 }, ["acme/web#12", "acme/api#1"]))).toContain("acme/api#1 is not among its targets");
+    expect(note(merge(undefined, ["evil/acme/web#12"]))).toContain("is not among its targets");
+    expect(note({ kind: "ask", decision: { question: "Deploy?", options, action: { class: "deploy", targets: ["acme/web#12"] } } })).toBeNull(); // another class is not even close
+    expect(note({ kind: "ask", decision: { question: "Merge it?", options } })).toBeNull(); // no action, nothing to match
+    expect(engine.rules.get(1).uses).toBe(0);
+  });
+
+  it("answers only questions to the person who gave it", () => {
+    const { engine, ask } = harness();
+    engine.rules.create(RULE, jo);
+    expect(ask(merge(), { person: "kim" }).task.state).toBe("waiting");
+    expect(ask(merge(), { person: "jo" }).task.state).toBe("queued");
+  });
+
+  it("can be limited to an automation, a project, or a task with those created from it", async () => {
+    const { engine, ask, claim, turn, create } = harness();
+    const automations = new Automations(engine);
+    const context = { ref: create().context.ref };
+    const [a, b] = [1, 2].map(() => automations.create({ schedule: "0 0 1 1 *", goal: "g", agent: "fake", context, writes: [] }, jo));
+    engine.rules.create({ ...RULE, for: { automation: a!.id } }, jo);
+    const stateAfter = async (id: number) => {
+      const run = await automations.run(id, jo);
+      turn(run.taskId!, merge());
+      return engine.getTask(run.taskId!).state;
+    };
+    expect(await stateAfter(a!.id)).toBe("queued");
+    expect(await stateAfter(b!.id)).toBe("waiting");
+    engine.rules.create({ ...RULE, class: "restart", for: { project: "shop" } }, jo);
+    const restart: EndTurn = { kind: "ask", decision: { question: "Restart?", options, action: { class: "restart", targets: ["acme/web#1"], facts: { ci: "green", files: 1 } } } };
+    expect(ask(restart, { project: "shop" }).task.state).toBe("queued");
+    expect(ask(restart, { project: "blog" }).task.state).toBe("waiting");
+    const parent = create("parent", { workspace: "parent" });
+    const c = claim(parent.id);
+    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
+    engine.rules.create({ ...RULE, class: "delete", for: { task: parent.id } }, jo);
+    turn(child.id, { kind: "ask", decision: { question: "Delete?", options, action: { class: "delete", targets: ["acme/web#1"], facts: { ci: "green", files: 1 } } } });
+    expect(engine.getTask(child.id).state).toBe("queued");
+  });
+
+  it("ends by its limits: a number of uses or a date", () => {
+    const { engine, ask, clock, later } = harness();
+    engine.rules.create({ ...RULE, maxUses: 1 }, jo);
+    expect(ask().task.state).toBe("queued");
+    expect(ask().decision).toMatchObject({ state: "open", ruleNote: expect.stringContaining("it is used up") });
+    const timed = engine.rules.create({ ...RULE, targets: ["acme/api#*"], expiresAt: later(3_600_000) }, jo);
+    clock.advance(3_600_000);
+    expect(engine.rules.get(timed.id).state).toBe("expired");
+    expect(ask(merge(undefined, ["acme/api#1"])).task.state).toBe("waiting");
+  });
+
+  it("can be paused, activated again, edited on the revision that was seen, and revoked for good, only by who gave it", () => {
+    const { engine, ask } = harness();
+    const { id } = engine.rules.create(RULE, jo);
+    expect(() => engine.rules.setState(id, "pause", kim)).toThrow(/jo, who alone can change it/);
+    engine.rules.setState(id, "pause", jo);
+    expect(ask().decision.ruleNote).toContain("it is paused");
+    engine.rules.setState(id, "activate", jo);
+    expect(ask().task.state).toBe("queued");
+    expect(() => engine.rules.update(id, { targets: ["acme/*"], revision: 1 }, jo)).toThrow(/changed meanwhile/);
+    expect(engine.rules.update(id, { targets: ["acme/api#*"], revision: 3 }, jo)).toMatchObject({ targets: ["acme/api#*"], conditions: RULE.conditions, revision: 4 });
+    expect(ask().task.state).toBe("waiting");
+    engine.rules.setState(id, "revoke", jo);
+    expect(() => engine.rules.setState(id, "activate", jo)).toThrow(/has been revoked/);
+  });
+
+  it("is given by a person, for something, and never for a class the configuration keeps for people", () => {
+    const { engine, ask } = harness({ neverByRule: ["deploy"] });
+    expect(() => engine.rules.create(RULE, ci)).toThrow(/only a person/);
+    expect(() => engine.rules.create({ ...RULE, for: undefined }, jo)).toThrow(/say what the rule is for/);
+    expect(() => engine.rules.create({ ...RULE, targets: [] }, jo)).toThrow(/at least one target/);
+    expect(() => engine.rules.create({ ...RULE, conditions: { files: { lessThan: 3 } as never } }, jo)).toThrow(/atLeast, atMost or oneOf/);
+    expect(() => engine.rules.create({ ...RULE, class: "deploy" }, jo)).toThrow(/never goes by rule/);
+    engine.run("insert into rules (title, person, class, targets, conditions, created_at) values ('old', 'jo', 'deploy', '[\"*\"]', '{}', 'x')"); // from before the configuration said so
+    const { decision } = ask({ kind: "ask", decision: { question: "Deploy?", options, action: { class: "deploy", targets: ["prod"] } } });
+    expect(decision).toMatchObject({ state: "open", ruleNote: '"deploy" never goes by rule' });
+  });
+});
+
+describe("a rule from an answered question", () => {
+  it("allows exactly what was asked, for the same origin, unless the person widens it", () => {
+    const { engine, ask } = harness();
+    const asked = ask(merge(undefined, undefined, { rule: "merge green updates without asking" }), { project: "shop" });
+    engine.decisions.answer([{ decision: asked.decision.id, revision: 1, option: "1" }], jo);
+    const rule = engine.rules.create({ fromDecision: asked.decision.id }, jo);
+    expect(rule).toMatchObject({ title: "merge green updates without asking", for: { project: "shop", automation: null, task: null }, class: "merge", targets: ["acme/web#12"], conditions: { ci: "green", files: 3 }, fromDecision: asked.decision.id });
+    expect(engine.rules.create({ fromDecision: asked.decision.id, targets: ["acme/web#*"], conditions: { ci: "green" } }, jo)).toMatchObject({ targets: ["acme/web#*"], conditions: { ci: "green" }, for: { project: "shop" } });
+  });
+
+  it("needs an answer by a person that allowed the action", () => {
+    const { engine, ask } = harness();
+    const [held, plain] = [ask(), ask({ kind: "ask", decision: { question: "Which name?", options } })];
+    engine.decisions.answer([{ decision: held.decision.id, revision: 1, option: "2" }, { decision: plain.decision.id, revision: 1, option: "1" }], jo);
+    expect(() => engine.rules.create({ fromDecision: held.decision.id }, jo)).toThrow(/not answered by a person with the option that allows/);
+    expect(() => engine.rules.create({ fromDecision: plain.decision.id }, jo)).toThrow(/names no action/);
+  });
+});
+
+describe("a rule and a premise", () => {
+  it("wait for the server's own check: if it fails, the person is asked and the use does not count", async () => {
+    const { engine, ask } = harness();
+    engine.rules.create(RULE, jo);
+    const checks = new Checks(engine, { intervalSeconds: 0 });
+    let holds = true;
+    checks.register("test:head", { poll: async () => ({ done: holds, evidence: { head: "def" } }) });
+    const premise = { premise: { name: "test:head" } };
+    const good = ask(merge(undefined, undefined, premise));
+    expect(good.decision.state).toBe("held");
+    checks.poll(), await checks.idle();
+    expect(engine.getTask(good.task.id).state).toBe("queued");
+    holds = false;
+    const bad = ask(merge(undefined, undefined, premise));
+    checks.poll(), await checks.idle();
+    expect(engine.getDecision(bad.decision.id)).toMatchObject({ state: "open", revision: 2, changed: { evidence: { head: "def" }, answer: { by: { kind: "rule" } } } });
+    expect(engine.rules.get(1).uses).toBe(1);
+  });
+});

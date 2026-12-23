@@ -23,6 +23,8 @@ import type {
   Message,
   NewAutomation,
   NewTask,
+  Rule,
+  RuleUse,
   Session,
   SnoozeInput,
   TakeBackResult,
@@ -115,6 +117,13 @@ export type SnoozeRequest = SnoozeInput & { decisions: number[] };
 
 /** POST /decisions/:id/revise → { decision }. `person` hands the question to somebody else. */
 export type ReviseDecisionRequest = Partial<DecisionInput> & { person?: string };
+
+/** GET /rules/:id; POST /rules (NewRule); POST /rules/:id/update (RulePatch) | pause | activate | revoke */
+export interface RuleResponse {
+  rule: Rule;
+  /** What it has allowed lately, newest first. */
+  uses: RuleUse[];
+}
 
 /** GET /waits: what tasks hang on, one entry per condition */
 export interface WaitsResponse {

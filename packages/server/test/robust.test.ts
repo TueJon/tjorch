@@ -203,7 +203,7 @@ describe("plugins", () => {
     s.engine.endWith(claim.turn.id, claim.token, { kind: "wait", reason: "r", check: { name: "p:c" }, until: "2099-01-01T00:00:00Z", notes: "n" });
     s.engine.endTurn(claim.turn.id, { exit: "ok" });
     await sleep(60);
-    expect((await s.api.status()).checks).toEqual(["p:c"]);
+    expect((await s.api.status()).checks).toContain("p:c");
     const began = Date.now();
     await s.server.close();
     servers = [];

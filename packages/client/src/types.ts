@@ -85,7 +85,11 @@ export interface Decision {
   risk: { level: RiskLevel; text: string } | null;
   /** Empty for a free-text question; otherwise exactly one option is recommended. */
   options: DecisionOption[];
-  /** A standing rule the asker proposes so the question need not come again. */
+  /** What the agent wants to do, in a form a rule can allow. */
+  action: Action | null;
+  /** Why no rule has answered, if one came close. */
+  ruleNote: string | null;
+  /** A standing rule the asker proposes so the question need not come again, in words. */
   rule: string | null;
   /** Decisions with the same key belong together and are presented as one. */
   group: string | null;
@@ -106,12 +110,77 @@ export interface Decision {
   closedAt: string | null;
 }
 
+/** Something an agent wants to do: merge a pull request, restart a server. */
+export interface Action {
+  class: string;
+  /** What it is done to: repositories, servers, sites. */
+  targets: string[];
+  /** What the agent knows about it, as far as rules may depend on it. */
+  facts: Record<string, string | number | boolean>;
+  /** The option of the question that carries it out. */
+  option: string;
+}
+
+/** What a fact has to be: a value, or a number within limits, or one of several values. */
+export type Condition = string | number | boolean | { atLeast?: number; atMost?: number; oneOf?: Array<string | number> };
+
+/** A standing permission: whoever asks for exactly this gets a yes in the name of the person who gave it. */
+export interface Rule {
+  id: number;
+  title: string;
+  /** Who allowed it. It answers only questions addressed to them. */
+  person: string;
+  /** `expired` and `used_up` follow from its limits. */
+  state: "active" | "paused" | "revoked" | "expired" | "used_up";
+  /** For the tasks of an automation, of a project, or for a task and those created from it. All null: for everything. */
+  for: { automation: number | null; project: string | null; task: number | null };
+  class: string;
+  /** Exact, or with `*` for any text. Every target of an action has to match one. */
+  targets: string[];
+  /** By fact. A fact the asker does not state is unknown, and then the rule does not apply. */
+  conditions: Record<string, Condition>;
+  expiresAt: string | null;
+  maxUses: number | null;
+  uses: number;
+  lastUsedAt: string | null;
+  /** The answered question it was made from. */
+  fromDecision: number | null;
+  revision: number;
+  createdAt: string;
+}
+
+/** With `fromDecision` everything not given is taken from that question, as narrow as it was asked. */
+export interface NewRule {
+  fromDecision?: number;
+  title?: string;
+  for?: Partial<Rule["for"]>;
+  class?: string;
+  targets?: string[];
+  conditions?: Record<string, Condition>;
+  expiresAt?: string | null;
+  maxUses?: number | null;
+}
+
+/** `revision` is the one the edit was based on. */
+export type RulePatch = Omit<NewRule, "fromDecision"> & { revision: number };
+
+export interface RuleUse {
+  id: number;
+  decisionId: number;
+  taskId: number;
+  question: string;
+  action: Action;
+  at: string;
+}
+
 export interface DecisionInput {
   question: string;
   done?: string | null;
   effect?: string | null;
   risk?: { level: RiskLevel; text: string } | null;
   options?: Array<{ id?: string; label: string; recommended?: boolean }>;
+  /** `option` is the one that carries the action out; default: the recommended one. */
+  action?: { class: string; targets: string[]; facts?: Action["facts"]; option?: string } | null;
   rule?: string | null;
   group?: string | null;
   premise?: { name: string; args?: Record<string, unknown> } | null;
@@ -252,6 +321,8 @@ export interface Task {
   result: string | null;
   /** Limits for this task and every task created from it; null means no limit. */
   budget: { turns: number | null; tokens: number | null };
+  /** A free label tasks are grouped and rules are given by. Tasks created from a task have the same. */
+  project: string | null;
   /** The person the task works for: its questions go to them. */
   person: string;
   createdBy: Actor;
@@ -399,6 +470,7 @@ export interface NewTask {
   parentId?: number;
   urgent?: boolean;
   budget?: { turns?: number | null; tokens?: number | null };
+  project?: string | null;
   /** The person it works for. Default: whoever creates it, or the person its parent works for. */
   person?: string;
 }
@@ -439,6 +511,7 @@ export interface Automation {
   scope: string | null;
   /** Questions a month it may put to a person one by one; beyond that they are grouped per day. */
   questionsPerMonth: number | null;
+  project: string | null;
   /** Whom its tasks work for. */
   person: string;
   enabled: boolean;
@@ -461,6 +534,7 @@ export interface NewAutomation {
   purpose?: string | null;
   scope?: string | null;
   questionsPerMonth?: number | null;
+  project?: string | null;
   /** Default: whoever creates it. */
   person?: string;
 }

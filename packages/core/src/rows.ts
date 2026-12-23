@@ -1,5 +1,5 @@
 // Maps SQLite rows to the records in @tjorch/client. The only place that knows column names of results.
-import type { Answer, Automation, CheckEvidence, Decision, Ending, Failure, Message, Session, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
+import type { Answer, Automation, CheckEvidence, Decision, Ending, Failure, Message, Rule, Session, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
 import { actorOf } from "./actors.js";
 import { describeWait } from "./waits.js";
 
@@ -25,6 +25,7 @@ export function rowToTask(r: Row): Task {
     notes: text(r.notes),
     result: text(r.result),
     budget: { turns: num(r.budget_turns), tokens: num(r.budget_tokens) },
+    project: text(r.project),
     person: r.person as string,
     createdBy: actorOf(r.created_by as string),
     closed: json(r.closed),
@@ -89,6 +90,8 @@ export function rowToDecision(r: Row): Decision {
     effect: text(r.effect),
     risk: json(r.risk),
     options: json(r.options) ?? [],
+    action: json(r.action),
+    ruleNote: text(r.rule_note),
     rule: text(r.rule),
     group: text(r.group_key),
     premise: json(r.premise),
@@ -99,6 +102,29 @@ export function rowToDecision(r: Row): Decision {
     answer,
     askedAt: r.asked_at as string,
     closedAt: text(r.closed_at),
+  };
+}
+
+/** `now` decides whether a limit of the rule has been reached. */
+export function rowToRule(r: Row, now: string): Rule {
+  const [expiresAt, maxUses, uses] = [text(r.expires_at), num(r.max_uses), r.uses as number];
+  const state = r.state as Rule["state"];
+  return {
+    id: r.id as number,
+    title: r.title as string,
+    person: r.person as string,
+    state: state !== "active" ? state : expiresAt !== null && expiresAt <= now ? "expired" : maxUses !== null && uses >= maxUses ? "used_up" : "active",
+    for: { automation: num(r.automation_id), project: text(r.project), task: num(r.task_id) },
+    class: r.class as string,
+    targets: json(r.targets) ?? [],
+    conditions: json(r.conditions) ?? {},
+    expiresAt,
+    maxUses,
+    uses,
+    lastUsedAt: text(r.last_used_at),
+    fromDecision: num(r.from_decision),
+    revision: r.revision as number,
+    createdAt: r.created_at as string,
   };
 }
 
@@ -157,6 +183,7 @@ export function rowToAutomation(r: Row): Automation {
     purpose: text(r.purpose),
     scope: text(r.scope),
     questionsPerMonth: num(r.questions_per_month),
+    project: text(r.project),
     person: r.person as string,
     enabled: r.enabled === 1,
     error: json(r.error),

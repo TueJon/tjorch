@@ -1,12 +1,13 @@
-import { TJORCH } from "./actors.js";
+import { byRule, TJORCH } from "./actors.js";
 import type { Engine } from "./engine.js";
 import { finished, NEEDS_PERSON } from "./records.js";
 import { rowToDecision } from "./rows.js";
+import { normalizeAction } from "./rules.js";
 import { blank } from "./store.js";
 import { CommandError, type Actor, type Answer, type AnswerInput, type AnswerResult, type CheckRef, type Decision, type DecisionInput, type DecisionOption, type Snooze, type SnoozeInput, type TakeBackResult, type Wait } from "./types.js";
 
 /** The parts of a decision its asker writes. */
-type Question = Pick<Decision, "question" | "done" | "effect" | "risk" | "options" | "rule" | "group" | "premise"> & { until?: string };
+type Question = Pick<Decision, "question" | "done" | "effect" | "risk" | "options" | "action" | "rule" | "group" | "premise"> & { until?: string };
 
 /** How often an unanswerable premise is tried before the question goes back to the person. */
 const PREMISE_TRIES = 5;
@@ -28,11 +29,20 @@ export class Decisions {
     const until = q.until ?? engine.hoursFromNow(this.limits.personWaitHours);
     const id = Number(
       engine.run(
-        "insert into decisions (task_id, person, question, done, effect, risk, options, rule, group_key, premise, until, asked_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        taskId, person, q.question, q.done, q.effect, json(q.risk), JSON.stringify(q.options), q.rule, this.groupIfOverBudget(taskId, q.group), json(q.premise), until, engine.stamp(),
+        "insert into decisions (task_id, person, question, done, effect, risk, options, action, rule, group_key, premise, until, asked_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        taskId, person, q.question, q.done, q.effect, json(q.risk), JSON.stringify(q.options), json(q.action), q.rule, this.groupIfOverBudget(taskId, q.group), json(q.premise), until, engine.stamp(),
       ).lastInsertRowid,
     );
     engine.park(taskId, { kind: "decision", reason: q.question, until, decisionId: id }, by);
+    const { rule, ...none } = engine.rules.match(engine.getDecision(id));
+    if (rule) {
+      // Nobody is asked. The rule's answer takes the same way as a person's, premise included.
+      const d = engine.getDecision(id);
+      engine.rules.use(rule, d);
+      this.hold(d, { option: d.action!.option, text: null, reject: false, by: byRule(rule.id) }, 0);
+      return void this.applyDue();
+    }
+    if ("note" in none && none.note) engine.run("update decisions set rule_note = ? where id = ?", none.note, id);
     engine.emit(taskId, null, by, "decision.asked", { decision: engine.getDecision(id) });
   }
 
@@ -129,6 +139,7 @@ export class Decisions {
       const tries = (this.tries.get(d.id) ?? 0) + 1;
       if (result.error !== undefined && tries < PREMISE_TRIES) return void this.tries.set(d.id, tries);
       this.tries.delete(d.id);
+      if (d.answer.by.kind === "rule") engine.rules.unuse(d.id);
       const changed: Decision["changed"] = { at: engine.stamp(), evidence: result.error !== undefined ? { error: result.error } : (result.evidence ?? null), answer: d.answer };
       engine.run("update decisions set answer = null, effective_at = null, changed = ?, revision = revision + 1 where id = ?", JSON.stringify(changed), d.id);
       engine.emit(d.taskId, null, TJORCH, "decision.changed", { decision: engine.getDecision(d.id) });
@@ -145,8 +156,8 @@ export class Decisions {
       const q = normalizeQuestion({ ...d, ...given(patch) });
       if (patch.person !== undefined && blank(patch.person)) throw new CommandError("invalid_input", "person must not be empty");
       engine.run(
-        "update decisions set person = ?, question = ?, done = ?, effect = ?, risk = ?, options = ?, rule = ?, group_key = ?, premise = ?, until = ?, revision = revision + 1 where id = ?",
-        patch.person?.trim() ?? d.person, q.question, q.done, q.effect, json(q.risk), JSON.stringify(q.options), q.rule, q.group, json(q.premise), q.until ?? d.until, id,
+        "update decisions set person = ?, question = ?, done = ?, effect = ?, risk = ?, options = ?, action = ?, rule = ?, group_key = ?, premise = ?, until = ?, revision = revision + 1 where id = ?",
+        patch.person?.trim() ?? d.person, q.question, q.done, q.effect, json(q.risk), JSON.stringify(q.options), json(q.action), q.rule, q.group, json(q.premise), q.until ?? d.until, id,
       );
       engine.run("update waits set reason = ?, until = ? where decision_id = ?", q.question, q.until ?? d.until, id);
       engine.emit(d.taskId, null, by, "decision.revised", { decision: engine.getDecision(id) });
@@ -262,6 +273,7 @@ export function normalizeQuestion(input: DecisionInput): Question {
     effect: text(input.effect),
     risk: input.risk ? { level: input.risk.level, text: input.risk.text.trim() } : null,
     options,
+    action: input.action ? normalizeAction(input.action, options) : null,
     rule: text(input.rule),
     group: text(input.group),
     premise: input.premise ? { name: input.premise.name, args: input.premise.args ?? {} } : null,

@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, directoryContext, openDb, within, type AgentConfig, type Limits, type ContextProvider } from "@tjorch/core";
+import { Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, directoryContext, gitCommitCheck, openDb, within, type AgentConfig, type Limits, type ContextProvider } from "@tjorch/core";
 import { createApi } from "./api.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
@@ -31,6 +31,8 @@ export interface ServeOptions {
   resumeBelowTokens?: number;
   /** How long an answer or a message is held, so that it can be taken back. Default 8. */
   holdSeconds?: number;
+  /** Classes of actions no rule may allow. */
+  neverByRule?: string[];
   /** Deadline of a wait that names none: 24 hours, and a week where a person has to act. */
   waitHours?: number;
   personWaitHours?: number;
@@ -106,10 +108,11 @@ export async function serve(options: ServeOptions): Promise<Running> {
   mkdirSync(options.dataDir, { recursive: true });
   const unlock = lockDataDir(options.dataDir);
   const db = openDb(join(options.dataDir, "tjorch.db"));
-  const engine = new Engine(db, { operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  const engine = new Engine(db, { operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, neverByRule: options.neverByRule, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   const token = operatorToken(options.dataDir);
   const authentication = new Authentication({ token, person: engine.operator }, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
+  checks.register("git:commit", gitCommitCheck);
   const automations = new Automations(engine);
   const hub = new OutputHub();
   const contexts: ContextProvider[] = [directoryContext(options.directories)];

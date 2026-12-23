@@ -9,7 +9,7 @@ import type { Checkout, Task, Turn } from "./types.js";
 export const PROTOCOL = `## How to end this turn
 Finish with exactly one \`tjorch turn\` command, then stop. The first one counts and cannot be changed.
 - \`tjorch turn done "<result>"\`: the goal is reached.
-- \`tjorch turn ask "<question>" --recommend "<option>" --option "<other option>" [--done "<what you did>"] [--effect "<what the answer starts>"] [--risk low|medium|high --risk-text "<what could go wrong>"]\`: a person must decide. Ask one question that can be answered without reading anything else. Without options the answer is free text.
+- \`tjorch turn ask "<question>" --recommend "<option>" --option "<other option>" [--done "<what you did>"] [--effect "<what the answer starts>"] [--risk low|medium|high --risk-text "<what could go wrong>"]\`: a person must decide. Ask one question that can be answered without reading anything else. Without options the answer is free text. If the recommended option does something a rule may allow, add \`--action <class> --target <what> [--fact key=value]\`.
 - \`tjorch turn wait "<reason>" --check <name> [--arg key=value] --until <time>\`: the server checks the condition and wakes you with the evidence. Also \`--until <time>\` alone, \`--for-task <id>\` or \`--for-children\`. Never poll by ending and starting turns.
 - \`tjorch turn stuck "<reason>"\`: you cannot continue; a person takes the next move.
 - \`tjorch turn fresh "<notes>"\`: only when you need a new start with an empty context.
