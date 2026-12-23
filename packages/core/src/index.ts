@@ -33,5 +33,5 @@ export { Agents } from "./agents.js";
 export { CATALOGUE } from "./catalogue.js";
 export { gitCommitCheck } from "./git-check.js";
 export { asUser, checkUser, type Program } from "./user.js";
-export { cronMatches, fieldsOf, isDue, parseCron } from "./cron.js";
+export { cronMatches, fieldsOf, isDue, lastDue, parseCron } from "./cron.js";
 export { Findings, parseReports } from "./findings.js";
