@@ -33,6 +33,8 @@ export interface ServeOptions {
   holdSeconds?: number;
   /** Classes of actions no rule may allow. */
   neverByRule?: string[];
+  /** Events older than this are deleted. Default: none are. */
+  keepEventsDays?: number | null;
   /** Deadline of a wait that names none: 24 hours, and a week where a person has to act. */
   waitHours?: number;
   personWaitHours?: number;
@@ -108,7 +110,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   mkdirSync(options.dataDir, { recursive: true });
   const unlock = lockDataDir(options.dataDir);
   const db = openDb(join(options.dataDir, "tjorch.db"));
-  const engine = new Engine(db, { operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, neverByRule: options.neverByRule, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  const engine = new Engine(db, { attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, neverByRule: options.neverByRule, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   const token = operatorToken(options.dataDir);
   const authentication = new Authentication({ token, person: engine.operator }, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
@@ -116,6 +118,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const automations = new Automations(engine);
   const accounts = new Accounts(engine, options.accounts);
   const hub = new OutputHub();
+  const checkouts = new Checkouts(join(options.dataDir, "worktrees"));
   const contexts: ContextProvider[] = [directoryContext(options.directories)];
   const pluginNames: string[] = [];
   let dispatcher!: Dispatcher;
@@ -127,6 +130,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     automations,
     checks,
     accounts,
+    checkouts,
     hub,
     dispatcher: () => dispatcher,
     terminals,
@@ -150,10 +154,11 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const url = `http://${host}:${port}`;
   writeFileSync(join(options.dataDir, "url"), url + "\n");
 
+  let prunedAt = 0;
   dispatcher = new Dispatcher(engine, {
     agents: options.agents,
     contexts,
-    checkouts: new Checkouts(join(options.dataDir, "worktrees")),
+    checkouts,
     maxParallel: options.maxParallel,
     accounts,
     dataDir: options.dataDir,
@@ -165,6 +170,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     killGraceMs: options.run?.killGraceMs,
     log,
     onTick: () => {
+      if (Date.now() - prunedAt > 3_600_000) (prunedAt = Date.now()), engine.prune(options.keepEventsDays ?? null);
       checks.poll();
       automations.runDue();
     },

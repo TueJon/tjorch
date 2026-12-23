@@ -100,16 +100,16 @@ describe("API v1", () => {
     const tasks = [await create("a"), await create("b"), await create("c")];
     for (const t of tasks) await ask(t.id, `Question ${t.title}?`);
     go();
-    await until(async () => (await api.decisions()).decisions.length === 3, "three open decisions");
-    const { decisions } = await api.decisions();
+    await until(async () => (await api.decisions()).items.length === 3, "three open decisions");
+    const { items: decisions } = await api.decisions();
     const of = (title: string) => decisions.find((d) => d.task.title === title)!;
-    expect(of("a")).toMatchObject({ task: { id: tasks[0]!.id }, decision: { question: "Question a?", revision: 1, person: "jo", state: "open" } });
-    const [a, b, c] = ["a", "b", "c"].map((title) => of(title).decision.id);
+    expect(of("a")).toMatchObject({ task: { id: tasks[0]!.id }, question: "Question a?", revision: 1, person: "jo", state: "open", hasEvidence: false });
+    const [a, b, c] = ["a", "b", "c"].map((title) => of(title).id);
     await api.reviseDecision(c!, { effect: "changed meanwhile" });
     const { results } = await api.answer([{ decision: a!, revision: 1, option: "1" }, { decision: b!, revision: 1, text: "neither" }, { decision: c!, revision: 1, option: "1" }]);
     expect(results.map((r) => r.result)).toEqual(["answered", "answered", "changed"]);
     expect((await api.answer([{ decision: a!, revision: 1, option: "2" }])).results[0]!.result).toBe("already_answered");
-    expect((await api.decisions()).decisions.map((d) => d.decision.id)).toEqual([c]);
+    expect((await api.decisions()).items.map((d) => d.id)).toEqual([c]);
     await expect(api.answer([])).rejects.toThrow(/at least one answer/);
     void server;
   });
@@ -122,7 +122,7 @@ describe("API v1", () => {
     expect((await api.cancelMessage(message.id)).message.state).toBe("cancelled");
     go();
     await until(() => server.engine.getTask(task.id).state === "waiting", "the task to come to a person");
-    const { waits } = await api.waits();
+    const { items: waits } = await api.waits();
     expect(waits).toHaveLength(1);
     expect(waits[0]).toMatchObject({ tasks: [task.id], sentence: "a person: the agent ended twice without choosing how to end its turn" });
     const detail = await api.taskCommand(task.id, { command: "urgent", urgent: true });
@@ -160,7 +160,7 @@ describe("API v1", () => {
   it("streams the output of a turn while it runs: stored entries first, then live ones, then the end", async () => {
     const { api, server, create, go } = await start();
     const task = await create();
-    await until(async () => (await api.task(task.id)).turns.length === 1 && (await api.output(1)).entries.length === 1, "the first line");
+    await until(async () => (await api.task(task.id)).turns.items.length === 1 && (await api.output(1)).entries.length === 1, "the first line");
     expect(await api.output(1)).toMatchObject({ running: true, entries: [{ seq: 1, type: "text", text: "working" }] });
     const entries: Entry[] = [];
     const following = (async () => {
@@ -174,19 +174,29 @@ describe("API v1", () => {
     void server;
   });
 
-  it("lets a turn token do three things and nothing else", async () => {
-    const { api, raw, server, create, go } = await start();
+  it("lets a turn token work on its own task and do nothing else", async () => {
+    const { api, raw, server, create, workspace, go } = await start({ agents: { slow: { command: "sleep", args: ["30"] }, other: { command: "true" } }, maxParallel: 0 });
     const task = await create();
-    await until(() => server.engine.activeTurn(task.id) !== null, "the turn");
-    const turn = server.engine.activeTurn(task.id)!;
-    const guess = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token: "guess" });
-    await expect(guess.checkpoint("x")).rejects.toMatchObject({ status: 403 });
-    await expect(guess.end({ kind: "done", result: "x" })).rejects.toMatchObject({ status: 403 });
-    await expect(guess.createTask({ goal: "x" })).rejects.toMatchObject({ status: 403 });
-    // A turn token is no operator token.
-    expect((await raw("GET", "/tasks", { token: "guess" })).status).toBe(401);
-    go();
-    void api;
+    const { turn, token } = server.engine.claim(task.id, { adapter: "generic", account: "slow", cwd: workspace })!;
+    const agent = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token });
+    // The real token opens no other route, neither as a login nor in the body.
+    for (const [method, path] of [["GET", "/tasks"], ["GET", "/decisions"], ["POST", "/decisions/answers"], ["POST", `/tasks/${task.id}/stop`], ["POST", "/rules"], ["POST", "/automations"]] as const) {
+      expect((await raw(method, path, { token, headers: { "idempotency-key": path }, body: method === "POST" ? { turn: turn.id, token } : undefined })).status).toBe(401);
+    }
+    await agent.checkpoint("half done");
+    const { reference } = await agent.link({ kind: "pull_request", id: "acme/web#12", url: "https://example.com/12", state: "open" });
+    expect(reference).toMatchObject({ id: "acme/web#12", state: "open" });
+    const { attachment } = await agent.attach({ name: "../../shot.png", mediaType: "image/png", data: Buffer.from("png").toString("base64") });
+    expect(attachment).toMatchObject({ taskId: task.id, name: "shot.png", by: { kind: "agent", id: String(task.id) } });
+    const child = await agent.createTask({ goal: "part", runId: 7, automationId: 9 } as never);
+    expect(child.task).toMatchObject({ parentId: task.id, automationId: null });
+    await expect(agent.createTask({ goal: "part", agent: "nope" })).rejects.toThrow(/no agent named "nope"/);
+    const wrong = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token: "guess" });
+    for (const attempt of [wrong.checkpoint("x"), wrong.end({ kind: "done", result: "x" }), wrong.createTask({ goal: "x" }), wrong.link({ kind: "k", id: "i" }), wrong.attach({ name: "a", data: "eA==" })]) await expect(attempt).rejects.toMatchObject({ status: 403 });
+    await agent.end({ kind: "done", result: "ok" });
+    server.engine.endTurn(turn.id, { exit: "ok" });
+    await expect(agent.checkpoint("too late")).rejects.toMatchObject({ status: 409 });
+    void api, go();
   });
 
   it("shows a pending take-over on the task, so a client that reconnects knows of it", async () => {
@@ -202,7 +212,7 @@ describe("API v1", () => {
 
   it("reports what is configured", async () => {
     const { api } = await start();
-    expect(await api.status()).toMatchObject({ apiVersion: 1, accounts: [{ name: "slow", running: 0, parallel: null, reserve: 0, quota: null }], pause: null, agents: [{ name: "slow", adapter: "generic", account: "slow", takeOver: false }], contexts: ["directory"], checks: ["git:commit"], plugins: [], activeTurns: 0 });
+    expect(await api.status()).toMatchObject({ apiVersion: 1, accounts: [{ name: "slow", running: 0, parallel: null, reserve: 0, quota: null }], pause: null, agents: [{ name: "slow", adapter: "generic", account: "slow", model: null, takeOver: false }], contexts: ["directory"], checks: ["git:commit"], plugins: [], activeTurns: 0 });
     expect(await api.contexts()).toEqual({ contexts: [], errors: [] });
   });
 });

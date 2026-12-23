@@ -14,8 +14,10 @@ import type {
   Actor,
   AnswerInput,
   AnswerResult,
+  Attachment,
   Automation,
   AutomationRun,
+  Checkout,
   ContextInfo,
   Decision,
   DecisionInput,
@@ -25,7 +27,10 @@ import type {
   Message,
   NewAutomation,
   NewTask,
+  Page,
   Pause,
+  Reference,
+  ReferenceInput,
   Rule,
   RuleUse,
   Session,
@@ -33,10 +38,9 @@ import type {
   TakeBackResult,
   Task,
   TaskEvent,
-  TaskState,
+  TaskSummary,
   Turn,
   Wait,
-  WaitGroup,
 } from "./types.js";
 
 export const API_VERSION = 1;
@@ -51,7 +55,7 @@ export interface StatusResponse {
   startedAt: string;
   /** Turns running right now. */
   activeTurns: number;
-  agents: Array<{ name: string; adapter: string; account: string; takeOver: boolean }>;
+  agents: Array<{ name: string; adapter: string; model: string | null; account: string; takeOver: boolean }>;
   accounts: AccountState[];
   /** Set while nothing is allowed to start. */
   pause: Pause | null;
@@ -68,25 +72,67 @@ export interface PauseResponse {
   pause: Pause | null;
 }
 
-export type TaskSummary = Task & { wait: Wait | null };
+/**
+ * Lists. Every one takes `cursor` and `limit` (default 50, at most 200) and returns a `Page`.
+ *
+ * | Route | Returns | Filters |
+ * |---|---|---|
+ * | GET /tasks | TaskSummary | state (comma-separated; default: unfinished ones), person, project, parent, automation, needs=person, kind and ref |
+ * | GET /tasks/:id/turns, /messages, /waits | Turn, Message, Wait | |
+ * | GET /decisions | DecisionSummary | state: open (default), snoozed, answered, withdrawn; person, project, q |
+ * | GET /rules | Rule | person, revoked=true |
+ * | GET /automations, /automations/:id/runs | AutomationSummary, AutomationRun | person |
+ * | GET /references | ReferenceGroup | kind, state, finished=true |
+ * | GET /waits | WaitGroup: what tasks hang on, one entry per condition | |
+ * | GET /search | SearchHit | q, kind |
+ *
+ * `person=*` is everybody. Without `person`, people get what is theirs and services everything.
+ */
+export interface TaskQuery extends PageQuery {
+  state?: string;
+  person?: string;
+  project?: string;
+  parent?: number;
+  automation?: number;
+  needs?: "person";
+  /** Kind and id of a reference. */
+  kind?: string;
+  ref?: string;
+}
 
-/** GET /tasks?state=&parent=&automation= */
-export interface TaskListResponse {
-  tasks: TaskSummary[];
+export interface PageQuery {
+  cursor?: string;
+  limit?: number;
+}
+
+export interface DecisionQuery extends PageQuery {
+  state?: "open" | "snoozed" | "answered" | "withdrawn";
+  person?: string;
+  project?: string;
+  q?: string;
+}
+
+/** The answer to creating a task and to every command on one. */
+export interface TaskResponse {
+  task: Task;
+  wait: Wait | null;
+  /** The question the task waits for, also while its answer is held. */
+  decision: Decision | null;
 }
 
 /** POST /tasks */
 export type CreateTaskRequest = NewTask;
 
-/** GET /tasks/:id, and the answer to every task command */
-export interface TaskDetail {
-  task: Task;
-  wait: Wait | null;
-  /** The question the task waits for, also while its answer is held. */
-  decision: Decision | null;
-  turns: Turn[];
-  children: Task[];
-  messages: Message[];
+/** GET /tasks/:id */
+export interface TaskDetail extends TaskResponse {
+  /** Where the task writes, its worktrees included. */
+  checkouts: Checkout[];
+  references: Reference[];
+  attachments: Attachment[];
+  /** The latest, newest first; their own routes have the rest. */
+  turns: Page<Turn>;
+  messages: Page<Message>;
+  children: Page<TaskSummary>;
   /** The session the next turn would continue, and a person could take over. */
   session: Session | null;
   /** Who asked to take the session over when the running turn ends; null if nobody did. */
@@ -95,17 +141,33 @@ export interface TaskDetail {
   usage: { turns: number; tokens: number };
 }
 
-/** POST /tasks/:id/resume | stop | reopen | urgent | close | restart | assign */
+/** POST /tasks/:id/resume | stop | reopen | urgent | close | restart | assign → TaskResponse */
 export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean } | { command: "close"; reason?: string } | { command: "restart" } | { command: "assign"; agent?: string; model?: string | null };
 
-/** POST /tasks/:id/messages { text, holdSeconds? } → { message }; DELETE /messages/:id → { message } */
+/** POST /tasks/:id/attachments, GET /attachments/:id (the file itself). `data` is base64; at most 25 MB. */
+export interface NewAttachment {
+  name: string;
+  mediaType?: string;
+  data: string;
+}
+export interface AttachmentResponse {
+  attachment: Attachment;
+}
+
+/** POST /tasks/:id/references links a task and says what is known; POST /references only says it. DELETE /tasks/:id/references { kind, id } */
+export interface ReferenceResponse {
+  reference: Reference;
+}
+
+/** POST /tasks/:id/messages { text, holdSeconds?, attachments? } → { message }; DELETE /messages/:id → { message } */
 export interface MessageResponse {
   message: Message;
 }
 
-/** GET /decisions: every decision that is not closed, with its task, oldest first */
-export interface DecisionListResponse {
-  decisions: Array<{ decision: Decision; task: Task }>;
+/** GET /decisions/:id, with its evidence */
+export interface DecisionResponse {
+  decision: Decision;
+  task: Task;
 }
 
 /** POST /decisions/answers: one or many; each gets its own result, all take effect after the same hold */
@@ -136,25 +198,20 @@ export interface RuleResponse {
   uses: RuleUse[];
 }
 
-/** GET /waits: what tasks hang on, one entry per condition */
-export interface WaitsResponse {
-  waits: WaitGroup[];
-}
-
 /** GET /sessions/:id */
 export interface SessionResponse {
   session: Session;
   task: Task;
 }
 
-/** POST /sessions/:id/takeover → TaskDetail. `after_turn` (default) lets a running turn end first. */
+/** POST /sessions/:id/takeover → TaskResponse. `after_turn` (default) lets a running turn end first. */
 export interface TakeOverRequest {
   when?: "now" | "after_turn";
   /** Takes the session from the person who holds it, who has to be named. */
   from?: string;
 }
 
-/** POST /sessions/:id/handback → TaskDetail. Ends the terminal; the note goes into the agent's next brief. */
+/** POST /sessions/:id/handback → TaskResponse. Ends the terminal; the note goes into the agent's next brief. */
 export interface HandBackRequest {
   note: string;
 }
@@ -166,16 +223,11 @@ export interface ContextsResponse {
   errors: Array<{ provider: string; error: string }>;
 }
 
-/** GET /automations */
-export interface AutomationListResponse {
-  automations: Automation[];
-}
-
 /** GET /automations/:id; POST /automations; POST /automations/:id/enable | disable | update */
 export interface AutomationDetail {
   automation: Automation;
   /** The latest, newest first. */
-  runs: AutomationRun[];
+  runs: Page<AutomationRun>;
   /** What the probe reports, latest first. */
   findings: Finding[];
   /** Questions asked this month by the automation's tasks. */
@@ -210,12 +262,14 @@ export interface OutputResponse {
   running: boolean;
 }
 
-/** POST /turn/end | checkpoint | tasks: the three things a running agent may do. */
+/** POST /turn/end | checkpoint | tasks | references | attachments: what a running agent may do, all on its own task. */
 export interface TurnAuth {
   turn: number;
   token: string;
 }
 export type TurnEndRequest = TurnAuth & { ending: EndTurn };
+export type TurnReferenceRequest = TurnAuth & { reference: ReferenceInput };
+export type TurnAttachmentRequest = TurnAuth & NewAttachment;
 export type TurnCheckpointRequest = TurnAuth & { notes: string };
 export type TurnTaskRequest = TurnAuth & { task: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "context" | "writes" | "urgent">> };
 

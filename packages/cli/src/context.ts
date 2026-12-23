@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { TjorchClient } from "@tjorch/client";
+import { basename, extname, join } from "node:path";
+import { TjorchClient, type NewAttachment } from "@tjorch/client";
 import { dataDir } from "./config.js";
+
+export const AGENT_ONLY = "inside a turn you can save checkpoints (tjorch turn checkpoint), create child tasks (tjorch task new) and end the turn (tjorch turn …)";
 
 /** A mistake in how the CLI was called; printed without a stack trace. */
 export class UsageError extends Error {}
@@ -56,4 +58,11 @@ export function readArgs(pairs: string[] = []): Record<string, unknown> {
       return [pair.slice(0, at), /^(-?\d+(\.\d+)?|true|false|null)$/.test(value) ? JSON.parse(value) : value];
     }),
   );
+}
+
+/** A file as attachments are sent. */
+export function readFile(path: string): NewAttachment {
+  if (!existsSync(path)) throw new UsageError(`there is no file "${path}"`);
+  const types: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown", ".json": "application/json" };
+  return { name: basename(path), mediaType: types[extname(path).toLowerCase()], data: readFileSync(path).toString("base64") };
 }

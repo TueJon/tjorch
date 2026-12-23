@@ -31,13 +31,15 @@ export function renderBrief(data: BriefData, checkouts?: Checkout[]): string {
   const parts: string[] = [`# Task ${task.id}: ${task.title}`, `Turn ${turn.seq}. It is ${data.now}.`];
   if (fresh) {
     parts.push("", "## Goal", task.goal);
+    const added = data.files.filter((f) => !data.messages.some((m) => m.id === f.messageId));
+    if (added.length) parts.push("", "## Files added to this task", ...added.map((f) => `- ${f.path}`));
     if (checkouts) parts.push("", "## Where you write", ...places(checkouts));
     if (data.scope) parts.push("", "## What you may do without asking", data.scope, "Ask before anything beyond that.");
   }
 
   const why = reasons(data);
   if (why.length) parts.push("", "## Why you are running", ...why);
-  if (data.messages.length) parts.push("", "## New messages", ...data.messages.map((m) => `- ${describeActor(m.from)}, ${m.createdAt}: ${m.text}`));
+  if (data.messages.length) parts.push("", "## New messages", ...data.messages.map((m) => [`- ${describeActor(m.from)}, ${m.createdAt}: ${m.text}`, ...data.files.filter((f) => f.messageId === m.id).map((f) => `  with the file ${f.path}`)].join("\n")));
 
   parts.push("", "## State");
   if (!fresh) parts.push("You continue your own session; your notes are as you left them.");

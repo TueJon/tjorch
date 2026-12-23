@@ -39,6 +39,8 @@ const MIGRATIONS: string[] = [
     revision integer not null default 1
   );
   create index tasks_state on tasks(state, id);
+  create index tasks_open on tasks(id) where finished_at is null;
+  create index tasks_finished on tasks(finished_at, id) where finished_at is not null;
   create index tasks_parent on tasks(parent_id);
   create index tasks_automation on tasks(automation_id, id);
   create index tasks_run on tasks(run_id) where run_id is not null;
@@ -113,6 +115,7 @@ const MIGRATIONS: string[] = [
     rule_note text,
     rule text,
     group_key text,
+    evidence text,
     premise text,
     until text not null,
     revision integer not null default 1,
@@ -125,6 +128,7 @@ const MIGRATIONS: string[] = [
   );
   create index decisions_open on decisions(id) where closed_at is null;
   create index decisions_task on decisions(task_id, id);
+  create index decisions_closed on decisions(closed_at, id) where closed_at is not null;
 
   create table rules (
     id integer primary key autoincrement,
@@ -189,6 +193,35 @@ const MIGRATIONS: string[] = [
   create index messages_task on messages(task_id, id);
   create index messages_turn on messages(turn_id);
   create index messages_queued on messages(task_id) where state = 'queued';
+
+  create table attachments (
+    id integer primary key autoincrement,
+    task_id integer not null references tasks(id),
+    message_id integer references messages(id),
+    name text not null,
+    media_type text not null,
+    size integer not null,
+    actor text not null,
+    created_at text not null
+  );
+  create index attachments_task on attachments(task_id, id);
+
+  create table refs (
+    id integer primary key autoincrement,
+    kind text not null,
+    ref_id text not null,
+    url text,
+    title text,
+    state text,
+    updated_at text not null,
+    unique (kind, ref_id)
+  );
+  create table task_refs (
+    task_id integer not null references tasks(id),
+    ref integer not null references refs(id),
+    primary key (task_id, ref)
+  ) without rowid;
+  create index task_refs_ref on task_refs(ref, task_id);
 
   create table events (
     id integer primary key autoincrement,
@@ -278,6 +311,43 @@ const MIGRATIONS: string[] = [
     plugin text primary key,
     last_event_id integer not null
   );
+
+  -- Full-text search. Row numbers are id * 4 + 0 for tasks, 1 for decisions, 2 for automations, 3 for rules.
+  create virtual table search using fts5(kind unindexed, title, body, tokenize = "unicode61 remove_diacritics 2", prefix = "2 3");
+  create trigger search_task_new after insert on tasks begin
+    insert into search (rowid, kind, title, body) values (new.id * 4, 'task', new.title, new.goal);
+  end;
+  create trigger search_task after update of title, goal, notes, result on tasks begin
+    delete from search where rowid = new.id * 4;
+    insert into search (rowid, kind, title, body) values (new.id * 4, 'task', new.title, coalesce(new.result || char(10), '') || new.goal || coalesce(char(10) || new.notes, ''));
+  end;
+  create trigger search_decision_new after insert on decisions begin
+    insert into search (rowid, kind, title, body) values (new.id * 4 + 1, 'decision', new.question, coalesce(new.done, '') || ' ' || coalesce(new.effect, ''));
+  end;
+  create trigger search_decision after update of question, done, effect on decisions begin
+    delete from search where rowid = new.id * 4 + 1;
+    insert into search (rowid, kind, title, body) values (new.id * 4 + 1, 'decision', new.question, coalesce(new.done, '') || ' ' || coalesce(new.effect, ''));
+  end;
+  create trigger search_automation_new after insert on automations begin
+    insert into search (rowid, kind, title, body) values (new.id * 4 + 2, 'automation', new.title, new.goal || ' ' || coalesce(new.purpose, ''));
+  end;
+  create trigger search_automation after update of title, goal, purpose on automations begin
+    delete from search where rowid = new.id * 4 + 2;
+    insert into search (rowid, kind, title, body) values (new.id * 4 + 2, 'automation', new.title, new.goal || ' ' || coalesce(new.purpose, ''));
+  end;
+  create trigger search_automation_gone after delete on automations begin
+    delete from search where rowid = old.id * 4 + 2;
+  end;
+  create trigger search_rule_new after insert on rules begin
+    insert into search (rowid, kind, title, body) values (new.id * 4 + 3, 'rule', new.title, new.class || ' ' || new.targets);
+  end;
+  create trigger search_rule after update of title, class, targets on rules begin
+    delete from search where rowid = new.id * 4 + 3;
+    insert into search (rowid, kind, title, body) values (new.id * 4 + 3, 'rule', new.title, new.class || ' ' || new.targets);
+  end;
+  create trigger search_rule_gone after delete on rules begin
+    delete from search where rowid = old.id * 4 + 3;
+  end;
   `,
 ];
 

@@ -5,7 +5,11 @@ import { operatorToken, serve, type Running } from "@tjorch/server";
 import { TURN_HELP, turnCommand } from "./agent.js";
 import { dataDir, loadConfig } from "./config.js";
 import { inTurn, out, serverUrl, UsageError } from "./context.js";
-import { automationCommand, decisionCommand, overviewCommand, ruleCommand, taskCommand } from "./person.js";
+import { automationCommand } from "./automations.js";
+import { decisionCommand } from "./decisions.js";
+import { OVERVIEW, overviewCommand } from "./overview.js";
+import { ruleCommand } from "./rules.js";
+import { taskCommand } from "./tasks.js";
 import { sessionCommand } from "./session.js";
 
 const HELP = `tjorch — run coding agents on tasks
@@ -22,10 +26,13 @@ const HELP = `tjorch — run coding agents on tasks
         [--writes <dir> …] [--worktree [--base <branch>]] [--read-only]
                                                  the checkouts it changes (default: the context), locked for it until
                                                  it is finished, or in a git worktree of its own
-  tjorch task list [--state queued|running|waiting|done|closed]
+  tjorch task list [--state <state>[,<state>…]] [--project <name>] [--all] [--limit <n>]
+                                                 your unfinished tasks; done and closed ones only by --state; --all: everybody's
   tjorch task show <id>
   tjorch task log <id> [--turn <seq>] [--follow]  output of the latest (or given) turn
   tjorch task message <id> "<text>"              goes into the next brief; resumes a task waiting for you
+  tjorch task attach <id> <file>                 give the agent a file
+  tjorch task link <id> <kind> <ref> [--url <url>] [--title <text>] [--state <text>]   what it is about, e.g. pull_request acme/web#12
   tjorch task unsend <message id>                take a message back before a turn got it
   tjorch task resume <id>                        send a waiting task back to work
   tjorch task stop <id>                          stop the running turn
@@ -35,7 +42,8 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch task close <id> ["<why>"]                end it without a result
   tjorch task reopen <id> "<instructions>"       continue a finished task
 
-  tjorch decision list                           every open question, with what it needs to be answered cold
+  tjorch decision list [--state open|snoozed|answered|withdrawn] [--all]   questions, with what they need to be answered cold
+  tjorch decision show <id>                      with its evidence
   tjorch decision answer <id>@<revision>=<option or text> […]   answer one or many in one go; the revision
                                                  is the one the list showed, so an answer never lands on a changed question
   tjorch decision reject <id>@<revision> ["<why>"]   you do not want this done: the task is closed
@@ -48,6 +56,10 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch rule show|pause|activate|revoke <id>    what it allows and what it was used for
   tjorch rule update <id> [the options of new]
 
+  tjorch rule list
+
+  tjorch search <words>                          tasks, questions, automations and rules
+  tjorch references                              what unfinished tasks are about, grouped
   tjorch waits                                   what tasks hang on, and since when
   tjorch contexts                                where instructions can come from
   tjorch events [--after <id>] [--follow]        the event log
@@ -84,7 +96,7 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "rule" && command) return await ruleCommand(command, rest);
     if (group === "session" && command) return await sessionCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);
-    if (group && ["waits", "contexts", "status", "events", "pause", "unpause"].includes(group)) return await overviewCommand(group, argv.slice(1));
+    if (group && OVERVIEW.includes(group)) return await overviewCommand(group, argv.slice(1));
     process.stdout.write(HELP);
     return group === undefined || group === "help" || group === "--help" ? 0 : 2;
   } catch (err) {

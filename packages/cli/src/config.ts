@@ -18,6 +18,7 @@ export interface Config {
   neverByRule: string[];
   waitHours: number;
   personWaitHours: number;
+  keepEventsDays: number | null;
   directories: string[];
   checkIntervalSeconds: number;
   defaultAgent: string;
@@ -41,6 +42,7 @@ holdSeconds = 8            # an answer can be taken back this long before it tak
 neverByRule = []           # classes of actions no standing rule may allow, e.g. ["deploy", "payment"]
 waitHours = 24             # deadline of a wait that names none
 personWaitHours = 168      # an unanswered question goes back to the agent, and other things that wait for you are brought up again, after this long
+keepEventsDays = 0         # delete events older than this; 0 = keep them all
 # person = "jo"            # who you are in the records; default: your user name on this machine
 defaultAgent = "claude"
 directories = []           # directories listed as contexts; any existing directory works without being listed
@@ -103,6 +105,7 @@ export function loadConfig(dir = dataDir()): Config {
     neverByRule: raw.neverByRule ?? [],
     waitHours: raw.waitHours ?? 24,
     personWaitHours: raw.personWaitHours ?? 168,
+    keepEventsDays: limit(raw.keepEventsDays, null),
     directories: raw.directories ?? [],
     checkIntervalSeconds: raw.checkIntervalSeconds ?? 30,
     defaultAgent: raw.defaultAgent ?? Object.keys(agents)[0] ?? "claude",

@@ -42,6 +42,7 @@ describe("questions", () => {
         ruleNote: null,
         rule: "merge green dependency updates without asking",
         group: "pr-12",
+        evidence: null,
         premise: null,
         until: expect.any(String),
         revision: 1,

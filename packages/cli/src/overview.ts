@@ -1,0 +1,68 @@
+import { parseArgs } from "node:util";
+import type { Actor } from "@tjorch/client";
+import { describeActor } from "@tjorch/core";
+import { AGENT_ONLY, client, inTurn, needText, out, UsageError } from "./context.js";
+
+export const OVERVIEW = ["waits", "contexts", "status", "events", "pause", "unpause", "search", "references"];
+
+/** Commands of one word: what is going on, all in all. */
+export async function overviewCommand(command: string, args: string[]): Promise<number> {
+  if (inTurn()) throw new UsageError(`${AGENT_ONLY}; "${command}" is for a person`);
+  const api = client();
+  switch (command) {
+    case "waits": {
+      const { items } = await api.waits();
+      if (!items.length) out("nothing is waiting");
+      for (const w of items) out(`task${w.tasks.length > 1 ? "s" : ""} ${w.tasks.join(", ")}: ${w.sentence} (since ${w.since})`);
+      return 0;
+    }
+    case "contexts": {
+      const { contexts, errors } = await api.contexts();
+      for (const c of contexts) out(`${c.provider.padEnd(10)}  ${c.ref.padEnd(24)}  ${c.title}`);
+      for (const e of errors) out(`${e.provider}: cannot list — ${e.error}`);
+      if (!contexts.length && !errors.length) out('no contexts listed; any existing directory works (add `directories = ["/path"]` to config.toml to list some)');
+      return 0;
+    }
+    case "status": {
+      const s = await api.status();
+      out(`tjorch ${s.version} (API v${s.apiVersion}), running since ${s.startedAt}, ${s.activeTurns} turns running`);
+      if (s.pause) out(`PAUSED by ${describeActor(s.pause.by)} since ${s.pause.at}: ${s.pause.reason}`);
+      for (const a of s.accounts) out(`account:   ${a.name}: ${a.running}${a.parallel === null ? "" : ` of ${a.parallel}`} turns running${a.quota ? `, ${Math.round(a.quota.used * 100)} % of the quota used${a.quota.resetAt ? ` until ${a.quota.resetAt}` : ""}` : ""}${a.reserve ? `, ${Math.round(a.reserve * 100)} % kept for you` : ""}`);
+      out(`agents:    ${s.agents.map((a) => `${a.name} (${a.adapter}${a.takeOver ? ", terminal" : ""})`).join(", ") || "(none)"}`);
+      out(`contexts:  ${s.contexts.join(", ")}`);
+      out(`checks:    ${s.checks.join(", ") || "(none)"}`);
+      out(`plugins:   ${s.plugins.join(", ") || "(none)"}`);
+      return 0;
+    }
+    case "search": {
+      const { items } = await api.search(needText(args.join(" "), "what to search for"));
+      if (!items.length) out("nothing found");
+      for (const hit of items) out(`${hit.kind} ${hit.id}${hit.state ? ` (${hit.state})` : ""}: ${hit.title}\n    ${hit.excerpt.replaceAll("\n", " ")}`);
+      return 0;
+    }
+    case "references": {
+      const { items } = await api.references({ limit: 200 });
+      if (!items.length) out("no unfinished task is about anything");
+      for (const { reference: r, tasks } of items) out(`${r.kind} ${r.id}${r.state ? ` (${r.state})` : ""}${r.title ? ` ${r.title}` : ""}: ${tasks.map((t) => `task ${t.id} (${t.state})`).join(", ")}`);
+      return 0;
+    }
+    case "pause":
+      await api.pause(needText(args[0], "the reason"));
+      out("paused: running turns go on, no new one starts until `tjorch unpause`");
+      return 0;
+    case "unpause":
+      await api.unpause(args[0]);
+      out("turns start again");
+      return 0;
+    case "events": {
+      const { values } = parseArgs({ args, options: { follow: { type: "boolean" }, after: { type: "string" }, task: { type: "string" } } });
+      const print = (e: { id: number; at: string; taskId: number | null; kind: string; actor: Actor; payload: unknown }) => out(`${e.id}  ${e.at}  ${e.taskId === null ? "-" : "task " + e.taskId}  ${e.kind}  ${describeActor(e.actor)}  ${JSON.stringify(e.payload)}`);
+      const after = values.after === undefined ? undefined : Number(values.after);
+      if (values.follow) for await (const event of api.followEvents(after)) print(event);
+      else for (const event of (await api.events({ after, task: values.task ? Number(values.task) : undefined })).events) print(event);
+      return 0;
+    }
+    default:
+      return 2;
+  }
+}

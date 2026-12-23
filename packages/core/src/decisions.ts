@@ -1,5 +1,6 @@
 import { byRule, TJORCH } from "./actors.js";
 import type { Engine } from "./engine.js";
+import { normalizeEvidence } from "./evidence.js";
 import { finished, NEEDS_PERSON } from "./records.js";
 import { rowToDecision } from "./rows.js";
 import { normalizeAction } from "./rules.js";
@@ -7,7 +8,7 @@ import { blank } from "./store.js";
 import { CommandError, type Actor, type Answer, type AnswerInput, type AnswerResult, type CheckRef, type Decision, type DecisionInput, type DecisionOption, type Snooze, type SnoozeInput, type TakeBackResult, type Wait } from "./types.js";
 
 /** The parts of a decision its asker writes. */
-type Question = Pick<Decision, "question" | "done" | "effect" | "risk" | "options" | "action" | "rule" | "group" | "premise"> & { until?: string };
+type Question = Pick<Decision, "question" | "done" | "effect" | "risk" | "options" | "action" | "rule" | "group" | "evidence" | "premise"> & { until?: string };
 
 /** How often an unanswerable premise is tried before the question goes back to the person. */
 const PREMISE_TRIES = 5;
@@ -29,8 +30,8 @@ export class Decisions {
     const until = q.until ?? engine.hoursFromNow(this.limits.personWaitHours);
     const id = Number(
       engine.run(
-        "insert into decisions (task_id, person, question, done, effect, risk, options, action, rule, group_key, premise, until, asked_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        taskId, person, q.question, q.done, q.effect, json(q.risk), JSON.stringify(q.options), json(q.action), q.rule, this.groupIfOverBudget(taskId, q.group), json(q.premise), until, engine.stamp(),
+        "insert into decisions (task_id, person, question, done, effect, risk, options, action, rule, group_key, evidence, premise, until, asked_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        taskId, person, q.question, q.done, q.effect, json(q.risk), JSON.stringify(q.options), json(q.action), q.rule, this.groupIfOverBudget(taskId, q.group), json(q.evidence), json(q.premise), until, engine.stamp(),
       ).lastInsertRowid,
     );
     engine.park(taskId, { kind: "decision", reason: q.question, until, decisionId: id }, by);
@@ -43,7 +44,13 @@ export class Decisions {
       return void this.applyDue();
     }
     if ("note" in none && none.note) engine.run("update decisions set rule_note = ? where id = ?", none.note, id);
-    engine.emit(taskId, null, by, "decision.asked", { decision: engine.getDecision(id) });
+    engine.emit(taskId, null, by, "decision.asked", { decision: this.forEvent(id) });
+  }
+
+  /** A decision as events carry it: whoever hears of it later still knows what it was about. The evidence is too large for that. */
+  private forEvent(id: number): Omit<Decision, "evidence"> {
+    const { evidence: _, ...decision } = this.engine.getDecision(id);
+    return decision;
   }
 
   /**
@@ -142,7 +149,7 @@ export class Decisions {
       if (d.answer.by.kind === "rule") engine.rules.unuse(d.id);
       const changed: Decision["changed"] = { at: engine.stamp(), evidence: result.error !== undefined ? { error: result.error } : (result.evidence ?? null), answer: d.answer };
       engine.run("update decisions set answer = null, effective_at = null, changed = ?, revision = revision + 1 where id = ?", JSON.stringify(changed), d.id);
-      engine.emit(d.taskId, null, TJORCH, "decision.changed", { decision: engine.getDecision(d.id) });
+      engine.emit(d.taskId, null, TJORCH, "decision.changed", { decision: this.forEvent(d.id) });
     });
   }
 
@@ -156,11 +163,11 @@ export class Decisions {
       const q = normalizeQuestion({ ...d, ...given(patch) });
       if (patch.person !== undefined && blank(patch.person)) throw new CommandError("invalid_input", "person must not be empty");
       engine.run(
-        "update decisions set person = ?, question = ?, done = ?, effect = ?, risk = ?, options = ?, action = ?, rule = ?, group_key = ?, premise = ?, until = ?, revision = revision + 1 where id = ?",
-        patch.person?.trim() ?? d.person, q.question, q.done, q.effect, json(q.risk), JSON.stringify(q.options), json(q.action), q.rule, q.group, json(q.premise), q.until ?? d.until, id,
+        "update decisions set person = ?, question = ?, done = ?, effect = ?, risk = ?, options = ?, action = ?, rule = ?, group_key = ?, evidence = ?, premise = ?, until = ?, revision = revision + 1 where id = ?",
+        patch.person?.trim() ?? d.person, q.question, q.done, q.effect, json(q.risk), JSON.stringify(q.options), json(q.action), q.rule, q.group, json(q.evidence), json(q.premise), q.until ?? d.until, id,
       );
       engine.run("update waits set reason = ?, until = ? where decision_id = ?", q.question, q.until ?? d.until, id);
-      engine.emit(d.taskId, null, by, "decision.revised", { decision: engine.getDecision(id) });
+      engine.emit(d.taskId, null, by, "decision.revised", { decision: this.forEvent(id) });
       return engine.getDecision(id);
     });
   }
@@ -276,6 +283,7 @@ export function normalizeQuestion(input: DecisionInput): Question {
     action: input.action ? normalizeAction(input.action, options) : null,
     rule: text(input.rule),
     group: text(input.group),
+    evidence: input.evidence ? normalizeEvidence(input.evidence) : null,
     premise: input.premise ? { name: input.premise.name, args: input.premise.args ?? {} } : null,
     ...(input.until ? { until: input.until } : {}),
   };

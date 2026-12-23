@@ -1,5 +1,5 @@
-// The first slice, end to end: one pull request repair from start to done, driven by a stand-in
-// agent that talks to tjorch only through the real `tjorch` CLI, against a real server process.
+// One pull request repair from start to done, driven by a stand-in agent that talks to tjorch only
+// through the real `tjorch` CLI, against a real server process.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -81,8 +81,8 @@ async function until<T>(check: () => T | Promise<T>, what: string, ms = 30_000):
 }
 
 function setup() {
-  const home = mkdtempSync(join(tmpdir(), "tjorch-slice-home-"));
-  const workspace = mkdtempSync(join(tmpdir(), "tjorch-slice-ws-"));
+  const home = mkdtempSync(join(tmpdir(), "tjorch-story-home-"));
+  const workspace = mkdtempSync(join(tmpdir(), "tjorch-story-ws-"));
   writeFileSync(join(home, "fake-claude"), AGENT);
   chmodSync(join(home, "fake-claude"), 0o755);
   writeFileSync(join(home, "ci.mjs"), PLUGIN);
@@ -109,7 +109,7 @@ function setup() {
   return { home, workspace, tjorch, serve, api, alive, mergingPids };
 }
 
-async function slice(killServerInTheMiddle: boolean) {
+async function story(killServerInTheMiddle: boolean) {
   const s = setup();
   await s.serve();
   const api = s.api();
@@ -123,20 +123,20 @@ async function slice(killServerInTheMiddle: boolean) {
 
   // 2. The server checks the condition. No agent runs while it is false.
   await until(() => existsSync(join(s.home, "polls")) && readFileSync(join(s.home, "polls"), "utf8").length >= 3, "three polls of the check");
-  expect((await api.task(1)).turns).toHaveLength(1);
+  expect((await api.task(1)).turns.items).toHaveLength(1);
   expect((await api.task(1)).wait!.evidence).toMatchObject({ done: false, evidence: { state: "pending" } });
   writeFileSync(join(s.home, "ci-12"), "success\n");
 
   // 3. Woken with the evidence, the agent asks. Two other tasks ask too; all three are answered in one batch.
   await s.tjorch("task", "new", "QUICK QUESTION one", "--read-only");
   await s.tjorch("task", "new", "QUICK QUESTION two", "--read-only");
-  await until(async () => (await api.decisions()).decisions.length === 3, "three open decisions");
+  await until(async () => (await api.decisions()).items.length === 3, "three open decisions");
   const listed = await s.tjorch("decision", "list");
   expect(listed).toContain("CI is green. Merge PR 12?");
   expect(listed).toContain("it starts:    PR 12 lands on main");
   expect(listed).toContain("1) Merge  (recommended)");
-  const { decisions } = await api.decisions();
-  const idOf = (taskId: number) => decisions.find((d) => d.task.id === taskId)!.decision.id;
+  const { items: decisions } = await api.decisions();
+  const idOf = (taskId: number) => decisions.find((d) => d.task.id === taskId)!.id;
   const answered = await s.tjorch("decision", "answer", `${idOf(1)}@1=Merge`, `${idOf(2)}@1=Keep`, `${idOf(3)}@1=call it v2`);
   expect(answered.trim().split("\n")).toEqual([`decision ${idOf(1)}: answered`, `decision ${idOf(2)}: answered`, `decision ${idOf(3)}: answered`]);
   await until(async () => (await api.task(2)).task.state === "done" && (await api.task(3)).task.state === "done", "the two small tasks");
@@ -144,7 +144,7 @@ async function slice(killServerInTheMiddle: boolean) {
   // 4. The task continues with the answer and the check's evidence in its history.
   await until(() => s.mergingPids().length === 1, "the agent to continue");
   const turns = (await api.task(1)).turns;
-  expect(turns.map((t) => t.ending?.kind ?? null)).toEqual(["wait", "ask", null]);
+  expect(turns.items.map((t) => t.ending?.kind ?? null)).toEqual([null, "ask", "wait"]);
 
   if (killServerInTheMiddle) {
     // The server dies without a chance to clean up. Its agent keeps running, for now.
@@ -156,9 +156,9 @@ async function slice(killServerInTheMiddle: boolean) {
     // The new server ends the leftover agent, closes its turn as interrupted and continues the task by itself, once.
     await until(() => !s.alive(agentPid!), "the leftover agent to be ended");
     await until(() => s.mergingPids().length === 2, "the task to continue after the restart");
-    const after = (await s.api().task(1)).turns;
-    expect(after[2]).toMatchObject({ exit: "interrupted", failure: { kind: "restart", planned: false }, autoResumed: true });
-    expect(after[3]).toMatchObject({ mode: "resume", exit: null });
+    const after = (await s.api().task(1)).turns.items;
+    expect(after[1]).toMatchObject({ exit: "interrupted", failure: { kind: "restart", planned: false }, autoResumed: true });
+    expect(after[0]).toMatchObject({ mode: "resume", exit: null });
   }
   const live = s.api();
 
@@ -188,12 +188,12 @@ async function slice(killServerInTheMiddle: boolean) {
   await until(async () => (await live.task(1)).task.state === "done", "the task to finish");
   const done = await live.task(1);
   expect(done.task.result).toBe("merged PR 12 after the manual rebase");
-  expect(done.turns.at(-1)).toMatchObject({ mode: "resume", sessionId: session.id, exit: "ok", ending: { kind: "done" } });
-  expect(await s.tjorch("task", "list")).toMatch(/1\s+done\s+Repair PR 12/);
-  expect((await live.waits()).waits).toEqual([]);
+  expect(done.turns.items[0]).toMatchObject({ mode: "resume", sessionId: session.id, exit: "ok", ending: { kind: "done" } });
+  expect(await s.tjorch("task", "list", "--state", "done")).toMatch(/1\s+done\s+Repair PR 12/);
+  expect((await live.waits()).items).toEqual([]);
 }
 
-describe("the first slice, end to end", () => {
-  it("start, checkpoint, wait on a check without an agent, ask, batch answer, continue, take over, hand back, finish", () => slice(false), 120_000);
-  it("the same with the server killed in the middle", () => slice(true), 120_000);
+describe("one repair, end to end", () => {
+  it("start, checkpoint, wait on a check without an agent, ask, batch answer, continue, take over, hand back, finish", () => story(false), 120_000);
+  it("the same with the server killed in the middle", () => story(true), 120_000);
 });

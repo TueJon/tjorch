@@ -1,0 +1,113 @@
+// What an app needs all the time stays fast after a year of work: 5,000 finished and 100 open tasks,
+// 280,000 turns and half a million events.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { TjorchClient, type EndTurn } from "@tjorch/client";
+import { person } from "@tjorch/core";
+import { serve, type Running } from "../src/index.js";
+
+const DONE = 5000;
+const OPEN = 100;
+const TURNS = 280_000;
+const LIMIT_MS = 50;
+
+const jo = person("jo");
+let server: Running;
+let api: TjorchClient;
+
+beforeAll(async () => {
+  const home = mkdtempSync(join(tmpdir(), "tjorch-volume-"));
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, maxParallel: 0, turnBudget: null, tickMs: 60_000, agents: { a: { command: "true" } }, log: () => {} });
+  api = new TjorchClient({ url: server.url, token: server.operatorToken });
+  const { engine, automations } = server;
+  const automation = automations.create({ schedule: "0 0 1 1 *", goal: "watch the sites", agent: "a", context: { ref: home }, writes: [], questionsPerMonth: 4 }, jo);
+  const ask: EndTurn = { kind: "ask", notes: "n", decision: { question: "Deploy version 2 of the shop?", options: [{ label: "Yes", recommended: true }, { label: "No" }], evidence: { reasoning: "r".repeat(5000) } } };
+  engine.tx(() => {
+    for (let i = 1; i <= DONE + OPEN; i++) {
+      const task = engine.createTask({ goal: `Task ${i}: repair the ${["invoice", "login", "backup", "search"][i % 4]} of site ${i}\n${"Details of the work. ".repeat(40)}`, agent: "a", context: { ref: home }, writes: [], project: `p${i % 12}`, automationId: i % 3 ? undefined : automation.id }, jo);
+      engine.references.link(task.id, { kind: "pull_request", id: `acme/web#${i >> 1}`, state: "open" }, jo);
+      const claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
+      engine.endWith(claim.turn.id, claim.token, i % 2 ? ask : { kind: "done", result: `Repaired. ${"r".repeat(800)}` });
+      engine.endTurn(claim.turn.id, { exit: "ok", usage: { inputTokens: 9000, cachedTokens: 0, outputTokens: 100, contextTokens: 9100 } });
+      const decision = engine.activeDecision(task.id);
+      if (decision && i <= DONE) engine.decisions.answer([{ decision: decision.id, revision: 1, reject: true }], jo);
+      if (!decision && i > DONE) engine.reopen(task.id, "once more", jo);
+    }
+    // The rest of the year directly, or the test would take as long as the year's writing.
+    const perTask = Math.ceil(TURNS / (DONE + OPEN));
+    engine.run(
+      `with recursive n(i) as (select 2 union all select i + 1 from n where i <= ?)
+       insert into turns (task_id, seq, agent, account, token_hash, marker, started_at, ended_at, exit, input_tokens, output_tokens)
+       select t.id, n.i, 'a', 'a', 'h', 'm', t.created_at, t.created_at, 'ok', 9000, 100 from tasks t join n on n.i <= ?`,
+      perTask, perTask,
+    );
+    engine.run("insert into events (task_id, turn_id, actor, kind, payload, at) select task_id, id, 'tjorch:', 'turn.started', '{}', started_at from turns union all select task_id, id, 'tjorch:', 'turn.ended', '{}', ended_at from turns");
+  });
+  engine.db.exec("analyze");
+}, 120_000);
+afterAll(() => server?.close());
+
+/** The median of several calls; the first may still find a cold cache. */
+async function measure(call: () => Promise<unknown>): Promise<number> {
+  const times: number[] = [];
+  for (let i = 0; i < 7; i++) {
+    const began = performance.now();
+    await call();
+    times.push(performance.now() - began);
+  }
+  return times.sort((a, b) => a - b)[3]!;
+}
+
+describe("after a year", () => {
+  it(`every list, the search and a task answer within ${LIMIT_MS} ms`, async () => {
+    const past = await api.tasks({ state: "done,closed", limit: 200 });
+    const deep = async (pages: number) => {
+      let cursor = past.next!;
+      for (let i = 0; i < pages; i++) cursor = (await api.tasks({ state: "done,closed", limit: 200, cursor })).next!;
+      return cursor;
+    };
+    const far = await deep(20);
+    const open = (await api.tasks()).items[0]!;
+    const calls: Record<string, () => Promise<unknown>> = {
+      "open tasks": () => api.tasks({ limit: 200 }),
+      "tasks that need a person": () => api.tasks({ needs: "person" }),
+      "finished tasks": () => api.tasks({ state: "done,closed" }),
+      "finished tasks, page 21": () => api.tasks({ state: "done,closed", cursor: far }),
+      "finished tasks of a project": () => api.tasks({ state: "done,closed", project: "p5" }),
+      "open decisions": () => api.decisions(),
+      "answered decisions": () => api.decisions({ state: "answered" }),
+      "answered decisions with a word": () => api.decisions({ state: "answered", q: "deploy" }),
+      search: () => api.search("invoice site"),
+      "search for one task": () => api.search("task 4711"),
+      references: () => api.references(),
+      waits: () => api.waits(),
+      automations: () => api.automations(),
+      rules: () => api.rules(),
+      "one task": () => api.task(open.id),
+      "turns of a task": () => api.turns(open.id),
+      "latest events": () => api.events({ after: server.engine.lastEventId() - 100 }),
+      status: () => api.status(),
+    };
+    const times: Record<string, number> = {};
+    for (const [name, call] of Object.entries(calls)) times[name] = Math.round((await measure(call)) * 10) / 10;
+    if (process.env.TJORCH_SHOW_TIMES) console.log(times);
+    expect(server.engine.one("select count(*) n from turns")!.n).toBeGreaterThanOrEqual(TURNS);
+    expect(Object.entries(times).filter(([, ms]) => ms >= LIMIT_MS)).toEqual([]);
+  });
+
+  it("a tick, the start of a turn, its brief and a question of an automation do not slow down either", async () => {
+    const { engine } = server;
+    const time = (what: () => unknown) => {
+      const began = performance.now();
+      what();
+      return performance.now() - began;
+    };
+    const task = engine.queue()[0]!;
+    let claim!: ReturnType<typeof engine.claim>;
+    const times = { tick: time(() => engine.tick()), start: time(() => (claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" }))), brief: time(() => engine.briefData(claim!.turn.id)), questions: time(() => engine.decisions.askedThisMonth(1)) };
+    if (process.env.TJORCH_SHOW_TIMES) console.log(times);
+    expect(Object.entries(times).filter(([, ms]) => ms >= LIMIT_MS)).toEqual([]);
+  });
+});

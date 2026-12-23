@@ -1,10 +1,15 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { agentOf, describeActor, TJORCH } from "./actors.js";
+import { Attachments } from "./attachments.js";
 import { refillBudget, spentBudget } from "./budgets.js";
 import { canonicalDirectory, normalizeWrites } from "./checkouts.js";
 import { Decisions, normalizeQuestion } from "./decisions.js";
+import { Lists } from "./lists.js";
 import { finished, NEEDS_PERSON, Records } from "./records.js";
+import { References } from "./references.js";
 import { rowToTask, rowToWait } from "./rows.js";
 import { Rules } from "./rules.js";
 import { blank, hash } from "./store.js";
@@ -29,6 +34,8 @@ export interface EngineOptions {
   waitHours?: number;
   /** After this long without an answer the agent goes on without one; other waits for a person remind them this often. Default 168, a week. */
   personWaitHours?: number;
+  /** Where attachments are stored. Default: a directory for temporary files, for tests. */
+  attachmentsDir?: string;
   /** Classes of actions no rule may allow; a person decides about them every time. */
   neverByRule?: string[];
   /** Clock, injectable for tests. */
@@ -64,6 +71,8 @@ export interface BriefData {
   /** State of the tasks those waits were about. */
   awaited: Task[];
   messages: Message[];
+  /** Files the agent has not been told of: all of them for a fresh one, otherwise those of the new messages. */
+  files: Array<{ messageId: number | null; path: string }>;
   /** True when the previous turn's `done` or `stuck` was set aside because a message had arrived unseen. */
   superseded: boolean;
   /** What an automation's task may do without asking. */
@@ -86,6 +95,9 @@ const RETRY_MINUTES = [1, 5, 15];
 export class Engine extends Records {
   readonly decisions: Decisions;
   readonly rules: Rules;
+  readonly references: References;
+  readonly attachments: Attachments;
+  readonly lists: Lists;
   readonly operator: string;
   readonly holdSeconds: number;
   private readonly holdLimitSeconds: number;
@@ -98,6 +110,9 @@ export class Engine extends Records {
     this.holdSeconds = options.holdSeconds ?? 8;
     this.holdLimitSeconds = options.holdLimitSeconds ?? 300;
     this.rules = new Rules(this, options.neverByRule);
+    this.references = new References(this);
+    this.attachments = new Attachments(this, options.attachmentsDir ?? join(tmpdir(), "tjorch-attachments"));
+    this.lists = new Lists(this);
     this.decisions = new Decisions(this, { holdSeconds: this.holdSeconds, holdLimitSeconds: this.holdLimitSeconds, personWaitHours: options.personWaitHours ?? 168 });
   }
 
@@ -127,7 +142,7 @@ export class Engine extends Records {
           input.parentId ?? null, input.automationId ?? null, input.runId ?? null, input.urgent ? 1 : 0, turns, tokens, `${by.kind}:${by.id}`, at, at, at,
         ).lastInsertRowid,
       );
-      this.emit(id, null, by, "task.created", { parentId: input.parentId ?? null, urgent: !!input.urgent });
+      this.emit(id, null, by, "task.created", { parentId: input.parentId ?? null, urgent: !!input.urgent, agent: input.agent, context, writes });
       return this.getTask(id);
     });
   }
@@ -136,12 +151,17 @@ export class Engine extends Records {
    * A note to the agent. It goes into the brief of the task's next turn. Once its hold is over it
    * wakes a task that waits for a person; it never answers a decision.
    */
-  message(taskId: number, text: string, by: Actor, holdSeconds = this.holdSeconds): Message {
+  message(taskId: number, text: string, by: Actor, holdSeconds = this.holdSeconds, attachments: number[] = []): Message {
     if (blank(text)) throw new CommandError("invalid_input", "message must not be empty");
     if (!(holdSeconds >= 0 && holdSeconds <= this.holdLimitSeconds)) throw new CommandError("invalid_input", `holdSeconds must be between 0 and ${this.holdLimitSeconds}`);
     return this.tx(() => {
       if (finished(this.getTask(taskId))) throw new CommandError("invalid_state", `task ${taskId} is finished; reopen it to continue`);
       const message = this.queueMessage(taskId, text, by, holdSeconds);
+      for (const id of attachments) {
+        const { taskId: owner, messageId } = this.attachments.get(id);
+        if (owner !== taskId || messageId !== null) throw new CommandError("invalid_input", `attachment ${id} belongs to ${owner !== taskId ? `task ${owner}` : `message ${messageId}`}`);
+        this.run("update attachments set message_id = ? where id = ?", message.id, id);
+      }
       this.settleMessages();
       return this.getMessage(message.id);
     });
@@ -449,7 +469,7 @@ export class Engine extends Records {
       const turn = this.authorizeTurn(turnId, token);
       const ending = this.normalizeEnding(turn.taskId, input);
       if (turn.ending !== null) {
-        if (JSON.stringify(turn.ending) === JSON.stringify(ending)) return;
+        if (this.row("turns", turnId).ending === JSON.stringify(ending)) return;
         throw new CommandError("invalid_state", `this turn already ended with "${turn.ending.kind}"; it cannot be changed`);
       }
       if (!blank(input.notes)) this.saveNotes(turn, input.notes);
@@ -457,7 +477,7 @@ export class Engine extends Records {
         throw new CommandError("invalid_input", "save your notes first: whoever continues may start without your memory. Repeat the command with --notes \"<what is done, what is left>\"");
       }
       this.run("update turns set ending = ? where id = ?", JSON.stringify(ending), turnId);
-      this.emit(turn.taskId, turnId, agentOf(turn.taskId), "turn.ending", { ending });
+      this.emit(turn.taskId, turnId, agentOf(turn.taskId), "turn.ending", { ending: ending.kind });
     });
   }
 
@@ -586,7 +606,7 @@ export class Engine extends Records {
         this.setState(taskId, "queued");
         return this.emit(taskId, turn.id, TJORCH, "turn.superseded", { ending: ending.kind, messages: unseen });
       }
-      return this.applyEnding(taskId, ending);
+      return this.applyEnding(taskId, JSON.parse(this.row("turns", turn.id).ending as string) as Ending);
     }
     // One follow-up turn that only asks for the missing ending.
     if (exit === "ok" && !turn.reminder) return this.setState(taskId, "queued");
@@ -715,17 +735,27 @@ export class Engine extends Records {
     const briefed = this.one("select coalesce(max(brief_wait), 0) m from turns where task_id = ? and seq < ? and exit = 'ok'", task.id, turn.seq)!.m as number;
     const waits = this.all("select * from waits where task_id = ? and id > ? and closed_at is not null order by id", task.id, briefed).map(rowToWait);
     const awaited = waits.flatMap((w) => (w.kind === "children" ? this.listTasks({ parentId: task.id }).reverse() : w.kind === "task" && w.forTask !== null ? [this.getTask(w.forTask)] : []));
+    const messages = this.listMessages(task.id).filter((m) => m.turnId === turnId);
+    const files = this.attachments.of(task.id).filter((a) => turn.mode === "fresh" || messages.some((m) => m.id === a.messageId));
     return {
       task,
       turn,
+      files: files.map((a) => ({ messageId: a.messageId, path: this.attachments.path(a) })),
       previous: previousRow ? this.getTurn(previousRow.id as number) : null,
       waits: waits.map((w) => ({ ...w, outcome: this.decisions.outcome(w) })),
       awaited,
-      messages: this.listMessages(task.id).filter((m) => m.turnId === turnId),
+      messages,
       superseded: previousRow?.superseded === 1,
       scope: task.automationId === null ? null : ((this.one("select scope from automations where id = ?", task.automationId)?.scope as string | null | undefined) ?? null),
       now: this.stamp(),
     };
+  }
+
+  /** Forgets request keys after a month, and events after `keepEventsDays`. Called now and then. */
+  prune(keepEventsDays: number | null): void {
+    this.run("delete from receipts where at < ?", this.hoursFromNow(-30 * 24));
+    if (keepEventsDays !== null) this.run("delete from events where at < ?", this.hoursFromNow(-keepEventsDays * 24));
+    this.db.exec("pragma optimize"); // keeps SQLite's choice of indexes up to date with what there is
   }
 
   // ---------------------------------------------------------------- times and checks

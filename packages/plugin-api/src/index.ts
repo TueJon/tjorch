@@ -5,7 +5,7 @@
  * under `plugins` and runs inside the server process, so it is trusted code. Plugins import this
  * package only — never tjorch's internals — which is what keeps the core free to change.
  */
-import type { AccountState, AnswerInput, AnswerResult, ContextInfo, ContextRef, Decision, DecisionInput, Identity, Message, NewTask, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
+import type { AccountState, AnswerInput, AnswerResult, ContextInfo, ContextRef, Decision, DecisionInput, Identity, Message, NewTask, Reference, ReferenceInput, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
 
 export type * from "@tjorch/client";
 
@@ -87,6 +87,10 @@ export interface TaskCommands {
   setUrgent(id: number, urgent: boolean): Task;
   /** Ends a task without a result. */
   close(id: number, reason: string): Task;
+  /** Says which thing outside of tjorch a task is about, and what is known about that. */
+  link(id: number, reference: ReferenceInput): Reference;
+  /** Says what has become of such a thing, for all tasks that are about it. */
+  updateReference(reference: ReferenceInput): Reference;
 }
 
 /**

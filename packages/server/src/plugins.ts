@@ -28,6 +28,8 @@ const commands = (engine: Engine, by: Actor): TaskCommands => ({
   reopen: (id, instructions) => engine.reopen(id, instructions, by),
   setUrgent: (id, urgent) => engine.setUrgent(id, urgent, by),
   close: (id, reason) => engine.close(id, reason, by),
+  link: (id, reference) => engine.references.link(id, reference, by),
+  updateReference: (reference) => engine.references.update(reference, by),
 });
 
 /** How often an event is delivered to a plugin that fails on it. */

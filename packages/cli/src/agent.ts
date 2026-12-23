@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import type { Action, EndTurn, NewTask, RiskLevel } from "@tjorch/client";
-import { client, inTurn, needId, needText, out, parseTime, readArgs, UsageError } from "./context.js";
+import type { Action, EndTurn, Evidence, NewTask, RiskLevel } from "@tjorch/client";
+import { client, inTurn, needId, needText, out, parseTime, readArgs, readFile, UsageError } from "./context.js";
 
 export const TURN_HELP = `Inside a turn. End it with exactly one of these; the first one counts. All but \`done\` also need
 --notes "<what is done, what is left>", unless you saved a checkpoint in this turn:
@@ -11,6 +13,9 @@ export const TURN_HELP = `Inside a turn. End it with exactly one of these; the f
         [--action <class> --target <what> … [--fact key=value …]]
                                                what the recommended option does, so that a standing rule can allow it
         [--rule "<standing rule you propose>"] [--group <key>] [--until <time after which an answer is useless>]
+        [--evidence <file.json>] [--diff <range>]   what to look at before answering: {"reasoning", "checks": [{"name",
+                                               "state": "ok|failed|running|unknown", "note"}], "comparison": {"title", "columns",
+                                               "rows"}, "files", "attachments"}, and the changes of a git range such as main...HEAD
         [--premise <check> --arg key=value …]  what must still be true when the answer takes effect
                                                a person decides; without options the answer is free text
   tjorch turn wait "<reason>" --check <name> [--arg key=value …] --until <time>
@@ -23,6 +28,10 @@ While you work:
   tjorch turn checkpoint "<state and next steps>"   saves your notes; does not end the turn
   tjorch task new "<goal>" [--title <text>] [--agent <name>] [--model <name>] [--urgent] [--read-only | --writes <dir> … [--worktree]]
                                                     creates a child task; it writes where you do unless you say otherwise
+
+  tjorch turn attach <file>                         keeps a file with the task, for the person or as evidence
+  tjorch turn link <kind> <id> [--url <url>] [--title <text>] [--state <text>]
+                                                    says what the task is about, e.g. pull_request acme/web#12
 
 Times are ISO 8601 (2026-01-31T09:00:00Z) or from now (+30m, +2h, +1d).
 `;
@@ -49,6 +58,11 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       action: { type: "string" },
       target: { type: "string", multiple: true },
       fact: { type: "string", multiple: true },
+      evidence: { type: "string" },
+      diff: { type: "string" },
+      url: { type: "string" },
+      title: { type: "string" },
+      state: { type: "string" },
       notes: { type: "string" },
       arg: { type: "string", multiple: true },
     },
@@ -56,6 +70,16 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
   const scope = inTurn();
   if (!scope) throw new UsageError("`tjorch turn …` only works inside a turn started by tjorch");
   const turn = client().turn(scope);
+  if (command === "attach") {
+    const { attachment } = await turn.attach(readFile(needText(positionals[0], "a file")));
+    out(`attached as ${attachment.id}: ${attachment.name}`);
+    return 0;
+  }
+  if (command === "link") {
+    const { reference } = await turn.link({ kind: needText(positionals[0], "a kind, such as pull_request"), id: needText(positionals[1], "an id, such as acme/web#12"), url: values.url, title: values.title, state: values.state });
+    out(`this task is about ${reference.kind} ${reference.id}`);
+    return 0;
+  }
   const text = needText(positionals[0], "a text argument");
   if (command === "checkpoint") {
     await turn.checkpoint(text);
@@ -79,6 +103,7 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
           action: values.action ? { class: values.action, targets: values.target ?? [], facts: readArgs(values.fact) as Action["facts"] } : undefined,
           rule: values.rule,
           group: values.group,
+          evidence: values.evidence || values.diff ? readEvidence(values.evidence, values.diff) : undefined,
           premise: values.premise ? { name: values.premise, args: readArgs(values.arg) } : undefined,
           until: values.until ? parseTime(values.until) : undefined,
         },
@@ -107,6 +132,21 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
   await turn.end({ ...(values.notes ? { notes: values.notes } : {}), ...ending });
   out(`recorded: ${command}. End your turn now.`);
   return 0;
+}
+
+/** The evidence of a question: what the file says, with the changes of a git range of the current repository. */
+function readEvidence(file: string | undefined, range: string | undefined): Partial<Evidence> {
+  const evidence = file ? (JSON.parse(readFileSync(file === "-" ? 0 : file, "utf8")) as Partial<Evidence>) : {};
+  if (!range) return evidence;
+  const git = (...args: string[]) => execFileSync("git", ["diff", "--no-color", "--no-ext-diff", ...args, "--end-of-options", range], { encoding: "utf8", maxBuffer: 64_000_000 });
+  const diffs = new Map(git().split(/^(?=diff --git )/m).filter(Boolean).map((text) => [/^\+\+\+ b\/(.*)$/m.exec(text)?.[1] ?? /^--- a\/(.*)$/m.exec(text)?.[1] ?? "", text.slice(text.search(/^@@/m) >>> 0)]));
+  const files = git("--numstat").trim().split("\n").filter(Boolean).map((line) => {
+    const [added, removed, path] = line.split("\t") as [string, string, string];
+    const diff = diffs.get(path) ?? "";
+    // A single huge file must not keep the question from being asked; its numbers say enough.
+    return { path, added: Number(added) || 0, removed: Number(removed) || 0, diff: diff.length > 60_000 ? null : diff || null };
+  });
+  return { ...evidence, files: [...(evidence.files ?? []), ...files] };
 }
 
 /** `tjorch task new` inside a turn creates a child of the turn's task. */

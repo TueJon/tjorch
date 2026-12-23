@@ -3,8 +3,9 @@ import { assertTimeZone, cronMatches, fieldsOf, parseCron } from "./cron.js";
 import { TJORCH } from "./actors.js";
 import { normalizePlace, type Engine } from "./engine.js";
 import { Findings, parseReports, type Report } from "./findings.js";
+import { page, type PageRequest } from "./lists.js";
 import { rowToAutomation, rowToTask, type Row } from "./rows.js";
-import { CommandError, type Actor, type Automation, type AutomationOutcome, type AutomationRun, type Finding, type NewAutomation } from "./types.js";
+import { CommandError, type Actor, type Automation, type AutomationOutcome, type AutomationRun, type AutomationSummary, type Finding, type NewAutomation, type Page } from "./types.js";
 
 export interface AutomationsOptions {
   now?: () => Date;
@@ -136,14 +137,28 @@ export class Automations {
   }
 
   /** The automation with its latest runs, its findings and the questions its tasks asked this month. */
-  detail(id: number): { automation: Automation; runs: AutomationRun[]; findings: Finding[]; questionsThisMonth: number } {
+  detail(id: number): { automation: Automation; runs: Page<AutomationRun>; findings: Finding[]; questionsThisMonth: number } {
     const automation = this.get(id);
-    return { automation, runs: this.runs(id, 50), findings: this.findings.list(automation), questionsThisMonth: this.engine.decisions.askedThisMonth(id) };
+    return { automation, runs: this.runs(id, { limit: 20 }), findings: this.findings.list(automation), questionsThisMonth: this.engine.decisions.askedThisMonth(id) };
   }
 
-  /** The latest runs, newest first. */
-  runs(id: number, limit: number, before = Number.MAX_SAFE_INTEGER): AutomationRun[] {
-    return this.engine.all("select * from automation_runs where automation_id = ? and id < ? order by id desc limit ?", id, before, limit).map((r) => this.rowToRun(r));
+  /** The runs, newest first. */
+  runs(id: number, request: PageRequest = {}): Page<AutomationRun> {
+    return page(this.engine, { select: "select * from automation_runs", where: [["automation_id = ?", id]], order: ["id"], row: (r) => this.rowToRun(r) }, request);
+  }
+
+  /** Automations as clients list them, each with its last run. */
+  page(filter: { person?: string }, request: PageRequest): Page<AutomationSummary> {
+    return page(
+      this.engine,
+      {
+        select: "select * from automations",
+        where: [filter.person !== undefined && ["person = ?", filter.person]],
+        order: ["id"],
+        row: (r) => ({ ...rowToAutomation(r), lastRun: this.runs(r.id as number, { limit: 1 }).items[0] ?? null, questionsThisMonth: this.engine.decisions.askedThisMonth(r.id as number) }),
+      },
+      request,
+    );
   }
 
   private rowToRun(r: Row): AutomationRun {

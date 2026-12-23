@@ -1,0 +1,140 @@
+import { parseArgs } from "node:util";
+import { describeActor } from "@tjorch/core";
+import { childTask } from "./agent.js";
+import { loadConfig } from "./config.js";
+import { AGENT_ONLY, client, inTurn, needId, needText, out, readFile, UsageError } from "./context.js";
+import { PLACE_OPTIONS, readPlace } from "./place.js";
+import { describeContext, describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
+
+export async function taskCommand(command: string, args: string[]): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      agent: { type: "string" },
+      model: { type: "string" },
+      ...PLACE_OPTIONS,
+      title: { type: "string" },
+      parent: { type: "string" },
+      project: { type: "string" },
+      urgent: { type: "boolean" },
+      off: { type: "boolean" },
+      turns: { type: "string" },
+      tokens: { type: "string" },
+      state: { type: "string" },
+      turn: { type: "string" },
+      follow: { type: "boolean" },
+      all: { type: "boolean" },
+      limit: { type: "string" },
+      url: { type: "string" },
+    },
+  });
+  const [first, second] = positionals;
+  if (inTurn()) {
+    if (command === "new") return childTask(first, { agent: values.agent, model: values.model, title: values.title, urgent: values.urgent, ...readPlace(values) });
+    throw new UsageError(`${AGENT_ONLY}; "task ${command}" is for a person`);
+  }
+  const api = client();
+  switch (command) {
+    case "new": {
+      const { task } = await api.createTask({
+        goal: needText(first, "a goal"),
+        agent: values.agent ?? loadConfig().defaultAgent,
+        model: values.model,
+        context: { ref: process.cwd() },
+        ...readPlace(values),
+        title: values.title,
+        project: values.project,
+        parentId: values.parent ? needId(values.parent) : undefined,
+        urgent: values.urgent,
+        budget: values.turns || values.tokens ? { turns: values.turns ? Number(values.turns) : undefined, tokens: values.tokens ? Number(values.tokens) : undefined } : undefined,
+      });
+      out(`task ${task.id} created: ${task.title}`);
+      return 0;
+    }
+    case "list": {
+      const { items, next } = await api.tasks({ state: values.state, project: values.project, person: values.all ? "*" : undefined, limit: values.limit ? Number(values.limit) : undefined });
+      if (!items.length) out("no tasks");
+      for (const t of items) out(`${String(t.id).padStart(4)}  ${describeState(t, t.wait).padEnd(22)}  ${t.title}${t.blocked ? `  (${t.blocked})` : ""}`);
+      if (next) out(`… and more; use --limit, --project or \`tjorch search\``);
+      return 0;
+    }
+    case "show": {
+      const { task, wait, decision, checkouts, references, attachments, turns, children, messages, session, usage } = await api.task(needId(first));
+      out(`task ${task.id}: ${task.title}`);
+      out(`state:     ${describeState(task, wait)}`);
+      out(`agent:     ${task.agent}${task.model ? ` (${task.model})` : ""}   context: ${describeContext(task.context)}   writes: ${describeWrites(task.writes)}`);
+      if (task.blocked) out(`waits to start: ${task.blocked}`);
+      if (task.parentId) out(`parent:    task ${task.parentId}`);
+      if (wait) out(`waits for: ${wait.sentence} (since ${wait.createdAt})`);
+      out(`used:      ${usage.turns} turns, ${usage.tokens} tokens${task.budget.turns || task.budget.tokens ? ` of ${[task.budget.turns && `${task.budget.turns} turns`, task.budget.tokens && `${task.budget.tokens} tokens`].filter(Boolean).join(", ")}` : ""}`);
+      if (session) out(`session:   ${session.id} (${session.adapter}${session.nativeId ? " " + session.nativeId : ", not named yet"}), ${session.heldBy ? `held by ${session.heldBy}` : "the agent's"}, context ${session.contextTokens ?? "unknown"}`);
+      if (task.notes) out(`notes:     ${task.notes}`);
+      if (task.result) out(`result:    ${task.result}`);
+      if (task.closed) out(`${(task.closed.cause + ":").padEnd(11)}by ${describeActor(task.closed.by)}${task.closed.reason ? `: ${task.closed.reason}` : ""}`);
+      out(`\ngoal:\n${task.goal}`);
+      if (decision) (out(""), printDecision(decision, task));
+      for (const c of checkouts.filter((c) => c.branch)) out(`worktree:  ${c.path} on ${c.branch}`);
+      for (const r of references) out(`about:     ${r.kind} ${r.id}${r.state ? ` (${r.state})` : ""}${r.title ? ` ${r.title}` : ""}${r.url ? `  ${r.url}` : ""}`);
+      for (const a of attachments) out(`file:      ${a.id}  ${a.name} (${a.size} bytes)`);
+      const queued = messages.items.filter((m) => m.state === "queued");
+      if (queued.length) out(`\nmessages not yet delivered:\n${queued.map((m) => `  ${m.id}  ${m.text}`).join("\n")}`);
+      if (children.items.length) out(`\nchildren:\n${children.items.map((c) => `  ${c.id}  ${c.state}  ${c.title}`).join("\n")}`);
+      if (turns.items.length) out(`\nturns, latest first:\n${turns.items.map(describeTurn).join("\n")}`);
+      return 0;
+    }
+    case "log": {
+      const id = needId(first);
+      const [turn] = (await api.turns(id, values.turn ? { limit: 200 } : { limit: 1 })).items.filter((t) => !values.turn || t.seq === Number(values.turn));
+      if (!turn) throw new UsageError("this task has no such turn");
+      if (values.follow) for await (const entry of api.followOutput(turn.id)) out(entryText(entry));
+      else for (const entry of (await api.output(turn.id)).entries) out(entryText(entry));
+      return 0;
+    }
+    case "message": {
+      const { message } = await api.message(needId(first), needText(second, "a message"));
+      out(`message ${message.id} queued; it goes into the next turn's brief (take it back with: tjorch task unsend ${message.id})`);
+      return 0;
+    }
+    case "attach": {
+      const { attachment } = await api.attach(needId(first), readFile(needText(second, "a file")));
+      out(`attached as ${attachment.id}: ${attachment.name}`);
+      return 0;
+    }
+    case "link": {
+      const { reference } = await api.link(needId(first), { kind: needText(second, "a kind, such as pull_request"), id: needText(positionals[2], "an id, such as acme/web#12"), url: values.url, title: values.title, state: values.state });
+      out(`task ${first} is about ${reference.kind} ${reference.id}`);
+      return 0;
+    }
+    case "unsend":
+      await api.cancelMessage(needId(first, "a message id"));
+      out("message cancelled");
+      return 0;
+    case "resume":
+    case "stop":
+    case "restart":
+      await api.taskCommand(needId(first), { command });
+      out({ stop: "stop requested", resume: "task queued", restart: "the task starts again with an empty context and its notes" }[command]);
+      return 0;
+    case "assign": {
+      const { task } = await api.taskCommand(needId(first), { command: "assign", agent: values.agent, model: values.model });
+      out(`from its next turn on the task runs with ${task.agent}${task.model ? ` (${task.model})` : ""}`);
+      return 0;
+    }
+    case "urgent":
+      await api.taskCommand(needId(first), { command: "urgent", urgent: !values.off });
+      out(values.off ? "task is no longer urgent" : "task is urgent: it starts before all others");
+      return 0;
+    case "close":
+      await api.taskCommand(needId(first), { command: "close", reason: second });
+      out("task closed without a result");
+      return 0;
+    case "reopen":
+      await api.taskCommand(needId(first), { command: "reopen", instructions: needText(second, "instructions") });
+      out("task reopened");
+      return 0;
+    default:
+      process.stderr.write(`tjorch: unknown command "task ${command}"\n`);
+      return 2;
+  }
+}

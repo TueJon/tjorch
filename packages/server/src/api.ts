@@ -1,10 +1,11 @@
 import { createReadStream } from "node:fs";
+import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { API_PREFIX, type Actor, type StatusResponse, type TaskDetail } from "@tjorch/client";
-import { CommandError, adapterOf, readEntries, type AgentConfig, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type TaskEvent, type ContextProvider } from "@tjorch/core";
+import type { NewTask, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
+import { adapterOf, CommandError, readEntries, type Accounts, type AgentConfig, type Automations, type Checkouts, type Checks, type ContextProvider, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
+import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
 
 export interface ApiOptions {
@@ -12,6 +13,7 @@ export interface ApiOptions {
   automations: Automations;
   checks: Checks;
   accounts: Accounts;
+  checkouts: Checkouts;
   dispatcher: () => Dispatcher;
   /** Ends the terminal of a session, if one runs. */
   terminals: { end(sessionId: number): Promise<void> };
@@ -33,241 +35,245 @@ const UI_FILES: Record<string, [file: string, type: string]> = {
   "/style.css": ["style.css", "text/css; charset=utf-8"],
 };
 
-interface Context {
-  params: Record<string, string>;
-  query: URLSearchParams;
-  body: any;
-  /** Who asks: verified by the server, never claimed by the caller. */
-  by: Actor;
-  /** The request key and what identifies the request, for writes. */
-  key: string;
-  request: string;
-  req: IncomingMessage;
-  res: ServerResponse;
-}
-
-interface Route {
-  method: string;
-  pattern: RegExp;
-  keys: string[];
-  /** Called by a running agent with its turn token instead of by an operator. */
-  agent: boolean;
-  /**
-   * A write with effects outside the database (ending a terminal, running a probe). It cannot be one
-   * transaction with its receipt, so its handler is asynchronous and sees to it itself that a repeated
-   * request has no second effect.
-   */
-  external: boolean;
-  handler: (ctx: Context) => unknown;
-}
+/** Pictures a browser can show without running anything in them. Everything else is a download. */
+const INLINE = /^image\/(png|jpeg|gif|webp)$/;
 
 /**
- * The HTTP API, version 1 (the routes are described in `@tjorch/client`). Two kinds of caller:
- * - people and services (CLI, UI, apps) are identified by the server's authentication and may use every route;
- * - a running agent presents its turn token and may only use `/turn/*`.
+ * The HTTP API, version 1. Its routes are described in `@tjorch/client`. People and services may use
+ * all of them; a running agent, known by its turn token, only `/turn/*`.
  */
 export function createApi(options: ApiOptions): Server {
   const { engine, automations } = options;
+  const { decisions, rules, references, attachments, lists } = engine;
   const startedAt = new Date().toISOString();
-  const routes: Route[] = [];
-  const route = (method: string, path: string, handler: Route["handler"], extra: Partial<Pick<Route, "agent" | "external">> = {}) => {
-    const keys: string[] = [];
-    const pattern = new RegExp("^" + API_PREFIX + path.replace(/:(\w+)/g, (_, k) => (keys.push(k), k === "command" ? "([a-z]+)" : "(\\d+)")) + "$");
-    routes.push({ method, pattern, keys, handler, agent: false, external: false, ...extra });
-  };
-  const id = (ctx: Context, key = "id") => Number(ctx.params[key]);
-  /** The decisions a request names. */
-  const ids = (body: { decisions?: unknown }): number[] => {
-    if (!Array.isArray(body.decisions) || body.decisions.length === 0) throw new CommandError("invalid_input", "decisions must be a list with at least one id");
-    return body.decisions.map(Number);
+  const router = new Router(engine, options.authentication);
+  const route = router.add.bind(router);
+
+  const id = (r: Request) => Number(r.params.id);
+  const paging = (r: Request): PageRequest => ({ cursor: r.query.get("cursor") ?? undefined, limit: r.query.has("limit") ? Number(r.query.get("limit")) : undefined });
+  const text = (r: Request, name: string) => r.query.get(name) || undefined;
+  const number = (r: Request, name: string) => (r.query.has(name) ? Number(r.query.get(name)) : undefined);
+  /** `person=` names a person, `*` everybody. Without it people see what is theirs, and services everything. */
+  const person = (r: Request) => {
+    const named = text(r, "person") ?? (r.by.kind === "person" ? r.by.id : "*");
+    return named === "*" ? undefined : named;
   };
 
-  const detail = (taskId: number): TaskDetail => {
-    const task = engine.getTask(taskId);
-    return {
-      task,
-      wait: engine.activeWait(taskId),
-      decision: engine.activeDecision(taskId),
-      turns: engine.listTurns(taskId),
-      children: engine.listTasks({ parentId: taskId }),
-      messages: engine.listMessages(taskId),
-      session: engine.currentSession(taskId),
-      takeOverRequestedBy: engine.pendingTakeOver(taskId),
-      usage: engine.subtreeUsage(taskId),
-    };
-  };
+  /** What every command on a task answers: the task and what it waits for. */
+  const answer = (taskId: number): TaskResponse => ({ task: engine.getTask(taskId), wait: engine.activeWait(taskId), decision: engine.activeDecision(taskId) });
+  const detail = (taskId: number): TaskDetail => ({
+    ...answer(taskId),
+    checkouts: options.checkouts.of(engine.getTask(taskId)),
+    references: references.of(taskId),
+    attachments: attachments.of(taskId),
+    turns: lists.turns(taskId, { limit: 20 }),
+    messages: lists.messages(taskId, { limit: 50 }),
+    children: lists.tasks({ parent: taskId, states: ["queued", "running", "waiting", "done", "closed"] }, { limit: 50 }),
+    session: engine.currentSession(taskId),
+    takeOverRequestedBy: engine.pendingTakeOver(taskId),
+    usage: engine.subtreeUsage(taskId),
+  });
   /** The task whose current session is `sessionId`; an older session of a task is history and cannot be acted on. */
   const sessionTask = (sessionId: number) => {
     const session = engine.getSession(sessionId);
     if (engine.currentSession(session.taskId)?.id !== session.id) throw new CommandError("invalid_state", `session ${sessionId} is no longer the current session of task ${session.taskId}`);
     return engine.getTask(session.taskId);
   };
-
-  route("GET", "/status", ({ by }): StatusResponse => ({
-    you: by,
-    version: options.version,
-    apiVersion: 1,
-    startedAt,
-    activeTurns: options.dispatcher().activeTurns,
-    agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", account: config.account ?? name, takeOver: !!adapterOf(config)?.terminal })),
-    accounts: options.accounts.list((account) => options.dispatcher().running(account), Object.entries(options.agents).map(([name, config]) => config.account ?? name)),
-    pause: engine.getPause(),
-    defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
-    contexts: options.contexts().map((c) => c.id),
-    checks: options.checks.names(),
-    plugins: options.plugins(),
-  }));
-
-  route("POST", "/pause", ({ body, by }) => ({ pause: engine.pause(String(body.reason ?? ""), by) }));
-  route("POST", "/unpause", ({ body, by }) => (engine.unpause(by, body.of), { pause: engine.getPause() }));
-
-  // ---- tasks
   /** Refuses an agent nobody configured, and a model for an agent that cannot be told one. */
   const checkAgent = (agent: string, model?: string | null) => {
     const config = options.agents[agent];
     if (!config) throw new CommandError("invalid_input", `no agent named "${agent}"; configured: ${Object.keys(options.agents).join(", ") || "none"}`);
     if (model && !adapterOf(config)?.models) throw new CommandError("invalid_input", `the agent "${agent}" cannot be told which model to use`);
   };
-  route("GET", "/tasks", ({ query }) => {
-    const number = (key: string) => (query.get(key) ? Number(query.get(key)) : undefined);
-    const tasks = engine.listTasks({ state: (query.get("state") as never) ?? undefined, parentId: number("parent"), automationId: number("automation") });
-    return { tasks: tasks.map((t) => ({ ...t, wait: t.state === "waiting" ? engine.activeWait(t.id) : null })) };
+  const checkContext = (provider = "directory") => {
+    const known = options.contexts().map((c) => c.id);
+    if (!known.includes(provider)) throw new CommandError("invalid_input", `no plugin provides contexts of the kind "${provider}"; available: ${known.join(", ")}`);
+  };
+
+  // ---- the server
+  route("GET", "/status", ({ by }): StatusResponse => ({
+    you: by,
+    version: options.version,
+    apiVersion: 1,
+    startedAt,
+    activeTurns: options.dispatcher().activeTurns,
+    pause: engine.getPause(),
+    agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", model: config.model ?? null, account: config.account ?? name, takeOver: !!adapterOf(config)?.terminal })),
+    accounts: options.accounts.list((account) => options.dispatcher().running(account), Object.entries(options.agents).map(([name, config]) => config.account ?? name)),
+    defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
+    contexts: options.contexts().map((c) => c.id),
+    checks: options.checks.names(),
+    plugins: options.plugins(),
+  }));
+  route("POST", "/pause", ({ body, by }) => ({ pause: engine.pause(String(body.reason ?? ""), by) }));
+  route("POST", "/unpause", ({ body, by }) => (engine.unpause(by, body.of), { pause: engine.getPause() }));
+  route("GET", "/contexts", async ({ by }) => {
+    const results = await Promise.all(options.contexts().map((c) => c.list(by.id).then((list) => ({ list }), (err: Error) => ({ error: { provider: c.id, error: err.message } }))));
+    return { contexts: results.flatMap((r) => ("list" in r ? r.list : [])), errors: results.flatMap((r) => ("error" in r ? [r.error] : [])) };
   });
+  route("GET", "/search", (r) => lists.search(text(r, "q") ?? "", text(r, "kind") as never, paging(r)));
+
+  // ---- tasks
+  route("GET", "/tasks", (r) =>
+    lists.tasks(
+      {
+        states: text(r, "state")?.split(",") as TaskState[] | undefined,
+        // The children of a task are listed whomever they work for.
+        person: r.query.has("parent") && !r.query.has("person") ? undefined : person(r),
+        project: text(r, "project"),
+        parent: number(r, "parent"),
+        automation: number(r, "automation"),
+        needsPerson: r.query.get("needs") === "person",
+        reference: r.query.has("kind") ? { kind: r.query.get("kind")!, id: r.query.get("ref") ?? "" } : undefined,
+      },
+      paging(r),
+    ),
+  );
   route("POST", "/tasks", ({ body, by }) => {
-    const provider = body.context?.provider ?? "directory";
-    if (!options.contexts().some((c) => c.id === provider)) throw new CommandError("invalid_input", `no plugin provides contexts of the kind "${provider}"; available: ${options.contexts().map((c) => c.id).join(", ")}`);
+    checkContext(body.context?.provider);
     checkAgent(body.agent, body.model);
-    return detail(engine.createTask({ ...body, automationId: undefined }, by).id);
+    // Only what a caller may say; which run of an automation a task belongs to is not among it.
+    const { goal, agent, model, context, writes, title, parentId, urgent, budget, project, person } = body as NewTask;
+    return answer(engine.createTask({ goal, agent, model, context, writes, title, parentId, urgent, budget, project, person }, by).id);
   });
-  route("GET", "/tasks/:id", (ctx) => detail(id(ctx)));
-  route("POST", "/tasks/:id/messages", (ctx) => ({ message: engine.message(id(ctx), String(ctx.body.text ?? ""), ctx.by, ctx.body.holdSeconds) }));
-  route("POST", "/tasks/:id/:command", (ctx) => {
-    switch (ctx.params.command) {
-      case "resume":
-        engine.resume(id(ctx), ctx.by);
-        break;
-      case "stop":
-        engine.stop(id(ctx), ctx.by);
-        break;
-      case "reopen":
-        engine.reopen(id(ctx), String(ctx.body.instructions ?? ""), ctx.by);
-        break;
-      case "urgent":
-        engine.setUrgent(id(ctx), ctx.body.urgent !== false, ctx.by);
-        break;
-      case "restart":
-        engine.restart(id(ctx), ctx.by);
-        break;
-      case "assign":
-        checkAgent(ctx.body.agent ?? engine.getTask(id(ctx)).agent, ctx.body.model);
-        engine.assign(id(ctx), ctx.body, ctx.by);
-        break;
-      case "close":
-        engine.close(id(ctx), ctx.body.reason ?? null, ctx.by);
-        break;
-      default:
-        throw new CommandError("not_found", `unknown task command "${ctx.params.command}"`);
-    }
-    return detail(id(ctx));
+  route("GET", "/tasks/:id", (r) => detail(id(r)));
+  route("GET", "/tasks/:id/turns", (r) => lists.turns(id(r), paging(r)));
+  route("GET", "/tasks/:id/messages", (r) => lists.messages(id(r), paging(r)));
+  route("GET", "/tasks/:id/waits", (r) => lists.waits(id(r), paging(r)));
+  route("POST", "/tasks/:id/messages", (r) => ({ message: engine.message(id(r), String(r.body.text ?? ""), r.by, r.body.holdSeconds, r.body.attachments) }));
+  route("DELETE", "/messages/:id", (r) => ({ message: engine.cancelMessage(id(r), r.by) }));
+  route("POST", "/tasks/:id/attachments", (r) => ({ attachment: attachments.add(id(r), readFile(r.body), r.by) }), { maxBody: 35_000_000 });
+  route("GET", "/attachments/:id", (r) => {
+    const attachment = attachments.get(id(r));
+    if (!attachments.exists(attachment)) throw new CommandError("not_found", `the file of attachment ${attachment.id} is gone`);
+    r.res.writeHead(200, {
+      "content-type": INLINE.test(attachment.mediaType) ? attachment.mediaType : "application/octet-stream",
+      "content-disposition": `${INLINE.test(attachment.mediaType) ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(attachment.name)}`,
+      "content-security-policy": "sandbox",
+      "x-content-type-options": "nosniff",
+    });
+    createReadStream(attachments.path(attachment)).on("error", () => r.res.destroy()).pipe(r.res);
+    return undefined;
   });
-  route("DELETE", "/messages/:id", (ctx) => ({ message: engine.cancelMessage(id(ctx), ctx.by) }));
+  route("POST", "/tasks/:id/references", (r) => ({ reference: references.link(id(r), r.body, r.by) }));
+  route("DELETE", "/tasks/:id/references", (r) => (references.unlink(id(r), String(r.body.kind), String(r.body.id), r.by), answer(id(r))));
+  route("POST", "/tasks/:id/:command", (r) => {
+    const { body, by } = r;
+    const commands: Record<string, () => unknown> = {
+      resume: () => engine.resume(id(r), by),
+      stop: () => engine.stop(id(r), by),
+      restart: () => engine.restart(id(r), by),
+      close: () => engine.close(id(r), body.reason ?? null, by),
+      reopen: () => engine.reopen(id(r), String(body.instructions ?? ""), by),
+      urgent: () => engine.setUrgent(id(r), body.urgent !== false, by),
+      assign: () => {
+        checkAgent(body.agent ?? engine.getTask(id(r)).agent, body.model);
+        engine.assign(id(r), { agent: body.agent, model: body.model }, by);
+      },
+    };
+    if (!Object.hasOwn(commands, r.params.command!)) throw new CommandError("not_found", `unknown task command "${r.params.command}"`);
+    commands[r.params.command!]!();
+    return answer(id(r));
+  });
+  route("GET", "/references", (r) => references.groups({ kind: text(r, "kind"), state: text(r, "state"), finished: r.query.get("finished") === "true" }, paging(r)));
+  route("POST", "/references", ({ body, by }) => ({ reference: references.update(body, by) }));
 
   // ---- decisions and waits
-  route("GET", "/decisions", () => ({ decisions: engine.openDecisions().map((decision) => ({ decision, task: engine.getTask(decision.taskId) })) }));
+  /** The decisions a request names. */
+  const named = (body: { decisions?: unknown }): number[] => {
+    if (!Array.isArray(body.decisions) || body.decisions.length === 0) throw new CommandError("invalid_input", "decisions must be a list with at least one id");
+    return body.decisions.map(Number);
+  };
+  route("GET", "/decisions", (r) => {
+    const state = text(r, "state") ?? "open";
+    if (!["open", "snoozed", "answered", "withdrawn"].includes(state)) throw new CommandError("invalid_input", 'state must be "open", "snoozed", "answered" or "withdrawn"');
+    return lists.decisions({ state: state as "open", person: person(r), project: text(r, "project"), text: text(r, "q") }, paging(r));
+  });
+  route("GET", "/decisions/:id", (r) => ({ decision: engine.getDecision(id(r)), task: engine.getTask(engine.getDecision(id(r)).taskId) }));
   route("POST", "/decisions/answers", ({ body, by }) => {
     if (!Array.isArray(body.answers) || body.answers.length === 0) throw new CommandError("invalid_input", "answers must be a list with at least one answer");
-    return { results: engine.decisions.answer(body.answers, by, body.holdSeconds) };
+    return { results: decisions.answer(body.answers, by, body.holdSeconds) };
   });
-  route("POST", "/decisions/answers/take-back", ({ body, by }) => ({ results: engine.decisions.takeBack(ids(body), by) }));
-  route("POST", "/decisions/snooze", ({ body, by }) => ({ decisions: engine.decisions.snooze(ids(body), body, by) }));
-  route("POST", "/decisions/unsnooze", ({ body, by }) => ({ decisions: ids(body).map((d) => engine.decisions.unsnooze(d, by, "brought back")) }));
-  route("POST", "/decisions/:id/revise", (ctx) => ({ decision: engine.decisions.revise(id(ctx), ctx.body, ctx.by) }));
-  route("GET", "/waits", () => ({ waits: engine.waitGroups() }));
+  route("POST", "/decisions/answers/take-back", ({ body, by }) => ({ results: decisions.takeBack(named(body), by) }));
+  route("POST", "/decisions/snooze", ({ body, by }) => ({ decisions: decisions.snooze(named(body), body, by) }));
+  route("POST", "/decisions/unsnooze", ({ body, by }) => ({ decisions: named(body).map((d) => decisions.unsnooze(d, by, "brought back")) }));
+  route("POST", "/decisions/:id/revise", (r) => ({ decision: decisions.revise(id(r), r.body, r.by) }));
+  route("GET", "/waits", () => ({ items: engine.waitGroups(), next: null }));
 
   // ---- rules
-  const rule = (ruleId: number) => ({ rule: engine.rules.get(ruleId), uses: engine.rules.uses(ruleId) });
-  route("GET", "/rules/:id", (ctx) => rule(id(ctx)));
-  route("POST", "/rules", ({ body, by }) => rule(engine.rules.create(body, by).id));
-  route("POST", "/rules/:id/:command", (ctx) => {
-    const { command } = ctx.params;
-    if (command === "update") engine.rules.update(id(ctx), ctx.body, ctx.by);
-    else if (command === "pause" || command === "activate" || command === "revoke") engine.rules.setState(id(ctx), command, ctx.by);
+  const rule = (ruleId: number) => ({ rule: rules.get(ruleId), uses: rules.uses(ruleId) });
+  route("GET", "/rules", (r) => lists.rules({ person: person(r), revoked: r.query.get("revoked") === "true" }, paging(r)));
+  route("GET", "/rules/:id", (r) => rule(id(r)));
+  route("POST", "/rules", ({ body, by }) => rule(rules.create(body, by).id));
+  route("POST", "/rules/:id/:command", (r) => {
+    const { command } = r.params;
+    if (command === "update") rules.update(id(r), r.body, r.by);
+    else if (command === "pause" || command === "activate" || command === "revoke") rules.setState(id(r), command, r.by);
     else throw new CommandError("not_found", `unknown rule command "${command}"`);
-    return rule(id(ctx));
+    return rule(id(r));
   });
 
   // ---- sessions
-  route("GET", "/sessions/:id", (ctx) => {
-    const session = engine.getSession(id(ctx));
+  route("GET", "/sessions/:id", (r) => {
+    const session = engine.getSession(id(r));
     return { session, task: engine.getTask(session.taskId) };
   });
-  route("POST", "/sessions/:id/takeover", (ctx) => {
-    const task = sessionTask(id(ctx));
+  route("POST", "/sessions/:id/takeover", (r) => {
+    const task = sessionTask(id(r));
     if (!options.dispatcher().canTakeOver(task)) throw new CommandError("invalid_state", `the agent "${task.agent}" has no session a person could open in a terminal`);
-    engine.takeOver(task.id, ctx.body.when === "now" ? "now" : "after_turn", ctx.by, ctx.body.from);
-    return detail(task.id);
+    engine.takeOver(task.id, r.body.when === "now" ? "now" : "after_turn", r.by, r.body.from);
+    return answer(task.id);
   });
   route(
     "POST",
     "/sessions/:id/handback",
-    async (ctx) => {
+    async (r) => {
       // A repeat of a hand-back that already happened must not touch the terminal of a later take-over.
-      const seen = engine.receipt<TaskDetail>(ctx.by, ctx.key, ctx.request);
+      const seen = engine.receipt<TaskResponse>(r.by, r.key, r.fingerprint);
       if (seen) return seen.result;
-      const task = sessionTask(id(ctx));
-      const note = String(ctx.body.note ?? "");
+      const task = sessionTask(id(r));
+      const note = String(r.body.note ?? "");
       if (engine.activeWait(task.id)?.kind !== "takeover") throw new CommandError("invalid_state", "this task's session is not taken over");
-      engine.requireHolder(engine.getSession(id(ctx)), ctx.by);
+      engine.requireHolder(engine.getSession(id(r)), r.by);
       if (!note.trim()) throw new CommandError("invalid_input", "hand back with a note that says what you did and what comes next");
       // Never two writers on one session: the terminal is gone before the agent may continue.
-      await options.terminals.end(id(ctx));
-      return engine.once(ctx.by, ctx.key, ctx.request, () => (engine.handBack(task.id, note, ctx.by), detail(task.id)));
+      await options.terminals.end(id(r));
+      return engine.once(r.by, r.key, r.fingerprint, () => (engine.handBack(task.id, note, r.by), answer(task.id)));
     },
     { external: true },
   );
 
-  route("GET", "/contexts", async ({ by }) => {
-    const results = await Promise.all(options.contexts().map((p) => p.list(by.id).then((list) => ({ list }), (err: Error) => ({ error: { provider: p.id, error: err.message } }))));
-    return { contexts: results.flatMap((r) => ("list" in r ? r.list : [])), errors: results.flatMap((r) => ("error" in r ? [r.error] : [])) };
-  });
-
   // ---- automations
-  route("GET", "/automations", () => ({ automations: automations.list() }));
+  route("GET", "/automations", (r) => automations.page({ person: person(r) }, paging(r)));
   route("POST", "/automations", ({ body, by }) => {
+    checkContext(body.context?.provider);
     checkAgent(body.agent);
     return automations.detail(automations.create(body, by).id);
   });
-  route("GET", "/automations/:id", (ctx) => automations.detail(id(ctx)));
+  route("GET", "/automations/:id", (r) => automations.detail(id(r)));
+  route("GET", "/automations/:id/runs", (r) => automations.runs(id(r), paging(r)));
   // A run may start a probe, which takes time. The request key names the run: asking again with the
   // same key returns the run that exists.
-  route("POST", "/automations/:id/run", async (ctx) => ({ run: await automations.run(id(ctx), ctx.by, `manual:${ctx.key}`) }), { external: true });
-  route("POST", "/automations/:id/:command", (ctx) => {
-    switch (ctx.params.command) {
-      case "enable":
-      case "disable":
-        automations.setEnabled(id(ctx), ctx.params.command === "enable", ctx.by);
-        return automations.detail(id(ctx));
-      case "update":
-        automations.update(id(ctx), ctx.body, ctx.by);
-        return automations.detail(id(ctx));
-      case "remove":
-        automations.remove(id(ctx), ctx.by);
-        return { ok: true };
-      default:
-        throw new CommandError("not_found", `unknown automation command "${ctx.params.command}"`);
-    }
+  route("POST", "/automations/:id/run", async (r) => ({ run: await automations.run(id(r), r.by, `manual:${r.key}`) }), { external: true });
+  route("POST", "/automations/:id/:command", (r) => {
+    const { command } = r.params;
+    if (command === "remove") return automations.remove(id(r), r.by), { ok: true };
+    if (command === "update") automations.update(id(r), r.body, r.by);
+    else if (command === "enable" || command === "disable") automations.setEnabled(id(r), command === "enable", r.by);
+    else throw new CommandError("not_found", `unknown automation command "${command}"`);
+    return automations.detail(id(r));
   });
 
   // ---- streams
-  route("GET", "/events", (ctx) => {
-    const task = ctx.query.get("task") ? Number(ctx.query.get("task")) : undefined;
-    const given = ctx.req.headers["last-event-id"] ?? ctx.query.get("after");
-    if (!wantsStream(ctx.req)) {
+  route("GET", "/events", (r) => {
+    const taskId = number(r, "task");
+    const given = r.req.headers["last-event-id"] ?? r.query.get("after");
+    if (!wantsStream(r.req)) {
       const after = Number(given ?? 0);
-      const events = engine.events({ after, taskId: task, limit: Math.min(Number(ctx.query.get("limit") ?? 500), 2000) });
+      const events = engine.events({ after, taskId, limit: Math.min(number(r, "limit") ?? 500, 2000) });
       return { events, cursor: events.at(-1)?.id ?? after };
     }
-    const stream = openStream(ctx);
+    const stream = openStream(r);
     // Without a cursor the stream starts now; the past is there for whoever asks for it.
     let cursor = given === null || given === undefined ? engine.lastEventId() : Number(given);
     let pumping = false;
@@ -278,7 +284,7 @@ export function createApi(options: ApiOptions): Server {
       pumping = true;
       try {
         while (stream.open()) {
-          const batch = engine.events({ after: cursor, taskId: task, limit: 200 });
+          const batch = engine.events({ after: cursor, taskId, limit: 200 });
           if (!batch.length) break;
           for (const event of batch) stream.send(event, event.id);
           cursor = batch.at(-1)!.id;
@@ -294,11 +300,11 @@ export function createApi(options: ApiOptions): Server {
     void pump();
     return undefined;
   });
-  route("GET", "/turns/:id/output", (ctx) => {
-    const turn = engine.getTurn(id(ctx));
-    const after = Number(ctx.req.headers["last-event-id"] ?? ctx.query.get("after") ?? 0);
-    if (!wantsStream(ctx.req)) return { entries: readEntries(options.dataDir, turn.id, after), running: turn.endedAt === null };
-    const stream = openStream(ctx);
+  route("GET", "/turns/:id/output", (r) => {
+    const turn = engine.getTurn(id(r));
+    const after = Number(r.req.headers["last-event-id"] ?? r.query.get("after") ?? 0);
+    if (!wantsStream(r.req)) return { entries: readEntries(options.dataDir, turn.id, after), running: turn.endedAt === null };
+    const stream = openStream(r);
     let last = after;
     const push = (entry: Entry) => {
       if (entry.seq <= last) return;
@@ -322,91 +328,42 @@ export function createApi(options: ApiOptions): Server {
     return undefined;
   });
 
-  // ---- agent routes: all a running turn may do is save a checkpoint, create a child task and choose its next action
-  route("POST", "/turn/end", ({ body }) => (engine.endWith(Number(body.turn), String(body.token ?? ""), body.ending), { ok: true }), { agent: true });
-  route("POST", "/turn/checkpoint", ({ body }) => (engine.checkpoint(Number(body.turn), String(body.token ?? ""), String(body.notes ?? "")), { ok: true }), { agent: true });
-  route("POST", "/turn/tasks", ({ body }) => detail(engine.createChildTask(Number(body.turn), String(body.token ?? ""), body.task ?? {}).id), { agent: true });
+  // ---- what a running agent may do, all of it on its own task
+  const turn = (path: string, command: (r: { turnId: number; token: string; body: any }) => unknown, maxBody?: number) =>
+    route("POST", `/turn/${path}`, ({ body }) => command({ turnId: Number(body.turn), token: String(body.token ?? ""), body }), { agent: true, maxBody });
+  const own = ({ turnId, token }: { turnId: number; token: string }) => {
+    const { taskId } = engine.authorizeTurn(turnId, token);
+    return { taskId, by: { kind: "agent" as const, id: String(taskId) } };
+  };
+  turn("end", ({ turnId, token, body }) => (engine.endWith(turnId, token, body.ending), { ok: true }));
+  turn("checkpoint", ({ turnId, token, body }) => (engine.checkpoint(turnId, token, String(body.notes ?? "")), { ok: true }));
+  turn("tasks", ({ turnId, token, body }) => {
+    const { goal, title, agent, model, context, writes, urgent } = (body.task ?? {}) as NewTask;
+    if (context) checkContext(context.provider);
+    if (agent || model) checkAgent(agent ?? engine.getTask(engine.authorizeTurn(turnId, token).taskId).agent, model);
+    return answer(engine.createChildTask(turnId, token, { goal, title, agent, model, context, writes, urgent }).id);
+  });
+  turn("references", (r) => ({ reference: references.link(own(r).taskId, r.body.reference, own(r).by) }));
+  turn("attachments", (r) => ({ attachment: attachments.add(own(r).taskId, readFile(r.body), own(r).by) }), 35_000_000);
 
-  const server = createServer(async (req, res) => {
-    try {
-      const url = new URL(req.url ?? "/", "http://local");
-      // A browser page on another site can reach 127.0.0.1; the Host check stops DNS rebinding.
-      if (!options.allowed.host(req.headers.host)) return send(res, 403, { error: "host not allowed" });
-      // The UI itself is static and holds no data; everything it shows comes from the API below.
-      const ui = req.method === "GET" ? UI_FILES[url.pathname] : undefined;
-      if (ui) {
-        res.writeHead(200, { "content-type": ui[1], "cache-control": "no-cache", "content-security-policy": "default-src 'self'; frame-ancestors 'none'", "x-content-type-options": "nosniff" });
-        return void createReadStream(join(UI_DIR, ui[0])).on("error", () => res.end()).pipe(res);
-      }
-      const match = routes.map((r) => ({ r, m: r.method === req.method ? r.pattern.exec(url.pathname) : null })).find((x) => x.m);
-      if (!match) return send(res, 404, { error: "not found", code: "not_found" });
-      const write = req.method !== "GET";
-      const identity = match.r.agent ? null : await options.authentication.identify(req);
-      if (!match.r.agent && !identity) return send(res, 401, { error: "the server does not know who you are; present the operator token or log in", code: "unauthorized" });
-      const params = Object.fromEntries(match.r.keys.map((k, i) => [k, match.m![i + 1]!]));
-      const body = write ? await readJson(req) : {};
-      // An agent acts for its turn; its token is checked by the command itself.
-      const by: Actor = identity ? { kind: identity.kind, id: identity.id } : { kind: "agent", id: `turn ${Number(body.turn)}` };
-      const key = req.headers["idempotency-key"];
-      if (write && (typeof key !== "string" || !key.trim())) throw new CommandError("invalid_input", "every write needs an Idempotency-Key header");
-      const ctx: Context = { params, query: url.searchParams, body, by, req, res, key: String(key ?? ""), request: `${req.method} ${url.pathname} ${JSON.stringify(body)}` };
-      // A write and its receipt are one transaction: a repeat returns the first answer and changes nothing.
-      const result = write && !match.r.external ? engine.once(by, ctx.key, ctx.request, () => match.r.handler(ctx)) : await match.r.handler(ctx);
-      if (result !== undefined) send(res, 200, result);
-    } catch (err) {
-      if (err instanceof CommandError) {
-        const status = { not_found: 404, invalid_state: 409, invalid_input: 400, forbidden: 403, conflict: 409 }[err.code];
-        return send(res, status, { error: err.message, code: err.code });
-      }
-      if (err instanceof SyntaxError) return send(res, 400, { error: "invalid JSON body", code: "invalid_input" });
-      send(res, 500, { error: err instanceof Error ? err.message : String(err) });
-    }
+  const server = createServer((req, res) => {
+    // A page on another site can make its own name point here; the Host it sends gives it away.
+    if (!options.allowed.host(req.headers.host)) return send(res, 403, { error: "host not allowed", code: "forbidden" });
+    const url = URL.parse(req.url ?? "/", "http://local");
+    if (!url) return send(res, 400, { error: "this is not an address", code: "invalid_input" });
+    // The UI itself is static and holds no data; everything it shows comes from the API.
+    const ui = req.method === "GET" ? UI_FILES[url.pathname] : undefined;
+    if (!ui) return void router.handle(req, res, url);
+    res.writeHead(200, { "content-type": ui[1], "cache-control": "no-cache", "content-security-policy": "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'", "x-content-type-options": "nosniff" });
+    createReadStream(join(UI_DIR, ui[0])).on("error", () => res.end()).pipe(res);
   });
   // Above the idle timeout of common reverse proxies, so the proxy never reuses a connection the server just closed.
   server.keepAliveTimeout = 120_000;
   return server;
 }
 
-const wantsStream = (req: IncomingMessage) => (req.headers.accept ?? "").includes("text/event-stream");
-
-/** A server-sent event stream with a heartbeat, so proxies and phones keep it open. */
-function openStream(ctx: Context) {
-  const { req, res } = ctx;
-  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no" });
-  res.write(": connected\n\n");
-  const cleanups: Array<() => void> = [];
-  const heartbeat = setInterval(() => res.write(": ping\n\n"), 25_000);
-  heartbeat.unref();
-  req.on("close", () => {
-    clearInterval(heartbeat);
-    cleanups.forEach((fn) => fn());
-  });
-  return {
-    send: (data: unknown, eventId: number) => void res.write(`id: ${eventId}\ndata: ${JSON.stringify(data)}\n\n`),
-    open: () => !res.destroyed && !res.writableEnded,
-    /** Resolves when the client has taken what was sent so far, or is gone; never in the same moment. */
-    drained: () => new Promise<void>((resolve) => (res.writableNeedDrain && !res.destroyed ? (res.once("drain", resolve), res.once("close", resolve)) : setImmediate(resolve))),
-    end: () => void res.end("event: end\ndata: {}\n\n"),
-    onClose: (fn: () => void) => void cleanups.push(fn),
-  };
-}
-
-function send(res: ServerResponse, status: number, body: unknown): void {
-  if (res.headersSent) return;
-  res.writeHead(status, { "content-type": "application/json" });
-  res.end(JSON.stringify(body));
-}
-
-async function readJson(req: IncomingMessage): Promise<any> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += (chunk as Buffer).length;
-    if (size > 1_000_000) throw new CommandError("invalid_input", "request body too large");
-    chunks.push(chunk as Buffer);
-  }
-  const text = Buffer.concat(chunks).toString("utf8");
-  const body = text ? JSON.parse(text) : {};
-  if (body === null || typeof body !== "object" || Array.isArray(body)) throw new CommandError("invalid_input", "the request body must be a JSON object");
-  return body;
+/** The file in a request: its name, its type and its content as base64. */
+function readFile(body: { name?: unknown; mediaType?: unknown; data?: unknown }): { name: string; mediaType: string; data: Buffer } {
+  if (typeof body.data !== "string") throw new CommandError("invalid_input", "an attachment needs its content as base64 in data");
+  return { name: String(body.name ?? ""), mediaType: String(body.mediaType ?? ""), data: Buffer.from(body.data, "base64") };
 }

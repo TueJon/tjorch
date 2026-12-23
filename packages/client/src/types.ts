@@ -93,6 +93,8 @@ export interface Decision {
   rule: string | null;
   /** Decisions with the same key belong together and are presented as one. */
   group: string | null;
+  /** What the question is based on, to look at before answering. */
+  evidence: Evidence | null;
   /**
    * What must still be true when the answer takes effect, for example that a branch is at the commit
    * the question is about. If it is not, nothing is sent and the question comes back.
@@ -109,6 +111,20 @@ export interface Decision {
   askedAt: string;
   closedAt: string | null;
 }
+
+/** What was changed, checked and compared, as data, so that every client can show it its own way. */
+export interface Evidence {
+  reasoning: string | null;
+  checks: Array<{ name: string; state: "ok" | "failed" | "running" | "unknown"; note: string | null }>;
+  comparison: { title: string; columns: string[]; rows: string[][] } | null;
+  /** `diff` in the unified format of git, without the header of the file. */
+  files: Array<{ path: string; added: number; removed: number; diff: string | null }>;
+  /** Ids of attachments of the task. */
+  attachments: number[];
+}
+
+/** A decision as lists show it. `GET /decisions/:id` has the evidence. */
+export type DecisionSummary = Omit<Decision, "evidence"> & { hasEvidence: boolean; task: Pick<Task, "id" | "title" | "project" | "state"> };
 
 /** Something an agent wants to do: merge a pull request, restart a server. */
 export interface Action {
@@ -183,6 +199,7 @@ export interface DecisionInput {
   action?: { class: string; targets: string[]; facts?: Action["facts"]; option?: string } | null;
   rule?: string | null;
   group?: string | null;
+  evidence?: Partial<Evidence> | null;
   premise?: { name: string; args?: Record<string, unknown> } | null;
   /** Without it the server's default for waits on a person applies. */
   until?: string;
@@ -334,6 +351,61 @@ export interface Task {
   createdAt: string;
   updatedAt: string;
   revision: number;
+}
+
+/** A task as lists show it: without its long texts, with what it hangs on. */
+export type TaskSummary = Omit<Task, "goal" | "notes"> & {
+  wait: Wait | null;
+  /** The turn that is running. */
+  turn: Pick<Turn, "id" | "seq" | "startedAt" | "silentSince"> | null;
+  references: Reference[];
+};
+
+/** One page of a list. Pass `next` as `cursor` for the one after it; null at the end. */
+export interface Page<T> {
+  items: T[];
+  next: string | null;
+}
+
+/** Something outside of tjorch that tasks are about: a pull request, a ticket, a file. tjorch gives it no meaning. */
+export interface Reference {
+  kind: string;
+  id: string;
+  url: string | null;
+  title: string | null;
+  /** In the words of where it comes from: `open`, `merged`. */
+  state: string | null;
+  updatedAt: string;
+}
+
+/** What is not given stays as it was. */
+export type ReferenceInput = Pick<Reference, "kind" | "id"> & Partial<Pick<Reference, "url" | "title" | "state">>;
+
+export interface ReferenceGroup {
+  reference: Reference;
+  tasks: Array<Pick<Task, "id" | "title" | "state">>;
+}
+
+/** A file somebody added to a task. */
+export interface Attachment {
+  id: number;
+  taskId: number;
+  /** The message it was sent with. */
+  messageId: number | null;
+  name: string;
+  mediaType: string;
+  size: number;
+  by: Actor;
+  createdAt: string;
+}
+
+export interface SearchHit {
+  kind: "task" | "decision" | "automation" | "rule";
+  id: number;
+  title: string;
+  /** The place in the text that matches. */
+  excerpt: string;
+  state: string | null;
 }
 
 /** Tokens of one turn: the sum over its requests, never a running total. */
@@ -553,6 +625,9 @@ export interface Automation {
   createdAt: string;
 }
 
+/** An automation as lists show it. */
+export type AutomationSummary = Automation & { lastRun: AutomationRun | null; questionsThisMonth: number };
+
 export interface NewAutomation {
   schedule: string;
   goal: string;
@@ -617,4 +692,4 @@ export interface ContextInfo {
   title: string;
 }
 
-export type ErrorCode = "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict";
+export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict";

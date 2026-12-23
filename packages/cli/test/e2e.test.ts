@@ -104,7 +104,7 @@ describe("tjorch end to end", () => {
     expect(await tjorch("task", "new", "write the changelog", "--agent", "fake")).toContain("task 1 created");
     await until(() => state(1) === "done", "task done");
     expect(server.engine.getTask(1).result).toBe("did: 1");
-    expect(await tjorch("task", "list")).toMatch(/1\s+done\s+write the changelog/);
+    expect(await tjorch("task", "list", "--state", "done")).toMatch(/1\s+done\s+write the changelog/);
     expect(await tjorch("task", "log", "1")).toContain("## Goal\nwrite the changelog");
   });
 

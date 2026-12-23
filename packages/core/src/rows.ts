@@ -1,5 +1,5 @@
 // Maps SQLite rows to the records in @tjorch/client. The only place that knows column names of results.
-import type { Answer, Automation, CheckEvidence, Decision, Ending, Failure, Message, Rule, Session, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
+import type { Answer, Attachment, Automation, CheckEvidence, Decision, Ending, Failure, Message, Reference, Rule, Session, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
 import { actorOf } from "./actors.js";
 import { describeWait } from "./waits.js";
 
@@ -37,6 +37,9 @@ export function rowToTask(r: Row): Task {
   };
 }
 
+/** The evidence of a question is on the decision; a list of turns must not carry it along. */
+const withoutEvidence = (ending: Ending | null): Ending | null => (ending?.kind === "ask" ? { ...ending, decision: { ...ending.decision, evidence: undefined } } : ending);
+
 export function rowToTurn(r: Row): Turn {
   return {
     id: r.id as number,
@@ -51,7 +54,7 @@ export function rowToTurn(r: Row): Turn {
     endedAt: text(r.ended_at),
     exit: (r.exit as TurnExit | null) ?? null,
     failure: json<Failure>(r.failure),
-    ending: json<Ending>(r.ending),
+    ending: withoutEvidence(json<Ending>(r.ending)),
     diagnostic: text(r.diagnostic),
     reminder: r.reminder === 1,
     stopRequested: r.stop_requested === 1,
@@ -97,6 +100,7 @@ export function rowToDecision(r: Row): Decision {
     ruleNote: text(r.rule_note),
     rule: text(r.rule),
     group: text(r.group_key),
+    evidence: json(r.evidence),
     premise: json(r.premise),
     until: r.until as string,
     revision: r.revision as number,
@@ -160,6 +164,14 @@ export function rowToSession(r: Row): Session {
     createdAt: r.created_at as string,
     terminal: r.terminal_marker !== null,
   };
+}
+
+export function rowToReference(r: Row): Reference {
+  return { kind: r.kind as string, id: r.ref_id as string, url: text(r.url), title: text(r.title), state: text(r.state), updatedAt: r.updated_at as string };
+}
+
+export function rowToAttachment(r: Row): Attachment {
+  return { id: r.id as number, taskId: r.task_id as number, messageId: num(r.message_id), name: r.name as string, mediaType: r.media_type as string, size: r.size as number, by: actorOf(r.actor as string), createdAt: r.created_at as string };
 }
 
 export function rowToEvent(r: Row): TaskEvent {

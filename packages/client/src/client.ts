@@ -1,16 +1,20 @@
 import {
   API_PREFIX,
   type AnswersResponse,
+  type AttachmentResponse,
   type AutomationDetail,
-  type AutomationListResponse,
   type AutomationRunResponse,
   type ContextsResponse,
   type CreateTaskRequest,
-  type DecisionListResponse,
+  type DecisionQuery,
+  type DecisionResponse,
   type EventsResponse,
   type MessageResponse,
+  type NewAttachment,
   type OutputResponse,
+  type PageQuery,
   type PauseResponse,
+  type ReferenceResponse,
   type ReviseDecisionRequest,
   type RuleResponse,
   type SessionResponse,
@@ -18,15 +22,39 @@ import {
   type TakeBackResponse,
   type TaskCommand,
   type TaskDetail,
-  type TaskListResponse,
+  type TaskQuery,
+  type TaskResponse,
   type UpdateAutomationRequest,
-  type WaitsResponse,
 } from "./api.js";
-import type { AnswerInput, Decision, EndTurn, Entry, ErrorCode, NewAutomation, NewRule, RulePatch, SnoozeInput, TaskEvent, TaskState } from "./types.js";
+import type {
+  AnswerInput,
+  AutomationRun,
+  AutomationSummary,
+  Decision,
+  DecisionSummary,
+  EndTurn,
+  Entry,
+  ErrorCode,
+  Message,
+  NewAutomation,
+  NewRule,
+  Page,
+  ReferenceGroup,
+  ReferenceInput,
+  Rule,
+  RulePatch,
+  SearchHit,
+  SnoozeInput,
+  TaskEvent,
+  TaskSummary,
+  Turn,
+  Wait,
+  WaitGroup,
+} from "./types.js";
 
 /** A request the server refused, with its explanation. */
 export class TjorchError extends Error {
-  constructor(message: string, readonly status: number, readonly code: ErrorCode | "unauthorized" | "unreachable" | "error") {
+  constructor(message: string, readonly status: number, readonly code: ErrorCode | "unreachable" | "error") {
     super(message);
     this.name = "TjorchError";
   }
@@ -62,28 +90,42 @@ export class TjorchClient {
   pause = (reason: string, o?: WriteOptions) => this.post<PauseResponse>("/pause", { reason }, o);
   unpause = (of?: string, o?: WriteOptions) => this.post<PauseResponse>("/unpause", { of }, o);
 
-  listTasks = (filter: { state?: TaskState; parent?: number; automation?: number } = {}) => this.get<TaskListResponse>("/tasks", filter);
-  createTask = (task: CreateTaskRequest, o?: WriteOptions) => this.post<TaskDetail>("/tasks", task, o);
+  search = (q: string, filter: PageQuery & { kind?: SearchHit["kind"] } = {}) => this.get<Page<SearchHit>>("/search", { ...filter, q });
+
+  tasks = (query: TaskQuery = {}) => this.get<Page<TaskSummary>>("/tasks", query);
+  createTask = (task: CreateTaskRequest, o?: WriteOptions) => this.post<TaskResponse>("/tasks", task, o);
   task = (id: number) => this.get<TaskDetail>(`/tasks/${id}`);
-  taskCommand = (id: number, command: TaskCommand, o?: WriteOptions) => this.post<TaskDetail>(`/tasks/${id}/${command.command}`, command, o);
-  message = (taskId: number, text: string, o?: WriteOptions & HoldOptions) => this.post<MessageResponse>(`/tasks/${taskId}/messages`, { text, holdSeconds: o?.holdSeconds }, o);
+  turns = (taskId: number, query: PageQuery = {}) => this.get<Page<Turn>>(`/tasks/${taskId}/turns`, query);
+  messages = (taskId: number, query: PageQuery = {}) => this.get<Page<Message>>(`/tasks/${taskId}/messages`, query);
+  waitHistory = (taskId: number, query: PageQuery = {}) => this.get<Page<Wait>>(`/tasks/${taskId}/waits`, query);
+  taskCommand = (id: number, command: TaskCommand, o?: WriteOptions) => this.post<TaskResponse>(`/tasks/${id}/${command.command}`, command, o);
+  message = (taskId: number, text: string, o?: WriteOptions & HoldOptions & { attachments?: number[] }) => this.post<MessageResponse>(`/tasks/${taskId}/messages`, { text, holdSeconds: o?.holdSeconds, attachments: o?.attachments }, o);
   cancelMessage = (id: number, o?: WriteOptions) => this.write<MessageResponse>("DELETE", `/messages/${id}`, undefined, o);
 
-  decisions = () => this.get<DecisionListResponse>("/decisions");
+  attach = (taskId: number, file: NewAttachment, o?: WriteOptions) => this.post<AttachmentResponse>(`/tasks/${taskId}/attachments`, file, o);
+  attachment = async (id: number): Promise<Blob> => (await this.request("GET", `/attachments/${id}`)).blob();
+  references = (query: PageQuery & { kind?: string; state?: string; finished?: boolean } = {}) => this.get<Page<ReferenceGroup>>("/references", query);
+  updateReference = (reference: ReferenceInput, o?: WriteOptions) => this.post<ReferenceResponse>("/references", reference, o);
+  link = (taskId: number, reference: ReferenceInput, o?: WriteOptions) => this.post<ReferenceResponse>(`/tasks/${taskId}/references`, reference, o);
+  unlink = (taskId: number, reference: Pick<ReferenceInput, "kind" | "id">, o?: WriteOptions) => this.write<TaskResponse>("DELETE", `/tasks/${taskId}/references`, reference, o);
+
+  decisions = (query: DecisionQuery = {}) => this.get<Page<DecisionSummary>>("/decisions", query);
+  decision = (id: number) => this.get<DecisionResponse>(`/decisions/${id}`);
   answer = (answers: AnswerInput[], o?: WriteOptions & HoldOptions) => this.post<AnswersResponse>("/decisions/answers", { answers, holdSeconds: o?.holdSeconds }, o);
   takeBack = (decisions: number[], o?: WriteOptions) => this.post<TakeBackResponse>("/decisions/answers/take-back", { decisions }, o);
   snooze = (decisions: number[], until: SnoozeInput, o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/snooze", { ...until, decisions }, o);
   unsnooze = (decisions: number[], o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/unsnooze", { decisions }, o);
   reviseDecision = (id: number, patch: ReviseDecisionRequest, o?: WriteOptions) => this.post<{ decision: Decision }>(`/decisions/${id}/revise`, patch, o);
+  rules = (query: PageQuery & { person?: string; revoked?: boolean } = {}) => this.get<Page<Rule>>("/rules", query);
   rule = (id: number) => this.get<RuleResponse>(`/rules/${id}`);
   createRule = (rule: NewRule, o?: WriteOptions) => this.post<RuleResponse>("/rules", rule, o);
   updateRule = (id: number, patch: RulePatch, o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/update`, patch, o);
   ruleCommand = (id: number, command: "pause" | "activate" | "revoke", o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/${command}`, {}, o);
-  waits = () => this.get<WaitsResponse>("/waits");
+  waits = () => this.get<Page<WaitGroup>>("/waits");
 
   session = (id: number) => this.get<SessionResponse>(`/sessions/${id}`);
-  takeOver = (sessionId: number, when: "now" | "after_turn" = "after_turn", o?: WriteOptions & { from?: string }) => this.post<TaskDetail>(`/sessions/${sessionId}/takeover`, { when, from: o?.from }, o);
-  handBack = (sessionId: number, note: string, o?: WriteOptions) => this.post<TaskDetail>(`/sessions/${sessionId}/handback`, { note }, o);
+  takeOver = (sessionId: number, when: "now" | "after_turn" = "after_turn", o?: WriteOptions & { from?: string }) => this.post<TaskResponse>(`/sessions/${sessionId}/takeover`, { when, from: o?.from }, o);
+  handBack = (sessionId: number, note: string, o?: WriteOptions) => this.post<TaskResponse>(`/sessions/${sessionId}/handback`, { note }, o);
   /** Where the terminal of a session is served, and the subprotocols that authenticate the WebSocket. */
   terminal(sessionId: number): { url: string; protocols: string[] } {
     return { url: `${this.options.url.replace(/^http/, "ws")}${API_PREFIX}/sessions/${sessionId}/terminal`, protocols: this.options.token ? ["tjorch-terminal", `token.${this.options.token}`] : ["tjorch-terminal"] };
@@ -91,7 +133,8 @@ export class TjorchClient {
 
   contexts = () => this.get<ContextsResponse>("/contexts");
 
-  automations = () => this.get<AutomationListResponse>("/automations");
+  automations = (query: PageQuery & { person?: string } = {}) => this.get<Page<AutomationSummary>>("/automations", query);
+  automationRuns = (id: number, query: PageQuery = {}) => this.get<Page<AutomationRun>>(`/automations/${id}/runs`, query);
   automation = (id: number) => this.get<AutomationDetail>(`/automations/${id}`);
   createAutomation = (automation: NewAutomation, o?: WriteOptions) => this.post<AutomationDetail>("/automations", automation, o);
   updateAutomation = (id: number, patch: UpdateAutomationRequest, o?: WriteOptions) => this.post<AutomationDetail>(`/automations/${id}/update`, patch, o);
@@ -111,7 +154,9 @@ export class TjorchClient {
     return {
       end: (ending: EndTurn, o?: WriteOptions) => this.post<{ ok: true }>("/turn/end", { ...auth, ending }, o),
       checkpoint: (notes: string, o?: WriteOptions) => this.post<{ ok: true }>("/turn/checkpoint", { ...auth, notes }, o),
-      createTask: (task: Partial<CreateTaskRequest>, o?: WriteOptions) => this.post<TaskDetail>("/turn/tasks", { ...auth, task }, o),
+      createTask: (task: Partial<CreateTaskRequest>, o?: WriteOptions) => this.post<TaskResponse>("/turn/tasks", { ...auth, task }, o),
+      link: (reference: ReferenceInput, o?: WriteOptions) => this.post<ReferenceResponse>("/turn/references", { ...auth, reference }, o),
+      attach: (file: NewAttachment, o?: WriteOptions) => this.post<AttachmentResponse>("/turn/attachments", { ...auth, ...file }, o),
     };
   }
 
@@ -134,7 +179,17 @@ export class TjorchClient {
     }
     if (res.ok) return res;
     const data = (await res.json().catch(() => ({}))) as { error?: string; code?: ErrorCode };
-    throw new TjorchError(data.error ?? `request failed (${res.status})`, res.status, data.code ?? (res.status === 401 ? "unauthorized" : "error"));
+    throw new TjorchError(data.error ?? `request failed (${res.status})`, res.status, data.code ?? "error");
+  }
+
+  /** All items of a list, page by page. */
+  async *all<T>(list: (query: PageQuery) => Promise<Page<T>>): AsyncGenerator<T> {
+    for (let cursor: string | undefined; ; ) {
+      const { items, next } = await list({ cursor, limit: 200 });
+      yield* items;
+      if (next === null) return;
+      cursor = next;
+    }
   }
 
   private async get<T>(path: string, query: object = {}): Promise<T> {
