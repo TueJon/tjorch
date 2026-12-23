@@ -14,8 +14,8 @@ what happens when one of them is gone, and in which steps it is built.
 - **One connection, opened from inside.** The runner opens one WebSocket over TLS to the server. The machine has no open
   port and needs no tunnel. Nothing is polled.
 - **Orders are derived, facts are kept.** The server stores no list of orders. After every connect it compares what its
-  database says with what the runner has, and acts on the difference. The runner stores what has happened in a small
-  database of its own, and keeps it until the server has stored it.
+  database says with what the runner has, and acts on the difference. The runner stores what has happened in tables of its
+  own, and keeps it until the server has stored it.
 - **Only the runner's word ends a turn, or a person's.** Silence never does. An agent goes on working when the connection is
   gone, and a second one beside it would be two writers.
 - **One way.** On a single machine the same runner runs inside `tjorch serve`. The same messages go through memory instead
@@ -33,9 +33,10 @@ there.
 |---|---|---|
 | Turn process, its output, silence, time limit (`runner.ts`, `process.ts`) | runner | the order to start with the brief; the state of the run |
 | Finding and ending leftovers by marker (`Dispatcher.start`, `Engine.recover`) | runner, at its own start | the state "interrupted" |
+| The marker says as which user a program runs (`newMarker`, `supervise`) | runner: it adds the user from its own settings. The server gives a random name and no more, or it would choose the user | the name |
 | Choice of what starts: queue, budgets, locks, account (`dispatcher.ts`, `locks.ts`) | server | nothing |
 | Counting running turns, today in the memory of the dispatcher | server, from open turns in the database | the runner's `maxParallel` |
-| Reading `writes` when a task is created (`normalizeWrites`, `isCheckout`) | runner; the server stores the answer | the directory as given; back: the checkout, and whether it is git |
+| Reading `writes` when a task or an automation is created, or a task moves (`normalizeWrites`, `isCheckout`) | runner; the server stores the answer | the directory as given; back: the checkout, and whether it is git |
 | `PerCheckout.isPlain` looks at the disk for each lock | server, from the stored answer | nothing |
 | Worktrees: git commands and the table `worktrees` (`checkouts.ts`) | runner, table included | prepare and release; back: path, branch, what keeps it |
 | Docks: `list`, `find`, `open`, `command` | runner | id, title, path, whether it can be attached |
@@ -54,7 +55,7 @@ there.
 | The agent's `tjorch turn …`, and `tjorch task new` in a turn | to the runner on the same machine, which passes it on | the call, never the token |
 | Second OS user, `checkUser`, `sudo` (`user.ts`) | runner | nothing |
 | Free disk space (`gate.ts`) | both look at their own disk | "no turn starts here", with the reason |
-| Copies of the database | server. The runner's is not copied; see "disk lost" | nothing |
+| Copies of the database | server. In layout 1 and 3 the runner's tables are in the same file; a runner by itself makes no copies, see "disk lost" | nothing |
 | Cleaning up (`keepFilesDays`) | each side its own files; at the runner counted from the end of the turn | nothing |
 | Plugins that docks offer (`Plugins.offered`) | goes: the docks are on another machine, and must not bring code to the server | nothing |
 | Agents that plugins add (`agents.register`), `env` in `AccountChoice` | goes: which programs run is said on the machine where they run | nothing |
@@ -65,21 +66,24 @@ refused at once, as today. If the runner is offline, or a plugin creates the tas
 task is stored, and looked at before it can start. For a child task the runner looks before it passes the call on.
 
 **A start in three steps.** *Prepare*: the runner opens the docks and makes the worktree, and says where the agent will
-stand. *Claim*: the server begins the turn in one transaction if nothing has changed, as today. *Start*: the server renders
-the brief with the paths it was told, and sends the order. Only the third step has an effect that cannot be repeated.
+stand. *Claim*: the server begins the turn in one transaction if nothing has changed, as today, and only in the connection
+in which it was prepared. *Start*: the server renders the brief with the paths it was told, and sends the order. Only the
+third step has an effect that cannot be repeated.
 
 ## 2. The protocol
 
 WebSocket at `/api/v1/runner`, JSON in text frames. The types live in `packages/runner/src/protocol.ts`; both sides check
-every frame, and one that is not understood ends the connection with the reason. In memory the same messages go through JSON
-as well, so nothing can be shared by mistake.
+every frame. If the envelope is not understood, the connection ends with the reason; if it is only the record inside, that
+run is dealt with as one that cannot be stored (section 3), or the same record would end every connection. In memory the
+same messages go through JSON as well, so nothing can be shared by mistake.
 
 ```ts
 // The greeting. `challenge`, `refused` and the first fields of `hello` never change, so that any two versions can say what is wrong.
 type Challenge = { type: "challenge"; protocol: number; build: string; nonce: string };
 type Hello = { type: "hello"; protocol: number; build: string; runner: string; signature: string;
                boot: string;   // new with every start of the process
-               rev: number };  // the number of its latest record
+               rev: number;    // the number of its latest record
+               boots: [boot: string, from: number][] };   // the last 200 starts that wrote one, each with its first number
 type Welcome = { type: "welcome"; have: number;   // up to here the server has everything
                open: string[];                    // runs that are open in its database
                stop: Stop[]; texts: TextLimits };
@@ -95,60 +99,66 @@ type FromRunner =
 type ToRunner =
   | { type: "ack"; rev: number }
   | { type: "start"; run: string; task: TaskRef; cwd: string; agent: string; account: string; model: string | null;
-      resume: string | null; brief: string; tokensLeft: number | null; purpose: "turn" }
+      resume: string | null; brief: string; tokensLeft: number | null; purpose: "turn";
+      locks: string[] }                                          // the checkouts it works in itself
   | { type: "start"; run: string; purpose: "terminal" | "probe"; /* … */ }
   | Stop                                                         // { type: "stop"; run; why; failure? }
   | { type: "release"; task: TaskRef }                           // the task is over: take its worktrees back
-  | { type: "ask"; id: string; name: "look" | "prepare" | "models" | "agents" | "commit"; body: unknown }
-  | Answer | Chunk
-  | { type: "open"; stream: string; what: "output" | "terminal"; run: string; after?: number }
-  | { type: "more"; stream: string; bytes: number }              // room for so much more
-  | { type: "close"; stream: string }
+  | { type: "ask"; id: string; name: "look" | "prepare" | "models" | "agents" | "commit" | "output"; body: unknown }
+  | Answer
+  | { type: "open"; run: string } | { type: "close"; run: string }   // the screen of a terminal
+  | { type: "more"; run: string; bytes: number }                 // room for so much more of it
   | { type: "input"; run: string; data: string } | { type: "resize"; run: string; cols: number; rows: number };
 
 type Answer = { type: "answer"; id: string; ok?: unknown; error?: { code: string; message: string } };
-type Chunk = { type: "chunk"; stream: string; data: string; last?: { error?: string } };
+type Chunk = { type: "chunk"; run: string; data: string };
 
 /** Everything about one process the server ordered. A turn, a terminal and a probe are the same kind of thing. */
 interface Run {
-  kind: "run"; run: string; purpose: "turn" | "terminal" | "probe";
-  phase: "accepted" | "begun" | "ended" | "unknown";
+  kind: "run"; run: string; task: TaskRef; purpose: "turn" | "terminal" | "probe";
+  phase: "accepted" | "begun" | "ended" | "unknown" | "forgotten";
   nativeId: string | null; usage: Usage | null; contextTokens: number | null;
   silentForMs: number | null;
   /** Why it is not over although the program has exited. */
   left: string | null;
-  notes: string | null;
+  notes: { call: string; text: string } | null;
   ending: { call: string; body: EndTurn } | null;
-  outcome: TurnOutcome | null;     // with `endedAgoMs`; `findings` for a probe
+  outcome: TurnOutcome | null;     // with `endedAgoMs`; `refused: { lasting: boolean }` if it was not begun; `findings` for a probe
 }
 ```
 
 `Tree` is one worktree (task, checkout, path, branch, what keeps it). `Account` is what was last said about one: login,
 quotas, credits. `Machine` is the rest: agents, docks, `maxParallel`, disk, and whether it is stopping.
 
-**The run's name** is the random marker that `claim` already stores before anything is started, not the number of the turn.
-After a restore the server gives the same number to another turn; it never gives the same marker. Tasks get a random `key`
-for the same reason; `TaskRef` is `{id, key}`, and the number only makes names people can read.
+**The run's name** is random and given by `claim`, not the number of the turn. After a restore the server gives the same
+number to another turn; it never gives the same name. What today is one marker, `<random>@<user>`, comes apart: the runner
+stores the user from its own settings with the name, and puts both into the environment of the process, with its own id. If
+it is asked about a name it does not have, it looks under all its users. Tasks get a random `key` for the same reason;
+`TaskRef` is `{id, key}`, and the number only makes names people can read. If `task-57` is taken by another key, the next
+free name is used.
 
 **Records, not a log.** The runner has one counter. Whenever something about a run, a worktree, an account or the machine
-changes, the *whole* record is stored under the next number. The server stores a record and its number in one transaction
-and acknowledges it. After a break the runner sends every record above `have`, each once, as it is now. A day of progress is
-then one record, not ten thousand messages, so nothing piles up while the server is gone. Progress is stored at most once a
-second; accepted, begun, chosen and ended at once, and they are on disk before anything follows from them.
+changes, the *whole* record is stored under the next number. The server stores a record, its number and the boot of the
+runner that wrote it in one transaction, and acknowledges it. After every connect the runner sends all records above `have`,
+and those of all runs that are open at the server or alive here, whatever their number, each once and as it is now. A day of
+progress is then one record, not ten thousand messages, so nothing piles up while the server is gone. Progress is stored at
+most once a second; accepted, begun, chosen and ended at once, and they are on disk before anything follows from them. After
+30 days the content of an ended run goes; its name stays for ever, some hundred bytes.
 
 **Orders** need no numbers. Within a connection they arrive in order or not at all. With the connection they are void: the
 runner ignores what an old socket still delivers.
 
 **Requests** (`ask`, `call`) have an id and a time limit, and whoever asked goes on without an answer. All of `ask` can be
-repeated without harm. A `call` is done once for its id: the server keeps the receipt, as it does for `Idempotency-Key`
-today.
+repeated without harm. `resume` and `output` name a session and a run; the runner takes only those it has recorded itself,
+and makes no path and no argument from anything else. A `call` is done once for its id: the server keeps the receipt, as it
+does for `Idempotency-Key` today.
 
-**Streams.** Output and terminals wait for `more`: 256 KB are under way per stream at most, in pieces of 64 KB, and at most
-32 streams are open. A piece is sent only while less than 1 MB waits in the socket, so that a record waits behind 1 MB at
-most. Files an agent attaches or fetches go the same way. A frame has at most 4 MB, the findings of a probe 2 MB; a brief
-above that does not start, with the reason. The server gives `more` as its own reader takes it, so the limit for slow
-readers in `stream.ts` holds end to end. The output of a turn is read from the runner's file, from any entry on, as today.
-When a terminal's stream opens, it begins with the replay.
+**Large things go in pages.** The output of a turn is read with `ask`: entries after a number, 256 KB at most, and if there
+are none yet the runner waits up to 20 seconds for some. Whoever reads slowly asks later, so nothing piles up anywhere.
+Files an agent attaches or fetches go through its call in pieces of 256 KB, each answered. Only the screen of a terminal is
+a stream: it begins with the replay, goes in pieces of 64 KB, and stops when 256 KB have not been taken. A piece of anything
+is sent only while less than 1 MB waits in the socket, so a record waits behind 1 MB at most. A frame has at most 4 MB, the
+findings of a probe 2 MB; a brief above that does not start, with the reason.
 
 **Keys that are typed** belong to the connection they were typed in. Without one the terminal says so and takes none. What
 somebody typed ten minutes ago must not arrive now.
@@ -168,45 +178,56 @@ The rules that always hold, and what holds them:
 
 | Rule | How it is held |
 |---|---|
-| A turn starts at most once | The run's name is a primary key in the runner's database, committed before the process is spawned. The server sends `start` once, in the connection in which it claimed the turn, and never again. |
-| One writer per checkout | The server's lock stays until the runner says that no process with the marker is left. The runner itself refuses a second run in a checkout or a session in which one lives; whatever the server believes, it looks at the real processes. |
+| A turn starts at most once | The run's name is a primary key in the runner's tables and never deleted. It is committed as `accepted` in the same step in which the order is read, before anything is waited for, and as `begun` before the process is spawned. `unknown` is stored under the name as well, and blocks a start that comes later. The server sends `start` once, in the connection in which it claimed the turn, and never again. |
+| One writer per checkout | The server's lock stays until the runner says that no process with the marker is left. The runner itself refuses a second turn in a checkout where one lives (`locks` in the order), and a second run in a session. Probes and the terminal of a person may stand in a checkout, as today. |
 | No end is lost | An end is on the runner's disk before it is sent, and stays 30 days after the server has it. |
-| An end counts once | The server closes a run once, in the transaction that stores the record's number. |
+| An end counts once | The server closes a run once, in the transaction that stores the record's number. The record carries the ending and the latest note of the agent, each with the id of its call, also when the server has taken them already. The server applies each id once, and notes only while the turn is open. So a restored server gets them again, and an older note replaces no newer one. |
 | Nothing is concluded from silence | No timer on the server ends a turn. |
 | No decision compares the clocks of two machines | Ages cross the line, not times. The server subtracts them from its own clock. |
 | Every wait ends | After 10 minutes people see that the runner is gone, once, not on each task; for a laptop see section 13. A person can declare its turns lost. |
 
-**When the server connects them again**, always in this order: the runner sends its records and then `current`. The server
-looks at each turn that is open in its database. If the runner knows it, the record has said how it stands. If not, the
-runner ends whatever carries the marker, and answers `unknown`. Runs the server does not have open are stopped. Only when
-all of this is through does anything new start on that runner.
+**After every connect**, always in this order: the runner sends its records and then `current`. The server looks at each
+turn that is open in its database. If the runner knows it, the record has said how it stands. If not, the runner ends
+whatever carries the name, stores `unknown` under it, and says so. Runs that are alive and not open at the server are
+stopped. What finished tasks have left is released. Only when all of this is through does anything new start on that runner.
 
-What `unknown` means depends on one thing. If the runner has not been paired anew since the claim, the order never arrived:
-**nothing has happened, and the task goes back to the queue** (`unstarted`, which exists today). It then starts from what
-holds now, not from the old order, because somebody may have changed the task. If the runner was paired anew, the turn may
-have run, and counts as interrupted.
+**What `unknown` means** depends on the `boot`. If the runner is still the very process for which the turn was claimed, the
+order never arrived: nothing has happened, and the task goes back to the queue (`unstarted`, which exists today). It then
+starts from what holds now, not from the old order. If it is another process, its disk may have been set back in between,
+and nobody knows; then the turn goes to a person. That is rarely more than was needed: connection and runner have to fail
+within the moment between order and record. On a single machine a kill in that moment is enough.
+
+**A start the runner refuses** has the outcome `refused`. For a passing reason (all places taken, disk, battery, a run still
+in the checkout) the task goes back to the queue, and nothing is tried on that runner before its next `Machine` record. For
+a lasting one (no such agent, directory not allowed) it goes to a person. A turn that was never begun does not count for a
+budget; today it does (`USED` in `records.ts` leaves out only refused accounts).
 
 | What happens | What follows |
 |---|---|
 | Connection gone for seconds | The agents notice nothing. Calls of agents wait up to 30 seconds and go through. |
 | For hours | The agents go on. Silence, time limit, credits and the tokens left at the start are watched by the runner. A chosen end is kept there (section 4). New turns do not start. |
 | For days | All turns have ended, with at most 32 MB of output each. Then nothing grows any more. On return the ends are applied in order, dated by their age. |
-| Runner restarts or is killed | It ends what carries the markers of its open runs and stores them as interrupted, then it connects. They continue once, or as often as needed if it was stopped on purpose; the rule of today. Agents do not outlive their runner: their output would have no reader. |
-| Killed between "accepted" and "begun" | "Begun" is stored right before the spawn. So a run that is only accepted has not started, and the task is queued again. |
+| Runner restarts or is killed | It ends every process that carries its own id, also one it knows no run for, as after a restored copy. It stores its open runs as interrupted, then it connects. They continue once, or as often as needed if it was stopped on purpose; the rule of today. Agents do not outlive their runner: their output would have no reader. |
+| Killed between "accepted" and "begun" | "Begun" is stored right before the spawn. At its start the runner ends a run that is only accepted as `unstarted`, and the task is queued again. |
 | Server restarts or is updated | The agents go on, which is new. Nothing is recovered, only compared. |
 | Both restart | The two cases above, one after the other; neither needs the other to be there. |
-| Server restored from a copy | `have` is lower than before, so all later records come again: ends, notes and chosen ends of turns the copy knows as open are applied as if nothing had been. Runs the copy has never heard of are stopped, not taken over. If the copy knows their task, that goes to a person, with what the run came to: the machine is further than the server. Answers people gave after the copy are gone, as today. |
-| Restored from a copy older than 30 days | Turns the runner has forgotten go to a person. |
-| Runner's disk lost | The key was on it, so it cannot connect; a machine has to be paired as its replacement. Its database is empty, so sessions and worktrees are gone too. Open turns go to a person; other tasks go on with empty context and their notes; the next brief says that the machine was replaced and that what was not pushed is gone. |
-| Runner's disk set back (snapshot), or two machines with one key | Whoever comes second or was set back has a lower `rev` than the server has seen: refused as `behind`. If both are connected at the same time, the second is refused as `taken` as long as the first answers a ping. Nothing is stopped there; its log and `tjorch runner status` say that it has to be paired anew. A clone that connects before the other has written anything is not recognised at once; from the first record on one of the two is refused. The built-in runner pairs itself anew: the lock on the data directory proves that there is no other. |
+| Server restored from a copy | `have` is lower than before, so all later records come again: ends, notes and chosen ends of turns the copy knows as open are applied as if nothing had been. Runs the copy has never heard of are stopped, not taken over. If the copy knows their task, that goes to a person, with what the run came to: the machine is further than the server. Answers people gave after the copy are gone, as today. A chosen end that names a task younger than itself (`wait --for-task 57`, and there is a new 57 by now) is refused, and the agent chooses anew. A runner that was revoked after the copy was made is let in again: the start after a restore lists all runners, to be revoked once more. |
+| Restored from a copy older than 30 days | The runner still knows the name and answers `forgotten`; the turn goes to a person. |
+| Runner's disk lost | The key was on it, so it cannot connect; a machine has to be paired as its replacement. Pairing with empty tables ends all stored sessions of the old one, sets `have` back to nothing and revokes the old key. **Open turns go to a person.** Other tasks go on with an empty context and their notes; the next brief says that the machine was replaced and that what was not pushed is gone. |
+| Runner's disk set back (snapshot), or two machines with one key | The server knows which boot wrote the last record it has. A runner is let in only if its own list has the same boot at that number, or it is refused as `behind`: two clones may both have written a record 2, but not in the same boot. If both are connected at the same time, the second is refused as `taken` as long as the first answers a ping; the same boot replaces its own old connection at once. Nothing is stopped on the refused machine; its log and `tjorch runner status` say that it has to be paired anew. |
 | An order comes twice | The second finds the primary key and gets the record as an answer. |
-| A person declares the turns of a runner lost | They end as `lost`, and the tasks go to that person. The dialog says that the agents may still be running, and may still push. If the runner comes back, its runs are stopped before anything starts; what they came to is kept as an event and has no effect. |
+| A person declares the turns of a runner lost | They end as `lost`, and the tasks go to that person. The dialog says that the agents may still be running, and may still push. If the runner comes back, its records of living runs come first, whatever their number, and these are stopped before anything starts; what they came to is kept as an event and has no effect. |
 | Clocks differ, or are set | Ages of a record are measured by the runner's own clock, and never put an end before the start of its turn. More than a minute of difference is shown at the machine. |
-| The server cannot store a record | If the database is busy or full, there is no acknowledgement, and it tries again: one place instead of nine today. If the record itself is the problem, the task goes to a person and the record counts as received, or it would block all behind it. |
+| The server cannot store a record | If the database is busy or full, there is no acknowledgement, and it tries again: one place instead of nine today. If the record itself is the problem, it counts as received, or it would block all behind it, and it is not the end of the matter: an end that cannot be stored closes the turn as failed, in a transaction that writes nothing else, and the task goes to a person. |
+| A person stops a turn that had already ended while nobody could know | The age of the end says so. Its result counts, and the person is told that the stop came too late. Closing the task and taking the session over win over an end, as today. |
 | The runner's disk is full | It accepts nothing it cannot write down. The end of a running turn is tried until it is stored. |
 
-**When may the server declare a turn dead?** Never by itself. It may when the runner says so, when a paired replacement has
-looked for the marker, or when a person says so.
+**When may the server declare a turn dead?** Never by itself. It may when the runner says so, when the machine was replaced,
+or when a person says so.
+
+**Proof.** `node docs/design/runner-model.mjs` goes through *all* orders of these events, with one task, two turns, up to
+two breaks and one kill beside each other fault, in about 20 seconds. It shows that the rules hold, and that without each
+single one of nine of them something breaks, with the shortest way to it. It is the start of the simulator (section 8).
 
 ## 4. What an agent's command does without the server
 
@@ -227,8 +248,7 @@ wants to wait for; that cannot be made up.
   was chosen and why it was refused.
 - **Late, not wrong.** `wait --until` a time that has passed on the way is due at once. Today it would be refused, rightly,
   because the agent could still correct it.
-- **The first end counts**, known by the id of its call, not by its text: a `wait` without `--until` gets its deadline on
-  the server, so the same command twice does not give the same text.
+- **The first end counts**, known by the id of its call, not by its text.
 - **No answer is not a no.** `task new` may have arrived although no answer came. If the agent repeats the same command in
   the same turn, the runner sends it under the same id, and there is one task.
 - **A message** a person sent meanwhile sets a kept `done` aside, as today: the agent has not seen it.
@@ -294,7 +314,8 @@ terminals. **Never leaves:** logins, environments, arguments, turn tokens, trans
 - **Local look.** `tjorch runner status` shows what runs, what the server has not got yet, and why there is no connection.
 - **Updating**, in any order. After the first of the two, the runner is refused as `protocol`. Agents go on, ends are kept,
   nothing new starts, and both sides say which one is older. After the second, everything is delivered. An update of the
-  runner interrupts its turns unless `tjorch runner stop --when-idle` is used; one of the server interrupts nobody.
+  runner interrupts its turns unless `tjorch runner stop --when-idle` is used; one of a server without a built-in runner
+  interrupts nobody. On a single machine an update interrupts, as today: server and runner are one process there.
 
 ## 7. Several runners later
 
@@ -307,7 +328,7 @@ Right in the data model now, because it cannot be repaired later:
 - `turns.runner_id`, `sessions.runner_id`: a session is continued only where it lies;
 - locks, quotas and held accounts under `(runner, name)`: two machines may have the same path, and a login may be broken on
   one only;
-- random names for runs and tasks.
+- random names for runs, a random key for tasks.
 
 Several runners are allowed from the start, one for each space; section 14 has the reasons. Not built: choice of a machine
 by load, moving a running task, failover, labels, one account counted over several machines. Failover will not come by
@@ -321,56 +342,59 @@ lines, without what is only moved.
 | | Step | Files | New | Gone | Tests |
 |---|---|---|---|---|---|
 | 1 | Writes stored as given and looked at apart; locks without a look at the disk; `key` of tasks | 9 | 350 | 200 | 250 |
-| 2 | `packages/runner`: move what starts programs there (about 2,300 lines), no change in what it does; a test refuses `child_process` and `node-pty` in `core` | 25 | 100 | 50 | 50 |
-| 3 | The runner's database, the protocol, the channel in memory, comparing after a connect; turns and worktrees go through it; places per runner. The simulator of faults comes with this step, not after it | 14 | 1,550 | 700 | 950 |
-| 4 | The agents' listener, kept ends, tokens out of the server | 9 | 450 | 200 | 350 |
-| 5 | Terminals, probes, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go | 18 | 900 | 650 | 550 |
-| 6 | WebSocket, pairing, keys, several connections, `tjorch runner`, settings of server and machine told apart | 13 | 1,000 | 100 | 700 |
-| 7 | What people see: offline, away, late, lost; the runner of a space; web interface and CLI | 11 | 650 | 50 | 450 |
-| 8 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs | 14 | 900 | 50 | 550 |
-| 9 | Changing the layout (section 11): export, import, moving a space to another runner | 8 | 450 | 0 | 450 |
-| 10 | The other guides, SECURITY.md, the tests on a Mac | 8 | 250 | 50 | 50 |
+| 2 | `packages/runner`: move what starts programs there (about 2,300 lines), no change in what it does; a test refuses `child_process` and `node-pty` in `core`, except where the database is copied | 25 | 100 | 50 | 50 |
+| 3 | Turns through records: the runner's tables, names, boots, the channel in memory that passes JSON, comparing after a connect, refused starts, places per runner. The simulator, grown out of the model, comes with it | 12 | 1,050 | 500 | 750 |
+| 4 | Worktrees through the runner: prepare, release, `locks` in the order | 6 | 350 | 150 | 250 |
+| 5 | The agents' listener, kept ends, ids of calls, tokens out of the server | 9 | 450 | 200 | 400 |
+| 6 | Terminals, probes, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go | 17 | 800 | 650 | 500 |
+| 7 | WebSocket, pairing, keys, several connections, `tjorch runner`, settings of server and machine told apart; the runner checks each order against its settings; declaring lost | 14 | 1,150 | 100 | 850 |
+| 8 | What people see: offline, away, late; the runner of a space; web interface and CLI | 10 | 600 | 50 | 400 |
+| 9 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, the image, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs | 15 | 1,000 | 50 | 600 |
+| 10 | Changing the layout (section 11): export, import, moving a space to another runner | 8 | 450 | 0 | 450 |
+| 11 | Storage, memory and numbers (planned with the storage chapter); it needs none of the others and can come first | 11 | 800 | 100 | 500 |
+| 12 | The other guides, SECURITY.md, the tests on a Mac | 8 | 250 | 50 | 50 |
 
-Steps 1, 2 and 4 are as before the layouts were added. 3, 5, 6 and 7 have grown by 450 lines, 8 and 9 are new, and what was
-step 8 is now part of 9 and 10. Together: about 6,600 new lines, 2,050 that go, and 4,350 lines of tests, against 4,900,
-2,000 and 3,100 before.
+Together about 7,350 new lines, 2,100 that go, and 5,050 lines of tests. The first draft, without setup, layouts and
+storage, had 4,900, 2,000 and 3,100.
 
-Until step 6 there is only the built-in runner, and it is the only way. After step 5 the single machine has gone the whole
-distance, and the socket is one more channel. Layout 2 can be used by hand after step 7.
+Until step 7 there is only the built-in runner, and it is the only way. After step 6 the single machine has gone the whole
+distance, and the socket is one more channel. Layout 2 can be used by hand after step 8.
 
 **Settings.** There is one `config.toml` per machine. `runner = false` on the server means: none built in. `[agents]`,
 `[accounts]`, `defaultAgent`, `dock`, `maxParallel`, `passEnv` belong to the machine with the agents and are refused where
 there is no runner, and the other way round.
 
-**An installation of today** becomes layout 1 by itself: step 3 takes the table `worktrees` over from `tjorch.db` into
-`runner.db`, once. From there it changes its layout like any other (section 11). Nothing is taken over from other programs
+**One database on a single machine.** The runner's tables are written through a handle it is given. The built-in one gets
+that of `tjorch.db`, a runner by itself opens its own `runner.db`; the code, the messages and the comparing are the same. So
+one copy covers both, they are never restored apart, and the table `worktrees` stays where it is. **An installation of
+today** is layout 1. From there it changes its layout like any other (section 11). Nothing is taken over from other programs
 of this kind.
 
 **Fault tests.** All of them compare with the rules in section 3 after every step, not with an expected course.
 
-- *Simulator* (step 3): engine, runner and channel in one process with a clock of the test and scripted agents. A seed
+- *Simulator* (from step 3): engine, runner and channel in one process with a clock of the test and scripted agents. A seed
   decides after every message whether it arrives, the connection breaks before or after it, either side is thrown away and
   built anew from its database, the server gets an older copy, or a person stops, answers or declares lost. At the end the
-  network is good, and every task has to come to rest. It grows out of `random.test.ts` and prints the seed.
-- *Real processes* (steps 3 and 6): `kill -9` of server or runner at random moments, 100 rounds, with agents that note in
+  network is good, and every task has to come to rest. It grows out of `runner-model.mjs`, which has the events and the
+  rules, and `random.test.ts`, which has the engine, and prints the seed.
+- *Real processes* (steps 3 and 7): `kill -9` of server or runner at random moments, 100 rounds, with agents that note in
   their checkout when they begin and end. Two at a time in one checkout, or one turn twice, is a failure.
-- *Real socket* (step 6): a small proxy that delays, cuts in the middle of a frame, and holds a connection open without
+- *Real socket* (step 7): a small proxy that delays, cuts in the middle of a frame, and holds a connection open without
   delivering.
-- *Layouts* (steps 8 and 9): each of the changes in section 11 there and back, with tasks that wait, that have questions,
+- *Layouts* (steps 9 and 10): each of the changes in section 11 there and back, with tasks that wait, that have questions,
   and that hold work nobody pushed; a kill between export and import. Setup in a container without a terminal, only by
   `--json`.
 - *Versions, keys*: another protocol number, a cloned and a set-back `runner.db`, a used and an expired code, a revoked key.
 
-**Risks.** Step 3 is large and touches the heart; it cannot be split without having two ways for a while. What was one
-synchronous call becomes a message, so tests that look right after a start have to wait. Every state is written twice on a
-single machine; that is some hundredths of a second per turn, to be measured with the load test. And the design rests on the
-rules for `unknown`: they get the most seeds.
+**Risks.** Step 3 touches the heart. What was one synchronous call becomes a message, so tests that look right after a start
+have to wait. Every state is written twice on a single machine; that is some hundredths of a second per turn, to be measured
+with the load test. And the design rests on the rules for `unknown`: they get the most seeds.
 
 **What gets simpler.** `Engine.recover`, `leftoverMarkers`, `notRecovered`, the marker columns of sessions and automation
 runs, `Dispatcher.start` with its cleaning, the tokens in `endWith`, `checkpoint`, `tell`, `createChildTask`, the agent
 routes of the public API, the case "other user" in the brief (every agent fetches files by command), and nearly every
 `untilStored` around a process. Turns, terminals and probes, today three ways to start, mark, end and recover a program,
-become one. An update of the server stops interrupting agents.
+become one. Where the runner is on its own, an update of the server stops interrupting agents.
 
 ## 9. What else was considered
 
@@ -393,34 +417,45 @@ program at the other end that remembers, is the runner.
 
 **A queue product.** Redis, NATS or a cloud queue deliver at least once and wait for us. But the state would lie in two
 places, and one more service would have to be run, secured and backed up. The hard question, whether an agent may still be
-alive, is not answered by a queue. It is one server and one runner; two SQLite files are enough.
+alive, is not answered by a queue. For one server and a few runners SQLite is enough.
 
 ## 10. The design under attack
 
-What an opponent found in the first draft, and what became of it. The text above is the corrected one.
+What an opponent found, and what became of it. The text above is the corrected one. First my own attack:
 
 1. **"Your log of numbered messages grows for days, and after a restore it has a gap."** It was a log. Now they are records
    with one counter.
 2. **"You send the start again after a break. The task was changed meanwhile, and the runner may have it already."** Starts
    were repeated. Now they are sent once, and an order that did not arrive takes the turn back.
 3. **"With turn numbers as names, a restored server gives number 812 twice, and the runner takes the new turn for the old
-   one."** Now the marker is the name, and tasks have a key.
-4. **"A cloned disk makes two runners with the same key, and both say the truth."** Hence `rev` in the greeting, and
-   `behind`. Pairing anew is the one place where a person vouches for a machine. One gap stays: a disk that is set back
-   while the connection was gone, to before a start the server has not heard of. Whoever restores a runner's disk has to
-   pair it anew.
+   one."** Now the name is random, and tasks have a key.
+4. **"A cloned disk makes two runners with the same key, and both say the truth."** Hence the boots in the greeting, and
+   `behind`. Pairing anew is the one place where a person vouches for a machine.
 5. **"Offline, your agent spends credits, because the server is what stops it."** That guard moved to the runner, and the
    start carries the tokens that are left. A budget shared by several turns can still be exceeded offline, by what those
    turns were each allowed.
 6. **"The office is offline for a minute, and answers come back to people as 'changed'."** The premise waits now.
-7. **"One record the server cannot digest, and nothing gets through any more."** It counts as received, and its task goes to
-   a person.
+7. **"One record the server cannot digest, and nothing gets through any more."** It counts as received, and an end closes
+   its turn as failed.
 8. **"You say the runner's config protects the machine."** The first draft did. It limits what is started, not what an agent
    does then. Section 5 says so.
 9. **"A plugin on the server registers an agent, and with it any program."** So plugins no longer can.
 10. **"What if the lost machine is not lost?"** Then two agents may work on one task for a while, on two machines or on a
     branch at the remote. No protocol prevents that; only not declaring it lost does. So a person decides, and the dialog
     says it.
+
+Then an independent review, with an exhaustive model that has become `runner-model.mjs`. The most important of what it
+found:
+
+- *"`unknown` proves nothing."* An order may arrive and be stored after its connection is gone; a disk may be set back; a
+  name may be forgotten after 30 days. Now it is stored at once, names stay, and only the same boot may say that nothing has
+  happened.
+- *"A number does not recognise a clone."* Now the boot that wrote it does.
+- *"A record that was acknowledged is never sent again, although it is needed."* Now all that is open or alive is sent after
+  every connect.
+- *"The server chooses the OS user, through the marker."* Now it gives a name only.
+- *"A restore loses the ends the server had already taken."* The runner keeps them all.
+- *"The runner cannot refuse a second turn in a checkout, because it is not told which."* The order says it.
 
 ## 11. Where the runner lives
 
@@ -458,11 +493,12 @@ as one.
 Two operations are enough, and each works in both directions.
 
 - **The server moves** (1 to 2, 1 to 3, and back). `tjorch server export <file>` waits for the running turns, stops, and
-  writes one file: a copy of the database, attachments, plugins with their data, and the server's settings. It leaves
-  `runner.db`, output, worktrees, docks and logins where they are. The old data directory is marked, and `tjorch serve`
-  refuses it as *moved*: two servers that both know the same tasks would both give orders. `tjorch server import <file>`
-  puts it in place on the other machine. If something fails, `tjorch server export --undo` takes the mark away, as long as
-  no runner has been paired with the new server.
+  writes one file: a copy of the database without the runner's tables, attachments, plugins with their data, and the
+  server's settings. What belongs to the machine stays: the runner's tables, now in `runner.db`, output, worktrees, docks
+  and logins. The old `tjorch.db` is kept under another name, and `tjorch serve` refuses the directory as *moved*: two
+  servers that both know the same tasks would both give orders. `tjorch server import <file>` puts it in place on the other
+  machine, and if there is a `runner.db`, takes its tables in. If something fails, `tjorch server export --undo` takes
+  everything back, as long as no runner has connected to the new server.
 - **A space moves to another runner** (1 to 3, 2 to 3 and back). `tjorch space update <id> --runner <name>`; before that,
   both runners are connected. The command first says what would not come along, and changes nothing without `--yes`: docks
   of the space the other runner does not have (then it is refused), worktrees with work that is not pushed, checkouts that
@@ -470,9 +506,9 @@ Two operations are enough, and each works in both directions.
   with an empty context and its notes, and the brief says that it is on another machine, on which branch it was, and what
   was not pushed. A running turn ends first.
 
-The runner is known by the identity in its `runner.db`, whether it is built in or not. So the way back needs no pairing:
-when a server is imported on the machine that has the runner, `tjorch serve` finds its `runner.db`, sees that the database
-knows this runner, and uses it as the built-in one. Worktrees, sessions and output are where they were.
+A runner is known by the identity in its tables, whether it is built in or not. So the way back needs no pairing: when a
+server is imported on the machine that has the runner, the database knows it already, and it becomes the built-in one.
+Worktrees, sessions and output are where they were.
 
 | From, to | What is done | What stays behind |
 |---|---|---|
@@ -610,7 +646,8 @@ another channel:
 
 So allowing it is not cheaper: about 180 lines and 130 lines of tests more, as an estimate. It saves the special way of
 replacing, and a second change of the same places later. **Recommendation: allow it from the start, one runner per space.**
-Most of it is in steps 3 and 5, where every place is touched anyway.
+Most of it is in steps 3 and 6, where every place is touched anyway. `runner_id` could be filled in by a later migration as
+long as there is one; with this choice it comes with step 3.
 
 It stays unbuilt, and should: choosing a machine by load, one space on two machines, a task that wanders by itself when a
 runner is away. Each of them needs to know that the first machine has stopped, and that is what nobody can know.
