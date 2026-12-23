@@ -289,6 +289,28 @@ describe("findings of a probe", () => {
     expect((await hours(1)).map((t) => t.title)).toEqual(["4 failed", "5 failed"]);
   });
 
+  it("take turns when there are more than one run can handle: none waits for ever", async () => {
+    for (const flickering of [false, true]) {
+      const { hours, report, done, finding } = probing({ remindAfterHours: 0, writes: [] });
+      const keys = ["a", "b", "c", "d", "e", "f", "g"]; // a run creates at most three tasks here
+      const seen: string[][] = [];
+      const look = async (...reported: string[]) => {
+        report(...reported);
+        const tasks = await hours(1);
+        seen.push(tasks.map((t) => t.title[0]!));
+        for (const t of tasks) done(t.id);
+      };
+      for (let run = 0; run < 6; run++) {
+        // Those that had their turn may also vanish for a look and come back as new.
+        if (flickering && run) await look(...keys.filter((k) => !seen.at(-1)!.includes(k)));
+        await look(...keys);
+      }
+      const counts = keys.map((k) => seen.flat().filter((s) => s === k).length);
+      expect(Math.min(...counts), JSON.stringify(seen)).toBeGreaterThanOrEqual(2);
+      expect(finding("g")).toMatchObject({ state: "handled" });
+    }
+  });
+
   it("keep their state when a look fails: only a complete one says that something is gone", async () => {
     const { automations, report, hours, finding, a } = probing();
     report("site-a");
