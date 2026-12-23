@@ -146,7 +146,7 @@ export class Automations {
   /** The automation with its latest runs, its findings and the questions its tasks asked this month. */
   detail(id: number): { automation: Automation; runs: Page<AutomationRun>; findings: Finding[]; questionsThisMonth: number } {
     const automation = this.get(id);
-    return { automation, runs: this.runs(id, { limit: 20 }), findings: this.findings.list(automation), questionsThisMonth: this.engine.decisions.askedThisMonth(id) };
+    return { automation, runs: this.runs(id, { limit: 20 }), findings: this.findings.page(automation, { limit: 50 }).items, questionsThisMonth: this.engine.decisions.askedThisMonth(id) };
   }
 
   /** The runs, newest first. */

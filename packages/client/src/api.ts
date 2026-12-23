@@ -84,8 +84,9 @@ export interface PauseResponse {
  * | GET /rules | Rule | person, revoked=true |
  * | GET /automations, /automations/:id/runs | AutomationSummary, AutomationRun | person |
  * | GET /references | ReferenceGroup | kind, state, finished=true |
- * | GET /waits | WaitGroup: what tasks hang on, one entry per condition | |
- * | GET /search | SearchHit | q, kind |
+ * | GET /rules/:id/uses, /automations/:id/findings | RuleUse, Finding | |
+ * | GET /waits | WaitGroup: what tasks hang on, one entry per condition | person |
+ * | GET /search | SearchHit: the best 200, without finished tasks, closed questions and revoked rules | q, kind, person, finished=true |
  *
  * `person=*` is everybody. Without `person`, people get what is theirs and services everything.
  */

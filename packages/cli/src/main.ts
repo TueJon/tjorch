@@ -59,7 +59,7 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch rule show|pause|activate|revoke <id>    what it allows and what it was used for
   tjorch rule update <id> [the options of new]
 
-  tjorch search <words>                          tasks, questions, automations and rules
+  tjorch search <words> [--finished]             tasks, questions, automations and rules; --finished: also what is over
   tjorch references                              what unfinished tasks are about, grouped
   tjorch waits                                   what tasks hang on, and since when
   tjorch contexts                                where instructions can come from

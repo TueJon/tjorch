@@ -2,8 +2,8 @@ import { createReadStream } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { NewTask, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
-import { adapterOf, CommandError, readEntries, type Accounts, type AgentConfig, type Automations, type Checkouts, type Checks, type ContextProvider, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
+import type { NewTask, SearchHit, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
+import { adapterOf, CommandError, pageLimit, readEntries, type Accounts, type AgentConfig, type Automations, type Checkouts, type Checks, type ContextProvider, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
@@ -111,7 +111,7 @@ export function createApi(options: ApiOptions): Server {
     const results = await Promise.all(options.contexts().map((c) => c.list(by.id).then((list) => ({ list }), (err: Error) => ({ error: { provider: c.id, error: err.message } }))));
     return { contexts: results.flatMap((r) => ("list" in r ? r.list : [])), errors: results.flatMap((r) => ("error" in r ? [r.error] : [])) };
   });
-  route("GET", "/search", (r) => lists.search(text(r, "q") ?? "", text(r, "kind") as never, paging(r)));
+  route("GET", "/search", (r) => lists.search({ text: text(r, "q") ?? "", kind: text(r, "kind") as SearchHit["kind"], person: person(r), finished: r.query.get("finished") === "true" }, paging(r)));
 
   // ---- tasks
   route("GET", "/tasks", (r) =>
@@ -201,12 +201,13 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/decisions/snooze", ({ body, by }) => ({ decisions: decisions.snooze(named(body), body, by) }));
   route("POST", "/decisions/unsnooze", ({ body, by }) => ({ decisions: named(body).map((d) => decisions.unsnooze(d, by, "brought back")) }));
   route("POST", "/decisions/:id/revise", (r) => ({ decision: decisions.revise(id(r), r.body, r.by) }));
-  route("GET", "/waits", () => ({ items: engine.waitGroups(), next: null }));
+  route("GET", "/waits", (r) => lists.waitGroups({ person: person(r) }, paging(r)));
 
   // ---- rules
-  const rule = (ruleId: number) => ({ rule: rules.get(ruleId), uses: rules.uses(ruleId) });
+  const rule = (ruleId: number) => ({ rule: rules.get(ruleId), uses: rules.uses(ruleId).items });
   route("GET", "/rules", (r) => lists.rules({ person: person(r), revoked: r.query.get("revoked") === "true" }, paging(r)));
   route("GET", "/rules/:id", (r) => rule(id(r)));
+  route("GET", "/rules/:id/uses", (r) => rules.uses(id(r), paging(r)));
   route("POST", "/rules/draft", ({ body, by }) => ({ draft: rules.draft(body, by) }));
   route("POST", "/rules", ({ body, by }) => rule(rules.create(body, by).id));
   route("POST", "/rules/:id/:command", (r) => {
@@ -256,6 +257,7 @@ export function createApi(options: ApiOptions): Server {
   });
   route("GET", "/automations/:id", (r) => automations.detail(id(r)));
   route("GET", "/automations/:id/runs", (r) => automations.runs(id(r), paging(r)));
+  route("GET", "/automations/:id/findings", (r) => automations.findings.page(automations.get(id(r)), paging(r)));
   // A run may start a probe, which takes time. The request key names the run: asking again with the
   // same key returns the run that exists.
   route("POST", "/automations/:id/run", async (r) => ({ run: await automations.run(id(r), r.by, `manual:${r.key}`) }), { external: true });
@@ -274,7 +276,7 @@ export function createApi(options: ApiOptions): Server {
     const given = r.req.headers["last-event-id"] ?? r.query.get("after");
     if (!wantsStream(r.req)) {
       const after = Number(given ?? 0);
-      const events = engine.events({ after, taskId, limit: Math.min(number(r, "limit") ?? 500, 2000) });
+      const events = engine.events({ after, taskId, limit: pageLimit(number(r, "limit"), 500, 2000) });
       return { events, cursor: events.at(-1)?.id ?? after };
     }
     const stream = openStream(r);

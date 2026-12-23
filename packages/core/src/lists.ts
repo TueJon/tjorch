@@ -1,7 +1,7 @@
 import type { SQLInputValue } from "node:sqlite";
 import type { Engine } from "./engine.js";
 import { rowToDecision, rowToMessage, rowToRule, rowToTask, rowToTurn, rowToWait, type Row } from "./rows.js";
-import { CommandError, type DecisionSummary, type Message, type Page, type Rule, type SearchHit, type Task, type TaskState, type TaskSummary, type Turn, type Wait } from "./types.js";
+import { CommandError, type DecisionSummary, type Message, type Page, type Rule, type SearchHit, type Task, type TaskState, type TaskSummary, type Turn, type Wait, type WaitGroup } from "./types.js";
 
 export interface PageRequest {
   /** `next` of the page before. */
@@ -19,9 +19,15 @@ interface Query<T> {
   row: (row: Row) => T;
 }
 
+export function pageLimit(limit: number | undefined, usual = 50, most = 200): number {
+  if (limit === undefined) return usual;
+  if (!Number.isInteger(limit) || limit < 1 || limit > most) throw new CommandError("invalid_input", `limit must be a whole number from 1 to ${most}`);
+  return limit;
+}
+
 /** One page of a list, and where the next one starts. Every list goes through here, so none can grow without limit. */
-export function page<T>(engine: Engine, query: Query<T>, { cursor, limit = 50 }: PageRequest): Page<T> {
-  if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new CommandError("invalid_input", "limit must be a whole number from 1 to 200");
+export function page<T>(engine: Engine, query: Query<T>, { cursor, limit: wanted }: PageRequest): Page<T> {
+  const limit = pageLimit(wanted);
   const conditions = query.where.filter((w) => w !== false);
   const [first, second] = query.order;
   if (cursor !== undefined) {
@@ -155,23 +161,57 @@ export class Lists {
     return page(this.engine, { select: "select * from waits", where: [["task_id = ?", taskId]], order: ["id"], row: rowToWait }, request);
   }
 
-  /** Tasks, questions, automations and rules that contain all the words, beginnings of words included, the best match first. */
-  search(text: string, kind: SearchHit["kind"] | undefined, { cursor, limit = 20 }: PageRequest): Page<SearchHit> {
-    const from = cursor === undefined ? 0 : Number(readCursor(cursor)[0]);
-    // Sorted by nothing but `rank`, SQLite makes excerpts only for the rows it returns and not for everything that matches.
-    const rows = this.engine.all(
-      `select kind, rowid, title, snippet(search, 2, '', '', '…', 24) excerpt from search
-       where search match ? and rank match 'bm25(0, 4, 1)' ${kind ? `and rowid % ${KINDS.length} = ${KINDS.indexOf(kind)}` : ""} order by rank limit ? offset ?`,
-      matchQuery(text), limit + 1, from,
-    );
-    const items = rows.slice(0, limit).map((r): SearchHit => {
+  /** What tasks hang on right now, one entry per condition, in an order that does not change while tasks come and go. */
+  waitGroups(filter: { person?: string }, { cursor, limit: wanted }: PageRequest): Page<WaitGroup> {
+    const limit = pageLimit(wanted);
+    const after = cursor === undefined ? "" : String(readCursor(cursor)[0]);
+    const groups = this.engine.waitGroups(filter.person).filter((g) => g.key > after).sort((x, y) => (x.key < y.key ? -1 : 1));
+    return { items: groups.slice(0, limit), next: groups.length > limit ? writeCursor([groups[limit - 1]!.key]) : null };
+  }
+
+  /**
+   * Tasks, questions, automations and rules that contain all the words, beginnings of words included,
+   * the best match first. Like the lists it leaves out what is finished unless asked. The order
+   * changes with everything that is written, so the first page finds the best `MOST_HITS` and its
+   * cursor names those that are still to come.
+   */
+  search(filter: { text: string; kind?: SearchHit["kind"]; person?: string; finished?: boolean }, { cursor, limit: wanted }: PageRequest): Page<SearchHit> {
+    const limit = pageLimit(wanted, 20);
+    const match = matchQuery(filter.text);
+    const who = filter.person ?? null;
+    const select = "with me(who) as (select ?) select kind, rowid, title, snippet(search, 2, '', '', '…', 24) excerpt from search where search match ?";
+    let rows: Row[];
+    let left: number[] = [];
+    if (cursor === undefined) {
+      // Sorted by nothing but `rank`, SQLite makes excerpts only for the rows it returns and not for everything that matches.
+      rows = this.engine.all(`${select} and rank match 'bm25(0, 4, 1)' and ${this.searched(filter)} order by rank limit ${MOST_HITS}`, who, match);
+      left = rows.splice(limit).map((r) => r.rowid as number);
+    } else {
+      const [list, ...ids] = readCursor(cursor);
+      if (list !== "search" || !ids.every(Number.isInteger)) throw new CommandError("invalid_input", "this cursor belongs to another list");
+      // What does not match any more, or is finished by now, is left out. (Without the cast the search index ignores the number: it arrives as a floating one.)
+      rows = (ids.splice(0, limit) as number[]).flatMap((id): Row[] => this.engine.all(`${select} and rowid = cast(? as integer) and ${this.searched(filter)}`, who, match, id));
+      left = ids as number[];
+    }
+    const items = rows.map((r): SearchHit => {
       const id = Math.floor((r.rowid as number) / KINDS.length);
       const state = r.kind === "task" ? this.engine.getTask(id).state : r.kind === "decision" ? this.engine.getDecision(id).state : r.kind === "rule" ? this.engine.rules.get(id).state : null;
       return { kind: r.kind as SearchHit["kind"], id, title: r.title as string, excerpt: r.excerpt as string, state };
     });
-    return { items, next: rows.length > limit ? writeCursor([from + limit]) : null };
+    return { items, next: left.length ? writeCursor(["search", ...left]) : null };
+  }
+
+  /** The condition that a row of the search index is one to show. */
+  private searched({ kind, finished }: { kind?: SearchHit["kind"]; finished?: boolean }): string {
+    const open: Record<SearchHit["kind"], string> = { task: "x.finished_at is null", decision: "x.closed_at is null", automation: "1", rule: "x.state != 'revoked'" };
+    if (kind !== undefined && !KINDS.includes(kind)) throw new CommandError("invalid_input", `kind must be one of ${KINDS.join(", ")}`);
+    const cases = KINDS.map((k, i) => (kind !== undefined && k !== kind ? "" : `when ${i} then exists (select 1 from ${k}s x where x.id = search.rowid / ${KINDS.length} and x.person = coalesce((select who from me), x.person) and ${finished ? "1" : open[k]})`));
+    return `case search.rowid % ${KINDS.length} ${cases.join(" ")} else 0 end`;
   }
 }
+
+/** How many results a search has at most. Whoever needs more needs another word. */
+const MOST_HITS = 200;
 
 /** The search index numbers its rows by `id * 4 + position in this list`; see the triggers in the schema. */
 const KINDS: SearchHit["kind"][] = ["task", "decision", "automation", "rule"];

@@ -31,7 +31,7 @@ describe("a rule", () => {
     expect(task.state).toBe("queued");
     expect(decision).toMatchObject({ state: "answered", answer: { option: "1", by: { kind: "rule", id: "1" } } });
     expect(engine.rules.get(rule.id)).toMatchObject({ uses: 1, lastUsedAt: expect.any(String) });
-    expect(engine.rules.uses(rule.id)).toMatchObject([{ decisionId: decision.id, taskId: task.id, action: { class: "merge", targets: ["acme/web#12"], facts: { ci: "green", files: 3 } } }]);
+    expect(engine.rules.uses(rule.id).items).toMatchObject([{ decisionId: decision.id, taskId: task.id, action: { class: "merge", targets: ["acme/web#12"], facts: { ci: "green", files: 3 } } }]);
     const kinds = engine.events({ taskId: task.id }).map((e) => e.kind);
     expect(kinds).toContain("rule.used");
     expect(kinds).not.toContain("decision.asked"); // no notification for a person

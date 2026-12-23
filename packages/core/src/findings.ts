@@ -1,9 +1,10 @@
 import { TJORCH } from "./actors.js";
 import type { Engine } from "./engine.js";
+import { page, type PageRequest } from "./lists.js";
 import { finished } from "./records.js";
 import type { Row } from "./rows.js";
 import { blank } from "./store.js";
-import type { Automation, Finding, Task } from "./types.js";
+import type { Automation, Finding, Page, Task } from "./types.js";
 
 /** What a probe reports: one JSON object per line. */
 export interface Report {
@@ -70,7 +71,7 @@ export class Findings {
         );
       }
       for (const row of engine.all("select * from findings where automation_id = ? and gone_at is null and reported_at < ?", a.id, now)) this.missing(row, now);
-      return this.list(a, "due");
+      return this.due(a);
     });
   }
 
@@ -91,11 +92,16 @@ export class Findings {
     this.engine.emit(taskId, null, TJORCH, "finding.handed_over", { automationId: finding.automationId, key: finding.key });
   }
 
-  /** What is known, the latest first; `due` only what needs a task now, first what has needed one the longest, so that each has its turn. */
-  list(a: Automation, which: "all" | "due" = "all"): Finding[] {
+  /** What is known, the latest first. */
+  page(a: Automation, request: PageRequest): Page<Finding> {
+    return page(this.engine, { select: "select * from findings", where: [["automation_id = ?", a.id]], order: ["reported_at", "id"], row: (r) => this.toFinding(r, a) }, request);
+  }
+
+  /** What needs a task now, first what has needed one the longest, so that each has its turn. */
+  private due(a: Automation): Finding[] {
     const now = this.engine.stamp();
-    const all = this.engine.all(`select * from findings where automation_id = ? ${which === "due" ? "and gone_at is null and missing_since is null order by id" : "order by reported_at desc, id desc limit 200"}`, a.id).map((r) => this.toFinding(r, a));
-    return which === "all" ? all : all.filter((f) => f.startsAt !== null && f.startsAt <= now).sort((x, y) => x.startsAt!.localeCompare(y.startsAt!) || Number(x.taskId !== null) - Number(y.taskId !== null) || x.id - y.id);
+    const reported = this.engine.all("select * from findings where automation_id = ? and gone_at is null and missing_since is null order by id", a.id).map((r) => this.toFinding(r, a));
+    return reported.filter((f) => f.startsAt !== null && f.startsAt <= now).sort((x, y) => x.startsAt!.localeCompare(y.startsAt!) || Number(x.taskId !== null) - Number(y.taskId !== null) || x.id - y.id);
   }
 
   private toFinding(r: Row, a: Automation): Finding {

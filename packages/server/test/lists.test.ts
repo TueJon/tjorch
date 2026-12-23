@@ -120,6 +120,19 @@ describe("lists", () => {
   });
 });
 
+describe("what tasks wait for", () => {
+  it("comes in pages, one entry per condition, and is people's own unless they ask for more", async () => {
+    const { api, engine, create, turn } = await start();
+    const tasks = [1, 2, 3, 4, 5].map((i) => create(`t${i}`, i === 5 ? { person: "kim" } : {}));
+    for (const t of tasks) turn(t.id, { kind: "stuck", reason: `no access ${t.id}` });
+    const first = await api.waits({ limit: 2 });
+    engine.resume(first.items[0]!.tasks[0]!, jo); // its entry is gone; the others stay where they were
+    const rest = await pages((q) => api.waits({ ...q, cursor: q.cursor ?? first.next! }), 2);
+    expect([...first.items, ...rest.flat()].flatMap((w) => w.tasks).sort()).toEqual([1, 2, 3, 4]);
+    expect((await api.waits({ person: "*" })).items.flatMap((w) => w.tasks)).toContain(5);
+  });
+});
+
 describe("commands", () => {
   it("answer with the task and what it waits for, not with its whole history", async () => {
     const { api, create } = await start();
@@ -138,7 +151,7 @@ describe("search", () => {
     turn(invoice.id, { kind: "ask", decision: { question: "Rechnungslauf einschalten?" } });
     automations.create({ schedule: "0 0 1 1 *", goal: "watch", title: "Rechnungslauf nightly", agent: "a", context: { ref: home }, writes: [] }, jo);
     engine.rules.create({ title: "Rechnungslauf neu starten", for: {}, class: "restart", targets: ["billing"] }, jo);
-    const hits = (await api.search("rechn")).items;
+    const hits = (await api.search("rechn", { finished: true })).items;
     expect(new Set(hits.map((h) => h.kind))).toEqual(new Set(["task", "decision", "automation", "rule"]));
     expect(hits).toHaveLength(6);
     expect(hits.findIndex((h) => h.kind === "task" && h.id === invoice.id)).toBeLessThan(hits.findIndex((h) => h.kind === "task" && h.id === mention.id));
@@ -146,7 +159,36 @@ describe("search", () => {
     expect((await api.search("GROSSE")).items).toEqual([]); // ß is no ss
     expect((await api.search("grö")).items).toHaveLength(1);
     expect((await api.search("rechnungslauf", { kind: "rule" })).items).toHaveLength(1);
-    expect((await pages((q) => api.search("rechnungslauf", q), 4)).map((p) => p.length)).toEqual([4, 2]);
+    expect((await pages((q) => api.search("rechnungslauf", { ...q, finished: true }), 4)).map((p) => p.length)).toEqual([4, 2]);
+  });
+
+  it("leaves out what the lists leave out: what is finished, and what is somebody else's", async () => {
+    const { api, engine, create, turn, done } = await start();
+    const [mine, old, kims] = [create("Umzug planen"), create("Umzug bezahlen"), create("Umzug von Kim", { person: "kim" })];
+    done(old!.id);
+    turn(mine!.id, { kind: "ask", decision: { question: "Umzug am Montag?" } });
+    turn(kims!.id, { kind: "ask", decision: { question: "Umzug am Dienstag?" } });
+    engine.rules.create({ title: "Umzug bestellen", for: {}, class: "order", targets: ["van"] }, jo);
+    const found = async (query = {}) => (await api.search("umzug", query)).items.map((h) => `${h.kind} ${h.id}`).sort();
+    expect(await found()).toEqual(["decision 1", "rule 1", `task ${mine!.id}`]);
+    expect(await found({ person: "kim" })).toEqual(["decision 2", `task ${kims!.id}`]);
+    engine.decisions.answer([{ decision: 1, revision: 1, text: "yes" }], jo);
+    engine.rules.setState(1, "revoke", jo);
+    expect(await found()).toEqual([`task ${mine!.id}`]);
+    expect(await found({ finished: true, person: "*" })).toEqual(["decision 1", "decision 2", "rule 1", `task ${mine!.id}`, `task ${old!.id}`, `task ${kims!.id}`]);
+  });
+
+  it("pages through what was found, whatever is added or changes its rank meanwhile", async () => {
+    const { api, create } = await start();
+    for (let i = 1; i <= 7; i++) create(`Bericht ${i}\n${"mit vielen Worten ".repeat(i)}`);
+    const first = await api.search("bericht", { limit: 3 });
+    create("Bericht Bericht Bericht"); // would be the first of all
+    const rest = await pages((q) => api.search("bericht", { ...q, cursor: q.cursor ?? first.next! }), 3);
+    expect([...first.items, ...rest.flat()].map((h) => h.id).sort()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    await expect(api.search("bericht", { limit: 0 })).rejects.toThrow(/from 1 to 200/);
+    await expect(api.search("bericht", { cursor: (await api.tasks({ limit: 1 })).next! })).rejects.toThrow(/another list/);
+    await expect(api.tasks({ limit: 0 })).rejects.toThrow(/from 1 to 200/);
+    await expect(api.events({ after: 0, limit: -1 })).rejects.toThrow(/from 1 to 2000/);
   });
 
   it("takes what is typed as words, never as a query language, and follows changes", async () => {

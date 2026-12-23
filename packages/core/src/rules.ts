@@ -1,9 +1,10 @@
 import { byRule } from "./actors.js";
 import type { Engine } from "./engine.js";
+import { page, type PageRequest } from "./lists.js";
 import { rowToRule, type Row } from "./rows.js";
 import { blank } from "./store.js";
 import { canonical, describeCheck } from "./waits.js";
-import { CommandError, type Action, type Actor, type CheckRef, type Condition, type Decision, type DecisionInput, type NewRule, type Rule, type RuleDraft, type RulePatch, type RuleUse, type Task } from "./types.js";
+import { CommandError, type Action, type Actor, type CheckRef, type Condition, type Decision, type DecisionInput, type NewRule, type Page, type Rule, type RuleDraft, type RulePatch, type RuleUse, type Task } from "./types.js";
 
 /**
  * Standing permissions. A person allows a class of actions on named targets under conditions; when
@@ -140,15 +141,16 @@ export class Rules {
   }
 
   /** What a rule has allowed, newest first. */
-  uses(id: number, limit = 20): RuleUse[] {
-    return this.engine.all("select u.*, d.action, d.question from rule_uses u join decisions d on d.id = u.decision_id where u.rule_id = ? order by u.id desc limit ?", id, limit).map((r) => ({
+  uses(id: number, request: PageRequest = { limit: 20 }): Page<RuleUse> {
+    const row = (r: Row): RuleUse => ({
       id: r.id as number,
       decisionId: r.decision_id as number,
       taskId: r.task_id as number,
       question: r.question as string,
       action: JSON.parse(r.action as string) as Action,
       at: r.at as string,
-    }));
+    });
+    return page(this.engine, { select: "select u.*, d.action, d.question from rule_uses u join decisions d on d.id = u.decision_id", where: [["u.rule_id = ?", id]], order: ["u.id"], row }, request);
   }
 
   /**

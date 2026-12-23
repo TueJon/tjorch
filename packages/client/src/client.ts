@@ -44,6 +44,7 @@ import type {
   ReferenceGroup,
   ReferenceInput,
   Rule,
+  RuleUse,
   RulePatch,
   SearchHit,
   SnoozeInput,
@@ -92,7 +93,7 @@ export class TjorchClient {
   pause = (reason: string, o?: WriteOptions) => this.post<PauseResponse>("/pause", { reason }, o);
   unpause = (of?: string, o?: WriteOptions) => this.post<PauseResponse>("/unpause", { of }, o);
 
-  search = (q: string, filter: PageQuery & { kind?: SearchHit["kind"] } = {}) => this.get<Page<SearchHit>>("/search", { ...filter, q });
+  search = (q: string, filter: PageQuery & { kind?: SearchHit["kind"]; person?: string; finished?: boolean } = {}) => this.get<Page<SearchHit>>("/search", { ...filter, q });
 
   tasks = (query: TaskQuery = {}) => this.get<Page<TaskSummary>>("/tasks", query);
   createTask = (task: CreateTaskRequest, o?: WriteOptions) => this.post<TaskResponse>("/tasks", task, o);
@@ -121,10 +122,11 @@ export class TjorchClient {
   rules = (query: PageQuery & { person?: string; revoked?: boolean } = {}) => this.get<Page<Rule>>("/rules", query);
   rule = (id: number) => this.get<RuleResponse>(`/rules/${id}`);
   draftRule = (rule: NewRule, o?: WriteOptions) => this.post<RuleDraftResponse>("/rules/draft", rule, o);
+  ruleUses = (id: number, query: PageQuery = {}) => this.get<Page<RuleUse>>(`/rules/${id}/uses`, query);
   createRule = (rule: NewRule, o?: WriteOptions) => this.post<RuleResponse>("/rules", rule, o);
   updateRule = (id: number, patch: RulePatch, o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/update`, patch, o);
   ruleCommand = (id: number, command: "pause" | "activate" | "revoke", revision: number, o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/${command}`, { revision }, o);
-  waits = () => this.get<Page<WaitGroup>>("/waits");
+  waits = (query: PageQuery & { person?: string } = {}) => this.get<Page<WaitGroup>>("/waits", query);
 
   session = (id: number) => this.get<SessionResponse>(`/sessions/${id}`);
   takeOver = (sessionId: number, when: "now" | "after_turn" = "after_turn", o?: WriteOptions & { from?: string }) => this.post<TaskResponse>(`/sessions/${sessionId}/takeover`, { when, from: o?.from }, o);

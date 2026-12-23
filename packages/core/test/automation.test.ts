@@ -203,7 +203,7 @@ function probing(extra: object = {}) {
     for (let i = 0; i < n; i++) await s.after(60);
     return s.engine.listTasks().slice(0, s.engine.listTasks().length - before).reverse();
   };
-  const finding = (key: string) => s.automations.findings.list(a).find((f) => f.key === key)!;
+  const finding = (key: string) => s.automations.findings.page(a, { limit: 200 }).items.find((f) => f.key === key)!;
   return { ...s, a, report, hours, finding, done: (taskId: number) => s.turn(taskId, { kind: "done", result: "looked at it" }) };
 }
 

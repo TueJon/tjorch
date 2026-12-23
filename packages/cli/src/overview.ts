@@ -11,7 +11,9 @@ export async function overviewCommand(command: string, args: string[]): Promise<
   const api = client();
   switch (command) {
     case "waits": {
-      const { items } = await api.waits();
+      const items = [];
+      for await (const group of api.all((q) => api.waits(q))) items.push(group);
+      items.sort((x, y) => (x.since < y.since ? -1 : 1));
       if (!items.length) out("nothing is waiting");
       for (const w of items) out(`task${w.tasks.length > 1 ? "s" : ""} ${w.tasks.join(", ")}: ${w.sentence} (since ${w.since})`);
       return 0;
@@ -35,7 +37,8 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       return 0;
     }
     case "search": {
-      const { items } = await api.search(needText(args.join(" "), "what to search for"));
+      const finished = args.includes("--finished");
+      const { items } = await api.search(needText(args.filter((arg) => arg !== "--finished").join(" "), "what to search for"), { finished });
       if (!items.length) out("nothing found");
       for (const hit of items) out(`${hit.kind} ${hit.id}${hit.state ? ` (${hit.state})` : ""}: ${hit.title}\n    ${hit.excerpt.replaceAll("\n", " ")}`);
       return 0;

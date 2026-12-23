@@ -3,7 +3,7 @@ export { openDb } from "./db.js";
 export { Store } from "./store.js";
 export { actorOf, actorText, describeActor, person, service, TJORCH } from "./actors.js";
 export { Attachments } from "./attachments.js";
-export { Lists, type PageRequest, type TaskFilter } from "./lists.js";
+export { Lists, pageLimit, type PageRequest, type TaskFilter } from "./lists.js";
 export { References } from "./references.js";
 export { Decisions } from "./decisions.js";
 export { Rules } from "./rules.js";

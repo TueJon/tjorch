@@ -89,9 +89,10 @@ export class Records extends Store {
   }
 
   /** What tasks hang on right now: one entry per condition, with every task that waits for it. */
-  waitGroups(): WaitGroup[] {
+  waitGroups(person?: string): WaitGroup[] {
     const groups = new Map<string, WaitGroup>();
-    for (const wait of this.all("select * from waits where closed_at is null order by id").map(rowToWait)) {
+    const waits = person === undefined ? this.all("select * from waits where closed_at is null order by id") : this.all("select w.* from waits w join tasks t on t.id = w.task_id where w.closed_at is null and t.person = ? order by w.id", person);
+    for (const wait of waits.map(rowToWait)) {
       const key = waitKey(wait);
       const group = groups.get(key) ?? { key, sentence: wait.sentence, since: wait.createdAt, tasks: [] };
       group.tasks.push(wait.taskId);
