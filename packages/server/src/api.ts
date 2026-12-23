@@ -240,6 +240,7 @@ export function createApi(options: ApiOptions): Server {
     return answer(id(r));
   });
   route("GET", "/locks", (r) => ({ locks: engine.locks({ spaces: seen(r) }) }));
+  route("GET", "/worktrees", async (r) => ({ worktrees: await options.dispatcher().leftWorktrees(seen(r)) }));
   route("GET", "/references", (r) => references.groups({ kind: text(r, "kind"), state: text(r, "state"), finished: r.query.get("finished") === "true", spaces: seen(r) }, paging(r)));
   route("POST", "/references", ({ body, by }) => ({ reference: references.update(body, by) }));
 

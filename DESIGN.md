@@ -140,6 +140,8 @@ answer names the revision that was shown, so it never lands on a question that h
   nothing is sent and the question comes back with what was found.
 - **Rejected.** "Do not do this" closes the task. That is not `done`, and whoever waits for it is told.
 - **Put off.** The person can snooze a question until a time, a task or a check, with a reason.
+- **Asked again.** If the task, or another one of its automation, has had an answer to the same question before, the
+  question shows it.
 - **No answer in time.** The question goes back to the agent, and nothing has been decided.
 - **Only the addressee decides.** Nobody else can answer, put off or change a question, not even another
   person. The addressee, or the operator when they are away, hands it over; that is recorded. A program that
@@ -205,11 +207,14 @@ interface `Docks` in the core exists for tests and is no setting.
 finished, also while it waits, so that nobody builds on work that is not committed. A task that waits for others
 lets those in and comes first again afterwards, but never beside a turn that runs or is being prepared, or a
 person at the terminal of a session. Who starts gets a checkout before anything is prepared and gives it back
-if nothing comes of it. With `worktree` a task gets a git worktree on the branch
-`tjorch/task-<id>` instead, starting from its parent's branch, the default branch or a named base; a worktree
-with uncommitted work is never removed. Before it is made, `origin` is fetched, for 20 seconds at most. If that fails,
-the task starts from what is there and its brief says so. A space can make worktrees the default for its tasks;
-`--in-place` is the exception then. `tjorch locks` shows who keeps which checkout since when, and who waits for it.
+if nothing comes of it. `tjorch locks` shows who keeps which checkout since when, and who waits for it.
+
+With `worktree` a task gets a git worktree on the branch `tjorch/task-<id>` instead, starting from its parent's
+branch, the default branch or a named base. Before it is made, `origin` is fetched, for 20 seconds at most; if that
+fails, the task starts from what is there and its brief says so. A space can make worktrees the default for its
+tasks, and `--in-place` is the exception then. When a task ends its worktree goes, and its branch once all of it is
+in the default branch. What git cannot recognise stays: a branch that was squashed, and a worktree with files that
+are not committed, which `tjorch worktrees` lists.
 
 ## What starts, and when
 

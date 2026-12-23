@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -458,10 +458,36 @@ describe("worktrees", () => {
     expect(checkout).toMatchObject({ checkout: repo, path: join(root, "worktrees", `task-${one.id}`, "repo"), branch: `tjorch/task-${one.id}` });
     expect(engine.currentSession(one.id)!.cwd).toBe(join(checkout!.path, "api")); // the same place, in the worktree
     expect(renderBrief(engine.briefData(engine.activeTurn(one.id)!.id), checkouts.of(one))).toContain(`- ${checkout!.path}, your own worktree of ${repo} on the branch tjorch/task-${one.id}`);
+    git("-C", checkout!.path, "commit", "-q", "--allow-empty", "-m", "the work");
     finish(one.id);
     await until(() => !existsSync(checkout!.path), "the release");
-    expect(git("branch", "--list", "tjorch/*")).toContain(`tjorch/task-${one.id}`);
+    expect(git("branch", "--list", "tjorch/*")).toContain(`tjorch/task-${one.id}`); // it is nowhere else yet
     finish(two.id);
+    await until(() => !git("branch", "--list", "tjorch/*").includes(`tjorch/task-${two.id}`), "the end of a branch without work of its own");
+  });
+
+  it("and their branches go later as well, once the work is committed and merged", async () => {
+    const { engine, repo, git, create, make, checkouts, prepare } = repository();
+    const [merged, open, dirty] = [create(), create(), create()];
+    for (const task of [merged, open, dirty]) {
+      const { path } = await prepare(task);
+      git("-C", path, "commit", "-q", "--allow-empty", "-m", `work of ${task.id}`);
+    }
+    const { path } = checkouts.of(dirty)[0]!;
+    writeFileSync(join(path, "new.txt"), "not committed");
+    for (const task of [merged, open, dirty]) engine.close(task.id, null, jo);
+    git("merge", "-q", "--no-edit", `tjorch/task-${merged.id}`, `tjorch/task-${dirty.id}`);
+    const dispatcher = make();
+    const branches = () => git("branch", "--list", "--format=%(refname:short)", "tjorch/*").split("\n");
+    await dispatcher.tidy();
+    expect(branches()).toEqual([`tjorch/task-${open.id}`, `tjorch/task-${dirty.id}`]);
+    expect(await dispatcher.leftWorktrees()).toEqual([{ task: { id: dirty.id, title: "g" }, path, branch: `tjorch/task-${dirty.id}`, uncommitted: 1 }]);
+    expect(await dispatcher.leftWorktrees(["somewhere else"])).toEqual([]);
+    rmSync(join(path, "new.txt"));
+    await dispatcher.tidy();
+    expect(await dispatcher.leftWorktrees()).toEqual([]);
+    expect(branches()).toEqual([`tjorch/task-${open.id}`]);
+    expect(existsSync(repo)).toBe(true);
   });
 
   it("start from the default branch, the parent's branch or a named base, never from what happens to be checked out", async () => {

@@ -6,7 +6,7 @@ const STORED = {
   tasks: { docks: "array", writes: "array", closed: "object", pending: "object" },
   turns: { ending: "object", failure: "object" },
   waits: { check_args: "object", evidence: "object" },
-  decisions: { options: "array", evidence: "object", premise: "object", changed: "object", snooze: "object", answer: "object" },
+  decisions: { options: "array", evidence: "object", premise: "object", changed: "object", snooze: "object", answer: "object", earlier: "object" },
   automations: { docks: "array", writes: "array", probe: "array", error: "object" },
   automation_runs: { event: "object" },
   accounts: { credits: "object", trouble: "object" },

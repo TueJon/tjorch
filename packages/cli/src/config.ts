@@ -5,7 +5,7 @@ import { parse } from "smol-toml";
 import { accountsProblem, adapterOf, TEXT_LIMITS, type AccountConfig, type AgentConfig } from "@tjorch/core";
 import { UsageError } from "./context.js";
 
-/** Every setting with its default. A budget of 0 and `keepEventsDays = 0` mean "no limit". */
+/** Every setting with its default. A budget of 0, `keepEventsDays = 0` and `keepFilesDays = 0` mean "no limit". */
 const DEFAULTS = {
   port: 4580,
   host: "127.0.0.1",
@@ -20,6 +20,7 @@ const DEFAULTS = {
   waitHours: 24,
   personWaitHours: 168,
   keepEventsDays: 0,
+  keepFilesDays: 0,
 
   checkIntervalSeconds: 30,
   passEnv: [] as string[],
@@ -34,7 +35,7 @@ const DEFAULTS = {
 };
 
 type Settings = typeof DEFAULTS;
-export type Config = Omit<Settings, "turnBudget" | "tokenBudget" | "keepEventsDays"> & Record<"turnBudget" | "tokenBudget" | "keepEventsDays", number | null>;
+export type Config = Omit<Settings, "turnBudget" | "tokenBudget" | "keepEventsDays" | "keepFilesDays"> & Record<"turnBudget" | "tokenBudget" | "keepEventsDays" | "keepFilesDays", number | null>;
 
 const DEFAULT_CONFIG = `# tjorch configuration
 
@@ -49,6 +50,7 @@ holdSeconds = 8            # an answer can be taken back this long before it tak
 waitHours = 24             # deadline of a wait that names none
 personWaitHours = 168      # an unanswered question goes back to the agent, and other things that wait for you are brought up again, after this long
 keepEventsDays = 0         # delete events older than this; 0 = keep them all
+keepFilesDays = 0          # delete the output and the attachments of a task this long after its end; 0 = keep them all
 # person = "jo"            # who you are in the records; default: your user name on this machine
 # dock = "work"            # the dock your tasks start in; needed only if there are several (\`tjorch docks\` lists them, or \`dock list\`)
 defaultAgent = "claude"
@@ -156,5 +158,5 @@ export function readConfig(raw: Record<string, unknown>): Config {
   }
   if (raw.defaultAgent === undefined) config.defaultAgent = names[0] ?? config.defaultAgent;
   else if (!names.includes(config.defaultAgent)) throw new UsageError(`config.toml: defaultAgent is "${config.defaultAgent}", but there is no [agents.${config.defaultAgent}]`);
-  return { ...config, turnBudget: config.turnBudget || null, tokenBudget: config.tokenBudget || null, keepEventsDays: config.keepEventsDays || null };
+  return { ...config, turnBudget: config.turnBudget || null, tokenBudget: config.tokenBudget || null, keepEventsDays: config.keepEventsDays || null, keepFilesDays: config.keepFilesDays || null };
 }

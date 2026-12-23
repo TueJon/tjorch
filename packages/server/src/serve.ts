@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, Agents, Automations, Checkouts, Checks, Dispatcher, Engine, Inquiries, OutputHub, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type Docks } from "@tjorch/core";
+import { Accounts, Agents, Automations, Checkouts, Checks, Dispatcher, Engine, Inquiries, OutputHub, forgetFiles, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type Docks } from "@tjorch/core";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
@@ -41,6 +41,8 @@ export interface ServeOptions {
   texts?: Partial<TextLimits>;
   /** Events older than this are deleted. Default: none are. */
   keepEventsDays?: number | null;
+  /** The output of the turns and the attachments go this long after the end of their task. Null, the default: never. */
+  keepFilesDays?: number | null;
   /** Deadline of a wait that names none: 24 hours, and a week where a person has to act. */
   waitHours?: number;
   personWaitHours?: number;
@@ -217,7 +219,13 @@ export async function serve(options: ServeOptions): Promise<Running> {
     killGraceMs: options.run?.killGraceMs,
     log,
     onTick: () => {
-      if (Date.now() - prunedAt > 3_600_000) (prunedAt = Date.now()), engine.prune(options.keepEventsDays ?? null);
+      if (Date.now() - prunedAt > 3_600_000) {
+        prunedAt = Date.now();
+        engine.prune(options.keepEventsDays ?? null);
+        const failed = (err: Error) => log(`not everything that is over could be removed: ${err.message}`);
+        dispatcher.tidy().catch(failed);
+        if (options.keepFilesDays) forgetFiles(engine, { turns: join(options.dataDir, "turns"), attachments: join(options.dataDir, "attachments") }, options.keepFilesDays).catch(failed);
+      }
       if (Date.now() - sweptAt > 60_000) (sweptAt = Date.now()), authentication.people.sweep();
       checks.poll();
       automations.runDue();

@@ -6,7 +6,7 @@ import { describeLock } from "./print.js";
 import { quotasCommand, usageCommand } from "./usage.js";
 import { AGENT_ONLY, client, inTurn, needText, out, UsageError } from "./context.js";
 
-export const OVERVIEW = ["agents", "waits", "locks", "docks", "status", "usage", "quotas", "events", "release", "pause", "unpause", "search", "references"];
+export const OVERVIEW = ["agents", "waits", "locks", "worktrees", "docks", "status", "usage", "quotas", "events", "release", "pause", "unpause", "search", "references"];
 
 /** Commands of one word: what is going on, all in all. */
 export async function overviewCommand(command: string, args: string[]): Promise<number> {
@@ -25,6 +25,12 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       const { locks } = await api.locks();
       if (!locks.length) out("no checkout is locked");
       for (const l of locks) out(`task ${l.task.id} (${l.task.state}) "${l.task.title}" keeps ${describeLock(l)}`);
+      return 0;
+    }
+    case "worktrees": {
+      const { worktrees } = await api.worktrees();
+      if (!worktrees.length) out("no finished task has left a worktree");
+      for (const w of worktrees) out(`task ${w.task.id} "${w.task.title}" left ${w.path} on ${w.branch}, ${w.uncommitted} file${w.uncommitted === 1 ? "" : "s"} not committed`);
       return 0;
     }
     case "docks": {

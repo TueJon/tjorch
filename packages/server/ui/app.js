@@ -181,6 +181,7 @@ async function taskView(id) {
       d.changed && h("div", { class: "text" }, `You had answered this. Then something changed: ${JSON.stringify(d.changed.evidence)}`),
       h("strong", null, d.title),
       h("div", { class: "text" }, d.background),
+      d.earlier && h("div", { class: "text" }, `The same was asked before. ${d.earlier.by.id} said ${ago(d.earlier.at)}: ${d.earlier.answer}`),
       d.details && fold(`decision ${d.id}`, "Details", d.details),
       d.evidence && evidenceBlock(d.evidence),
       d.answer

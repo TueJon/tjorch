@@ -199,6 +199,8 @@ export interface Decision {
   revision: number;
   /** Why the question came back although it had been answered. */
   changed: { at: string; evidence: unknown; answer: Answer } | null;
+  /** The latest answer to the same question, asked before by this task or another one of its automation. */
+  earlier: { decision: number; at: string; by: Actor; answer: string } | null;
   snooze: Snooze | null;
   answer: Answer | null;
   askedAt: string;
@@ -395,6 +397,15 @@ export interface Lock {
   since: string;
   /** The queued tasks that want to change something there. */
   waiting: number[];
+}
+
+/** A worktree that outlived its task, because there is something in it that is not committed. */
+export interface LeftWorktree {
+  task: { id: number; title: string };
+  path: string;
+  branch: string;
+  /** How many files are not committed. */
+  uncommitted: number;
 }
 
 /** Where a task really writes. */

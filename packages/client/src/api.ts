@@ -27,6 +27,7 @@ import type {
   Entry,
   Finding,
   InstructionsText,
+  LeftWorktree,
   Lock,
   Message,
   NewAutomation,
@@ -244,6 +245,11 @@ export interface TaskDetail extends TaskResponse {
 /** GET /locks: the checkouts tasks of your spaces keep for themselves, the oldest first */
 export interface LocksResponse {
   locks: Lock[];
+}
+
+/** GET /worktrees: those that outlived their tasks. They go by themselves once everything in them is committed or thrown away */
+export interface WorktreesResponse {
+  worktrees: LeftWorktree[];
 }
 
 /** GET /spaces: those you are a member of, your own first */

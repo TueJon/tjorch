@@ -328,7 +328,8 @@ a session can type in it. Programs answer nothing.
 
 Everything lives in `~/.tjorch` (or `$TJORCH_HOME`): `tjorch.db`, `config.toml`, `operator-token`, the output
 of the turns, attachments, worktrees, the plugins you added, and the first dock if tjorch made it. agentdock
-keeps the list of docks in `~/.config/agentdock`. Back up the directory while the server is stopped.
+keeps the list of docks in `~/.config/agentdock`. Nothing of that is deleted unless you say so: `keepFilesDays` in
+`config.toml` removes output and attachments that long after the end of their task, `keepEventsDays` old events. Back up the directory while the server is stopped.
 
 ## Development
 

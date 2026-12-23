@@ -1,4 +1,4 @@
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { outputOf } from "./user.js";
 import { CommandError, type Checkout, type Task, type Write, type WriteInput } from "./types.js";
@@ -6,6 +6,8 @@ import { CommandError, type Checkout, type Task, type Write, type WriteInput } f
 /** Git in a directory, run by the user the agent runs as: what it creates belongs to them. */
 type Git = (dir: string, ...args: string[]) => Promise<string>;
 const gitOf = (user: string | null): Git => async (dir, ...args) => (await outputOf(user, "git", ["-C", dir, ...args])).trim();
+/** Whether something is at a path, also one the server itself is not allowed into. */
+const isThere = (git: Git, path: string): Promise<boolean> => git(path, "rev-parse", "--git-dir").then(() => true, () => existsSync(path));
 const exists = (git: Git, dir: string, ref: string): Promise<boolean> => git(dir, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`).then(() => true, () => false);
 
 /** The canonical path, so two spellings of one directory cannot be taken for two. */
@@ -100,7 +102,7 @@ export class Checkouts {
     if (user !== null && task.writes.some((w) => w.worktree)) mkdirSync(this.root, { recursive: true }), chmodSync(this.root, 0o1777);
     for (const { checkout, path, branch, base } of this.of(task)) {
       if (branch === null) continue;
-      if (await git(path, "rev-parse", "--git-dir").then(() => true, () => existsSync(path))) {
+      if (await isThere(git, path)) {
         // A directory with the right name is not enough: it has to be this repository's worktree on this task's branch.
         const [head, common, own] = await Promise.all([git(path, "rev-parse", "--abbrev-ref", "HEAD"), git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"), git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")]).catch(() => []);
         if (head !== branch || !common || common !== own) throw new Error(`${path} exists but is not the worktree of this task (branch ${branch} of ${checkout}); move it away`);
@@ -125,7 +127,8 @@ export class Checkouts {
     }
     if (task.parentId !== null && (await exists(git, checkout, `refs/heads/${branchOf(task.parentId)}`))) return branchOf(task.parentId);
     await fetch();
-    for (const ref of ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"]) if (await exists(git, checkout, ref)) return ref;
+    const main = await this.mainOf(git, checkout);
+    if (main) return main;
     throw new Error(`${checkout} has no default branch (origin/HEAD, main or master); name the base of the worktree`);
   }
 
@@ -154,13 +157,51 @@ export class Checkouts {
     }
   }
 
-  /** Removes the task's worktrees. Not by force: one with uncommitted work stays, and git says why. The branches always stay. */
+  /** The branch or commit the work of the repository comes together in; null if there is none. */
+  private async mainOf(git: Git, checkout: string): Promise<string | null> {
+    for (const ref of ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"]) if (await exists(git, checkout, ref)) return ref;
+    return null;
+  }
+
+  /**
+   * Removes the branches of finished tasks whose commits are all in the default branch by now. What was squashed
+   * there is another commit to git, so such a branch stays. So does one whose worktree is still there.
+   */
+  async forgetMerged(checkout: string, isFinished: (taskId: number) => boolean, user: string | null = null): Promise<void> {
+    const git = gitOf(user);
+    const main = await this.mainOf(git, checkout);
+    if (!main) return;
+    const merged = await git(checkout, "for-each-ref", `--merged=${main}`, "--format=%(refname:short)%(worktreepath)", "refs/heads/tjorch/");
+    for (const branch of merged.split("\n")) {
+      const id = /^tjorch\/task-(\d+)$/.exec(branch)?.[1];
+      if (id && isFinished(Number(id))) await git(checkout, "branch", "-D", branch);
+    }
+  }
+
+  /** The tasks that have worktrees on this machine. */
+  tasksWithWorktrees(): number[] {
+    if (!existsSync(this.root)) return [];
+    return readdirSync(this.root).flatMap((name) => /^task-(\d+)$/.exec(name)?.[1] ?? []).map(Number).sort((a, b) => a - b);
+  }
+
+  /** The worktrees of a task that are there, with the number of files that are not committed. */
+  async worktrees(task: Pick<Task, "id" | "writes">, user: string | null = null): Promise<Array<{ path: string; branch: string; uncommitted: number }>> {
+    const git = gitOf(user);
+    const found = [];
+    for (const { path, branch } of this.of(task)) if (branch !== null && (await isThere(git, path))) found.push({ path, branch, uncommitted: (await git(path, "status", "--porcelain")).split("\n").filter(Boolean).length });
+    return found;
+  }
+
+  /** Removes the task's worktrees. Not by force: one with uncommitted work stays, and git says why. */
   async release(task: Task, user: string | null = null): Promise<void> {
     const git = gitOf(user);
+    const dir = join(this.root, `task-${task.id}`);
+    if (!existsSync(dir)) return;
     for (const { checkout, path, branch } of this.of(task)) {
-      if (branch !== null && existsSync(join(this.root, `task-${task.id}`))) await git(checkout, "worktree", "remove", path);
+      if (branch !== null && (await isThere(git, path))) await git(checkout, "worktree", "remove", path);
       this.outdated.delete(path);
     }
+    await outputOf(user, "rmdir", [dir]);
   }
 }
 

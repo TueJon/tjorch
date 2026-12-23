@@ -22,6 +22,7 @@ import {
   type LoggedInResponse,
   type LoginResponse,
   type LocksResponse,
+  type WorktreesResponse,
   type MessageResponse,
   type NewAttachment,
   type OutputResponse,
@@ -172,6 +173,7 @@ export class TjorchClient {
   snooze = (decisions: number[], until: SnoozeInput, o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/snooze", { ...until, decisions }, o);
   unsnooze = (decisions: number[], o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/unsnooze", { decisions }, o);
   reviseDecision = (id: number, patch: ReviseDecisionRequest, o?: WriteOptions) => this.post<{ decision: Decision }>(`/decisions/${id}/revise`, patch, o);
+  worktrees = () => this.get<WorktreesResponse>("/worktrees");
   locks = () => this.get<LocksResponse>("/locks");
   waits = (query: PageQuery & { person?: string; space?: string } = {}) => this.get<Page<WaitGroup>>("/waits", query);
 

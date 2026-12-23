@@ -21,6 +21,7 @@ export { MARKER, endMarked, insistEnded, newMarker, signalMarked, supervise, typ
 export { insist, within } from "./patience.js";
 export { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 export { OutputHub, Recorder, readEntries, turnOutputFile } from "./output.js";
+export { forgetFiles } from "./cleanup.js";
 export { Checkouts, canonicalDirectory, startDirectory } from "./checkouts.js";
 export { Checks, type CheckResult, type ChecksOptions } from "./checks.js";
 export type { Argv, CheckProvider } from "@tjorch/plugin-api";

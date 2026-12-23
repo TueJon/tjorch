@@ -103,6 +103,7 @@ export function rowToDecision(r: Row): Decision {
     until: r.until as string,
     revision: r.revision as number,
     changed: json(r.changed),
+    earlier: json(r.earlier),
     snooze,
     answer,
     askedAt: r.asked_at as string,
