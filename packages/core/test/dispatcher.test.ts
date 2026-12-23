@@ -336,6 +336,24 @@ describe("what happens while a start is being prepared", () => {
     expect(engine.locks().map(({ path, task }) => [path, task.id]).sort()).toEqual([[ws("from"), other.id], [ws("to"), task.id]]);
   });
 
+  it("a database that does not take the start is no failure of the task either: it starts as soon as that works, and leaves its checkout alone until then", async () => {
+    const { engine, make, create, started, release, begun } = preparing();
+    const task = create("x");
+    const [claim, leave] = [engine.claim.bind(engine), engine.leaveCheckouts.bind(engine)];
+    const busy = (times: number) => () => {
+      if (times-- > 0) throw new CommandError("busy", "another program is writing");
+    };
+    const [claims, leaves] = [busy(2), busy(1)];
+    engine.claim = (...args) => (claims(), claim(...args));
+    engine.leaveCheckouts = (id) => (leaves(), leave(id));
+    await make().start();
+    await begun();
+    release();
+    await until(() => started.length === 1, "the start");
+    expect(engine.listTurns(task.id)).toHaveLength(1);
+    expect(engine.events({ taskId: task.id }).map((e) => e.kind)).not.toContain("task.waiting");
+  });
+
   it("a task that is given to another agent is started with that one, and its turn says so", async () => {
     const { engine, make, create, started, release, begun } = preparing();
     const task = create("x");

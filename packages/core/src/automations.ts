@@ -6,7 +6,8 @@ import type { Engine } from "./engine.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { Findings, parseReports, type Report } from "./findings.js";
 import { inSpaces, page, type PageRequest } from "./lists.js";
-import { insist } from "./patience.js";
+import { databaseFails } from "./mend.js";
+import { insist, untilStored } from "./patience.js";
 import { newMarker, supervise, type Supervised } from "./process.js";
 import { checkText, cut } from "./texts.js";
 import { rowToAutomation, rowToTask, type Row } from "./rows.js";
@@ -384,26 +385,27 @@ export class Automations {
 
   private async execute(a: Automation, runId: number, by: Actor): Promise<AutomationRun> {
     const event = this.getRun(runId, by).event;
+    const end = (outcome: AutomationOutcome, r: Parameters<Automations["finish"]>[4]) => untilStored("the end of a run could not be stored", () => this.finish(a, runId, by, outcome, r));
     if (!a.probe) {
-      if (event) return this.finish(a, runId, by, "task", { event });
+      if (event) return end("task", { event });
       // Without a probe nothing tells one run's work from the next one's. A run while the last task is still at work would only pile up.
       const last = this.engine.one("select id, space_id from tasks where automation_id = ? and run_id is not null and finished_at is null limit 1", a.id);
       if (last) {
         const wait = this.engine.activeWait(last.id as number);
-        return this.finish(a, runId, by, "skipped", { output: `task ${last.id} of an earlier run is not finished yet${wait && last.space_id === a.space ? `; it waits for ${wait.sentence}` : ""}` });
+        return end("skipped", { output: `task ${last.id} of an earlier run is not finished yet${wait && last.space_id === a.space ? `; it waits for ${wait.sentence}` : ""}` });
       }
-      return this.finish(a, runId, by, "task", {});
+      return end("task", {});
     }
     const probe = await this.probe(a, runId, event).catch((err: Error) => ({ stdout: "", error: err.message }));
     if (!probe) return this.getRun(runId, by);
-    if (probe.error !== null) return this.finish(a, runId, by, "error", { output: probe.error.slice(-MAX_OUTPUT) });
+    if (probe.error !== null) return end("error", { output: probe.error.slice(-MAX_OUTPUT) });
     let reports: Report[];
     try {
       reports = parseReports(probe.stdout);
     } catch (err) {
-      return this.finish(a, runId, by, "error", { output: (err as Error).message });
+      return end("error", { output: (err as Error).message });
     }
-    return this.finish(a, runId, by, "quiet", { reports, event });
+    return end("quiet", { reports, event });
   }
 
   /** How many of its latest runs were left out, one after the other. */
@@ -426,7 +428,7 @@ export class Automations {
     let printed = 0;
     let stopped: string | null = null;
     // Stored before it starts, so that a later server finds and ends it.
-    this.engine.run("update automation_runs set marker = ? where id = ?", marker, runId);
+    await untilStored("the start of a probe could not be stored", () => void this.engine.run("update automation_runs set marker = ? where id = ?", marker, runId));
     const probe = supervise({
       command: command!, args, marker, stdin: null, killGraceMs: PROBE_GRACE_MS,
       cwd: this.engine.docks.find(this.engine.spaces.get(a.space).dock)?.directory ?? null,
@@ -475,6 +477,7 @@ export class Automations {
           if (due.length > now.length) output = `${due.length - now.length} more findings wait for the next run; one run creates at most ${now.length} tasks`;
         }
       } catch (err) {
+        if (databaseFails(err)) throw err;
         outcome = "error";
         output = `the task could not be created: ${(err as Error).message}`;
       }

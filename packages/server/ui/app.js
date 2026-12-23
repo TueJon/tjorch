@@ -62,11 +62,12 @@ async function api(method, path, body) {
   const token = localStorage.getItem(TOKEN_KEY); // none behind a login of its own
   if (token) headers.authorization = `Bearer ${token}`;
   if (method !== "GET") headers["idempotency-key"] = crypto.randomUUID();
-  const res = await fetch(`/api/v1${path}`, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let res;
+  for (const wait of [500, 2000, 0]) {
+    res = await fetch(`/api/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    if (res.status !== 503 || !wait) break; // 503: another program is writing to the database, and nothing was changed
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
   if (res.status === 401 && path !== "/login") localStorage.removeItem(TOKEN_KEY); // a token that is not the right one any more
   if (res.status === 401) throw Object.assign(new Error("unauthorized"), { unauthorized: true });
   const data = await res.json();

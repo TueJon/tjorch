@@ -120,7 +120,8 @@ api.onEvent(async (event) => {
 A plugin hears every event of every space, one after the other in the order they happened, from the moment it was added.
 TJorch remembers how far it has come, also while the server is down. An event counts as handled when the
 handler returns. If it throws or takes longer than a minute, the same event comes again after 15 seconds; after five
-tries it is set aside, and `plugin.failed` says so. So throw when something did not work, and expect an event twice: the
+tries it is set aside, and `plugin.failed` says so. That the database could not be written to for a moment is not one
+of these tries. So throw when something did not work, and expect an event twice: the
 `event.id` stays the same.
 
 `tjorch events --follow` shows what there is. The ones used most:
@@ -154,6 +155,8 @@ api.onEvent((event) => {
 ```
 
 What `api.tasks` does is recorded as done by the plugin, a service. A service cannot answer questions.
+While another program writes to the database, a command throws an error with the code `busy` and has changed nothing. In a
+handler let that pass, and the event comes again; elsewhere try again later.
 
 | Command | |
 |---|---|

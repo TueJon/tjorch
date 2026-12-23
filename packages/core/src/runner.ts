@@ -1,7 +1,7 @@
 import type { AccountReading, AgentConfig, OutputParser } from "./adapters/types.js";
 import type { ClaimedTurn, Engine, TurnOutcome } from "./engine.js";
 import { Recorder, type OutputHub } from "./output.js";
-import { insist } from "./patience.js";
+import { insist, untilStored } from "./patience.js";
 import { signalExitCode, supervise, type endMarked, type ProcessEnd } from "./process.js";
 import type { Failure, TurnExit } from "./types.js";
 import { inWords } from "./words.js";
@@ -100,19 +100,17 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
   const killGraceMs = ctx.killGraceMs ?? 10_000;
   let known = ""; // what the engine has been told about session and usage
 
-  /** Passes on what the parser has learned. If the database does not take it now, it is told again later. */
-  const report = () => {
+  /** Passes on what the parser has learned. */
+  const tell = () => {
     const facts = { nativeId: parser.nativeId, usage: parser.usage, contextTokens: parser.contextTokens, quotas: parser.quotas ?? [], credits: parser.credits };
     if (JSON.stringify(facts) === known) return;
-    try {
-      if (facts.quotas.length || facts.credits) ctx.onAccount?.(facts);
-      const { overBudget } = engine.noteProgress(turn.id, facts);
-      known = JSON.stringify(facts);
-      if (overBudget) interrupt({ exit: "failed", why: overBudget, failure: { kind: "budget" } });
-    } catch (err) {
-      log(`turn ${turn.id}: progress not stored: ${(err as Error).message}`);
-    }
+    if (facts.quotas.length || facts.credits) ctx.onAccount?.(facts);
+    const { overBudget } = engine.noteProgress(turn.id, facts);
+    known = JSON.stringify(facts);
+    if (overBudget) interrupt({ exit: "failed", why: overBudget, failure: { kind: "budget" } });
   };
+  /** While the agent works. If the database does not take it now, it is told again with the next line. */
+  const report = () => attempt(tell);
 
   const agent = supervise({
     ...launch,
@@ -165,7 +163,7 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
       if (ran >= timeout) interrupt({ exit: "failed", why: `timed out after ${timeout / MINUTE} minutes`, failure: { kind: "timeout" } });
       else if (silent >= stopAfter && errorsSince > 1) interrupt({ exit: "failed", ...because(`nothing but errors for ${stopAfter / MINUTE} minutes`, lastError), failure: { kind: "transient" } });
       else if (silent >= stopAfter) interrupt({ exit: "failed", why: `the agent printed nothing for ${stopAfter / MINUTE} minutes`, failure: { kind: "silence" } });
-      if (silent >= warnAfter !== warned) attempt(() => engine.noteSilence(turn.id, lastSignAt.toISOString(), (warned = silent >= warnAfter)));
+      if (silent >= warnAfter !== warned) attempt(() => (engine.noteSilence(turn.id, lastSignAt.toISOString(), silent >= warnAfter), (warned = silent >= warnAfter)));
       attempt(() => parser.refresh?.());
       report();
     },
@@ -183,7 +181,7 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
     clearInterval(watch);
     clearTimeout(leaving);
     attempt(() => parser.refresh?.());
-    report();
+    await untilStored(`what turn ${turn.id} has used could not be stored`, tell, log).catch((err: Error) => log(`turn ${turn.id}: ${err.message}`));
     // The turn counts as ended only once its output is on disk, so whoever reads it next sees all of it.
     await recorder.close();
     await settle(engine, turn.id, { ...outcome(end, stop, parser, launch.command, lastError || lastLine), nativeId: parser.nativeId, usage: parser.usage, contextTokens: parser.contextTokens }, log);

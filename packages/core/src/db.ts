@@ -625,8 +625,6 @@ export function openDb(path: string, beforeMigration?: (db: DatabaseSync, schema
       throw err;
     }
   }
-  // At the start there is time to wait for another program that writes. Later everything stands still meanwhile, and whatever was refused is tried again.
-  db.exec("pragma busy_timeout = 250");
   return db;
 }
 

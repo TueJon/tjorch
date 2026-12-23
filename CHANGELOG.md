@@ -16,7 +16,8 @@ What is there:
 - A command line, an HTTP API with a client for TypeScript, a small web UI, a terminal to take a session over.
 - People with passwords or a login of your own, and plugins.
 - What goes wrong stays where it belongs: an account whose login, bill or quota is refused holds its tasks and needs one word
-  from you (`tjorch release`), and a record that cannot be read stops no other task.
+  from you (`tjorch release`), and a record that cannot be read stops no other task. While another program writes to the
+  database, a request can simply be repeated, and nothing the server has to write itself is lost.
 - Checkouts that are locked for one task, or git worktrees that start from what is new at `origin`, are there again when a
   task is reopened, and go afterwards unless something in them is nowhere else (`tjorch locks`, `tjorch worktrees`).
 - Turns and probes that end with everything they started, whose output is limited, and whose time stands still while the

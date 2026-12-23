@@ -270,6 +270,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
   };
   for (const event of mistakes) process.on(event, uncaught);
   await plugins.start();
+  // So far there was time to wait for another program that writes. From now on everything would stand still meanwhile, and whatever is refused is tried again.
+  db.exec("pragma busy_timeout = 250");
   if (!authentication.kind) log(`nobody but the operator can log in: config.toml names "${login}" as the login, and no plugin of that name provides one`);
   await dispatcher.start();
   terminals.ready();

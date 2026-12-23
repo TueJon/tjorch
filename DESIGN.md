@@ -95,9 +95,13 @@ trying; other tasks go on. What clears its own environment and leaves its proces
 task apart from the others; where it fails, that task goes to a person with the reason. A stored value that cannot be
 read (after a mistake in an earlier version, or an edit by hand) is emptied when the server starts or as soon as it is
 in the way. The event `record.mended` keeps what stood there, and the task goes to a person once with all of it. That also holds for
-what a migration finds in a database from before. A pause that cannot be read stays a pause that anyone may lift: somebody had a reason. If the database itself does not answer, nobody is asked
-and everything is tried again; as the server stands still while it waits for another program that writes, it waits for a
-quarter of a second each time.
+what a migration finds in a database from before. A pause that cannot be read stays a pause that anyone may lift: somebody had a reason.
+
+**The database may not answer.** Another program writes to it, or the disk is full. No task goes to a person for that.
+As the server stands still while it waits for another program, it waits for a quarter of a second each time. A
+request is refused then (`busy`), has changed nothing and can be repeated with its key; the client does that by itself
+for some seconds. What nobody would ask for again is tried until it is stored: the end of a turn, of a terminal or of
+a probe, a login, how far a plugin has come.
 
 **A task with unfinished children** is done only if the agent says why they go on without it. Whoever closes one, or
 rejects its question, is asked once whether all that was created from it is closed too.

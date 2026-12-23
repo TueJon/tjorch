@@ -12,10 +12,11 @@ import { turnOutputFile, type OutputHub } from "./output.js";
 import type { DockRequest } from "./docks.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { endMarked } from "./process.js";
+import { databaseFails } from "./mend.js";
 import { finished } from "./records.js";
 import { runTurn, settle, type RunningTurn } from "./runner.js";
 import type { LeftWorktree, Task } from "./types.js";
-import { insist, within } from "./patience.js";
+import { insist, untilStored, within } from "./patience.js";
 import { checkUser } from "./user.js";
 
 export interface DispatcherOptions {
@@ -335,7 +336,7 @@ export class Dispatcher {
       // All that was known when the start began has to hold in this moment, in which the turn begins: nothing waits between the two.
       const accountIsFree = this.options.accounts.refusal(account.account, this.running(account.account) - 1) === null;
       if (this.mayStart() && accountIsFree) claim = this.engine.claim(task.id, { revision: task.revision, adapter: adapter.id, account: account.account, sharedWith, model, cwd, user });
-      if (!claim) return this.notNow(task);
+      if (!claim) return await this.notNow(task);
       const resume = claim.turn.mode === "resume" ? claim.session.nativeId : null;
       const brief = renderBrief(this.engine.briefs.of(claim.turn.id), this.options.checkouts.of(task), { binDir: this.options.binDir, user });
       const headless = adapter.headless(config, { brief, resume, model });
@@ -363,8 +364,7 @@ export class Dispatcher {
       const message = err instanceof Error ? err.message : String(err);
       try {
         if (claim) await settle(this.engine, claim.turn.id, { exit: "failed", diagnostic: `could not start: ${message}` }, this.options.log);
-        else if (this.stopping || this.engine.getTask(task.id).revision !== task.revision) return this.notNow(task);
-        else this.engine.failStart(task.id, message);
+        else return await this.notNow(task, databaseFails(err) ? null : message);
       } catch (inner) {
         this.options.log?.(`task ${task.id} could not be parked: ${inner instanceof Error ? inner.message : inner}`); // it is still queued; the next tick tries again
       }
@@ -374,11 +374,16 @@ export class Dispatcher {
 
   /**
    * The start of a turn comes to nothing, because something has changed while it was prepared: the server stops, all is
-   * paused, the account is held, or somebody has moved, stopped, closed the task or given it to another agent.
-   * If it is still queued, the next tick begins anew with what holds then.
+   * paused, the account is held, the database does not answer, or somebody has moved, stopped, closed the task or given
+   * it to another agent. If it is still queued, the next tick begins anew with what holds then. Only a task that cannot
+   * start as it is goes to a person, with `why`.
    */
-  private notNow(task: Task): void {
-    this.engine.leaveCheckouts(task.id);
+  private async notNow(task: Task, why: string | null = null): Promise<void> {
+    await untilStored(`the start of task ${task.id} could not be taken back`, () => {
+      const isAsItWas = !this.stopping && this.engine.getTask(task.id).revision === task.revision;
+      if (why !== null && isAsItWas) this.engine.failStart(task.id, why);
+      else this.engine.leaveCheckouts(task.id);
+    }, this.options.log);
     this.slots.delete(task.id);
     if (finished(this.engine.getTask(task.id))) void this.release(task.id);
   }

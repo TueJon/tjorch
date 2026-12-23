@@ -66,6 +66,8 @@ import type { AnswerInput, AnswerRef, ChildTask, EndTurn, NewAttachment, NewAuto
 
 /** The server says something at least every 25 seconds. A connection that is silent for longer than this is none any more. */
 const SILENCE_MS = 60_000;
+/** How long to wait before a server whose database is busy is asked again, each time. */
+const BUSY_MS = [250, 500, 1000, 2000, 4000];
 /** How long to wait before a stream that broke is opened again: at first, and at most. */
 const PAUSE_MS = [250, 10_000] as const;
 
@@ -94,6 +96,13 @@ export interface WriteOptions {
 export interface HoldOptions {
   /** How long the answer or message can be taken back before it takes effect. */
   holdSeconds?: number;
+}
+
+/** What a request carries besides its path. */
+interface Asked {
+  body?: unknown;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
 }
 
 /**
@@ -230,7 +239,20 @@ export class TjorchClient {
     return this.options.token ? { authorization: `Bearer ${this.options.token}` } : {};
   }
 
-  private async request(method: string, path: string, init: { body?: unknown; headers?: Record<string, string>; signal?: AbortSignal } = {}): Promise<Response> {
+  /** What the server refuses because its database is busy has changed nothing, and is asked for again, with the same request key, for some seconds. */
+  private async request(method: string, path: string, init: Asked = {}): Promise<Response> {
+    for (const pause of BUSY_MS) {
+      try {
+        return await this.ask(method, path, init);
+      } catch (err) {
+        if (!(err instanceof TjorchError && err.code === "busy")) throw err;
+        await sleep(pause, init.signal);
+      }
+    }
+    return this.ask(method, path, init);
+  }
+
+  private async ask(method: string, path: string, init: Asked): Promise<Response> {
     let res: Response;
     try {
       res = await (this.options.fetch ?? fetch)(this.base + path, {
@@ -287,15 +309,7 @@ export class TjorchClient {
       } catch (err) {
         if (!connected || signal?.aborted || (err instanceof TjorchError && err.status >= 400 && err.status < 500)) throw err;
       }
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(done, pause);
-        signal?.addEventListener("abort", done);
-        function done() {
-          clearTimeout(timer);
-          signal?.removeEventListener("abort", done);
-          resolve();
-        }
-      });
+      await sleep(pause, signal);
     }
   }
 
@@ -335,4 +349,17 @@ export class TjorchClient {
       clearTimeout(timer);
     }
   }
+}
+
+/** Waits, but not longer than until `signal`. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+  });
 }

@@ -71,14 +71,13 @@ describe("a record that cannot be read", () => {
 });
 
 describe("a database in which another program writes", () => {
-  it("refuses after a moment instead of keeping everything waiting, and takes it when the other one is through", () => {
+  it("refuses in words, and takes it when the other one is through", () => {
     const path = join(mkdtempSync(join(tmpdir(), "tjorch-busy-")), "tjorch.db");
     const engine = new Engine(openDb(path), { docks: directoryDocks() });
     const other = new DatabaseSync(path);
+    engine.db.exec("pragma busy_timeout = 10");
     other.exec("begin immediate");
-    const began = performance.now();
-    expect(() => engine.pause("a look", jo)).toThrow(/locked/);
-    expect(performance.now() - began).toBeLessThan(2000);
+    expect(() => engine.pause("a look", jo)).toThrow(expect.objectContaining({ code: "busy", message: expect.stringContaining("another program is writing to the database") }));
     other.exec("rollback");
     expect(engine.pause("a look", jo).reason).toBe("a look");
   });

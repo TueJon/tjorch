@@ -3,7 +3,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { adapterOf, checkAgent, CommandError, person, service, TJORCH, within, type Accounts, type AgentConfig, type Automations, type Checks, type Engine } from "@tjorch/core";
+import { adapterOf, checkAgent, CommandError, databaseFails, person, service, TJORCH, untilStored, within, type Accounts, type AgentConfig, type Automations, type Checks, type Engine } from "@tjorch/core";
 import { PLUGIN_API_VERSION, type Actor, type LoginProvider, type OfferedPlugin, type PersonCommands, type PluginApi, type PluginPart, type PluginState, type Task, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
 import type { Authentication } from "./identity.js";
 import { copyFolder, digestOf, foldersIn, MANIFEST, missing, readManifest, removeFolder } from "./manifest.js";
@@ -156,10 +156,11 @@ export class Plugins {
         throw new CommandError("invalid_input", err.message);
       });
       await this.unload(id);
-      engine.tx(() => {
+      // It is unloaded by now.
+      await untilStored(`what became of the plugin "${id}" could not be stored`, () => engine.tx(() => {
         engine.run("insert into plugins (id, version, digest, source, allowed_by, allowed_at) values (?, ?, ?, ?, ?, ?) on conflict (id) do update set version = excluded.version, digest = excluded.digest, source = excluded.source, allowed_by = excluded.allowed_by, allowed_at = excluded.allowed_at", id, version, digest, source, by.id, engine.stamp());
         engine.emit(null, null, by, "plugin.added", { plugin: id, version });
-      });
+      }), this.options.log);
       if (old && old !== this.folderOf(id)) removeFolder(old);
       await this.load(await this.added(id));
     });
@@ -171,11 +172,12 @@ export class Plugins {
       const folder = this.folderOf(id);
       if (!folder) throw new CommandError("not_found", this.plugins.some((p) => p.id === id) ? `config.toml names the plugin "${id}"; take it out there` : `there is no plugin "${id}"`);
       await this.unload(id);
-      engine.tx(() => {
+      // It is unloaded by now.
+      await untilStored(`what became of the plugin "${id}" could not be stored`, () => engine.tx(() => {
         engine.run("delete from plugins where id = ?", id);
         engine.run("delete from plugin_cursors where plugin = ?", id); // added again, it hears what happens from then on
         engine.emit(null, null, by, "plugin.removed", { plugin: id });
-      });
+      }), this.options.log);
       removeFolder(folder);
     });
   }
@@ -267,7 +269,7 @@ export class Plugins {
     plugin.running = false;
     plugin.problem = reason;
     log(`the plugin "${plugin.id}" is switched off: ${reason}`);
-    engine.tx(() => engine.emit(null, null, TJORCH, "plugin.off", { plugin: plugin.id, reason }));
+    await untilStored(`that the plugin "${plugin.id}" is off could not be stored`, () => engine.tx(() => engine.emit(null, null, TJORCH, "plugin.off", { plugin: plugin.id, reason })), log);
     await plugin.stop?.();
   }
 
@@ -383,6 +385,7 @@ export class Plugins {
             for (const handler of handlers) await within(Promise.resolve(handler(event)), this.options.handlerTimeoutMs ?? 60_000, "the event handler");
           } catch (err) {
             if (gone()) return;
+            if (databaseFails(err)) return retry(); // not the plugin's fault, and it passes
             const reason = `${event.kind}, event ${event.id}: ${said(err)}`;
             if (++failures < MAX_TRIES) {
               log(`[${name}] failed on ${reason}. It will be delivered again.`);
@@ -394,7 +397,7 @@ export class Plugins {
           }
           if (gone()) return;
           failures = 0;
-          engine.setPluginCursor(name, event.id);
+          await untilStored(`[${name}] what it has dealt with could not be stored`, () => void (gone() || engine.setPluginCursor(name, event.id)), log);
         }
       }
     };

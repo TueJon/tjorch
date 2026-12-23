@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import type { Identity, Person } from "@tjorch/client";
-import { CommandError, person as asPerson, type Actor, type Engine } from "@tjorch/core";
+import { CommandError, databaseFails, person as asPerson, type Actor, type Engine } from "@tjorch/core";
 import type { LoggedIn } from "@tjorch/plugin-api";
 import { sameSecret } from "./identity.js";
 
@@ -205,7 +205,13 @@ export class People {
     const row = this.engine.one("select l.token, l.seen_at, p.id, p.name, p.operator from logins l join people p on p.id = l.person where l.token = ? and l.source = ? and l.seen_at > ? and (l.ends_at is null or l.ends_at > ?)", hashed(token), this.active, this.after(-LOGIN_DAYS), now);
     if (!row) return null;
     // To the hour is enough, and spares a write with every request.
-    if ((row.seen_at as string) < this.after(-1 / 24)) this.engine.run("update logins set seen_at = ? where token = ?", now, row.token as string);
+    if ((row.seen_at as string) < this.after(-1 / 24)) {
+      try {
+        this.engine.run("update logins set seen_at = ? where token = ?", now, row.token as string);
+      } catch (err) {
+        if (!databaseFails(err)) throw err; // whoever only wants to read is not refused for that; the next request says it again
+      }
+    }
     return { id: row.token as string, identity: { kind: "person", id: row.id as string, ...(row.name ? { name: row.name as string } : {}), ...(row.operator === 1 ? { operator: true } : {}) } };
   }
 
@@ -220,6 +226,15 @@ export class People {
     this.open.get(login)?.forEach((close) => close());
     this.open.delete(login);
     return row?.keep ? JSON.parse(row.keep as string) : undefined;
+  }
+
+  /** Ends the login somebody signs out of, and with `everywhere` all they have. Returns what the plugin wanted to keep of the first. */
+  signOut(id: string, login: string | null, everywhere: boolean): unknown {
+    return this.engine.tx(() => {
+      const keep = login === null ? undefined : this.end(login);
+      if (everywhere) this.endAll(id);
+      return keep;
+    });
   }
 
   endAll(id: string): void {
