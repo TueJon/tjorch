@@ -115,7 +115,8 @@ export class Lists {
           { open: ["d.closed_at is null and d.snooze is null"], snoozed: ["d.closed_at is null and d.snooze is not null"], answered: ["d.closed_at is not null and d.answer is not null"], withdrawn: ["d.closed_at is not null and d.answer is null"] }[filter.state ?? "open"] as [string],
           filter.person !== undefined && ["d.person = ?", filter.person],
           filter.project !== undefined && ["t.project = ?", filter.project],
-          filter.text !== undefined && ["d.id in (select (rowid - ?) / ? from search where search match ? and kind = 'decision')", KINDS.indexOf("decision"), KINDS.length, matchQuery(filter.text)],
+          // The kind is read off the row number, which the index has; and `+` keeps the walk along the newest answers instead of sorting all matches.
+          filter.text !== undefined && [`+d.id in (select rowid / ${KINDS.length} from search where search match ? and rowid % ${KINDS.length} = ${KINDS.indexOf("decision")})`, matchQuery(filter.text)],
         ],
         order: past ? ["d.closed_at", "d.id"] : ["d.id"],
         row: (row) => {
@@ -157,10 +158,11 @@ export class Lists {
   /** Tasks, questions, automations and rules that contain all the words, beginnings of words included, the best match first. */
   search(text: string, kind: SearchHit["kind"] | undefined, { cursor, limit = 20 }: PageRequest): Page<SearchHit> {
     const from = cursor === undefined ? 0 : Number(readCursor(cursor)[0]);
+    // Sorted by nothing but `rank`, SQLite makes excerpts only for the rows it returns and not for everything that matches.
     const rows = this.engine.all(
-      `select kind, rowid, title, snippet(search, 2, '', '', '…', 24) excerpt from search where search match ? ${kind ? "and kind = ?" : ""}
-       order by bm25(search, 0, 4, 1), rowid desc limit ? offset ?`,
-      matchQuery(text), ...(kind ? [kind] : []), limit + 1, from,
+      `select kind, rowid, title, snippet(search, 2, '', '', '…', 24) excerpt from search
+       where search match ? and rank match 'bm25(0, 4, 1)' ${kind ? `and rowid % ${KINDS.length} = ${KINDS.indexOf(kind)}` : ""} order by rank limit ? offset ?`,
+      matchQuery(text), limit + 1, from,
     );
     const items = rows.slice(0, limit).map((r): SearchHit => {
       const id = Math.floor((r.rowid as number) / KINDS.length);
