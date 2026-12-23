@@ -128,7 +128,7 @@ function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent 
 
 describe.each(["codex", "claude"] as const)("two accounts of %s", (adapter) => {
   it("get turns by what is used of their quota, and a task stays on the account of its session", async () => {
-    const { engine, dispatcher, registry, set, started, create, again, hour } = setup(adapter, { limits: { one: { used: 60 }, two: { used: 20 } } });
+    const { engine, dispatcher, registry, set, turns, started, create, again, hour } = setup(adapter, { limits: { one: { used: 60 }, two: { used: 20 } } });
     const seenAt = new Date().toISOString();
     for (const [name, used] of [["one", 0.6], ["two", 0.2]] as const) registry.note(name, { quotas: [{ window: adapter === "codex" ? "5h" : "five_hour", used, resetAt: new Date(hour() * 1000).toISOString(), seenAt }] });
     create();
@@ -140,8 +140,9 @@ describe.each(["codex", "claude"] as const)("two accounts of %s", (adapter) => {
     (await again(turn))();
     expect(await started(2)).toMatchObject({ home: "two", resume: true }); // although the other has more left
     expect(engine.getTurn(2)).toMatchObject({ account: "two", mode: "resume" });
-    create();
-    expect(await started(3)).toMatchObject({ home: "one", task: 2 });
+    // The first task may have had its reminder turn by then.
+    const { id } = create();
+    expect(await until(() => turns().find((t) => t.task === id), "the turn of the other task")).toMatchObject({ home: "one" });
   });
 
   it("run as many turns as each may; the next task waits for one of them", async () => {
