@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import type { PushDevice, PushMessage, PushResponse, PushSettings, PushSubscription } from "@tjorch/client";
+import type { PushDevice, PushMessage, PushResponse, PushSettings, PushSubscription, Snooze } from "@tjorch/client";
 import { CommandError, cut, person as asPerson, untilStored, type Engine, type TaskEvent } from "@tjorch/core";
 import { encrypt, keyProblem, ServerKey } from "./crypto.js";
 import { addressProblem, post as postToTheInternet, type Answer, type Post } from "./post.js";
@@ -170,7 +170,7 @@ export class Push {
     });
   }
 
-  private hear({ id, kind, taskId, payload, at }: TaskEvent): void {
+  private hear({ id, kind, taskId, payload, at, actor }: TaskEvent): void {
     if (taskId === null) return;
     const { engine } = this;
     // Whatever has happened to the task: what no longer waits for the person goes from their devices.
@@ -184,9 +184,14 @@ export class Push {
       for (const device of this.devices(to)) engine.run("insert into push_notes (device, kind, about, round, task_id, state, at) values (?, ?, ?, ?, ?, 'queued', ?) on conflict do nothing", device.id, note.kind, note.about, note.round, taskId, at);
     };
     if (kind === "decision.asked" || kind === "decision.revised" || kind === "decision.changed") {
-      const { id: about, person, revision } = (payload as { decision: { id: number; person: string; revision: number } }).decision;
+      const { id: about, person } = (payload as { decision: { id: number; person: string } }).decision;
       // One question is told once. Only when an answer came to nothing it waits anew, for somebody who thinks it is settled.
-      tell(person, { kind: "question", about, round: kind === "decision.changed" ? revision : 0 });
+      tell(person, { kind: "question", about, round: kind === "decision.changed" ? id : 0 });
+    } else if (kind === "decision.returned" && actor.kind === "tjorch") {
+      // Whoever put it off wanted to be reminded. Somebody it was handed to meanwhile hears of it now, unless they have before.
+      const { decisionId: about, snooze } = payload as { decisionId: number; snooze: Snooze };
+      const { person } = engine.getDecision(about);
+      tell(person, { kind: "question", about, round: snooze.by.kind === "person" && snooze.by.id === person ? id : 0 });
     } else if (kind === "task.waiting" && payload.kind === "person") tell(engine.getTask(taskId).person, { kind: "stuck", about: payload.waitId as number, round: 0 });
     else if (kind === "task.done") {
       const { createdBy } = engine.getTask(taskId);

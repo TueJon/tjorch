@@ -298,6 +298,43 @@ describe("push", () => {
     expect(got.map((g) => g.message.gone ?? false)).toEqual([false, true]);
   });
 
+  it("reminds once of a question that was put off, when it comes back by itself and is still theirs", async () => {
+    const { add, operator, join, got, ask, engine } = await start();
+    const kim = await join("kim");
+    engine.spaces.create({ title: "Team", dock: engine.spaces.firstDock()!, members: ["jo", "kim"] }, person("jo"));
+    await add(operator, "jo"), await add(kim, "kim");
+    const news = () => got.filter((g) => !g.message.gone).map((g) => [g.at, g.message.title]);
+    const soon = () => new Date(Date.now() + 250).toISOString();
+    const { decision } = ask("jo", { space: "team" });
+    await vi.waitFor(() => expect(news()).toHaveLength(1));
+    for (const times of [2, 3]) {
+      await operator.snooze([decision], { until: soon() });
+      await vi.waitFor(() => expect(news()).toHaveLength(times));
+      await settled();
+      expect(news()).toHaveLength(times);
+    }
+    // Brought back by hand: whoever does that is there.
+    await operator.snooze([decision], { until: "2099-01-01T00:00:00Z" });
+    await operator.unsnooze([decision]);
+    // Answered meanwhile, or no questions wanted.
+    const answered = ask("jo", { title: "Answered?" });
+    await vi.waitFor(() => expect(news()).toHaveLength(4));
+    await operator.snooze([answered.decision], { until: soon() });
+    await operator.answer([{ decision: answered.decision, revision: 1, option: "1" }]);
+    await operator.setPush({ waiting: false });
+    await operator.snooze([decision], { until: soon() });
+    await settled(), await settled(), await settled();
+    expect(engine.getDecision(decision).state).toBe("open");
+    await operator.setPush({ waiting: true });
+    expect(news()).toHaveLength(4);
+    // Handed over meanwhile: the new person hears of it for the first time, and the one before nothing more.
+    await operator.snooze([decision], { until: soon() });
+    engine.decisions.revise(decision, { person: "kim" }, person("jo"));
+    await vi.waitFor(() => expect(news().slice(4)).toEqual([["kim", "Ship it?"]]));
+    await settled();
+    expect(news()).toHaveLength(5);
+  });
+
   it("looks at the moment of sending whether somebody may still know it", async () => {
     const { add, join, got, answers, ask, engine } = await start();
     const kim = await join("kim");

@@ -627,7 +627,7 @@ export const MIGRATIONS: string[] = [
     device integer not null references push_devices(id) on delete cascade,
     kind text not null,
     about integer not null,
-    round integer not null, -- the same thing can come up anew: a question whose answer came to nothing, a task that is done again
+    round integer not null, -- the same thing can come up anew: a question that was put off, a task that is done again. The event it came with, or 0
     task_id integer not null references tasks(id),
     state text not null,
     tries integer not null default 0,

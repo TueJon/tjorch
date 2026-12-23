@@ -32,8 +32,9 @@ A message has the title of the question or task and the name of its space, never
 result. Each person says for all their devices which of the two they want, waiting and done, and whether a message may
 have content at all; otherwise it only says that something is there.
 
-- **At once, and once.** There are no reminders. A question that you put off does not come again as a message, nor does one whose
-  text was changed. If your answer came to nothing because its premise was no longer true, the question is new.
+- **At once, and once.** There are no reminders, except the one you ask for: a question that you put off sends one message when
+  it comes back by itself. One whose text was changed does not. If your answer came to nothing because its premise was no longer
+  true, the question is new.
 - **As things are when it is sent.** If the question was answered, or the person has left the space, nothing is sent.
 - **Taken back.** When a question is answered elsewhere, the web UI is told to remove the notification. Not on Apple's
   devices: a page that shows nothing for a message loses the permission there.

@@ -482,7 +482,8 @@ examples/
   bundle; the core does not.
 - **Push is part of the server, not a plugin.** A device belongs to a login and ends with it, and only the server knows
   logins. It follows the events with a cursor of its own, like a plugin, and nothing else in the server depends on it.
-  It says that something waits and what it is called; there are no reminders, no summaries and no other channels.
+  It says that something waits and what it is called. The only reminder is the one a person asks for by putting a question
+  off; there are no summaries and no other channels.
 - **A notification has no buttons for the answers.** Some phones let them be pressed without unlocking, so whoever is near
   could answer, and the person would answer without what the question is based on.
 
