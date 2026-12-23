@@ -166,7 +166,8 @@ describe.skipIf(!possible)("an agent that runs as another user", () => {
 
 describe("what the server stores", () => {
   it("is closed to others from its first start on, whatever the umask", async () => {
-    const { home } = await start();
+    process.umask(0);
+    const { home } = await start().finally(() => process.umask(0o022));
     const open = readdirSync(home).filter((name) => name !== "url" && name !== "worktrees" && statSync(join(home, name)).mode & 0o077);
     expect(open).toEqual([]);
   });

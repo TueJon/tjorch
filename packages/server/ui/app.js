@@ -78,7 +78,7 @@ async function getMeta() {
 }
 
 async function tasksView() {
-  const [{ items: tasks, next }, { items: finished }, { pause }, { you, kind }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status"), api("GET", "/login")]);
+  const [{ items: tasks, next }, { items: finished }, { pause, blocked }, { you, kind }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status"), api("GET", "/login")]);
   const groups = [
     ["Needs you", tasks.filter((t) => t.state === "waiting" && t.wait && t.wait.kind in NEEDS)],
     ["Running", tasks.filter((t) => t.state === "running")],
@@ -87,12 +87,13 @@ async function tasksView() {
     ["Finished lately", finished],
   ].filter(([, list]) => list.length);
   const me = h("div", { class: "actions" }, h("span", { class: "meta" }, `You are ${you.id}`), kind === "password" && h("a", { class: "button", href: "#/password" }, "Change password"), h("button", { onclick: () => signOut(false) }, "Sign out"), h("button", { onclick: () => signOut(true) }, "Sign out everywhere"));
-  if (!groups.length && !pause) {
+  if (!groups.length && !pause && !blocked) {
     return h("div", null, h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
   }
   return h(
     "div",
     null,
+    blocked && h("div", { class: "needs-box" }, h("strong", null, "No turn starts"), h("div", { class: "text" }, blocked)),
     pauseBar(pause),
     next && h("div", { class: "meta" }, "Only the latest 200 unfinished tasks are shown."),
     groups.map(([title, list]) => [

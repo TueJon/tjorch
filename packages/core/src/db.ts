@@ -517,8 +517,8 @@ export const MIGRATIONS: string[] = [
   `,
 ];
 
-/** Opens (and migrates) a tjorch database. Use ":memory:" in tests. */
-export function openDb(path: string): DatabaseSync {
+/** Opens (and migrates) a tjorch database. Use ":memory:" in tests. `beforeMigration` gets one that is about to change, and the number of its new schema; what it throws keeps it as it is. */
+export function openDb(path: string, beforeMigration?: (db: DatabaseSync, schema: number) => void): DatabaseSync {
   const db = new DatabaseSync(path);
   // Foreign keys are a per-connection setting in SQLite; without this line they are not enforced.
   db.exec("pragma journal_mode = WAL; pragma foreign_keys = ON; pragma busy_timeout = 5000;");
@@ -528,6 +528,7 @@ export function openDb(path: string): DatabaseSync {
     db.close();
     throw new Error(`${path} was written by another version of tjorch, which this one does not read; start with a new data directory`);
   }
+  if (found > 0 && found < MIGRATIONS.length) beforeMigration?.(db, MIGRATIONS.length);
   for (let v = found; v < MIGRATIONS.length; v++) {
     db.exec("begin immediate");
     try {

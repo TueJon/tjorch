@@ -25,6 +25,7 @@ import {
   type OutputResponse,
   type PageQuery,
   type PauseResponse,
+  type StopResponse,
   type PeopleResponse,
   type PluginsResponse,
   type QuotasResponse,
@@ -109,6 +110,8 @@ export class TjorchClient {
   agents = (fresh = false) => this.get<AgentsResponse>("/agents", { fresh });
   agentModels = (agent: string) => this.get<AgentModelsResponse>("/agents/models", { agent });
   pause = (reason: string, o?: WriteOptions) => this.post<PauseResponse>("/pause", { reason }, o);
+  /** Lets no turn start any more and stops the server when the running ones have ended, after `minutes` at the latest. */
+  stop = (minutes: number) => this.post<StopResponse>("/stop", { minutes });
   unpause = (of?: string, o?: WriteOptions) => this.post<PauseResponse>("/unpause", { of }, o);
 
   /** Tokens and turns by day, by something else, or both. Days are `2026-01-31`. */
