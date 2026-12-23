@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { person } from "@tjorch/core";
 import { TjorchClient, TjorchError, type Entry, type TaskEvent } from "@tjorch/client";
+import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
 
 
@@ -30,17 +31,17 @@ async function start(options: Partial<ServeOptions> = {}) {
   const agent = join(home, "agent.sh");
   writeFileSync(agent, "#!/bin/sh\ncat >/dev/null\necho working\nwhile [ ! -e go ]; do sleep 0.02; done\necho finished\n");
   chmodSync(agent, 0o755);
-  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, agents: { slow: { command: agent } }, tickMs: 20, run: { killGraceMs: 100 }, log: () => {}, ...options });
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: directory }), agents: { slow: { command: agent } }, tickMs: 20, run: { killGraceMs: 100 }, log: () => {}, ...options });
   const api = new TjorchClient({ url: server.url, token: server.operatorToken });
   const raw = (method: string, path: string, init: { headers?: Record<string, string>; body?: unknown; token?: string } = {}) =>
     fetch(`${server!.url}/api/v1${path}`, { method, headers: { authorization: `Bearer ${init.token ?? server!.operatorToken}`, ...init.headers }, body: init.body === undefined ? undefined : JSON.stringify(init.body) });
   const go = () => writeFileSync(join(directory, "go"), "");
-  const create = async (goal = "do it") => (await api.createTask({ goal, agent: "slow", context: { ref: directory }, writes: [] })).task;
+  const create = async (goal = "do it") => (await api.createTask({ goal, agent: "slow", writes: [] })).task;
   /** Parks the task of a running turn on a decision, as the agent would through its CLI. */
   const ask = async (taskId: number, question: string) => {
     await until(() => server!.engine.activeTurn(taskId) !== null, "the turn");
     const turn = server!.engine.activeTurn(taskId)!;
-    server!.engine.db.prepare("update turns set ending = ? where id = ?").run(JSON.stringify({ kind: "ask", decision: { question, options: [{ id: "1", label: "yes", recommended: true }, { id: "2", label: "no", recommended: false }] } }), turn.id);
+    server!.engine.db.prepare("update turns set ending = ? where id = ?").run(JSON.stringify({ kind: "ask", decision: { title: question, background: "Why now.", options: [{ id: "1", label: "yes", effect: "It happens.", recommended: true }, { id: "2", label: "no", effect: "It happens.", recommended: false }] } }), turn.id);
   };
   return { server: server!, api, raw, go, create, ask, directory, home };
 }
@@ -59,7 +60,7 @@ describe("API v1", () => {
 
   it("refuses every write without a request key", async () => {
     const { raw, directory } = await start();
-    const res = await raw("POST", "/tasks", { body: { goal: "g", agent: "slow", context: { ref: directory } } });
+    const res = await raw("POST", "/tasks", { body: { goal: "g", agent: "slow" } });
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ code: "invalid_input", error: "every write needs an Idempotency-Key header" });
     expect((await raw("DELETE", "/messages/1")).status).toBe(400);
@@ -68,13 +69,13 @@ describe("API v1", () => {
 
   it("applies a repeated request once and answers it the same way; the same key for another request is a conflict", async () => {
     const { api, server, directory, go } = await start();
-    const first = await api.createTask({ goal: "only once", agent: "slow", context: { ref: directory } }, { requestKey: "create-1" });
+    const first = await api.createTask({ goal: "only once", agent: "slow" }, { requestKey: "create-1" });
     go();
     await until(() => server.engine.getTask(first.task.id).state !== "running" && server.engine.listTurns(first.task.id).length > 0, "some progress");
-    const again = await api.createTask({ goal: "only once", agent: "slow", context: { ref: directory } }, { requestKey: "create-1" });
+    const again = await api.createTask({ goal: "only once", agent: "slow" }, { requestKey: "create-1" });
     expect(again).toEqual(first); // the first answer, although the task has moved on since
     expect(server.engine.listTasks()).toHaveLength(1);
-    await expect(api.createTask({ goal: "something else", agent: "slow", context: { ref: directory } }, { requestKey: "create-1" })).rejects.toMatchObject({ status: 409, code: "conflict" });
+    await expect(api.createTask({ goal: "something else", agent: "slow" }, { requestKey: "create-1" })).rejects.toMatchObject({ status: 409, code: "conflict" });
   });
 
   it("accepts a message once, also after it has left the queue", async () => {
@@ -88,11 +89,12 @@ describe("API v1", () => {
     expect(server.engine.listMessages(task.id)).toHaveLength(1);
   });
 
-  it("names the configured agents and providers when a task asks for one that does not exist", async () => {
+  it("names the configured agents and the docks when a task asks for one that does not exist", async () => {
     const { api, directory } = await start();
-    await expect(api.createTask({ goal: "g", agent: "nope", context: { ref: directory } })).rejects.toThrow('no agent named "nope"; configured: slow');
-    await expect(api.createTask({ goal: "g", agent: "slow", context: { provider: "dock", ref: "x" } })).rejects.toThrow('no plugin provides contexts of the kind "dock"; available: directory');
-    await expect(api.createTask({ goal: "g", agent: "slow", context: { ref: "/does/not/exist" } })).rejects.toBeInstanceOf(TjorchError);
+    await expect(api.createTask({ goal: "g", agent: "nope" })).rejects.toThrow('no agent named "nope"; configured: slow');
+    expect((await api.tasks()).items).toEqual([]); // a refused one leaves nothing behind
+    await expect(api.createTask({ goal: "g", agent: "slow", docks: ["x"] })).rejects.toThrow('tasks in the space "jo" cannot reach the dock "x"');
+    await expect(api.createTask({ goal: "g", agent: "slow", writes: [{ directory: "/does/not/exist" }] })).rejects.toBeInstanceOf(TjorchError);
   });
 
   it("answers many decisions in one call with a result per item", async () => {
@@ -103,9 +105,9 @@ describe("API v1", () => {
     await until(async () => (await api.decisions()).items.length === 3, "three open decisions");
     const { items: decisions } = await api.decisions();
     const of = (title: string) => decisions.find((d) => d.task.title === title)!;
-    expect(of("a")).toMatchObject({ task: { id: tasks[0]!.id }, question: "Question a?", revision: 1, person: "jo", state: "open", hasEvidence: false });
+    expect(of("a")).toMatchObject({ task: { id: tasks[0]!.id }, title: "Question a?", revision: 1, person: "jo", state: "open", hasEvidence: false });
     const [a, b, c] = ["a", "b", "c"].map((title) => of(title).id);
-    await api.reviseDecision(c!, { effect: "changed meanwhile" });
+    await api.reviseDecision(c!, { details: "changed meanwhile" });
     const { results } = await api.answer([{ decision: a!, revision: 1, option: "1" }, { decision: b!, revision: 1, text: "neither" }, { decision: c!, revision: 1, option: "1" }]);
     expect(results.map((r) => r.result)).toEqual(["answered", "answered", "changed"]);
     expect((await api.answer([{ decision: a!, revision: 1, option: "2" }])).results[0]!.result).toBe("already_answered");
@@ -180,7 +182,7 @@ describe("API v1", () => {
     const { turn, token } = server.engine.claim(task.id, { adapter: "generic", account: "slow", cwd: directory })!;
     const agent = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token });
     // The real token opens no other route, neither as a login nor in the body.
-    for (const [method, path] of [["GET", "/tasks"], ["GET", "/decisions"], ["POST", "/decisions/answers"], ["POST", `/tasks/${task.id}/stop`], ["POST", "/rules"], ["POST", "/automations"]] as const) {
+    for (const [method, path] of [["GET", "/tasks"], ["GET", "/decisions"], ["POST", "/decisions/answers"], ["POST", `/tasks/${task.id}/stop`], ["POST", "/automations"]] as const) {
       expect((await raw(method, path, { token, headers: { "idempotency-key": path }, body: method === "POST" ? { turn: turn.id, token } : undefined })).status).toBe(401);
     }
     await agent.checkpoint("half done");
@@ -212,7 +214,7 @@ describe("API v1", () => {
 
   it("reports what is configured", async () => {
     const { api } = await start();
-    expect(await api.status()).toMatchObject({ apiVersion: 1, accounts: [{ name: "slow", running: 0, parallel: null, reserve: 0, quotas: [] }], pause: null, agents: [{ name: "slow", adapter: "generic", account: "slow", model: null, takeOver: false }], contexts: ["directory"], checks: ["git:commit"], plugins: [], activeTurns: 0 });
-    expect(await api.contexts()).toEqual({ contexts: [], errors: [] });
+    expect(await api.status()).toMatchObject({ apiVersion: 1, accounts: [{ name: "slow", running: 0, parallel: null, reserve: 0, quotas: [] }], pause: null, agents: [{ name: "slow", adapter: "generic", account: "slow", model: null, takeOver: false }], agentdock: "0.4.0", checks: ["git:commit"], plugins: [], activeTurns: 0 });
+
   });
 });

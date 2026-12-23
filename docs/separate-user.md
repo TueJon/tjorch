@@ -44,8 +44,13 @@ Then, as `tjorch-agent`:
 - **Checkouts.** The agent writes in them, so they belong to `tjorch-agent`: clone them as that user, for
   example below `/srv/checkouts`, with that user's own credentials. The server has to be able to look into
   them (`umask 022`, the default), and keeps its hands off: it does not write there.
+- **Docks.** The agent starts in a dock, so that user has to be able to read the docks, agentdock's registry
+  and the copy of agentdock in tjorch's own directory, and Python has to be on its PATH. The registry lies
+  in the home directory of `jo` by default. If that is closed to others, start the server with
+  `AGENTDOCK_REGISTRY=/srv/tjorch/docks.json` and register the docks there:
+  `AGENTDOCK_REGISTRY=/srv/tjorch/docks.json dock link shop /srv/docks/shop --attach full`.
 
-Try it: `tjorch task new "Run id and say what it prints" --agent claude --context /srv/checkouts/shop`.
+Try it: `tjorch task new "Run id and say what it prints" --agent claude --writes /srv/checkouts/shop`.
 
 ## What is different then
 
@@ -54,8 +59,7 @@ Try it: `tjorch task new "Run id and say what it prints" --agent claude --contex
 - An agent creates child tasks only for agents of the same user.
 - The context size, tokens and quota of Codex come from its session files. If the server cannot read
   `~tjorch-agent/.codex/sessions`, they are unknown.
-- With `@tjorch/plugin-agentdock` it is the agents' user who runs `dock run`, with the docks that are
-  registered for that user.
+- It is the agents' user who runs `dock run`, with the docks that are registered for the server.
 
 ## What stays yours to watch
 

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
+import { TEXT_LIMITS } from "@tjorch/core";
 import type { AccountConfig, AgentConfig } from "@tjorch/core";
 import { UsageError } from "./context.js";
 
@@ -10,23 +11,24 @@ const DEFAULTS = {
   port: 4580,
   host: "127.0.0.1",
   person: undefined as string | undefined,
+  dock: undefined as string | undefined,
   maxParallel: 2,
   turnBudget: 50,
   tokenBudget: 0,
   resumeWithinMinutes: 30,
   resumeBelowTokens: 60_000,
   holdSeconds: 8,
-  neverByRule: [] as string[],
   waitHours: 24,
   personWaitHours: 168,
   keepEventsDays: 0,
-  directories: [] as string[],
+
   checkIntervalSeconds: 30,
   passEnv: [] as string[],
   publicUrls: [] as string[],
   plugins: [] as string[],
   plugin: {} as Record<string, Record<string, unknown>>,
   accounts: {} as Record<string, AccountConfig>,
+  texts: { ...TEXT_LIMITS },
   defaultAgent: "claude",
   agents: {} as Record<string, AgentConfig>,
 };
@@ -44,17 +46,26 @@ tokenBudget = 0            # the same in tokens (input plus output); 0 = no limi
 resumeWithinMinutes = 30   # a turn continues the agent's session only this soon after the last one …
 resumeBelowTokens = 60000  # … and only while the session's context is smaller than this; otherwise it starts fresh
 holdSeconds = 8            # an answer can be taken back this long before it takes effect
-neverByRule = []           # classes of actions no standing rule may allow, e.g. ["deploy", "payment"]
 waitHours = 24             # deadline of a wait that names none
 personWaitHours = 168      # an unanswered question goes back to the agent, and other things that wait for you are brought up again, after this long
 keepEventsDays = 0         # delete events older than this; 0 = keep them all
 # person = "jo"            # who you are in the records; default: your user name on this machine
+# dock = "work"            # the dock your tasks start in; needed only if there are several (\`tjorch docks\` lists them, or \`dock list\`)
 defaultAgent = "claude"
-directories = []           # directories listed as contexts; any existing directory works without being listed
+
 checkIntervalSeconds = 30  # how often a condition tasks wait on is checked, unless its plugin says otherwise
 passEnv = []               # environment variables of the server that agents get besides PATH, HOME and the like, e.g. ["ANTHROPIC_API_KEY"]
 publicUrls = []            # addresses under which a proxy or tunnel makes the server reachable, e.g. ["https://tjorch.example.com"]
 plugins = []               # npm packages or paths (relative to this directory) of tjorch plugins
+
+# How long the texts may be that you read about a task, in characters; longer ones are refused.
+# [texts]
+# questionTitle = 90       # a question; it ends with a question mark
+# background = 280         # what the question is about and why it comes now
+# effect = 120             # what an option brings about
+# taskTitle = 90
+# resultLine = 140         # the first line of a result
+# instructions = 8000      # the instructions of the installation and of a space, each
 
 # An account at a provider. Agents name theirs with \`account = "…"\`; without it, it is the agent's name.
 # [accounts.claude]
@@ -115,6 +126,10 @@ export function readConfig(raw: Record<string, unknown>): Config {
     if (typeof value === "number" && !(value >= 0)) throw new UsageError(`config.toml: ${key} must not be negative`);
   }
   const config: Settings = { ...DEFAULTS, ...raw };
+  checkKeys("texts", config.texts, Object.keys(TEXT_LIMITS));
+  const limit = Object.entries(config.texts).find(([, value]) => !Number.isInteger(value) || (value as number) < 1);
+  if (limit) throw new UsageError(`config.toml: texts.${limit[0]} must be a whole number of characters, 1 or more`);
+  config.texts = { ...TEXT_LIMITS, ...config.texts };
   const names = Object.keys(config.agents);
   for (const name of names) {
     const agent = config.agents[name]!;

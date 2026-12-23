@@ -8,7 +8,8 @@ import { inTurn, out, serverUrl, UsageError } from "./context.js";
 import { automationCommand } from "./automations.js";
 import { decisionCommand } from "./decisions.js";
 import { OVERVIEW, overviewCommand } from "./overview.js";
-import { ruleCommand } from "./rules.js";
+import { instructionsCommand } from "./instructions.js";
+import { spaceCommand } from "./spaces.js";
 import { taskCommand } from "./tasks.js";
 import { sessionCommand } from "./session.js";
 
@@ -16,17 +17,17 @@ const HELP = `tjorch — run coding agents on tasks
 
   tjorch serve                                   start the server (API, dispatcher, web UI)
   tjorch open                                    print the link to the web UI
-  tjorch status                                  agents, accounts, kinds of contexts, checks, plugins
+  tjorch status                                  agents, accounts, checks, plugins
   tjorch pause "<reason>"                        let no turn start; running ones go on
   tjorch unpause [<whose>]                       somebody else's pause is lifted by naming them
 
   tjorch task new "<goal>" [--agent <name>] [--model <name>] [--title <text>] [--parent <id>] [--project <name>] [--urgent] [--turns <n>] [--tokens <n>]
-        [--context <dir>]                        where its instructions come from; default: this directory
-        [--provider <id> --context <name>]       the same from a plugin
+        [--space <id>]                           the space it lives in; default: your own
+        [--dock <id> …]                          docks it needs besides those every task of the space has
         [--writes <dir> …] [--worktree [--base <branch>]] [--read-only]
-                                                 the checkouts it changes (default: the context), locked for it until
+                                                 the checkouts it changes (default: this directory), locked for it until
                                                  it is finished, or in a git worktree of its own
-  tjorch task list [--state <state>[,<state>…]] [--project <name>] [--all] [--limit <n>]
+  tjorch task list [--state <state>[,<state>…]] [--space <id>] [--project <name>] [--all] [--limit <n>]
                                                  your unfinished tasks; done and closed ones only by --state; --all: everybody's
   tjorch task show <id>
   tjorch task log <id> [--turn <seq>] [--follow]  output of the latest (or given) turn
@@ -39,6 +40,7 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch task restart <id>                       stop it and start again with an empty context and its notes
   tjorch task assign <id> [--agent <name>] [--model <name>]   from its next turn on
   tjorch task urgent <id> [--off]                start it before all others
+  tjorch task move <id> --to <space> [--dock <id> …]   it starts anew in the entry dock there, with its notes
   tjorch task close <id> ["<why>"]                end it without a result
   tjorch task reopen <id> "<instructions>"       continue a finished task
 
@@ -50,33 +52,41 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch decision take-back <id>@<revision> […]  take answers back within the seconds before they take effect
   tjorch decision later <id> […] --until <time> | --for-task <id> | --check <name> [--arg key=value] [--reason <text>]
   tjorch decision now <id> […]                   bring questions back that you put off
-  tjorch rule list
-  tjorch rule new --from <decision id> [--yes]   allow without asking what you have just allowed: same class, targets, facts and
-                                                 premise; shows all of it first
-  tjorch rule new --class <class> --target <what, * for any text> … [--if <fact>=<value> | <fact><=<n> …]
-        (--automation <id> | --project <name> | --task <id> | --everywhere) [--until <time>] [--uses <n>] [--title <text>]
-        [--premise <check> --arg key=value … | --premise none]   a check the server makes itself before the answer takes effect
-  tjorch rule show|pause|activate|revoke <id>    what it allows and what it was used for
-  tjorch rule update <id> [the options of new]
 
-  tjorch search <words> [--finished]             tasks, questions, automations and rules; --finished: also what is over
+  tjorch search <words> [--finished]             tasks, questions and automations; --finished: also what is over
   tjorch references                              what unfinished tasks are about, grouped
   tjorch waits                                   what tasks hang on, and since when
-  tjorch contexts                                where instructions can come from
+  tjorch space list
+  tjorch space new <id> --entry <dock> [--with <dock> …] [--on-request <dock> …] [--member <person> …]
+        [--title <text>] [--agent <name> [--model <name>]] [--language <tag>]
+                                                 where tasks live: every one starts in the entry dock and has those named by
+                                                 --with; one that asks for it gets those named by --on-request. Members see it
+  tjorch space show|update <id> [the options of new]
+  tjorch instructions show [--space <id>]        what tjorch tells every agent, besides its dock: the protocol, the text of the
+                                                 installation and that of the space, with their sizes
+  tjorch instructions brief [--space <id> | --task <id>]   all an agent gets that starts now
+  tjorch instructions edit installation|space [--space <id>]   in $VISUAL or $EDITOR
+  tjorch instructions save installation|space <file> --revision <n> [--space <id>]
+  tjorch instructions versions installation|space [--space <id>]
+  tjorch instructions restore installation|space <version> [--space <id>]
+  tjorch docks                                   the docks of this machine; make one with \`dock init\` and \`dock link\`
   tjorch events [--after <id>] [--follow]        the event log
 
   tjorch session takeover <task id> [--now]      take the agent's session; by default after the running turn
   tjorch session attach <task id>                open the session in this terminal (detach with Ctrl-])
   tjorch session handback <task id> "<note>"     give it back; the note goes into the agent's next brief
 
-  tjorch automation new "<goal>" --schedule "<cron>" [--timezone <zone>] [--agent <name>]
-        [--context … --writes … as for a task] [--title <text>] [--project <name>] [--probe <program> --probe <argument> …] [--purpose <text>]
-        [--scope "<what its tasks may do without asking>"] [--questions <per month>]
-        [--remind-after <hours>] [--catch-up <minutes>]
-  tjorch automation update <id> [the same options, --goal <text>, --no-probe]
+  tjorch automation new "<goal>" [--schedule "<cron>" [--timezone <zone>] | --webhook | --event <plugin>:<name>] [--agent <name>]
+        [--space … --dock … --writes … as for a task] [--title <text>] [--project <name>] [--probe <program> --probe <argument> …] [--purpose <text>]
+        [--scope "<what its tasks may do without asking>"] [--remind-after <hours>] [--catch-up <minutes>]
+                                                 without a schedule, webhook or event it is started by hand
+  tjorch automation update <id> [the same options, --goal <text>, --no-probe, --manual]
   tjorch automation list
   tjorch automation show <id>                    purpose, scope, questions asked, runs with outcome and cost
-  tjorch automation enable|disable|run|remove <id>
+  tjorch automation enable|disable|run <id>
+  tjorch automation duplicate <id>               a copy, switched off
+  tjorch automation secret <id>                  a new secret for its webhook; the old one ends
+  tjorch automation remove <id>                  its runs and tasks can still be read
 
 A probe runs before any agent and prints one JSON line per finding: {"key": "…", "title": "…", "body": "…"}.
 A new key gets a task. While that is at work, and for a week after it, the same key starts nothing.
@@ -94,7 +104,8 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "task" && command) return await taskCommand(command, rest);
     if (group === "decision" && command) return await decisionCommand(command, rest);
     if (group === "automation" && command) return await automationCommand(command, rest);
-    if (group === "rule" && command) return await ruleCommand(command, rest);
+    if (group === "instructions" && command) return await instructionsCommand(command, rest);
+    if (group === "space" && command) return await spaceCommand(command, rest);
     if (group === "session" && command) return await sessionCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);
     if (group && OVERVIEW.includes(group)) return await overviewCommand(group, argv.slice(1));

@@ -3,12 +3,13 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { directoryDocks, spaceAt } from "./docks.js";
 import { Checks, Engine, gitCommitCheck, openDb, renderBrief, type EndTurn } from "../src/index.js";
 import { ci, jo, kim, setup } from "./helpers.js";
 
 const ask = (question = "Merge now?", extra: object = {}): EndTurn => ({
   kind: "ask",
-  decision: { question, options: [{ label: "Merge", recommended: true }, { label: "Wait for review" }], ...extra },
+  decision: { title: question.replace(/\??$/, "?"), background: "Why now.", options: [{ label: "Merge", effect: "It happens.", recommended: true }, { label: "Wait for review", effect: "It happens." }], ...extra },
 });
 
 /** A setup in which a task per question waits for its answer. */
@@ -26,22 +27,17 @@ describe("questions", () => {
   it("are structured data, addressed to the person the task works for", () => {
     const { engine, create, turn } = setup();
     const task = create("t", { person: "kim" });
-    turn(task.id, ask("Merge now?", { done: "CI is green", effect: "main is deployed", risk: { level: "medium", text: "no second reviewer" }, rule: "merge green dependency updates without asking", group: "pr-12" }));
+    turn(task.id, ask("Merge now?", { background: "The change has waited since Monday.", details: "CI is green" }));
     expect(engine.openDecisions()).toEqual([
       {
         id: 1,
         taskId: task.id,
         person: "kim",
         state: "open",
-        question: "Merge now?",
-        done: "CI is green",
-        effect: "main is deployed",
-        risk: { level: "medium", text: "no second reviewer" },
-        options: [{ id: "1", label: "Merge", recommended: true }, { id: "2", label: "Wait for review", recommended: false }],
-        action: null,
-        ruleNote: null,
-        rule: "merge green dependency updates without asking",
-        group: "pr-12",
+        title: "Merge now?",
+        background: "The change has waited since Monday.",
+        details: "CI is green",
+        options: [{ id: "1", label: "Merge", effect: "It happens.", recommended: true }, { id: "2", label: "Wait for review", effect: "It happens.", recommended: false }],
         evidence: null,
         premise: null,
         until: expect.any(String),
@@ -60,23 +56,22 @@ describe("questions", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
     const set = (decision: object) => () => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "ask", decision } as EndTurn);
-    expect(set({ question: "q", options: [{ label: "a" }, { label: "b" }] })).toThrow(/exactly one option as recommended/);
-    expect(set({ question: "q", options: [{ label: "a", recommended: true }, { label: "b", recommended: true }] })).toThrow(/exactly one/);
-    expect(set({ question: "q", options: [{ label: "a", recommended: true }] })).toThrow(/at least two/);
-    expect(set({ question: "q", options: [{ label: "Yes", recommended: true }, { label: "yes" }] })).toThrow(/must differ/);
-    expect(set({ question: "q", risk: { level: "huge", text: "x" } })).toThrow(/risk needs a level/);
-    expect(set({ question: "q", premise: { name: "nobody:has-this" } })).toThrow(/no plugin provides a check/);
-    expect(set({ question: "q", until: "2020-01-01T00:00:00Z" })).toThrow(/in the past/);
-    expect(set({ question: " " })).toThrow(/question must not be empty/);
-    set({ question: "free text is fine" })();
+    expect(set({ title: "q?", background: "Why now.", options: [{ label: "a", effect: "It happens." }, { label: "b", effect: "It happens." }] })).toThrow(/exactly one option as recommended/);
+    expect(set({ title: "q?", background: "Why now.", options: [{ label: "a", effect: "It happens.", recommended: true }, { label: "b", effect: "It happens.", recommended: true }] })).toThrow(/exactly one/);
+    expect(set({ title: "q?", background: "Why now.", options: [{ label: "a", effect: "It happens.", recommended: true }] })).toThrow(/at least two/);
+    expect(set({ title: "q?", background: "Why now.", options: [{ label: "Yes", effect: "It happens.", recommended: true }, { label: "yes", effect: "It happens." }] })).toThrow(/must differ/);
+    expect(set({ title: "q?", background: "Why now.", premise: { name: "nobody:has-this" } })).toThrow(/no plugin provides a check/);
+    expect(set({ title: "q?", background: "Why now.", until: "2020-01-01T00:00:00Z" })).toThrow(/in the past/);
+    expect(set({ title: " ", background: "Why now." })).toThrow(/needs a title/);
+    set({ title: "Is free text fine?", background: "Why now." })();
   });
 
   it("can be changed, or handed to somebody else, while they have no answer", () => {
     const { engine, decisions } = asked([["Merge now?"]]);
-    const revised = engine.decisions.revise(decisions[0]!.id, { question: "Merge after the freeze?", person: "kim" }, jo);
-    expect(revised).toMatchObject({ question: "Merge after the freeze?", person: "kim", revision: 2, options: decisions[0]!.options });
+    const revised = engine.decisions.revise(decisions[0]!.id, { title: "Merge after the freeze?", person: "kim" }, jo);
+    expect(revised).toMatchObject({ title: "Merge after the freeze?", person: "kim", revision: 2, options: decisions[0]!.options });
     engine.decisions.answer([{ decision: revised.id, revision: 2, option: "1" }], kim);
-    expect(() => engine.decisions.revise(revised.id, { question: "again?" }, ci)).toThrow(/no longer open/);
+    expect(() => engine.decisions.revise(revised.id, { title: "again?" }, ci)).toThrow(/no longer open/);
   });
 
   it("go back to the agent when nobody has answered in time: nothing was decided", () => {
@@ -111,11 +106,11 @@ describe("who decides", () => {
     }
     engine.decisions.snooze([id], { until: "2027-01-01T00:00:00Z" }, jo);
     expect(() => engine.decisions.unsnooze(id, kim, "now")).toThrow(/addressed to jo/);
-    expect(() => engine.decisions.revise(id, { effect: "nothing much" }, kim)).toThrow(/addressed to jo/);
+    expect(() => engine.decisions.revise(id, { details: "nothing much" }, kim)).toThrow(/addressed to jo/);
     expect(() => engine.decisions.revise(id, { person: "kim" }, kim)).toThrow(/addressed to jo/);
     expect(() => engine.decisions.revise(id, { person: "kim" }, ci)).toThrow(/addressed to jo/); // a program may say that things have moved on, not who decides
     // The operator can hand it over when jo is away, and only that.
-    expect(() => engine.decisions.revise(id, { person: "kim", effect: "nothing much" }, ann)).toThrow(/addressed to jo/);
+    expect(() => engine.decisions.revise(id, { person: "kim", details: "nothing much" }, ann)).toThrow(/addressed to jo/);
     expect(engine.decisions.revise(id, { person: "kim" }, ann)).toMatchObject({ person: "kim", revision: 2 });
     expect(() => engine.decisions.answer([{ decision: id, revision: 2, option: "1" }], jo)).toThrow(/addressed to kim/);
     engine.decisions.answer([{ decision: id, revision: 2, option: "1" }], kim);
@@ -144,7 +139,7 @@ describe("answers", () => {
     const { engine, decisions, state } = asked([["a"], ["b"], ["c"], ["d"]]);
     const [a, b, c, d] = decisions.map((x) => x.id);
     engine.decisions.answer([{ decision: c!, revision: 1, option: "1" }], jo); // answered earlier
-    engine.decisions.revise(d!, { effect: "now deploys to staging only" }, ci); // changed after it was shown
+    engine.decisions.revise(d!, { details: "now deploys to staging only" }, ci); // changed after it was shown
     const results = engine.decisions.answer(
       [
         { decision: a!, revision: 1, option: "2", text: "after lunch" },
@@ -155,9 +150,9 @@ describe("answers", () => {
       jo,
     );
     expect(results.map((r) => r.result)).toEqual(["answered", "answered", "already_answered", "changed"]);
-    expect(results[3]!.current).toMatchObject({ revision: 2, effect: "now deploys to staging only" });
+    expect(results[3]!.current).toMatchObject({ revision: 2, details: "now deploys to staging only" });
     expect([0, 1, 2, 3].map(state)).toEqual(["queued", "queued", "queued", "waiting"]);
-    expect(engine.getDecision(c!)).toMatchObject({ answer: { option: "1", by: jo }, question: "c", state: "answered" }); // the first answer stands
+    expect(engine.getDecision(c!)).toMatchObject({ answer: { option: "1", by: jo }, title: "c?", state: "answered" }); // the first answer stands
     expect(engine.getDecision(a!).answer).toMatchObject({ option: "2", text: "after lunch", by: jo });
   });
 
@@ -218,9 +213,9 @@ describe("the hold of an answer", () => {
 
   it("keeps what a check said about the premise of one answer from the next one, also within one millisecond", () => {
     let t = Date.parse("2026-01-01T00:00:00Z");
-    const engine = new Engine(openDb(":memory:"), { holdSeconds: 0, now: () => new Date(t) });
+    const engine = new Engine(openDb(":memory:"), { docks: directoryDocks(), holdSeconds: 0, now: () => new Date(t) });
     engine.checkExists = () => true;
-    const task = engine.createTask({ goal: "g", agent: "a", context: { ref: tmpdir() }, writes: [] }, jo);
+    const task = engine.createTask({ goal: "g", agent: "a", space: spaceAt(engine, tmpdir()), writes: [] }, jo);
     const { turn, token } = engine.claim(task.id, { adapter: "fake", account: "acc", cwd: "/" })!;
     engine.endWith(turn.id, token, { ...ask("Merge?", { premise: { name: "test:head" } }), notes: "n" } as EndTurn);
     engine.endTurn(turn.id, { exit: "ok" });

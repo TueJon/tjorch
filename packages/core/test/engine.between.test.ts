@@ -8,7 +8,7 @@ describe("between commands", () => {
   it("briefs an answer again when the turn that got it did not end cleanly", () => {
     const { engine, create, turn, claim } = setup();
     const task = create();
-    turn(task.id, { kind: "ask", decision: { question: "Publish?" } });
+    turn(task.id, { kind: "ask", decision: { title: "Publish?", background: "Why now." } });
     engine.decisions.answer([{ decision: engine.activeDecision(task.id)!.id, revision: 1, text: "do not publish" }], jo);
     const crashed = claim(task.id); // the server dies before the agent has read anything
     engine.endTurn(crashed.turn.id, { exit: "interrupted", failure: { kind: "restart", planned: false }, diagnostic: "the server stopped during the turn" });
@@ -90,12 +90,12 @@ describe("between commands", () => {
 
   it("answers the rest of a batch when one decision lost the chosen option", () => {
     const { engine, create, turn } = setup();
-    const ask = (q: string): EndTurn => ({ kind: "ask", decision: { question: q, options: [{ label: "yes", recommended: true }, { label: "no" }, { label: "later" }] } });
+    const ask = (q: string): EndTurn => ({ kind: "ask", decision: { title: q, background: "Why now.", options: [{ label: "yes", effect: "It happens.", recommended: true }, { label: "no", effect: "It happens." }, { label: "later", effect: "It happens." }] } });
     const [a, b] = [create("a", { directory: "a" }), create("b", { directory: "b" })];
     turn(a.id, ask("A?"));
     turn(b.id, ask("B?"));
     const [wa, wb] = [engine.activeWait(a.id)!, engine.activeWait(b.id)!];
-    engine.decisions.revise(wb.id, { options: [{ label: "yes", recommended: true }, { label: "no" }] }, jo); // "later" is gone
+    engine.decisions.revise(wb.id, { options: [{ label: "yes", effect: "It happens.", recommended: true }, { label: "no", effect: "It happens." }] }, jo); // "later" is gone
     const results = engine.decisions.answer([{ decision: wa.id, revision: 1, option: "1" }, { decision: wb.id, revision: 1, option: "3" }], jo);
     expect(results.map((r) => r.result)).toEqual(["answered", "changed"]);
   });

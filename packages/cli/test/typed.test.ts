@@ -1,0 +1,67 @@
+import { execFile } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { person } from "@tjorch/core";
+import { serve, type Running } from "@tjorch/server";
+import { directoryDocks } from "../../core/test/docks.js";
+
+const bin = resolve(dirname(fileURLToPath(import.meta.url)), "../bin/tjorch");
+let server: Running;
+let home: string;
+
+beforeEach(async () => {
+  home = mkdtempSync(join(tmpdir(), "tjorch-cli-typed-"));
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: home }), maxParallel: 0, agents: { a: { command: "true" } }, log: () => {} });
+});
+afterEach(() => server.close());
+
+/** What the command printed, or why it was refused. */
+const tjorch = (...args: string[]): Promise<string> =>
+  promisify(execFile)(bin, args, { env: { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "", TJORCH_TURN: "" } }).then((r) => r.stdout, (err: { stdout: string; stderr: string }) => err.stdout + err.stderr);
+
+describe("tjorch instructions", () => {
+  it("shows all parts, and saves from an editor or a file what is based on the present text", async () => {
+    const editor = join(home, "editor.sh");
+    writeFileSync(editor, `#!/bin/sh\nprintf 'Tests first.\\n' >> "$2"\n`, { mode: 0o755 });
+    process.env.EDITOR = `${editor} --wait`;
+    expect(await tjorch("instructions", "edit", "installation")).toContain("saved as revision 1");
+    delete process.env.EDITOR;
+    const file = join(home, "space.md");
+    writeFileSync(file, "Use the staging server.\n");
+    expect(await tjorch("instructions", "save", "space", file)).toContain("--revision says which version");
+    expect(await tjorch("instructions", "save", "space", file, "--revision", "0")).toContain("saved as revision 1");
+    expect(await tjorch("instructions", "save", "space", file, "--revision", "0")).toContain("changed meanwhile");
+    const shown = await tjorch("instructions", "show");
+    for (const part of ["## How to end this turn", "# Installation (12 bytes, revision 1, by jo at", "Tests first.", "# Space jo (23 bytes", "Use the staging server."]) expect(shown).toContain(part);
+    expect(await tjorch("instructions", "brief")).toContain("## Instructions\nTests first.\n\nUse the staging server.");
+    writeFileSync(file, "Use nothing.");
+    await tjorch("instructions", "save", "space", file, "--revision", "1");
+    expect(await tjorch("instructions", "restore", "space", "1")).toContain("saved as revision 3");
+    expect(await tjorch("instructions", "versions", "space")).toMatch(/revision 3[^]*staging[^]*revision 2[^]*nothing[^]*revision 1[^]*staging/);
+    expect(await tjorch("instructions", "edit", "dock")).toContain('"installation" or "space"');
+  });
+});
+
+describe("what is typed", () => {
+  it("is never dropped in silence", async () => {
+    expect(await tjorch("task", "new", "fix", "the", "bug")).toContain('do not know what to do with "the"');
+    expect(await tjorch("task", "new", "g", "--turns", "many")).toContain("--turns needs a whole number");
+    expect(await tjorch("automation", "new", "g", "--schedule", "0 8 * * *", "--catch-up", "none")).toContain("--catch-up needs a whole number");
+    const task = server.engine.createTask({ goal: "g", agent: "a", writes: [] }, person("jo"));
+    expect(await tjorch("task", "stop", "1", "2")).toContain('do not know what to do with "2"');
+    const { turn, token } = server.engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
+    const inTurn = (...args: string[]) => promisify(execFile)(bin, ["turn", ...args], { env: { ...process.env, TJORCH_URL: server.url, TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token } }).then((r) => r.stdout, (err: { stderr: string }) => err.stderr);
+    const ask = (...args: string[]) => inTurn("ask", "Merge?", "--background", "Why now.", "--notes", "n", "--recommend", "Yes: it lands", "--option", "No: it waits", ...args);
+    expect(await ask("--arg", "branch=main")).toContain("--arg belongs to --premise");
+    expect(await ask("--premise", "git:commit", "--arg", "ref=a", "--arg", "ref=b")).toContain('"ref" is given twice');
+    expect(await ask("--until", "+1h", "--until", "+2h")).toContain("--until is given twice");
+    expect(await inTurn("ask", "Merge?", "--background", "b", "--recommend", "Yes")).toContain('say what happens when "Yes" is chosen');
+    expect(await inTurn("ask", "Merge?", "--notes", "n")).toContain('expected --background "<what this is about and why it comes now>"');
+    expect(await ask("--check", "git:commit")).toContain("`turn ask` takes no --check");
+    expect(server.engine.getTurn(turn.id).ending).toBeNull();
+  });
+});

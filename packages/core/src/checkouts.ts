@@ -1,6 +1,5 @@
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import type { ContextProvider } from "@tjorch/plugin-api";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { outputOf } from "./user.js";
 import { CommandError, type Checkout, type Task, type Write, type WriteInput } from "./types.js";
 
@@ -20,21 +19,6 @@ export function canonicalDirectory(path: string): string {
   }
 }
 
-/** The built-in context: a directory. The agent CLI finds its instructions (`AGENTS.md` and the like) there by itself. */
-export function directoryContext(directories: string[] = []): ContextProvider {
-  return {
-    id: "directory",
-    async list() {
-      return directories.filter((dir) => existsSync(dir)).map((dir) => ({ provider: "directory", ref: dir, title: basename(dir) }));
-    },
-    async open({ ref }) {
-      return { directory: canonicalDirectory(ref) };
-    },
-    async command(cwd, request) {
-      return { command: request.command, args: request.args, cwd: cwd!, env: {} };
-    },
-  };
-}
 
 /** As git sees it: a file that points to the repository, or a directory with a HEAD. Sandboxes leave empty `.git` directories behind. */
 function isCheckout(dir: string): boolean {
@@ -67,16 +51,15 @@ export function overlap(a: string, b: string): boolean {
 
 /**
  * Gives the writes of a task their stored shape. Two directories of one repository are one checkout,
- * because git's index and branch are shared. `context` is the directory of the task's context, or
- * null when only a plugin knows where that is.
+ * because git's index and branch are shared. `dock` is the directory of the task's entry dock. A
+ * directory that does not exist is refused now, not when the task starts.
  */
-export function normalizeWrites(writes: WriteInput[] | undefined, context: string | null): Write[] {
-  if (!writes && context === null) throw new CommandError("invalid_input", "say which checkouts the task writes, or that it writes none: its context has no directory tjorch knows");
+export function normalizeWrites(writes: WriteInput[] | undefined, dock: string): Write[] {
+  if (writes !== undefined && !Array.isArray(writes)) throw new CommandError("invalid_input", "writes must be a list");
   const result = (writes ?? [{ directory: "." }]).map((write): Write => {
-    if (typeof write?.directory !== "string" || !write.directory.trim()) throw new CommandError("invalid_input", 'a write needs a directory; "." is the directory of the context');
-    if (context === null && !isAbsolute(write.directory)) throw new CommandError("invalid_input", `"${write.directory}" says nothing here, because the context has no directory tjorch knows; name the checkout with its full path`);
+    if (typeof write?.directory !== "string" || !write.directory.trim()) throw new CommandError("invalid_input", 'a write needs a directory; "." is that of the entry dock');
     if (write.base && !write.worktree) throw new CommandError("invalid_input", "only a worktree has a base");
-    const { path, git } = checkoutOf(canonicalDirectory(resolve(context ?? "/", write.directory)));
+    const { path, git } = checkoutOf(canonicalDirectory(resolve(dock, write.directory)));
     if (write.worktree && !git) throw new CommandError("invalid_input", `${path} is not a git repository, so the task cannot get a worktree of its own`);
     return { directory: path, worktree: write.worktree === true, base: write.base?.trim() || null };
   });
@@ -145,7 +128,7 @@ export class Checkouts {
   }
 }
 
-/** Where the agent starts: the context's directory, or the same place in the worktree if that directory is one the task gets a worktree of. */
+/** Where the agent starts: the directory of its dock, or the same place in the worktree if that directory is one the task gets a worktree of. */
 export function startDirectory(directory: string | null, checkouts: Checkout[]): string | null {
   if (directory === null) return null;
   const own = checkouts.find((c) => c.branch !== null && !relative(c.checkout, directory).startsWith(".."));

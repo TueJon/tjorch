@@ -18,12 +18,13 @@ import type {
   Automation,
   AutomationRun,
   Checkout,
-  ContextInfo,
   Decision,
   DecisionInput,
+  DockInfo,
   EndTurn,
   Entry,
   Finding,
+  InstructionsText,
   Message,
   NewAutomation,
   NewTask,
@@ -31,14 +32,13 @@ import type {
   Pause,
   Reference,
   ReferenceInput,
-  Rule,
-  RuleDraft,
-  RuleUse,
   Session,
   SnoozeInput,
+  Space,
   TakeBackResult,
   Task,
   TaskEvent,
+  TextLimits,
   TaskSummary,
   Turn,
   Wait,
@@ -61,8 +61,10 @@ export interface StatusResponse {
   /** Set while nothing is allowed to start. */
   pause: Pause | null;
   defaultAgent: string | null;
-  /** Kinds of contexts, `directory` and what plugins provide. */
-  contexts: string[];
+  /** The version of agentdock that comes with this server. */
+  agentdock: string;
+  /** How long the texts may be that people read. */
+  texts: TextLimits;
   /** Conditions a task can wait on, as `<plugin>:<name>`. */
   checks: string[];
   plugins: string[];
@@ -81,18 +83,21 @@ export interface PauseResponse {
  * | GET /tasks | TaskSummary | state (comma-separated; default: unfinished ones), person, project, parent, automation, needs=person, kind and ref |
  * | GET /tasks/:id/turns, /messages, /waits | Turn, Message, Wait | |
  * | GET /decisions | DecisionSummary | state: open (default), snoozed, answered, withdrawn; person, project, q |
- * | GET /rules | Rule | person, revoked=true |
  * | GET /automations, /automations/:id/runs | AutomationSummary, AutomationRun | person |
  * | GET /references | ReferenceGroup | kind, state, finished=true |
- * | GET /rules/:id/uses, /automations/:id/findings | RuleUse, Finding | |
+ * | GET /automations/:id/findings | Finding | |
  * | GET /waits | WaitGroup: what tasks hang on, one entry per condition | person |
- * | GET /search | SearchHit: the best 200, without finished tasks, closed questions and revoked rules | q, kind, person, finished=true |
+ * | GET /instructions/:part/versions | InstructionsText: the present one first | space |
+ * | GET /search | SearchHit: the best 200, without finished tasks and closed questions | q, kind, person, finished=true |
  *
- * `person=*` is everybody. Without `person`, people get what is theirs and services everything.
+ * `person=*` is everybody. Without `person`, people get what is theirs and services everything. All
+ * but the lists of one record take `space`; people only ever get what is in spaces they are members
+ * of, and a record of any other space does not exist for them (404).
  */
 export interface TaskQuery extends PageQuery {
   state?: string;
   person?: string;
+  space?: string;
   project?: string;
   parent?: number;
   automation?: number;
@@ -110,6 +115,7 @@ export interface PageQuery {
 export interface DecisionQuery extends PageQuery {
   state?: "open" | "snoozed" | "answered" | "withdrawn";
   person?: string;
+  space?: string;
   project?: string;
   q?: string;
 }
@@ -143,8 +149,46 @@ export interface TaskDetail extends TaskResponse {
   usage: { turns: number; tokens: number };
 }
 
-/** POST /tasks/:id/resume | stop | reopen | urgent | close | restart | assign → TaskResponse */
-export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean } | { command: "close"; reason?: string } | { command: "restart" } | { command: "assign"; agent?: string; model?: string | null };
+/** GET /spaces: those you are a member of, your own first */
+export interface SpacesResponse {
+  spaces: Space[];
+}
+
+/** GET /spaces/:id; POST /spaces (NewSpace); POST /spaces/:id/update (SpacePatch) */
+export interface SpaceResponse {
+  space: Space;
+}
+
+/**
+ * GET /instructions?space=&task=: what tjorch tells an agent, part by part, and the brief one gets that
+ * starts now: on the task, or on a new one of the space (default: the caller's own). Sizes are in bytes.
+ */
+export interface InstructionsResponse {
+  space: string;
+  parts: {
+    /** How a turn ends and how to write for people. Part of tjorch; nobody changes it. */
+    protocol: { text: string; bytes: number };
+    installation: InstructionsText & { bytes: number };
+    space: InstructionsText & { bytes: number };
+  };
+  brief: { text: string; bytes: number };
+}
+
+/** The texts that can be changed: that of the installation by its operator, that of a space by its members. */
+export type InstructionsPart = "installation" | "space";
+
+/** POST /instructions/:part { space?, text, revision }; POST /instructions/:part/restore { space?, version, revision }. `revision` is the one the edit is based on. */
+export interface InstructionsSaved {
+  instructions: InstructionsText;
+}
+
+/** GET /docks: the docks your spaces reach; for the operator all of this machine */
+export interface DocksResponse {
+  docks: DockInfo[];
+}
+
+/** POST /tasks/:id/resume | stop | reopen | urgent | close | restart | assign | move → TaskResponse */
+export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean } | { command: "close"; reason?: string } | { command: "restart" } | { command: "assign"; agent?: string; model?: string | null } | { command: "move"; space: string; docks?: string[] };
 
 /** POST /tasks/:id/attachments, GET /attachments/:id (the file itself). `data` is base64; at most 25 MB. */
 export interface NewAttachment {
@@ -193,18 +237,6 @@ export type SnoozeRequest = SnoozeInput & { decisions: number[] };
 /** POST /decisions/:id/revise → { decision }. `person` hands the question to somebody else. */
 export type ReviseDecisionRequest = Partial<DecisionInput> & { person?: string };
 
-/** POST /rules/draft (NewRule) → what the rule would allow; nothing is stored */
-export interface RuleDraftResponse {
-  draft: RuleDraft;
-}
-
-/** GET /rules/:id; POST /rules (NewRule); POST /rules/:id/update (RulePatch) | pause | activate { revision } | revoke */
-export interface RuleResponse {
-  rule: Rule;
-  /** What it has allowed lately, newest first. */
-  uses: RuleUse[];
-}
-
 /** GET /sessions/:id */
 export interface SessionResponse {
   session: Session;
@@ -223,14 +255,8 @@ export interface HandBackRequest {
   note: string;
 }
 
-/** GET /contexts */
-export interface ContextsResponse {
-  contexts: ContextInfo[];
-  /** Providers that could not be asked, with the reason. */
-  errors: Array<{ provider: string; error: string }>;
-}
 
-/** GET /automations/:id; POST /automations; POST /automations/:id/enable | disable | update */
+/** GET /automations/:id; POST /automations; POST /automations/:id/enable | disable | update | duplicate | secret */
 export interface AutomationDetail {
   automation: Automation;
   /** The latest, newest first. */
@@ -239,6 +265,22 @@ export interface AutomationDetail {
   findings: Finding[];
   /** Questions asked this month by the automation's tasks. */
   questionsThisMonth: number;
+  /**
+   * The secret of its webhook, only when it was made just now: with `POST /automations`, `duplicate`,
+   * `secret` (which replaces it), or the `update` that gave it a webhook.
+   */
+  secret?: string;
+}
+
+/**
+ * POST /webhooks/:id, the address in `Automation.webhook`: an event from outside, as a JSON object of
+ * at most 16 kB. It needs no login but the secret, as `Authorization: Bearer <secret>` or as the
+ * HMAC of the body in `X-Hub-Signature-256`, and a key in `Idempotency-Key`, `Webhook-Id` or
+ * `X-GitHub-Delivery`: the same event starts nothing twice.
+ */
+export interface WebhookResponse {
+  run: number;
+  outcome: AutomationRun["outcome"];
 }
 
 /** POST /automations/:id/update: `revision` is the one the edit was based on. */
@@ -278,7 +320,7 @@ export type TurnEndRequest = TurnAuth & { ending: EndTurn };
 export type TurnReferenceRequest = TurnAuth & { reference: ReferenceInput };
 export type TurnAttachmentRequest = TurnAuth & NewAttachment;
 export type TurnCheckpointRequest = TurnAuth & { notes: string };
-export type TurnTaskRequest = TurnAuth & { task: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "context" | "writes" | "urgent">> };
+export type TurnTaskRequest = TurnAuth & { task: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "docks" | "writes" | "urgent">> };
 
 /**
  * GET /sessions/:id/terminal (WebSocket, subprotocol `tjorch-terminal`, and `token.<operator token>` for the operator).

@@ -1,35 +1,32 @@
 {
-  "name": "@tjorch/plugin-agentdock",
+  "name": "@tjorch/agentdock",
   "version": "0.1.0",
-  "description": "tjorch workspace provider for agentdock: run tasks in registered docks.",
+  "description": "agentdock as tjorch uses it: a pinned copy, and how docks are found and agents started in them.",
   "type": "module",
   "license": "Apache-2.0",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
     "NOTICE",
+    "agentdock",
     "dist"
   ],
   "scripts": {
     "build": "tsc -b",
-    "prepack": "cp ../../LICENSE ../../NOTICE ."
+    "prepack": "cp ../../LICENSE ../../NOTICE . && find agentdock -name __pycache__ -prune -exec rm -rf {} +"
   },
   "dependencies": {
+    "@tjorch/core": "workspace:*",
     "@tjorch/plugin-api": "workspace:*"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/TueJon/tjorch.git",
-    "directory": "packages/plugin-agentdock"
+    "directory": "packages/agentdock"
   },
   "homepage": "https://github.com/TueJon/tjorch#readme",
   "author": "Jonas Tüchler",
   "engines": {
     "node": ">=24"
-  },
-  "devDependencies": {
-    "@tjorch/client": "workspace:*",
-    "@tjorch/core": "workspace:*",
-    "@tjorch/server": "workspace:*"
   }
 }

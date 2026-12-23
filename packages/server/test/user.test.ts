@@ -2,13 +2,14 @@
 // one: in a user namespace a process gets one of the account's subordinate user ids. To the files of
 // the server it is a stranger, exactly as a user of its own would be. Only `sudo` itself is played.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import WS from "ws";
 import { TjorchClient, type TerminalServerMessage } from "@tjorch/client";
 import { person } from "@tjorch/core";
+import { directoryDocks, spaceAt } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
 
 const AS_AGENT = ["setpriv", "--reuid", "2000", "--regid", "2000", "--clear-groups"];
@@ -30,7 +31,7 @@ const AGENT = `#!${process.execPath}
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 const { TJORCH_URL, TJORCH_TURN, TJORCH_TOKEN, HOME, USER, SECRETS, SSH_AUTH_SOCK } = process.env;
-if (process.argv.includes("--resume")) { console.log("at the terminal as", process.getuid()); setInterval(() => {}, 1000); }
+if (process.argv.includes("--resume")) { /* one text, or a terminal shows the number in colour */ console.log("at the terminal as " + process.getuid()); setInterval(() => {}, 1000); }
 else {
   const brief = readFileSync(0, "utf8");
   console.log(JSON.stringify({ type: "system", session_id: "s" }));
@@ -52,7 +53,9 @@ let bin: string;
 let holder: ReturnType<typeof spawn>;
 let path: string | undefined;
 let server: Running | undefined;
+let umask: number;
 beforeAll(async () => {
+  umask = process.umask(0o022); // the usual one; a stricter one would hide a file the server leaves open
   holder = spawn("unshare", possible ? [...NAMESPACE, "sleep", "600"] : ["--version"], { stdio: "ignore" });
   await until(() => !possible || readFileSync(`/proc/${holder.pid}/uid_map`, "utf8").split("\n").length > 2, "the namespace");
   bin = mkdtempSync(join(tmpdir(), "tjorch-user-bin-"));
@@ -64,6 +67,7 @@ beforeAll(async () => {
   process.env.SSH_AUTH_SOCK ??= "/run/keys";
 });
 afterAll(() => {
+  process.umask(umask);
   process.env.PATH = path;
   holder.kill();
 });
@@ -84,7 +88,7 @@ async function start(user = "agent") {
   const secrets = ["operator-token", "tjorch.db", "config.toml"].map((name) => join(home, name));
   writeFileSync(join(home, "config.toml"), "[plugin.chat]\ntoken = 'secret'\n");
   const command = join(bin, "agent.mjs");
-  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, binDir: join(bin, "tjorch-bin"), tickMs: 30, run: { killGraceMs: 300 }, agents: { apart: { adapter: "claude", command, user, env: { SECRETS: secrets.join(":") } }, own: { command: "true" } }, log: () => {} });
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: bin }), binDir: join(bin, "tjorch-bin"), tickMs: 30, run: { killGraceMs: 300 }, agents: { apart: { adapter: "claude", command, user, env: { SECRETS: secrets.join(":") } }, own: { command: "true" } }, log: () => {} });
   const api = new TjorchClient({ url: server.url, token: server.operatorToken });
   const { engine } = server;
   const reason = async (taskId: number) => {
@@ -103,7 +107,7 @@ describe.skipIf(!possible)("an agent that runs as another user", () => {
     chmodSync(theirs, 0o777);
     const repo = join(theirs, "repo");
     execFileSync(join(bin, "sudo"), ["-n", "-H", "-u", "agent", "--preserve-env=", "--", "sh", "-c", `git init -qb main ${repo} && cd ${repo} && git -c user.name=a -c user.email=a@a commit -q --allow-empty -m 1`]);
-    const task = engine.createTask({ goal: "look around", agent: "apart", context: { ref: repo }, writes: [{ directory: ".", worktree: true }] }, person("jo"));
+    const task = engine.createTask({ goal: "look around", agent: "apart", space: spaceAt(engine, repo), writes: [{ directory: ".", worktree: true }] }, person("jo"));
     await api.attach(task.id, { name: "plan.txt", data: Buffer.from("the plan").toString("base64") });
     const seen = JSON.parse(await reason(task.id));
     expect(seen).toMatchObject({
@@ -129,7 +133,7 @@ describe.skipIf(!possible)("an agent that runs as another user", () => {
 
   it("is the same user in the terminal, and is ended with it", async () => {
     const { api, engine, reason } = await start();
-    const task = engine.createTask({ goal: "g", agent: "apart", context: { ref: bin }, writes: [] }, person("jo"));
+    const task = engine.createTask({ goal: "g", agent: "apart", writes: [] }, person("jo"));
     await reason(task.id);
     const { id } = engine.currentSession(task.id)!;
     await api.takeOver(id, "now");
@@ -160,10 +164,18 @@ describe.skipIf(!possible)("an agent that runs as another user", () => {
   });
 });
 
+describe("what the server stores", () => {
+  it("is closed to others from its first start on, whatever the umask", async () => {
+    const { home } = await start();
+    const open = readdirSync(home).filter((name) => name !== "url" && name !== "worktrees" && statSync(join(home, name)).mode & 0o077);
+    expect(open).toEqual([]);
+  });
+});
+
 describe("a user who is no protection", () => {
   it("runs nothing: the server's own user, one who can read the secrets, one sudo does not know", async () => {
     const own = await start(userInfo().username);
-    const create = (engine: Running["engine"]) => engine.createTask({ goal: "g", agent: "apart", context: { ref: bin }, writes: [] }, person("jo")).id;
+    const create = (engine: Running["engine"]) => engine.createTask({ goal: "g", agent: "apart", writes: [] }, person("jo")).id;
     expect(await own.reason(create(own.engine))).toContain("so nothing is kept from the agent");
     await server!.close();
     const unknown = await start("nobody-we-know");
@@ -173,7 +185,7 @@ describe("a user who is no protection", () => {
   it.skipIf(!possible)("runs nothing: one who can read a secret after all", async () => {
     const { engine, reason, home } = await start();
     chmodSync(join(home, "config.toml"), 0o644);
-    const task = engine.createTask({ goal: "g", agent: "apart", context: { ref: bin }, writes: [] }, person("jo"));
+    const task = engine.createTask({ goal: "g", agent: "apart", writes: [] }, person("jo"));
     expect(await reason(task.id)).toBe(`could not start: the user "agent" can read ${join(home, "config.toml")}`);
     expect(engine.listTurns(task.id)).toEqual([]);
     expect(existsSync(join(home, "turns/1.jsonl"))).toBe(false);

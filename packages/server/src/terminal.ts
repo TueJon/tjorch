@@ -9,7 +9,7 @@ import type { Authentication } from "./identity.js";
 
 export interface TerminalsOptions {
   engine: Engine;
-  /** The command line that opens a task's session for a person; comes from the adapter and the context provider. */
+  /** The command line that opens a task's session for a person; comes from the adapter and the dock. */
   command: (taskId: number) => Promise<Argv & { user?: string | null }>;
   /** Output kept for clients that connect later. Default 256 KB. */
   replayBytes?: number;
@@ -86,6 +86,11 @@ export class Terminals {
       }
     };
     socket.on("message", receive);
+    try {
+      this.options.engine.spaces.require(identity, "sessions", sessionId);
+    } catch (err) {
+      return socket.close(4409, (err as Error).message);
+    }
     if (!this.accepting) return socket.close(4503, "the server is starting or stopping; try again in a moment");
     try {
       terminal = await this.open(sessionId);

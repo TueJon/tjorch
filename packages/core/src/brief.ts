@@ -1,23 +1,25 @@
 import { join } from "node:path";
 import { describeActor } from "./actors.js";
 import type { BriefData } from "./engine.js";
-import type { Checkout, Task, Turn } from "./types.js";
+import type { Checkout, Task, TextLimits, Turn } from "./types.js";
 
 /**
  * The core instructions: everything an agent has to know to work on a task. Kept below 2 KB; the
  * details of each command come from `tjorch turn --help` and from the refusals of the server.
  */
-export const PROTOCOL = `## How to end this turn
-Finish with exactly one \`tjorch turn\` command, then stop. The first one counts and cannot be changed.
-- \`tjorch turn done "<result>"\`: the goal is reached.
-- \`tjorch turn ask "<question>" --recommend "<option>" --option "<other option>" [--done "<what you did>"] [--effect "<what the answer starts>"] [--risk low|medium|high --risk-text "<what could go wrong>"]\`: a person must decide. Ask one question that can be answered without reading anything else. Without options the answer is free text. If the recommended option does something a rule may allow, add \`--action <class> --target <what> [--fact key=value]\`.
-- \`tjorch turn wait "<reason>" --check <name> [--arg key=value] --until <time>\`: the server checks the condition and wakes you with the evidence. Also \`--until <time>\` alone, \`--for-task <id>\` or \`--for-children\`. Never poll by ending and starting turns.
-- \`tjorch turn stuck "<reason>"\`: you cannot continue; a person takes the next move.
-- \`tjorch turn fresh "<notes>"\`: only when you need a new start with an empty context.
+export const protocol = (limits: TextLimits): string => `## How to end this turn
+Finish with exactly one \`tjorch turn\` command, then stop. The first one counts.
+- \`tjorch turn done "<what is different now>" [--details "<the rest>"]\`: the goal is reached.
+- \`tjorch turn ask "<question>?" --background "<what this is about, why now>" --recommend "<option>: <what happens then>" --option "<other>: <what happens then>" [--details "<the rest>"]\`: a person must decide. Without options the answer is free text.
+- \`tjorch turn wait "<reason>" --check <name> [--arg key=value] --until <time>\`: the server checks and wakes you with the evidence. Also \`--until\` alone, \`--for-task <id>\`, \`--for-children\`. Never poll by ending turns.
+- \`tjorch turn stuck "<reason>"\`: you cannot continue; a person takes over.
+- \`tjorch turn fresh "<notes>"\`: you need an empty context.
 
-Whoever continues may start without your memory. So \`ask\`, \`wait\` and \`stuck\` need \`--notes "<what is done, what is left>"\`, unless you saved them in this turn with \`tjorch turn checkpoint "<notes>"\`, which does not end it. Save a checkpoint before long steps.
+Your reader knows nothing about this task and has many others. Write questions, background, what happens, titles and the first line of a result in plain words: hashes, paths, ids and commands go into the details. Longest: question ${limits.questionTitle} characters, background ${limits.background}, what happens ${limits.effect}, result line ${limits.resultLine}, title ${limits.taskTitle}.
 
-\`tjorch task new "<goal>"\` creates a child task. Being blocked by another task or a check is a wait, never a question. Times are ISO 8601 or relative, such as \`+30m\`.`;
+Whoever continues may start without your memory: \`ask\`, \`wait\` and \`stuck\` need \`--notes "<what is done, what is left>"\`, or \`tjorch turn checkpoint "<notes>"\` before, which does not end the turn. Save one before long steps.
+
+\`tjorch task new "<goal>" --title "<what it is about>"\` creates a child task. Being blocked by a task or a check is a wait, not a question. Times: ISO 8601 or \`+30m\`.`;
 
 const RESUMED = "## How to end this turn\nAs before: exactly one `tjorch turn` command (`tjorch turn --help` lists them), then stop.";
 
@@ -37,6 +39,8 @@ export function renderBrief(data: BriefData, checkouts?: Checkout[], { binDir, u
     const added = data.files.filter((f) => !data.messages.some((m) => m.id === f.messageId));
     if (added.length) parts.push("", "## Files added to this task", ...added.map((f) => `- ${file(f)}`));
     if (checkouts) parts.push("", "## Where you write", ...places(checkouts));
+    parts.push(...docks(data));
+    if (data.instructions.length) parts.push("", "## Instructions", data.instructions.join("\n\n"));
     if (data.scope) parts.push("", "## What you may do without asking", data.scope, "Ask before anything beyond that.");
   }
 
@@ -51,8 +55,18 @@ export function renderBrief(data: BriefData, checkouts?: Checkout[], { binDir, u
   else if (task.notes) parts.push(previous ? "You start with an empty context. Notes saved by the turn before:" : "Notes:", task.notes);
   else parts.push(previous ? "You start with an empty context and no notes were saved. Look at what is there before you continue." : "Nothing has been done yet.");
 
-  parts.push("", fresh ? PROTOCOL : RESUMED);
+  parts.push("", fresh ? protocol(data.texts) : RESUMED);
+  if (data.space.language !== null) parts.push("", `Whatever people read, write it in ${languageName(data.space.language)}.`);
   return parts.join("\n");
+}
+
+const languageName = (tag: string): string => new Intl.DisplayNames(["en"], { type: "language" }).of(tag) ?? tag;
+
+/** The docks besides the one the agent starts in. Some CLIs show them to it, others know nothing of them; so it is said here. */
+function docks({ task, docks, space }: BriefData): string[] {
+  const more = space.docks.map((d) => d.id).filter((id) => id !== task.dock && !task.docks.includes(id));
+  if (!docks.length && !more.length) return [];
+  return ["", "## Docks", `You start in the dock ${task.dock}.`, ...docks.map((d) => `- You also have ${d.id}: ${d.directory}. Read the AGENTS.md there before you use it.`), ...(more.length ? [`- A child task can have ${more.join(", ")}: \`tjorch task new "<goal>" --dock <id>\`.`] : [])];
 }
 
 function places(checkouts: Checkout[]): string[] {
@@ -71,7 +85,7 @@ function reasons(data: BriefData): string[] {
   if (turn.reminder) lines.push("Your previous turn ended without a next action. Do not redo the work. Choose the next action now.");
   const chosen = data.superseded ? previous?.ending : null;
   if (chosen?.kind === "done" || chosen?.kind === "stuck") {
-    const what = chosen.kind === "done" ? `reported done ("${chosen.result}")` : `handed back ("${chosen.reason}")`;
+    const what = chosen.kind === "done" ? `reported done ("${chosen.result.split("\n")[0]}")` : `handed back ("${chosen.reason}")`;
     lines.push(`You ${what}, but a message arrived that you had not seen. Deal with it, then end the turn again.`);
   }
   for (const wait of data.waits) lines.push(...wakeReason(wait, data.awaited));

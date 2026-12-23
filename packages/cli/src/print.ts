@@ -1,8 +1,8 @@
-import type { ContextRef, Decision, Entry, Task, Turn, Wait, Write } from "@tjorch/client";
+import type { Decision, Entry, Task, Turn, Wait, Write } from "@tjorch/client";
 import { describeActor } from "@tjorch/core";
 import { out } from "./context.js";
 
-export const describeContext = (c: ContextRef) => (c.provider === "directory" ? c.ref : `${c.provider}:${c.ref}`);
+
 export const describeWrites = (writes: Write[]) => writes.map((w) => `${w.directory}${w.worktree ? " (own worktree)" : ""}`).join(", ") || "nothing";
 
 export function describeState(task: Pick<Task, "state" | "urgent">, wait: Wait | null): string {
@@ -29,19 +29,15 @@ export function entryText(e: Entry): string {
   }
 }
 
-export function printDecision(d: Omit<Decision, "evidence"> & { evidence?: Decision["evidence"] }, task: Pick<Task, "id" | "title">): void {
-  out(`decision ${d.id} (revision ${d.revision}) · task ${task.id}: ${task.title}${d.group ? ` · group ${d.group}` : ""}${d.state === "open" ? "" : ` · ${d.state}`}`);
+export function printDecision(d: Omit<Decision, "evidence"> & { evidence?: Decision["evidence"] }, task: Pick<Task, "id" | "title">, full = false): void {
+  out(`decision ${d.id} (revision ${d.revision}) · task ${task.id}: ${task.title}${d.state === "open" ? "" : ` · ${d.state}`}`);
   if (d.changed) out(`  CHANGED since it was answered at ${d.changed.answer.at}: ${JSON.stringify(d.changed.evidence)}`);
   if (d.snooze) out(`  put off ${d.snooze.reason}, at the latest until ${d.snooze.until}`);
-  out(`  ${d.question}`);
-  if (d.done) out(`  done so far:  ${d.done}`);
-  if (d.effect) out(`  it starts:    ${d.effect}`);
-  if (d.risk) out(`  risk (${d.risk.level}): ${d.risk.text}`);
-  if (d.action) out(`  action:       ${d.action.class} ${d.action.targets.join(", ")} (${Object.entries(d.action.facts).map(([k, v]) => `${k}=${v}`).join(", ") || "no facts"})`);
-  if (d.ruleNote) out(`  no rule:      ${d.ruleNote}`);
-  if (d.rule) out(`  proposed rule: ${d.rule}`);
+  out(`  ${d.title}\n  ${d.background}`);
+  for (const o of d.options) out(`    ${o.id}) ${o.label}${o.recommended ? "  (recommended)" : ""}\n       ${o.effect}`);
+  if (full && d.details) out(`  details:\n${d.details.replace(/^/gm, "    ")}`);
+  else if (d.details) out(`  more:         tjorch decision show ${d.id}`);
   if (d.evidence) printEvidence(d.evidence);
-  for (const o of d.options) out(`    ${o.id}) ${o.label}${o.recommended ? "  (recommended)" : ""}`);
   if (d.answer) out(`  answered by ${describeActor(d.answer.by)}; takes effect at ${d.answer.effectiveAt} (take it back with: tjorch decision take-back ${d.id}@${d.revision})`);
 }
 

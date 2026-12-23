@@ -66,8 +66,8 @@ const ago = (iso) => {
 let meta = null;
 async function getMeta() {
   if (!meta) {
-    const status = await api("GET", "/status");
-    meta = { agents: status.agents.map((a) => a.name), defaultAgent: status.defaultAgent };
+    const [status, { spaces }] = await Promise.all([api("GET", "/status"), api("GET", "/spaces")]);
+    meta = { agents: status.agents.map((a) => a.name), spaces };
   }
   return meta;
 }
@@ -149,13 +149,11 @@ async function taskView(id) {
     needs = h(
       "div",
       { class: "needs-box" },
-      h("strong", null, "The agent needs a decision"),
+
       d.changed && h("div", { class: "text" }, `You had answered this. Then something changed: ${JSON.stringify(d.changed.evidence)}`),
-      h("div", { class: "text" }, d.question),
-      d.done && h("div", { class: "text" }, `Done so far: ${d.done}`),
-      d.effect && h("div", { class: "text" }, `Your answer starts: ${d.effect}`),
-      d.risk && h("div", { class: "text" }, `Risk (${d.risk.level}): ${d.risk.text}`),
-      d.ruleNote && h("div", { class: "text" }, `Why no rule answers this: ${d.ruleNote}`),
+      h("strong", null, d.title),
+      h("div", { class: "text" }, d.background),
+      d.details && fold(`decision ${d.id}`, "Details", d.details),
       d.evidence && evidenceBlock(d.evidence),
       d.answer
         ? [
@@ -163,7 +161,7 @@ async function taskView(id) {
             h("div", { class: "options" }, h("button", { onclick: async () => (await api("POST", "/decisions/answers/take-back", { answers: [{ decision: d.id, revision: d.revision }] }), render()) }, "Take it back")),
           ]
         : [
-            d.options.length > 0 && h("div", { class: "options" }, d.options.map((o) => h("button", { class: o.recommended ? "primary" : "", onclick: async () => (await answer({ option: o.id }), render()) }, o.recommended ? `${o.label} (recommended)` : o.label))),
+            d.options.map((o) => h("div", { class: "options" }, h("button", { class: o.recommended ? "primary" : "", onclick: async () => (await answer({ option: o.id }), render()) }, o.recommended ? `${o.label} (recommended)` : o.label), h("span", null, o.effect))),
             textForm(d.options.length ? "Or answer in your own words" : "Your answer", "Answer", (text) => answer({ text })),
             h("div", { class: "options" }, h("button", { class: "danger", onclick: async () => (await answer({ reject: true }), render()) }, "Reject: do not do this")),
           ],
@@ -192,9 +190,9 @@ async function taskView(id) {
     "div",
     null,
     h("h1", null, `#${task.id} ${task.title}`),
-    h("div", { class: "meta" }, badge(task, wait), h("span", null, `agent ${task.agent}`), h("span", null, task.context.ref), task.parentId && h("a", { href: `#/task/${task.parentId}` }, `child of #${task.parentId}`), h("span", null, `updated ${ago(task.updatedAt)}`)),
+    h("div", { class: "meta" }, badge(task, wait), h("span", null, `agent ${task.agent}`), h("span", null, `space ${task.space}`), task.parentId && h("a", { href: `#/task/${task.parentId}` }, `child of #${task.parentId}`), h("span", null, `updated ${ago(task.updatedAt)}`)),
     needs,
-    task.result && h("div", { class: "panel box" }, h("strong", null, "Result"), h("div", { class: "text" }, task.result)),
+    task.result && h("div", { class: "panel box" }, h("strong", null, task.result.split("\n")[0]), task.result.includes("\n") && fold(`result ${task.id}`, "Details", task.result.split("\n").slice(1).join("\n").trim())),
     h(
       "div",
       { class: "actions" },
@@ -249,6 +247,11 @@ function entryText(e) {
 }
 
 const openTurns = new Set();
+/** A text shown only on request. The view is drawn anew every few seconds, and what was opened stays open. */
+const unfolded = new Set();
+const fold = (key, title, text) =>
+  h("details", { class: "turn", open: unfolded.has(key), ontoggle: (e) => (e.target.open ? unfolded.add(key) : unfolded.delete(key)) }, h("summary", null, title), h("div", { class: "text" }, text));
+
 function turnBlock(turn, latest) {
   const running = turn.endedAt === null;
   const pre = h("pre", { class: "log" }, "…");
@@ -283,11 +286,24 @@ function turnBlock(turn, latest) {
   return details;
 }
 
+/** Where a task lives, what it writes and who does it; for tasks and automations alike. */
+async function placeFields() {
+  const { agents, spaces } = await getMeta();
+  const space = h("select", null, spaces.map((s) => h("option", { value: s.id }, s.title)));
+  const directory = h("input", { placeholder: "/path/to/the/project; empty if it changes nothing", value: localStorage.getItem("tjorch.directory") ?? "" });
+  const agent = h("select", null, h("option", { value: "" }, "the one of the space"), agents.map((a) => h("option", { value: a }, a)));
+  return {
+    fields: [h("label", null, "Space"), space, h("label", null, "Directory the agent changes"), directory, h("label", null, "Agent"), agent],
+    read: () => {
+      localStorage.setItem("tjorch.directory", directory.value);
+      return { space: space.value, writes: directory.value ? [{ directory: directory.value }] : [], agent: agent.value || undefined };
+    },
+  };
+}
+
 async function newTaskView() {
-  const { agents, defaultAgent } = await getMeta();
+  const place = await placeFields();
   const goal = h("textarea", { required: true, placeholder: "What should the agent achieve? Be specific about what done looks like." });
-  const directory = h("input", { required: true, placeholder: "/path/to/the/project", value: localStorage.getItem("tjorch.directory") ?? "" });
-  const agent = h("select", null, agents.map((a) => h("option", { value: a, selected: a === defaultAgent }, a)));
   const title = h("input", { placeholder: "Optional — defaults to the first line of the goal" });
   const error = h("div", { class: "error" });
   return h(
@@ -297,8 +313,7 @@ async function newTaskView() {
       onsubmit: async (e) => {
         e.preventDefault();
         try {
-          const { task } = await api("POST", "/tasks", { goal: goal.value, context: { ref: directory.value }, agent: agent.value, title: title.value || undefined });
-          localStorage.setItem("tjorch.directory", directory.value);
+          const { task } = await api("POST", "/tasks", { goal: goal.value, title: title.value || undefined, ...place.read() });
           location.hash = `#/task/${task.id}`;
         } catch (err) {
           error.textContent = err.message;
@@ -308,10 +323,7 @@ async function newTaskView() {
     h("h1", null, "New task"),
     h("label", null, "Goal"),
     goal,
-    h("label", null, "Directory the agent works in"),
-    directory,
-    h("label", null, "Agent"),
-    agent,
+    place.fields,
     h("label", null, "Title"),
     title,
     error,
@@ -320,21 +332,19 @@ async function newTaskView() {
 }
 
 async function automationsView() {
-  const [{ items: automations }, { agents, defaultAgent }] = await Promise.all([api("GET", "/automations"), getMeta()]);
+  const [{ items: automations }, place] = await Promise.all([api("GET", "/automations"), placeFields()]);
   const act = (id, path) => async () => {
     await api("POST", `/automations/${id}/${path}`, {});
     render();
   };
   const goal = h("textarea", { required: true, placeholder: "What should the agent do each time?" });
-  const schedule = h("input", { required: true, placeholder: "0 7 * * 1-5   (minute hour day month weekday)" });
-  const directory = h("input", { required: true, placeholder: "/path/to/the/project", value: localStorage.getItem("tjorch.directory") ?? "" });
-  const agent = h("select", null, agents.map((a) => h("option", { value: a, selected: a === defaultAgent }, a)));
+  const schedule = h("input", { placeholder: "0 7 * * 1-5   (minute hour day month weekday)" });
   const error = h("div", { class: "error" });
   return h(
     "div",
     null,
     h("h1", null, "Automations"),
-    h("div", { class: "meta" }, "A schedule that creates ordinary tasks."),
+    h("div", { class: "meta" }, "What creates ordinary tasks by itself: at the times of a schedule, or for an event from a plugin or webhook. Each can also be started by hand."),
     automations.length
       ? h(
           "div",
@@ -345,12 +355,13 @@ async function automationsView() {
               { class: "row" },
               h("span", { class: "id" }, `#${a.id}`),
               h("span", { class: "title" }, a.title),
-              h("span", { class: "sub" }, `${a.schedule}${a.lastRun ? ` · ${a.lastRun.outcome} ${ago(a.lastRun.at)}` : ""}`),
+              h("span", { class: "sub" }, `${a.schedule ?? (a.trigger === "manual" ? "by hand" : a.event ?? "webhook")}${a.lastRun ? ` · ${a.lastRun.outcome} ${ago(a.lastRun.at)}` : ""}`),
               a.error && h("span", { class: "badge failed", title: a.error.text }, "broken"),
               h("span", { class: `badge ${a.enabled ? "done" : ""}` }, a.enabled ? "on" : "off"),
               h("button", { onclick: act(a.id, "run") }, "Run now"),
               h("button", { onclick: act(a.id, a.enabled ? "disable" : "enable") }, a.enabled ? "Disable" : "Enable"),
-              h("button", { class: "danger", onclick: act(a.id, "remove") }, "Remove"),
+              h("button", { onclick: act(a.id, "duplicate") }, "Duplicate"),
+              h("button", { class: "danger", onclick: () => confirm("Delete this automation? What it did can still be read.") && act(a.id, "remove")() }, "Delete"),
             ),
           ),
         )
@@ -363,7 +374,7 @@ async function automationsView() {
         onsubmit: async (e) => {
           e.preventDefault();
           try {
-            await api("POST", "/automations", { goal: goal.value, schedule: schedule.value, context: { ref: directory.value }, agent: agent.value });
+            await api("POST", "/automations", { goal: goal.value, schedule: schedule.value || undefined, ...place.read() });
             render();
           } catch (err) {
             error.textContent = err.message;
@@ -372,15 +383,50 @@ async function automationsView() {
       },
       h("label", null, "Goal"),
       goal,
-      h("label", null, "Schedule (cron, server local time)"),
+      h("label", null, "Schedule (cron, server local time); empty: started by hand"),
       schedule,
-      h("label", null, "Directory"),
-      directory,
-      h("label", null, "Agent"),
-      agent,
+      place.fields,
       error,
       h("div", { class: "actions" }, h("button", { class: "primary" }, "Create automation")),
     ),
+  );
+}
+
+/** What tjorch itself tells every agent: the protocol, and the two texts people write. */
+async function instructionsView(named) {
+  const { spaces } = await getMeta();
+  const space = named ?? spaces[0].id;
+  const [{ parts, brief }, ...histories] = await Promise.all([api("GET", `/instructions?space=${space}`), ...["installation", "space"].map((part) => api("GET", `/instructions/${part}/versions?space=${space}`))]);
+  const editor = (part, title, { items: versions }) => {
+    const current = parts[part];
+    const input = h("textarea", { rows: 10 });
+    input.value = current.text;
+    const error = h("div", { class: "error" });
+    const save = async (text) => {
+      try {
+        await api("POST", `/instructions/${part}`, { space, text, revision: current.revision });
+        render();
+      } catch (err) {
+        error.textContent = err.message;
+      }
+    };
+    return [
+      h("h2", null, title),
+      h("div", { class: "panel box" }, input, error, h("div", { class: "meta" }, current.by ? `Revision ${current.revision}, by ${current.by.id}, ${ago(current.at)}. ${current.bytes} bytes.` : "Nothing written yet."), h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => save(input.value) }, "Save"))),
+      versions.slice(1).map((v) => h("details", { class: "turn" }, h("summary", null, h("span", { class: "grow" }, `Revision ${v.revision}, by ${v.by.id}, ${ago(v.at)}`)), h("div", { class: "text" }, v.text), h("div", { class: "actions" }, h("button", { onclick: () => save(v.text) }, "Go back to this")))),
+    ];
+  };
+  return h(
+    "div",
+    null,
+    h("h1", null, "Instructions"),
+    h("div", { class: "meta" }, "What tjorch itself tells every agent that starts. The instructions of a dock come on top and are files in the dock."),
+    spaces.length > 1 && h("select", { onchange: (e) => (location.hash = `#/instructions/${e.target.value}`) }, spaces.map((s) => h("option", { value: s.id, selected: s.id === space }, s.title))),
+    editor("installation", "For everybody", histories[0]),
+    editor("space", `For the space ${spaces.find((s) => s.id === space)?.title ?? space}`, histories[1]),
+    h("h2", null, "The rest"),
+    fold("protocol", `The protocol, part of tjorch: ${parts.protocol.bytes} bytes`, parts.protocol.text),
+    fold("brief", `A whole brief of a new task here: ${brief.bytes} bytes`, brief.text),
   );
 }
 
@@ -411,12 +457,13 @@ async function render({ keepForms = false } = {}) {
   const route = location.hash.replace(/^#/, "") || "/";
   // A background refresh must not wipe what the user is typing.
   if (keepForms && app.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
-  for (const link of document.querySelectorAll("[data-nav]")) link.classList.toggle("active", (link.dataset.nav === "automations") === route.startsWith("/automations"));
+  for (const link of document.querySelectorAll("[data-nav]")) link.classList.toggle("active", link.dataset.nav === (/^\/(automations|instructions)/.exec(route)?.[1] ?? "tasks"));
   let view;
   try {
     const task = /^\/task\/(\d+)$/.exec(route);
     if (task) view = await taskView(Number(task[1]));
     else if (route === "/new") view = keepForms ? null : await newTaskView();
+    else if (route.startsWith("/instructions")) view = keepForms ? null : await instructionsView(route.split("/")[2]);
     else if (route === "/automations") view = await automationsView();
     else view = await tasksView();
   } catch (err) {

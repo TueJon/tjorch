@@ -5,7 +5,7 @@
  * under `plugins` and runs inside the server process, so it is trusted code. Plugins import this
  * package only — never tjorch's internals — which is what keeps the core free to change.
  */
-import type { AccountState, AnswerInput, AnswerResult, ContextInfo, ContextRef, Decision, DecisionInput, Identity, Message, NewTask, Reference, ReferenceInput, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
+import type { AccountState, AnswerInput, AnswerResult, AutomationEvent, Decision, DecisionInput, Identity, Message, NewTask, Reference, ReferenceInput, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
 
 export type * from "@tjorch/client";
 
@@ -60,10 +60,14 @@ export interface PluginApi {
     /** Takes over the choice of the account a turn runs on. Only one plugin can do that. */
     register(choose: ChooseAccount): void;
   };
-  contexts: {
-    /** Adds a kind of context tasks can have, next to the built-in `directory`. */
-    register(provider: ContextProvider): void;
+  automations: {
+    /**
+     * Something happened that automations may be waiting for: starts every one that listens to
+     * `<plugin>:<name>`, each once per `key`. The payload goes into the brief of the tasks, as data.
+     */
+    event(name: string, event: AutomationEvent): void;
   };
+
   /** This plugin's table from `config.toml` (`[plugin.<name>]`), or an empty object. */
   config: Record<string, unknown>;
   log(message: string): void;
@@ -136,19 +140,6 @@ export interface CheckProvider {
   intervalSeconds?: number;
 }
 
-/** What a provider is asked to start: the agent and its arguments, not a finished command line. */
-export interface CommandRequest {
-  /** Id of the agent's adapter: `claude`, `codex`, `generic`. */
-  agent: string;
-  /** The agent's program as configured. */
-  command: string;
-  args: string[];
-  /** A headless turn, or a terminal a person sits at. */
-  mode: "headless" | "terminal";
-  context: ContextRef;
-  taskId: number;
-  sessionId: number;
-}
 
 export interface Argv {
   command: string;
@@ -158,21 +149,3 @@ export interface Argv {
   env: Record<string, string>;
 }
 
-/**
- * Where agents get their instructions, skills and tools from. tjorch asks a provider which contexts
- * there are (`list`), where one lies (`open`), and for the command line that starts an agent with it
- * (`command`). What a task writes, with its locks and worktrees, is not the provider's business.
- */
-export interface ContextProvider {
-  id: string;
-  /** The contexts a person can choose from. */
-  list(person: string): Promise<ContextInfo[]>;
-  /** Refuses a context that does not exist. `directory` is where it lies, or null if only the provider knows. Called before every turn. */
-  open(context: ContextRef): Promise<{ directory: string | null }>;
-  /**
-   * The command line for a headless turn or a terminal; both go through here, so both get the same
-   * rules and environment. `cwd` is where the agent should start: the context's directory, or the
-   * task's worktree of it.
-   */
-  command(cwd: string | null, request: CommandRequest): Promise<Argv>;
-}

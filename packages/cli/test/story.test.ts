@@ -32,9 +32,9 @@ printf '{"type":"system","subtype":"init","session_id":"sess-%s"}\\n' "$TJORCH_T
 case "$brief" in
   *"handed it back with this note"*) say "back in charge"; tjorch turn done "merged PR 12 after the manual rebase" ;;
   *"Answer: Merge"*|*"previous turn was interrupted"*) say "merging"; echo $$ >> merging.pids; while :; do sleep 0.05; done ;;
-  *"The check ci:run is true"*) tjorch turn ask "CI is green. Merge PR 12?" --notes n --recommend Merge --option Hold --done "pushed the fix" --effect "PR 12 lands on main" --risk low --risk-text "nothing known" ;;
+  *"The check ci:run is true"*) tjorch turn ask "CI is green. Merge PR 12?" --background "The login test failed on main. The fix is ready." --notes n --recommend "Merge: PR 12 lands on main" --option "Hold: main stays red" ;;
   *"QUICK QUESTION"*"Answer:"*) tjorch turn done "noted" ;;
-  *"QUICK QUESTION"*) tjorch turn ask "Keep the old name?" --notes n --recommend Keep --option Rename ;;
+  *"QUICK QUESTION"*) tjorch turn ask "Keep the old name?" --background "The product has a new name." --notes n --recommend "Keep: nothing changes" --option "Rename: links change" ;;
   *) tjorch turn checkpoint "fix pushed to PR 12"; tjorch turn wait "CI of PR 12" --check ci:run --arg pr=12 --until +1h ;;
 esac
 `;
@@ -90,7 +90,7 @@ function setup() {
     join(home, "config.toml"),
     `port = 0\nperson = "jo"\nholdSeconds = 0\nmaxParallel = 3\ndefaultAgent = "fake"\nplugins = ["./ci.mjs"]\n[agents.fake]\nadapter = "claude"\ncommand = "${join(home, "fake-claude")}"\n[plugin.ci]\ndir = "${home}"\n`,
   );
-  const env = { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "", TJORCH_TURN: "", TJORCH_TOKEN: "" };
+  const env = { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "", TJORCH_TURN: "", TJORCH_TOKEN: "", AGENTDOCK_REGISTRY: join(home, "docks.json") };
   const tjorch = async (...args: string[]) => (await run(bin, args, { cwd: directory, env })).stdout;
   /** Starts `tjorch serve` as its own process and waits until it answers. */
   const serve = async () => {
@@ -105,7 +105,9 @@ function setup() {
       return false;
     }
   };
-  const mergingPids = () => (existsSync(join(directory, "merging.pids")) ? readFileSync(join(directory, "merging.pids"), "utf8").trim().split("\n").map(Number) : []);
+  // The agent starts in the first dock, which the server made by itself.
+  const pids = join(home, "dock/merging.pids");
+  const mergingPids = () => (existsSync(pids) ? readFileSync(pids, "utf8").trim().split("\n").map(Number) : []);
   return { home, directory, tjorch, serve, api, alive, mergingPids };
 }
 
@@ -133,7 +135,7 @@ async function story(killServerInTheMiddle: boolean) {
   await until(async () => (await api.decisions()).items.length === 3, "three open decisions");
   const listed = await s.tjorch("decision", "list");
   expect(listed).toContain("CI is green. Merge PR 12?");
-  expect(listed).toContain("it starts:    PR 12 lands on main");
+  expect(listed).toContain("PR 12 lands on main");
   expect(listed).toContain("1) Merge  (recommended)");
   const { items: decisions } = await api.decisions();
   const idOf = (taskId: number) => decisions.find((d) => d.task.id === taskId)!.id;

@@ -1,5 +1,5 @@
 import type { Engine } from "./engine.js";
-import { page, type PageRequest } from "./lists.js";
+import { inSpaces, page, type PageRequest } from "./lists.js";
 import { rowToReference } from "./rows.js";
 import { blank } from "./store.js";
 import { CommandError, type Actor, type Page, type Reference, type ReferenceGroup, type ReferenceInput } from "./types.js";
@@ -60,7 +60,8 @@ export class References {
   }
 
   /** References with the tasks that name them, the newest first. Without `finished` only those with a task that is not. */
-  groups(filter: { kind?: string; state?: string; finished?: boolean }, request: PageRequest): Page<ReferenceGroup> {
+  groups(filter: { kind?: string; state?: string; finished?: boolean; spaces?: string[] }, request: PageRequest): Page<ReferenceGroup> {
+    const seen = inSpaces("tasks.space_id", filter.spaces) || (["1"] as [string]);
     const { items, next } = page(
       this.engine,
       {
@@ -68,7 +69,7 @@ export class References {
         where: [
           filter.kind !== undefined && ["r.kind = ?", filter.kind],
           filter.state !== undefined && ["r.state = ?", filter.state],
-          !filter.finished && ["exists (select 1 from task_refs t join tasks on tasks.id = t.task_id where t.ref = r.id and tasks.finished_at is null)"],
+          [`exists (select 1 from task_refs t join tasks on tasks.id = t.task_id where t.ref = r.id and ${filter.finished ? "1" : "tasks.finished_at is null"} and ${seen[0]})`, ...seen.slice(1)],
         ],
         order: ["r.id"],
         row: (r) => ({ key: r.id as number, reference: rowToReference(r) }),
@@ -78,7 +79,7 @@ export class References {
     return {
       items: items.map(({ key, reference }) => ({
         reference,
-        tasks: this.engine.all("select tasks.id, tasks.title, tasks.state from task_refs t join tasks on tasks.id = t.task_id where t.ref = ? order by tasks.id desc", key) as ReferenceGroup["tasks"],
+        tasks: this.engine.all("select tasks.id, tasks.title, tasks.state from task_refs t join tasks on tasks.id = t.task_id where t.ref = ? and " + seen[0] + " order by tasks.id desc", key, ...seen.slice(1)) as ReferenceGroup["tasks"],
       })),
       next,
     };

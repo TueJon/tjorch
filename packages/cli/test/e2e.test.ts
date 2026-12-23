@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { serve, type Running } from "@tjorch/server";
+import { directoryDocks } from "../../core/test/docks.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const binDir = join(root, "packages/cli/bin");
@@ -26,9 +27,9 @@ case "$brief" in
     printf 'a\\nb\\nc\\nd\\n' > "old name.txt"; echo one > größe.txt; git add . && git commit -qm 1
     git mv "old name.txt" new.txt; echo two > größe.txt; git commit -qam 2
     echo '{"reasoning": "smaller", "checks": [{"name": "tests", "state": "ok"}]}' > evidence.json
-    tjorch turn ask "Merge?" --notes n --recommend Merge --option Keep --evidence evidence.json --diff HEAD~1..HEAD ;;
+    tjorch turn ask "Merge?" --background "The build is smaller now." --notes n --recommend "Merge: customers get it" --option "Keep: nothing changes" --evidence evidence.json --diff HEAD~1..HEAD ;;
   *"Answer: blue"*) tjorch turn done "painted it blue" ;;
-  *"ASK"*) tjorch turn ask "Which colour?" --notes n --recommend red --option blue ;;
+  *"ASK"*) tjorch turn ask "Which colour?" --background "The door needs paint." --notes n --recommend "red: it stands out" --option "blue: it fits the house" --details "RAL 3020 or 5002" ;;
   *"children work"*) tjorch turn done "both children finished" ;;
   *"SNOOP"*) tjorch task list; echo "list exit: $?"; tjorch task stop 1; echo "stop exit: $?"; tjorch open; echo "open exit: $?"; tjorch turn done "tried" ;;
   *"PARENT"*)
@@ -79,6 +80,7 @@ async function start(withPlugin = false) {
     port: 0,
     person: "jo",
     holdSeconds: 0,
+    docks: directoryDocks({ first: directory }),
     binDir,
     agents: { fake: { command: agent } },
     maxParallel: 3,
@@ -120,7 +122,10 @@ describe("tjorch end to end", () => {
     await until(() => state(1) === "waiting", "decision");
     const shown = await tjorch("task", "show", "1");
     expect(shown).toContain("Which colour?");
-    expect(shown).toContain("1) red  (recommended)");
+    expect(shown).toContain("1) red  (recommended)\n       it stands out");
+    expect(shown).toContain("The door needs paint.");
+    expect(shown).not.toContain("RAL 3020"); // shown only on request
+    expect(await tjorch("decision", "show", "1")).toContain("RAL 3020");
     expect(shown).toContain("decision 1 (revision 1)");
     await expect(tjorch("decision", "answer", "1=blue")).rejects.toThrow(/write <decision id>@<revision>=/);
     expect(await tjorch("decision", "answer", "1@1=blue")).toContain("decision 1: answered");
@@ -155,7 +160,7 @@ describe("tjorch end to end", () => {
 
   it("lets a parent create children and resumes it when they are done", async () => {
     await start();
-    await tjorch("task", "new", "PARENT job", "--agent", "fake", "--context", directory);
+    await tjorch("task", "new", "PARENT job", "--agent", "fake");
     await until(() => state(1) === "done", "parent done");
     const children = server.engine.listTasks({ parentId: 1 });
     expect(children.map((c) => c.state)).toEqual(["done", "done"]);
@@ -177,6 +182,17 @@ describe("tjorch end to end", () => {
     await expect(tjorch("automation", "new", "x", "--schedule", "soon", "--agent", "fake")).rejects.toThrow(/5 fields/);
     expect(await tjorch("automation", "run", "1")).toContain("created task 1 (task)");
     await until(() => state(1) === "done", "automation task done");
+    // One that a webhook starts: what the command prints is all a sender needs.
+    const made = await tjorch("automation", "new", "look at the push", "--webhook", "--agent", "fake");
+    const [, address, secret] = /POST (\S+)\nsecret: +(\S+)/.exec(made)!;
+    const send = (token: string) => fetch(address!, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": "push-1" }, body: '{"ref":"main"}' });
+    expect([(await send("guess")).status, (await send(secret!)).status, (await send(secret!)).status]).toEqual([401, 200, 200]);
+    await until(() => state(2) === "done", "the task of the event");
+    expect(server.engine.listTasks()).toHaveLength(2);
+    expect(await tjorch("automation", "duplicate", "2")).toContain("automation 3 created, switched off: look at the push (copy)");
+    expect(await tjorch("automation", "list")).toMatch(/3  off +webhook +look at the push \(copy\)\n +2  on +webhook/);
+    await tjorch("automation", "remove", "2");
+    expect(await tjorch("automation", "show", "2")).toMatch(/deleted on .*event:push-1|deleted on [\s\S]*task 2 \(done\)/);
   });
 
   it("feeds plugins every event in order, again after a failure, and lets them act", async () => {

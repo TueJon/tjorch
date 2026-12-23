@@ -5,11 +5,11 @@
 
 /**
  * Who did something. A `person` has been verified by the server's authentication; a `service` is a
- * plugin or a program with a login of its own; an `agent` is named by its task, a `rule` by its
- * number; `tjorch` is the server itself. Only a person may be shown as one.
+ * plugin or a program with a login of its own; an `agent` is named by its task;
+ * `tjorch` is the server itself. Only a person may be shown as one.
  */
 export interface Actor {
-  kind: "person" | "service" | "agent" | "rule" | "tjorch";
+  kind: "person" | "service" | "agent" | "tjorch";
   id: string;
 }
 
@@ -58,15 +58,32 @@ export type Failure =
   | { kind: "budget" }
   | { kind: "error" };
 
-export type RiskLevel = "low" | "medium" | "high";
+/** How long, in characters, the texts may be that people read about a task. Set in the configuration. */
+export interface TextLimits {
+  questionTitle: number;
+  background: number;
+  /** What an option of a question brings about. */
+  effect: number;
+  taskTitle: number;
+  /** The first line of a result. */
+  resultLine: number;
+  /** The instructions of the installation and of a space, each. */
+  instructions: number;
+}
 
 export interface DecisionOption {
   id: string;
   label: string;
+  /** What happens when it is chosen. */
+  effect: string;
   recommended: boolean;
 }
 
-/** A question to a person, as structured data, so it can be answered cold and in a batch. */
+/**
+ * A question to a person who knows nothing about the task: title, background and effects have to be
+ * enough to answer it. They are short, in the language of the space, and hold no hashes, paths, long
+ * ids or commands; `TextLimits` says how short.
+ */
 export interface Decision {
   id: number;
   taskId: number;
@@ -77,22 +94,14 @@ export interface Decision {
    * still be taken back. `answered`: the answer has taken effect. `withdrawn`: ended without one.
    */
   state: "open" | "snoozed" | "held" | "answered" | "withdrawn";
-  question: string;
-  /** What has been done so far. */
-  done: string | null;
-  /** What the answer sets in motion. */
-  effect: string | null;
-  risk: { level: RiskLevel; text: string } | null;
+  /** The question itself, ending with a question mark. */
+  title: string;
+  /** What this is about and why it comes now. */
+  background: string;
+  /** Everything else, for who wants to know more. Shown only on request. */
+  details: string | null;
   /** Empty for a free-text question; otherwise exactly one option is recommended. */
   options: DecisionOption[];
-  /** What the agent wants to do, in a form a rule can allow. */
-  action: Action | null;
-  /** Why no rule has answered, if one came close. */
-  ruleNote: string | null;
-  /** A standing rule the asker proposes so the question need not come again, in words. */
-  rule: string | null;
-  /** Decisions with the same key belong together and are presented as one. */
-  group: string | null;
   /** What the question is based on, to look at before answering. */
   evidence: Evidence | null;
   /**
@@ -126,85 +135,11 @@ export interface Evidence {
 /** A decision as lists show it. `GET /decisions/:id` has the evidence. */
 export type DecisionSummary = Omit<Decision, "evidence"> & { hasEvidence: boolean; task: Pick<Task, "id" | "title" | "project" | "state"> };
 
-/** Something an agent wants to do: merge a pull request, restart a server. */
-export interface Action {
-  class: string;
-  /** What it is done to: repositories, servers, sites. */
-  targets: string[];
-  /** What the agent knows about it, as far as rules may depend on it. */
-  facts: Record<string, string | number | boolean>;
-  /** The option of the question that carries it out. */
-  option: string;
-}
-
-/** What a fact has to be: a value, or a number within limits, or one of several values. */
-export type Condition = string | number | boolean | { atLeast?: number; atMost?: number; oneOf?: Array<string | number> };
-
-/** A standing permission: whoever asks for exactly this gets a yes in the name of the person who gave it. */
-export interface Rule {
-  id: number;
-  title: string;
-  /** Who allowed it. It answers only questions addressed to them. */
-  person: string;
-  /** `expired` and `used_up` follow from its limits. */
-  state: "active" | "paused" | "revoked" | "expired" | "used_up";
-  /** For the tasks of an automation, of a project, or for a task and those created from it. All null: for everything. */
-  for: { automation: number | null; project: string | null; task: number | null };
-  class: string;
-  /** Exact, or with `*` for any text; `\*` and `\\` are those characters themselves. Every target of an action has to match one. */
-  targets: string[];
-  /** By fact. A fact the asker does not state is unknown, and then the rule does not apply. */
-  conditions: Record<string, Condition>;
-  /** The check the question has to name as its premise, with at least these arguments. The server then looks itself before the rule's answer takes effect. */
-  premise: CheckRef | null;
-  expiresAt: string | null;
-  maxUses: number | null;
-  uses: number;
-  lastUsedAt: string | null;
-  /** The answered question it was made from. */
-  fromDecision: number | null;
-  revision: number;
-  createdAt: string;
-}
-
-/** What a rule would allow, before there is one. */
-export type RuleDraft = Pick<Rule, "title" | "person" | "for" | "class" | "targets" | "conditions" | "premise" | "expiresAt" | "maxUses">;
-
-/** With `fromDecision` everything not given is taken from that question, as narrow as it was asked. */
-export interface NewRule {
-  fromDecision?: number;
-  title?: string;
-  for?: Partial<Rule["for"]>;
-  class?: string;
-  targets?: string[];
-  conditions?: Record<string, Condition>;
-  premise?: { name: string; args?: Record<string, unknown> } | null;
-  expiresAt?: string | null;
-  maxUses?: number | null;
-}
-
-/** `revision` is the one the edit was based on. */
-export type RulePatch = Omit<NewRule, "fromDecision"> & { revision: number };
-
-export interface RuleUse {
-  id: number;
-  decisionId: number;
-  taskId: number;
-  question: string;
-  action: Action;
-  at: string;
-}
-
 export interface DecisionInput {
-  question: string;
-  done?: string | null;
-  effect?: string | null;
-  risk?: { level: RiskLevel; text: string } | null;
-  options?: Array<{ id?: string; label: string; recommended?: boolean }>;
-  /** `option` is the one that carries the action out; default: the recommended one. */
-  action?: { class: string; targets: string[]; facts?: Action["facts"]; option?: string } | null;
-  rule?: string | null;
-  group?: string | null;
+  title: string;
+  background: string;
+  details?: string | null;
+  options?: Array<{ id?: string; label: string; effect: string; recommended?: boolean }>;
   evidence?: Partial<Evidence> | null;
   premise?: { name: string; args?: Record<string, unknown> } | null;
   /** Without it the server's default for waits on a person applies. */
@@ -287,26 +222,76 @@ export type Ending =
   | { kind: "ask"; decision: DecisionInput }
   | { kind: "wait"; reason: string; until?: string; forTask?: number; forChildren?: boolean; check?: { name: string; args?: Record<string, unknown> } }
   | { kind: "stuck"; reason: string }
+  /** The first line of the result says what is different now; what follows is for who wants to know more. */
   | { kind: "done"; result: string };
 
 /**
- * Where an agent's instructions, skills and tools come from: a directory, or whatever else a plugin
- * provides, named by `ref`. Several tasks can share a context and run at the same time.
+ * Where tasks live. Its members see its tasks, questions and automations, and nobody else
+ * does. It says in which dock every task starts, which other docks tasks may reach, and what holds
+ * for all of them. Everybody has a space of their own from the first login.
  */
-export interface ContextRef {
-  /** `directory` unless a plugin provides another. */
-  provider: string;
-  /** For `directory` the absolute path. */
-  ref: string;
-  /** What else the provider understands. */
-  options: Record<string, unknown>;
+export interface Space {
+  /** A short name, such as `shop`. */
+  id: string;
+  title: string;
+  /** The person whose own space it is; null for one that was made to be shared. */
+  owner: string | null;
+  members: string[];
+  /** The dock every task starts in. */
+  dock: string;
+  /** The other docks its tasks may reach. */
+  docks: SpaceDock[];
+  /** What tasks run with that name no agent. */
+  agent: string | null;
+  model: string | null;
+  /** The language its people read, as a tag such as `de`; null when nothing is said about it. */
+  language: string | null;
+  revision: number;
+  createdAt: string;
 }
 
-export type ContextInput = Pick<ContextRef, "ref"> & Partial<ContextRef>;
+/** `always`: every task has it. `on_request`: only a task that names it. */
+export interface SpaceDock {
+  id: string;
+  attach: "always" | "on_request";
+}
+
+/** A text every agent is told: of the installation, or of a space. Each save is a revision of its own; 0 is a text nobody has written yet. */
+export interface InstructionsText {
+  text: string;
+  revision: number;
+  by: Actor | null;
+  at: string | null;
+}
+
+export interface NewSpace {
+  /** Default: made from the title. */
+  id?: string;
+  title: string;
+  /** Whoever creates it is one as well. */
+  members?: string[];
+  dock: string;
+  docks?: Array<Pick<SpaceDock, "id"> & Partial<SpaceDock>>;
+  agent?: string | null;
+  model?: string | null;
+  language?: string | null;
+}
+
+/** `revision` is the one the edit was based on. */
+export type SpacePatch = Partial<Omit<NewSpace, "id">> & { revision: number };
+
+/** A dock of this machine: a workspace with the instructions, skills and tools of an agent. */
+export interface DockInfo {
+  id: string;
+  title: string;
+  directory: string;
+  /** Whether other docks can attach it. That is said in agentdock, not in tjorch. */
+  attachable: boolean;
+}
 
 /** A checkout a task changes. Without a worktree it is locked for the task from its first turn until the task is finished. */
 export interface Write {
-  /** The root of the git checkout, or the directory itself outside of git. In a request: any directory in it; `.` is that of the context. */
+  /** The root of the git checkout, or the directory itself outside of git. In a request: any directory in it; `.` is that of the entry dock. */
   directory: string;
   /** Work in a git worktree on a branch of its own instead, so that others can work on the repository as well. */
   worktree: boolean;
@@ -330,8 +315,12 @@ export interface Task {
   id: number;
   title: string;
   goal: string;
-  /** Where the agent's instructions come from. */
-  context: ContextRef;
+  /** The space it lives in. */
+  space: string;
+  /** The dock it starts in: the entry dock of its space when the task was created. */
+  dock: string;
+  /** The docks it has besides. */
+  docks: string[];
   /** The checkouts the task changes. Empty for a task that only reads: it locks nothing. */
   writes: Write[];
   agent: string;
@@ -349,7 +338,7 @@ export interface Task {
   result: string | null;
   /** Limits for this task and every task created from it; null means no limit. */
   budget: { turns: number | null; tokens: number | null };
-  /** A free label tasks are grouped and rules are given by. Tasks created from a task have the same. */
+  /** A free label tasks can be listed by. Tasks created from a task have the same. */
   project: string | null;
   /** The person the task works for: its questions go to them. */
   person: string;
@@ -409,7 +398,7 @@ export interface Attachment {
 }
 
 export interface SearchHit {
-  kind: "task" | "decision" | "automation" | "rule";
+  kind: "task" | "decision" | "automation";
   id: number;
   title: string;
   /** The place in the text that matches. */
@@ -525,7 +514,7 @@ export interface Session {
   model: string | null;
   /** The id the agent CLI gave the conversation; null until it reports one. */
   nativeId: string | null;
-  /** Where the agent was started; null when only the context's provider knows. */
+  /** Where the agent was started; null for the entry dock of the task. */
   cwd: string | null;
   /** The person who has taken the session over; null while it is the agent's. */
   heldBy: string | null;
@@ -549,9 +538,13 @@ export interface TaskEvent {
 
 export interface NewTask {
   goal: string;
-  agent: string;
-  context: ContextInput;
-  /** Default: the checkout the context lies in. */
+  /** Default: that of the space, else of the server. */
+  agent?: string;
+  /** Default: that of the parent task, else the own space of whoever creates it. */
+  space?: string;
+  /** Docks of the space it needs besides those every task has. */
+  docks?: string[];
+  /** Default: the checkout the entry dock lies in. */
   writes?: WriteInput[];
   title?: string;
   parentId?: number;
@@ -604,13 +597,22 @@ export interface Finding {
 export interface Automation {
   id: number;
   title: string;
-  /** Five-field cron expression, read in `timezone` or the server's local time. */
-  schedule: string;
+  /** What starts it. Every automation can be started by hand as well. */
+  trigger: AutomationTrigger;
+  /** With the trigger `schedule`: a five-field cron expression, read in `timezone` or the server's local time. */
+  schedule: string | null;
+  /** With the trigger `event`: the event of a plugin it listens to, `<plugin>:<name>`; null if it has a webhook of its own. */
+  event: string | null;
+  /** Where that webhook takes events, below the address of the server. */
+  webhook: string | null;
   /** An IANA time zone such as `Europe/Vienna`. */
   timezone: string | null;
   goal: string;
   agent: string;
-  context: ContextRef;
+  /** The space its tasks live in. */
+  space: string;
+  /** Docks its tasks get besides those every task of the space has. */
+  docks: string[];
   writes: Write[];
   /** Program and arguments run first. Prints a JSON line `{key, title, body}` per finding; any exit code but 0 is an error. */
   probe: string[] | null;
@@ -618,8 +620,7 @@ export interface Automation {
   purpose: string | null;
   /** What its tasks may do without asking. Goes into their brief. */
   scope: string | null;
-  /** Questions a month it may put to a person one by one; beyond that they are grouped per day. */
-  questionsPerMonth: number | null;
+
   /** How long a finding whose task is finished stays quiet while the probe goes on reporting it. */
   remindAfterHours: number;
   /** A run the server slept through is made up for this long; later it is recorded as missed. */
@@ -630,25 +631,44 @@ export interface Automation {
   enabled: boolean;
   /** Set after two failed runs in a row; cleared by the next good one. */
   error: { since: string; text: string } | null;
+  /** When it was deleted. It is in no list any more and starts nothing, but its runs and tasks can still be read. */
+  removedAt: string | null;
   revision: number;
   createdAt: string;
+}
+
+/** By hand only; at the times of a schedule; or by an event from a plugin or a webhook. */
+export type AutomationTrigger = "manual" | "schedule" | "event";
+
+/** Something that happened elsewhere and starts an automation. */
+export interface AutomationEvent {
+  /** Names the event: one that comes twice under the same key starts nothing the second time. */
+  key: string;
+  /** What the agent is told about it: a JSON object, at most 16 kB. */
+  payload?: Record<string, unknown>;
 }
 
 /** An automation as lists show it. */
 export type AutomationSummary = Automation & { lastRun: AutomationRun | null; questionsThisMonth: number };
 
 export interface NewAutomation {
-  schedule: string;
+  /** Default: what `schedule` or `event` says, else `manual`. The trigger `event` without an `event` gives it a webhook. */
+  trigger?: AutomationTrigger;
+  schedule?: string | null;
+  event?: string | null;
   goal: string;
-  agent: string;
-  context: ContextInput;
+  /** Default: that of the space, else of the server. */
+  agent?: string;
+  /** Default: the own space of whoever creates it. */
+  space?: string;
+  docks?: string[];
   writes?: WriteInput[];
   timezone?: string | null;
   title?: string;
   probe?: string[] | null;
   purpose?: string | null;
   scope?: string | null;
-  questionsPerMonth?: number | null;
+
   /** Default 168, a week. */
   remindAfterHours?: number;
   /** Default 60. */
@@ -661,8 +681,10 @@ export interface NewAutomation {
 export interface AutomationRun {
   id: number;
   automationId: number;
-  /** The scheduled minute, or `manual:<time>`. */
+  /** The scheduled minute, `manual:<time>` or `event:<key>`. */
   slot: string;
+  /** What started it, if that was an event. */
+  event: AutomationEvent | null;
   at: string;
   outcome: AutomationOutcome;
   /** Runs before this one that did not happen because the server was not running. */
@@ -705,11 +727,5 @@ export interface Pause {
   at: string;
 }
 
-/** A context a person can choose. */
-export interface ContextInfo {
-  provider: string;
-  ref: string;
-  title: string;
-}
 
 export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict";

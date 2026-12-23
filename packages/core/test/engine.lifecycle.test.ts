@@ -2,6 +2,7 @@ import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CommandError, openDb, renderBrief } from "../src/index.js";
+import { spaceAt } from "./docks.js";
 import { jo, kim, setup } from "./helpers.js";
 
 describe("task lifecycle", () => {
@@ -22,7 +23,7 @@ describe("task lifecycle", () => {
     const { engine, create, claim } = setup();
     const task = create();
     claim(task.id);
-    expect(engine.claim(task.id, { adapter: "fake", account: "acc", cwd: task.context.ref })).toBeNull();
+    expect(engine.claim(task.id, { adapter: "fake", account: "acc", cwd: task.dock })).toBeNull();
   });
 
   it("keeps the first ending: repeating is fine, changing is refused", () => {
@@ -96,13 +97,14 @@ describe("task lifecycle", () => {
     expect(renderBrief(engine.briefData(c.turn.id))).toContain("also do v2");
   });
 
-  it("stores the canonical directory path and refuses a missing one", () => {
+  it("stores the canonical path of what a task writes and refuses a missing directory", () => {
     const { engine, ws, root } = setup();
     const real = ws("real");
     symlinkSync(real, join(root, "link"));
-    expect(engine.createTask({ goal: "g", agent: "fake", context: { ref: join(root, "link") } }, jo).context.ref).toBe(real);
-    expect(() => engine.createTask({ goal: "g", agent: "fake", context: { ref: join(root, "nope") } }, jo)).toThrow(CommandError);
-    expect(engine.createTask({ goal: "g", agent: "fake", context: { provider: "dock", ref: "anything" }, writes: [] }, jo).context.ref).toBe("anything");
+    const create = (directory: string) => engine.createTask({ goal: "g", space: spaceAt(engine, root), writes: [{ directory }] }, jo);
+    expect(create(join(root, "link")).writes).toEqual([{ directory: real, worktree: false, base: null }]);
+    expect(create("real").writes).toEqual([{ directory: real, worktree: false, base: null }]); // counted from the entry dock
+    expect(() => create(join(root, "nope"))).toThrow(CommandError);
   });
 
   it("makes a child of the calling turn's task, in the same directory", () => {
@@ -110,7 +112,7 @@ describe("task lifecycle", () => {
     const parent = create("parent", { urgent: true });
     const c = claim(parent.id);
     const child = engine.createChildTask(c.turn.id, c.token, { goal: "part one" });
-    expect(child).toMatchObject({ parentId: parent.id, context: parent.context, writes: parent.writes, agent: "fake", urgent: true, createdBy: { kind: "agent", id: String(parent.id) }, person: "jo" });
+    expect(child).toMatchObject({ parentId: parent.id, space: parent.space, dock: parent.dock, writes: parent.writes, agent: "fake", urgent: true, createdBy: { kind: "agent", id: String(parent.id) }, person: "jo" });
     expect(() => engine.createChildTask(c.turn.id, "wrong", { goal: "x" })).toThrow(/wrong turn token/);
   });
 
@@ -151,7 +153,7 @@ describe("closing", () => {
   it("ends a task without a result, whatever it was doing, and tells who did it and why", () => {
     const { engine, create, turn, claim } = setup();
     const asked = create("asked", { directory: "a" });
-    turn(asked.id, { kind: "ask", decision: { question: "Go on?" } });
+    turn(asked.id, { kind: "ask", decision: { title: "Go on?", background: "Why now." } });
     const decision = engine.activeDecision(asked.id)!;
     engine.close(asked.id, "not needed any more", jo);
     expect(engine.getTask(asked.id)).toMatchObject({ state: "closed", result: null, closed: { cause: "closed", by: jo, reason: "not needed any more" } });
@@ -171,7 +173,7 @@ describe("closing", () => {
 
 describe("notes for whoever continues", () => {
   const endings = [
-    { kind: "ask", decision: { question: "Merge?" } },
+    { kind: "ask", decision: { title: "Merge?", background: "Why now." } },
     { kind: "wait", reason: "deploy window", until: "2030-01-01T00:00:00Z" },
     { kind: "stuck", reason: "no access" },
     { kind: "fresh" },
@@ -195,9 +197,9 @@ describe("notes for whoever continues", () => {
   it("can come with the ending itself, and are saved only when the ending is accepted", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    expect(() => engine.endWith(c.turn.id, c.token, { kind: "ask", decision: { question: " " }, notes: "lost" })).toThrow(/question must not be empty/);
+    expect(() => engine.endWith(c.turn.id, c.token, { kind: "ask", decision: { title: " ", background: "Why now." }, notes: "lost" })).toThrow(/needs a title/);
     expect(engine.getTask(c.task.id).notes).toBeNull();
-    engine.endWith(c.turn.id, c.token, { kind: "ask", decision: { question: "Merge?" }, notes: "tests are green" });
+    engine.endWith(c.turn.id, c.token, { kind: "ask", decision: { title: "Merge?", background: "Why now." }, notes: "tests are green" });
     expect(engine.getTask(c.task.id).notes).toBe("tests are green");
   });
 
@@ -212,7 +214,7 @@ describe("notes for whoever continues", () => {
   it("reach the fresh agent that continues after an answer an hour later", () => {
     const { engine, create, turn, claim, clock } = setup();
     const task = create();
-    turn(task.id, { kind: "ask", decision: { question: "Merge?" }, notes: "PR 12 is ready, only the merge is left" });
+    turn(task.id, { kind: "ask", decision: { title: "Merge?", background: "Why now." }, notes: "PR 12 is ready, only the merge is left" });
     clock.advance(62 * 60_000);
     engine.decisions.answer([{ decision: engine.activeDecision(task.id)!.id, revision: 1, text: "yes" }], jo);
     const next = claim(task.id);

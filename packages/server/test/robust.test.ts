@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { person } from "@tjorch/core";
 import WS from "ws";
 import { TjorchClient } from "@tjorch/client";
+import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
 
 
@@ -39,10 +40,10 @@ async function start(options: Partial<ServeOptions> = {}, files: Record<string, 
   const home = options.dataDir ?? folder();
   for (const [name, text] of Object.entries(files)) writeFileSync(join(home, name), text);
   const logs: string[] = [];
-  const server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, agents: {}, tickMs: 20, run: { killGraceMs: 100 }, stopWithinMs: 200, log: (m) => logs.push(m), ...options });
+  const server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: folder() }), agents: {}, tickMs: 20, run: { killGraceMs: 100 }, stopWithinMs: 200, log: (m) => logs.push(m), ...options });
   servers.push(server);
   const api = new TjorchClient({ url: server.url, token: server.operatorToken });
-  const create = async (agent: string) => (await api.createTask({ goal: "g", agent, context: { ref: folder() } })).task.id;
+  const create = async (agent: string) => (await api.createTask({ goal: "g", agent, writes: [{ directory: folder() }] })).task.id;
   return { server, api, home, logs, create, engine: server.engine };
 }
 
@@ -168,16 +169,16 @@ describe("one server per data directory", () => {
 describe("plugins", () => {
   const plugin = (body: string) => `export default { name: "p", apiVersion: 2, register(api) { ${body} } };`;
   const decision = async (s: Awaited<ReturnType<typeof start>>, question: string) => {
-    const task = s.engine.createTask({ goal: question, agent: "a", context: { ref: folder() } }, jo);
+    const task = s.engine.createTask({ goal: question, agent: "a", writes: [{ directory: folder() }] }, jo);
     const claim = s.engine.claim(task.id, { adapter: "generic", account: "acc", cwd: "/" })!;
-    s.engine.endWith(claim.turn.id, claim.token, { kind: "ask", decision: { question }, notes: "n" });
+    s.engine.endWith(claim.turn.id, claim.token, { kind: "ask", decision: { title: question, background: "Why now." }, notes: "n" });
     s.engine.endTurn(claim.turn.id, { exit: "ok" });
     return task.id;
   };
 
   it("that cannot handle one event get the later ones all the same, and a person can see what was set aside", async () => {
     const heard: string[] = ((globalThis as Record<string, unknown>).heard = []);
-    const s = await start({ plugins: ["./p.mjs"], pluginRetryMs: 10, maxParallel: 0 }, { "p.mjs": plugin(`api.onEvent((e) => { if (e.kind !== "decision.asked") return; if (e.payload.decision.question === "first?") throw new Error("cannot send this one"); globalThis.heard.push(e.payload.decision.question); });`) });
+    const s = await start({ plugins: ["./p.mjs"], pluginRetryMs: 10, maxParallel: 0 }, { "p.mjs": plugin(`api.onEvent((e) => { if (e.kind !== "decision.asked") return; if (e.payload.decision.title === "first?") throw new Error("cannot send this one"); globalThis.heard.push(e.payload.decision.title); });`) });
     await decision(s, "first?");
     await decision(s, "second?");
     await until(() => heard.includes("second?"), "the event after the one that fails");
@@ -190,15 +191,25 @@ describe("plugins", () => {
     await decision(first, "long ago?");
     await first.server.close();
     servers = [];
-    const s = await start({ dataDir: first.home, plugins: ["./p.mjs"], maxParallel: 0 }, { "p.mjs": plugin(`api.onEvent((e) => { if (e.kind === "decision.asked") globalThis.heard2.push(e.payload.decision.question); });`) });
+    const s = await start({ dataDir: first.home, plugins: ["./p.mjs"], maxParallel: 0 }, { "p.mjs": plugin(`api.onEvent((e) => { if (e.kind === "decision.asked") globalThis.heard2.push(e.payload.decision.title); });`) });
     await decision(s, "now?");
     await until(() => heard.length > 0, "the new question");
     expect(heard).toEqual(["now?"]);
   });
 
+  it("start the automations that listen to their events, and no other plugin can be listened to", async () => {
+    const s = await start({ plugins: ["./p.mjs"], maxParallel: 0, agents: { a: { command: "true" } } }, { "p.mjs": plugin(`api.onEvent((e) => { if (e.kind === "automation.changed") api.automations.event("push", { key: "7", payload: { branch: "main" } }); });`) });
+    await expect(s.api.createAutomation({ goal: "g", event: "q:push", writes: [] })).rejects.toThrow('there is no plugin "q" here that could send the event "q:push"; there are: p');
+    const { automation } = await s.api.createAutomation({ goal: "g", event: "p:push", writes: [] });
+    await s.api.setAutomationEnabled(automation.id, true); // the plugin hears of a second change and says the same again
+    await until(() => s.engine.listTasks().length > 0, "the task");
+    await sleep(100);
+    expect(s.engine.listTasks()).toMatchObject([{ automationId: automation.id, goal: expect.stringContaining('"branch": "main"') }]);
+  });
+
   it("that hang keep the server neither from working nor from stopping", async () => {
     const s = await start({ plugins: ["./p.mjs"], maxParallel: 0 }, { "p.mjs": plugin(`api.checks.register("c", { poll: () => new Promise(() => {}) }); api.onEvent(() => new Promise(() => {}));`) });
-    const task = s.engine.createTask({ goal: "g", agent: "a", context: { ref: folder() } }, jo);
+    const task = s.engine.createTask({ goal: "g", agent: "a", writes: [{ directory: folder() }] }, jo);
     const claim = s.engine.claim(task.id, { adapter: "generic", account: "acc", cwd: "/" })!;
     s.engine.endWith(claim.turn.id, claim.token, { kind: "wait", reason: "r", check: { name: "p:c" }, until: "2099-01-01T00:00:00Z", notes: "n" });
     s.engine.endTurn(claim.turn.id, { exit: "ok" });

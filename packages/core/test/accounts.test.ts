@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AccountChoice, ChooseAccount } from "@tjorch/plugin-api";
-import { Accounts, Checkouts, Dispatcher, Engine, directoryContext, openDb, type AccountConfig, type AgentConfig } from "../src/index.js";
+import { directoryDocks, spaceAt } from "./docks.js";
+import { Accounts, Checkouts, Dispatcher, Engine, openDb, type AccountConfig, type AgentConfig } from "../src/index.js";
 import { ci, jo, kim, setup as engineSetup, usage } from "./helpers.js";
 
 async function until(check: () => boolean, what: string, ms = 8000) {
@@ -23,15 +24,15 @@ afterEach(async () => {
 /** Agents that write down on which account they were started and then run until `go` exists. */
 function setup(accounts: Record<string, AccountConfig> = {}, agents: Record<string, Partial<AgentConfig>> = {}) {
   const root = mkdtempSync(join(tmpdir(), "tjorch-accounts-"));
-  const engine = new Engine(openDb(join(root, "tjorch.db")), { holdSeconds: 0 });
+  const engine = new Engine(openDb(join(root, "tjorch.db")), { docks: directoryDocks(), holdSeconds: 0 });
   const script = join(root, "agent.sh");
   writeFileSync(script, `#!/bin/sh\necho "$TJORCH_TASK on $ACCOUNT" >> ${root}/order\nwhile [ ! -e ${root}/go-$TJORCH_TASK ] && [ ! -e ${root}/go ]; do sleep 0.02; done\n`, { mode: 0o755 });
   const registry = new Accounts(engine, accounts);
   const configured = Object.fromEntries(Object.entries({ a: {}, ...agents }).map(([name, config]) => [name, { command: script, ...config }]));
-  const dispatcher = new Dispatcher(engine, { agents: configured, contexts: [directoryContext()], checkouts: new Checkouts(join(root, "worktrees")), accounts: registry, dataDir: root, url: "http://x", tickMs: 20, killGraceMs: 100, maxParallel: 10 });
+  const dispatcher = new Dispatcher(engine, { agents: configured, checkouts: new Checkouts(join(root, "worktrees")), accounts: registry, dataDir: root, url: "http://x", tickMs: 20, killGraceMs: 100, maxParallel: 10 });
   dispatchers.push(dispatcher);
   mkdirSync(join(root, "ws"));
-  const create = (agent = "a") => engine.createTask({ goal: "g", agent, context: { ref: join(root, "ws") }, writes: [] }, jo);
+  const create = (agent = "a") => engine.createTask({ goal: "g", agent, space: spaceAt(engine, join(root, "ws")), writes: [] }, jo);
   const order = () => (existsSync(join(root, "order")) ? readFileSync(join(root, "order"), "utf8").trim().split("\n") : []);
   return { root, engine, registry, dispatcher, create, order, go: (id?: number) => writeFileSync(join(root, id === undefined ? "go" : `go-${id}`), "") };
 }
@@ -162,7 +163,7 @@ describe("restart and another agent or model", () => {
     expect(engine.endTurn(running.turn.id, { exit: "stopped" }).state).toBe("queued"); // nobody has to resume it
     expect(claim(task.id).turn.mode).toBe("fresh");
     const asked = create("asked", { directory: "b" });
-    turn(asked.id, { kind: "ask", decision: { question: "?" } }, { exit: "ok", usage: usage(100) });
+    turn(asked.id, { kind: "ask", decision: { title: "?", background: "Why now." } }, { exit: "ok", usage: usage(100) });
     engine.restart(asked.id, jo);
     expect(engine.getDecision(1).state).toBe("withdrawn");
     expect(claim(asked.id).turn.mode).toBe("fresh"); // although the session was warm and small

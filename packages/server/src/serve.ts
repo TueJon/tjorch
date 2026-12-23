@@ -5,8 +5,11 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, directoryContext, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type ContextProvider } from "@tjorch/core";
+import { Accounts, Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type Docks } from "@tjorch/core";
+import type { TextLimits } from "@tjorch/client";
+import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
+import { firstDock } from "./first-dock.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
 import { loadPlugins, type PluginHost } from "./plugins.js";
@@ -31,15 +34,17 @@ export interface ServeOptions {
   resumeBelowTokens?: number;
   /** How long an answer or a message is held, so that it can be taken back. Default 8. */
   holdSeconds?: number;
-  /** Classes of actions no rule may allow. */
-  neverByRule?: string[];
+  /** The dock new spaces begin with. Default: the only one on this machine; if there is none, one is made. */
+  dock?: string;
+  /** Limits of the texts people read about a task, where they differ from the defaults. */
+  texts?: Partial<TextLimits>;
   /** Events older than this are deleted. Default: none are. */
   keepEventsDays?: number | null;
   /** Deadline of a wait that names none: 24 hours, and a week where a person has to act. */
   waitHours?: number;
   personWaitHours?: number;
-  /** Directories offered as contexts. Any existing directory can be used, listed or not. */
-  directories?: string[];
+  /** Directories in the place of docks. For tests; a server always uses agentdock. */
+  docks?: Docks & { first: string };
   /** Directory with the `tjorch` executable, put on every agent's PATH. */
   binDir?: string;
   /** Names of further environment variables of the server that agents and terminals get; `NAME_*` for all with that beginning. */
@@ -94,8 +99,8 @@ function protect(dataDir: string, otherUsers: boolean): string[] {
   chmodSync(dataDir, otherUsers ? 0o711 : 0o700);
   chmodSync(join(dataDir, "turns"), 0o700);
   const files = ["operator-token", "config.toml", "tjorch.db", "server.lock"].map((name) => join(dataDir, name));
-  // SQLite gives its other files the mode of the database, so that is right before it is opened.
-  closeSync(openSync(files[2]!, "a", 0o600));
+  // SQLite creates what is missing by the umask, and gives the files beside a database its mode. So both databases are there, and closed to others, before they are opened.
+  for (const database of files.slice(2)) closeSync(openSync(database, "a", 0o600));
   for (const file of files) if (existsSync(file)) chmodSync(file, 0o600);
   return [...files, join(dataDir, "turns")];
 }
@@ -120,12 +125,23 @@ function lockDataDir(dataDir: string): () => void {
  * get answers while leftovers of a previous process are cleaned up; no turn starts before that is done.
  */
 export async function serve(options: ServeOptions): Promise<Running> {
+  // Before anything is created: without agentdock no task could ever start.
+  const ownDocks = options.docks ? null : agentdock();
+  await ownDocks?.check();
+  const docks: Docks = options.docks ?? ownDocks!;
   const host = options.host ?? "127.0.0.1";
   const log = options.log ?? ((message: string) => process.stderr.write(message + "\n"));
   const secrets = protect(options.dataDir, Object.values(options.agents).some((agent) => agent.user));
   const unlock = lockDataDir(options.dataDir);
   const db = openDb(join(options.dataDir, "tjorch.db"));
-  const engine = new Engine(db, { attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, neverByRule: options.neverByRule, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  try {
+    engine.spaces.begin(options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: engine.spaces.firstDock(), create: () => ownDocks!.ensure(join(options.dataDir, "dock")) })));
+  } catch (err) {
+    db.close();
+    unlock();
+    throw err;
+  }
   const token = operatorToken(options.dataDir);
   const authentication = new Authentication({ token, person: engine.operator }, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
@@ -134,7 +150,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const accounts = new Accounts(engine, options.accounts);
   const hub = new OutputHub();
   const checkouts = new Checkouts(join(options.dataDir, "worktrees"));
-  const contexts: ContextProvider[] = [directoryContext(options.directories)];
+
   const pluginNames: string[] = [];
   let dispatcher!: Dispatcher;
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
@@ -149,7 +165,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     hub,
     dispatcher: () => dispatcher,
     terminals,
-    contexts: () => contexts,
+    agentdock: AGENTDOCK_VERSION,
     plugins: () => pluginNames,
     dataDir: options.dataDir,
     authentication,
@@ -172,7 +188,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
   let prunedAt = 0;
   dispatcher = new Dispatcher(engine, {
     agents: options.agents,
-    contexts,
     checkouts,
     maxParallel: options.maxParallel,
     accounts,
@@ -191,8 +206,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
       automations.runDue();
     },
   });
-  const plugins = await loadPlugins({ engine, checks, accounts, authentication, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
-  contexts.push(...plugins.contexts);
+  const plugins = await loadPlugins({ engine, checks, automations, accounts, authentication, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
+
   pluginNames.push(...plugins.names);
   await dispatcher.start();
   terminals.ready();

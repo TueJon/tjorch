@@ -82,7 +82,7 @@ describe("waiting for a task that is stuck", () => {
 
   it("ends when the task needs a person, and says so", () => {
     const { turn, b, state, brief } = pair();
-    turn(b.id, { kind: "ask", decision: { question: "Which colour?" } });
+    turn(b.id, { kind: "ask", decision: { title: "Which colour?", background: "Why now." } });
     expect(state()).toBe("queued");
     expect(brief()).toContain(`- task ${b.id} needs a person: Which colour?`);
   });

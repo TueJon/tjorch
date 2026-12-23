@@ -18,6 +18,15 @@ importers:
         specifier: ^3
         version: 3.2.7(@types/node@24.19.4)
 
+  packages/agentdock:
+    dependencies:
+      '@tjorch/core':
+        specifier: workspace:*
+        version: link:../core
+      '@tjorch/plugin-api':
+        specifier: workspace:*
+        version: link:../plugin-api
+
   packages/cli:
     dependencies:
       '@tjorch/client':
@@ -44,22 +53,6 @@ importers:
         specifier: workspace:*
         version: link:../plugin-api
 
-  packages/plugin-agentdock:
-    dependencies:
-      '@tjorch/plugin-api':
-        specifier: workspace:*
-        version: link:../plugin-api
-    devDependencies:
-      '@tjorch/client':
-        specifier: workspace:*
-        version: link:../client
-      '@tjorch/core':
-        specifier: workspace:*
-        version: link:../core
-      '@tjorch/server':
-        specifier: workspace:*
-        version: link:../server
-
   packages/plugin-api:
     dependencies:
       '@tjorch/client':
@@ -68,6 +61,9 @@ importers:
 
   packages/server:
     dependencies:
+      '@tjorch/agentdock':
+        specifier: workspace:*
+        version: link:../agentdock
       '@tjorch/client':
         specifier: workspace:*
         version: link:../client

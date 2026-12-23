@@ -1,5 +1,5 @@
 /**
- * Drives the engine, the dispatcher, checks, rules, automations and the clock through thousands of
+ * Drives the engine, the dispatcher, checks, automations and the clock through thousands of
  * random steps, with crashes, restarts and writes the database refuses, and looks after each step
  * whether what tjorch promises still holds. Only the agents and the outside world are pretended.
  *
@@ -9,7 +9,7 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ContextProvider } from "@tjorch/plugin-api";
+import { directoryDocks } from "./docks.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   Accounts, Automations, Checkouts, Checks, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, service, settle,
@@ -90,7 +90,7 @@ class World {
   checks!: Checks;
   automations!: Automations;
   agents: Agent[] = [];
-  /** What the outside world has not answered yet: context providers, checks, the plugin that chooses accounts. */
+  /** What the outside world has not answered yet: agentdock, checks, the plugin that chooses accounts. */
   open: Array<{ what: string; answer: (well: boolean) => void }> = [];
   chaos = 0.002;
   questions = 0;
@@ -117,7 +117,11 @@ class World {
 
   async start(): Promise<void> {
     const { r } = this;
-    const engine = (this.engine = new MortalEngine(this.db, { operator: "ann", holdSeconds: 8, waitHours: 12, personWaitHours: 72, neverByRule: ["deploy"] }, () => this.chaos > 0 && r.chance(this.chaos)));
+    let begun = false; // a server that cannot even begin does not start
+    const docks = directoryDocks({ open: () => new Promise((resolve, reject) => this.open.push({ what: "dock", answer: (well) => (well || r.chance(0.7) ? resolve({ directory: null }) : reject(new Error("no such dock"))) })) });
+    const engine = (this.engine = new MortalEngine(this.db, { docks, operator: "ann", holdSeconds: 8, waitHours: 12, personWaitHours: 72 }, () => begun && this.chaos > 0 && r.chance(this.chaos)));
+    engine.spaces.begin(this.root);
+    begun = true;
     engine.onEvent((e) => this.heard(e));
     const accounts = new Accounts(engine, { fake: { parallel: 2 } });
     if (r.chance(0.5)) {
@@ -143,16 +147,9 @@ class World {
         ),
     });
     this.automations = new Automations(engine);
-    const contexts: ContextProvider[] = [
-      {
-        id: "test",
-        list: async () => [],
-        open: () => new Promise((resolve, reject) => this.open.push({ what: "context", answer: (well) => (well || r.chance(0.7) ? resolve({ directory: null }) : reject(new Error("no such context"))) })),
-        command: async (_cwd, request) => ({ command: request.command, args: [], cwd: "/", env: {} }),
-      },
-    ];
+
     this.dispatcher = new Dispatcher(engine, {
-      agents: { fake: { command: "fake" }, other: { command: "other" } }, contexts, accounts, checkouts: new Checkouts(join(this.root, "worktrees")), dataDir: this.root, url: "http://x", maxParallel: 3, tickMs: 2e9,
+      agents: { fake: { command: "fake" }, other: { command: "other" } }, accounts, checkouts: new Checkouts(join(this.root, "worktrees")), dataDir: this.root, url: "http://x", maxParallel: 3, tickMs: 2e9,
       onTick: () => (this.checks.poll(), this.automations.runDue()),
       runTurn: (_engine, claim, launch) => this.launch(engine, claim, launch.stdin ?? ""),
       endProcesses: async (markers) => {
@@ -198,7 +195,7 @@ class World {
     if (e.kind === "decision.answered") {
       this.trouble ??= this.unjustified(id, e.payload.answer as Answer);
       this.held.delete(id);
-      if (!(e.payload.answer as Answer).reject) this.answered.set(id, this.engine.getDecision(id).question);
+      if (!(e.payload.answer as Answer).reject) this.answered.set(id, this.engine.getDecision(id).title);
     }
   }
   trouble: string | null = null;
@@ -209,22 +206,7 @@ class World {
     if (JSON.stringify(this.held.get(id)) !== JSON.stringify(answer)) return `decision ${id} took an answer that was taken back or never given`;
     if (Date.now() < Date.parse(answer.effectiveAt)) return `the answer to decision ${id} took effect too early`;
     if (d.premise && !((this.premises.get(String(d.premise.args.q)) ?? 0) >= Date.parse(answer.effectiveAt))) return `the premise of decision ${id} was not checked`;
-    if (answer.by.kind === "person") return answer.by.id === d.person ? null : `${answer.by.id} decided for ${d.person}`;
-    if (answer.by.kind !== "rule") return `${answer.by.kind} ${answer.by.id} decided`;
-    const rule = this.engine.rules.get(Number(answer.by.id));
-    const task = this.engine.getTask(d.taskId);
-    const { action } = d;
-    const why = `rule ${rule.id} answered decision ${id}, `;
-    if (rule.state !== "active" && rule.state !== "used_up") return `${why}which is ${rule.state}`;
-    if (rule.maxUses !== null && rule.uses > rule.maxUses) return `${why}more often than allowed`;
-    if (rule.person !== d.person) return `${why}which is not for ${rule.person}`;
-    if (action!.class !== rule.class || action!.class === "deploy") return `${why}of another class`;
-    if (!action!.targets.every((t) => rule.targets.some((p) => (p.endsWith("*") && !p.endsWith("\\*") ? t.startsWith(p.slice(0, -1)) : p.replaceAll("\\", "") === t)))) return `${why}with other targets`;
-    const limit = (rule.conditions.lines as { atMost?: number } | number | undefined) ?? Infinity;
-    if (typeof limit === "number" ? limit !== Infinity && action!.facts.lines !== limit : !((action!.facts.lines as number) <= (limit.atMost ?? Infinity))) return `${why}against its conditions`;
-    if (rule.for.project !== null && rule.for.project !== task.project) return `${why}of another project`;
-    if (rule.premise && d.premise?.name !== rule.premise.name) return `${why}without the premise it needs`;
-    return null;
+    return answer.by.kind === "person" && answer.by.id === d.person ? null : `${answer.by.kind} ${answer.by.id} decided for ${d.person}`;
   }
 
   /** Does something a person or a program might do. A refusal is an answer; anything else is a mistake. */
@@ -246,9 +228,8 @@ class World {
 
   question(): EndTurn {
     const { r } = this;
-    const q = `Q${++this.questions}.`;
-    const action = r.chance(0.85) ? { class: r.pick(["merge", "merge", "merge", "merge", "deploy"]), targets: r.pick([["web"], ["web"], ["docs/*"], ["docs/x"], ["web", "api"]]), facts: { lines: r.int(1, 20) } } : null;
-    return { kind: "ask", decision: { question: q, options: [{ label: "Yes", recommended: true }, { label: "No" }], action, premise: r.chance(0.6) ? { name: "test:it", args: { q } } : null } };
+    const q = `Q${++this.questions}?`;
+    return { kind: "ask", decision: { title: q, background: "Why now.", options: [{ label: "Yes", effect: "It happens.", recommended: true }, { label: "No", effect: "It happens." }], premise: r.chance(0.6) ? { name: "test:it", args: { q } } : null } };
   }
 
   /** One thing an agent does: usually it ends its turn. */
@@ -291,7 +272,7 @@ class World {
 
   async step(): Promise<void> {
     const { r, engine } = this;
-    const { decisions, rules } = engine;
+    const { decisions } = engine;
     const who = (): Actor => r.pick([PEOPLE.jo, PEOPLE.jo, PEOPLE.kim, PEOPLE.ann, service("bot")]);
     const one = (sql: string) => {
       const ids = this.ids(sql);
@@ -303,7 +284,7 @@ class World {
     const steps: Array<[weight: number, what: () => unknown]> = [
       [ // as many tasks as get done
         this.ids("select id from tasks where finished_at is null").length < 12 ? 8 : 0,
-        () => this.tryTo("create", () => engine.createTask({ goal: "g", agent: r.pick(["fake", "fake", "other"]), context: { provider: "test", ref: "x" }, writes: r.chance(0.2) ? [] : [...new Set([r.pick(this.dirs), ...(r.chance(0.2) ? [r.pick(this.dirs)] : [])])].map((directory) => ({ directory })), project: r.pick(["p", "q", undefined]), urgent: r.chance(0.1), ...(r.chance(0.2) ? { budget: { turns: r.int(1, 4) } } : {}) }, r.pick([PEOPLE.jo, PEOPLE.jo, PEOPLE.kim]))),
+        () => this.tryTo("create", () => engine.createTask({ goal: "g", agent: r.pick(["fake", "fake", "other"]), writes: r.chance(0.2) ? [] : [...new Set([r.pick(this.dirs), ...(r.chance(0.2) ? [r.pick(this.dirs)] : [])])].map((directory) => ({ directory })), project: r.pick(["p", "q", undefined]), urgent: r.chance(0.1), ...(r.chance(0.2) ? { budget: { turns: r.int(1, 4) } } : {}) }, r.pick([PEOPLE.jo, PEOPLE.jo, PEOPLE.kim]))),
       ],
       [14, () => vi.advanceTimersByTimeAsync(r.pick([1, 5, 20, 20, 60, 600, 3600, 3600 * 9]) * SECOND)],
       [20, () => this.dispatcher.tick()],
@@ -322,10 +303,7 @@ class World {
       ],
       [4, () => { const d = engine.getDecision(one("select id from decisions where answer is not null order by id desc limit 3")); return this.tryTo(`take back ${d.id}`, () => decisions.takeBack([{ decision: d.id, revision: r.chance(0.8) ? d.revision : d.revision - 1 }], person(d.person))); }],
       [3, () => { const d = engine.getDecision(one("select id from decisions where closed_at is null")); return this.tryTo(`snooze ${d.id}`, () => decisions.snooze([d.id], r.pick([{ until: new Date(Date.now() + HOUR).toISOString() }, { forTask: task() }, { check: { name: "test:it", args: { n: 1 } } }]), person(d.person))); }],
-      [2, () => { const id = one("select id from decisions where closed_at is null"); return this.tryTo(`revise ${id}`, () => decisions.revise(id, r.pick([{ effect: "e" }, { person: r.pick(["jo", "kim"]) }]), who())); }],
-      [this.ids("select id from rules where state = 'active'").length < 4 ? 8 : 1, () => this.tryTo("new rule", () => rules.create({ for: r.pick([{}, { project: "p" }]), class: "merge", targets: [r.pick(["web", "web", "docs/*", "*"])], conditions: { lines: { atMost: r.int(12, 20) } }, ...(r.chance(0.3) ? { maxUses: r.int(1, 2) } : {}), ...(r.chance(0.3) ? { expiresAt: new Date(Date.now() + r.int(1, 48) * HOUR).toISOString() } : {}) }, r.pick([PEOPLE.jo, PEOPLE.kim])))],
-      [2, () => { const d = engine.getDecision(one("select id from decisions where answer is not null order by id desc limit 5")); return this.tryTo(`rule from ${d.id}`, () => rules.create({ fromDecision: d.id }, d.answer!.by)); }],
-      [4, () => { const rule = rules.get(one("select id from rules")); return this.tryTo(`rule ${rule.id}`, () => (r.chance(0.3) ? rules.update(rule.id, { revision: rule.revision, targets: [r.pick(["web", "api", "docs/*"])] }, person(rule.person)) : rules.setState(rule.id, r.pick(["pause", "activate", "revoke"]), person(rule.person), rule.revision))); }],
+      [2, () => { const id = one("select id from decisions where closed_at is null"); return this.tryTo(`revise ${id}`, () => decisions.revise(id, r.pick([{ details: "e" }, { person: r.pick(["jo", "kim"]) }]), who())); }],
       [5, () => { const text = `M${this.messages.size + 1}.`; const id = task(); const m = this.tryTo(`message ${text} to ${id}`, () => engine.message(id, text, r.pick([PEOPLE.jo, service("bot")]), r.pick([0, 8, 60]))); if (m) this.messages.set(m.id, text); }],
       [1, () => { const m = engine.getMessage(one("select id from messages order by id desc limit 5")); return this.tryTo(`cancel ${m.id}`, () => engine.cancelMessage(m.id, m.from)) && this.messages.delete(m.id); }],
       [3, () => { const id = task(); return this.tryTo(`take over ${id}`, () => engine.takeOver(id, r.pick(["now", "after_turn"]), PEOPLE.jo)); }],
@@ -336,15 +314,13 @@ class World {
       [2, () => { const id = task(); return this.tryTo(`restart ${id}`, () => engine.restart(id, who())); }],
       [1, () => { const id = task(); return this.tryTo(`close ${id}`, () => engine.close(id, null, who())); }],
       [1, () => { const id = one("select id from tasks where finished_at is not null"); return this.tryTo(`reopen ${id}`, () => { const text = `M${this.messages.size + 1}.`; engine.reopen(id, text, who()); this.messages.set(this.ids("select max(id) id from messages")[0]!, text); }); }],
-      // What a rule has answered hangs on a check for a moment. That is when things have to go wrong.
+      // An answer with a premise hangs on a check for a moment. That is when things have to go wrong.
       [
-        this.ids("select id from decisions where closed_at is null and json_extract(answer, '$.by.kind') = 'rule'").length ? 25 : 0,
+        this.ids("select id from decisions where closed_at is null and answer is not null and premise is not null").length ? 25 : 0,
         () => {
-          const d = engine.getDecision(one("select id from decisions where closed_at is null and json_extract(answer, '$.by.kind') = 'rule'"));
-          const rule = rules.get(Number(d.answer!.by.id));
+          const d = engine.getDecision(one("select id from decisions where closed_at is null and answer is not null and premise is not null"));
           return r.pick([
-            () => this.tryTo(`rule ${rule.id} of ${d.id} ends`, () => rules.setState(rule.id, r.pick(["pause", "revoke"]), person(rule.person))),
-            () => this.tryTo(`rule ${rule.id} of ${d.id} is narrowed`, () => rules.update(rule.id, { revision: rule.revision, conditions: { lines: { atMost: 1 } } }, person(rule.person))),
+            () => this.tryTo(`take back ${d.id}`, () => decisions.takeBack([{ decision: d.id, revision: d.revision }], d.answer!.by)),
             () => this.tryTo(`restart ${d.taskId}`, () => engine.restart(d.taskId, PEOPLE.jo)),
             () => this.tryTo(`take over ${d.taskId}`, () => engine.takeOver(d.taskId, "now", PEOPLE.jo)),
             () => this.open.splice(0).forEach(({ answer }) => answer(true)),
@@ -403,8 +379,6 @@ class World {
     none("a finished task holds a checkout", "select t.id from tasks t join locks l on l.task_id = t.id where finished_at is not null");
     none("a checkout is kept for a task that has never worked there", "select l.path, l.task_id from locks l where used = 0 and admitted = 0");
     none("an answer without a time, or the other way round", "select id from decisions where closed_at is null and (answer is null) != (effective_at is null)");
-    none("a rule was used more often than allowed", "select r.id from rules r where max_uses < (select count(*) from rule_uses u where u.rule_id = r.id)");
-    none("a use of a rule that gave no answer", "select u.id, u.decision_id from rule_uses u join decisions d on d.id = u.decision_id where d.answer is null or json_extract(d.answer, '$.by.kind') != 'rule'");
     none("a message was lost with its turn", "select m.id, m.task_id from messages m join turns t on t.id = m.turn_id where m.state = 'delivered' and t.exit != 'ok'");
     none("a task is done although nobody has read a message", "select m.id, m.task_id from messages m join tasks t on t.id = m.task_id where m.state = 'queued' and t.state = 'done'");
     for (const agent of this.agents) {
@@ -475,7 +449,7 @@ class World {
       if (state(taskId) !== "closed" && !read(taskId, `Question: ${question}`)) throw new Error(`BROKEN: no turn of task ${taskId} was told the answer to ${question}`);
     }
     for (const a of this.automations.list()) {
-      const schedule = parseCron(a.schedule);
+      const schedule = parseCron(a.schedule!);
       let due = 0;
       for (let minute = Math.floor(Date.parse(a.createdAt) / 60_000) + 1; minute <= servedUntil; minute++) if (isDue(schedule, new Date(minute * 60_000), a.timezone)) due++;
       const runs = engine.all("select outcome, missed from automation_runs where automation_id = ?", a.id);
@@ -495,7 +469,7 @@ describe("whatever happens, in whatever order", () => {
     try {
       await world.start();
       world.crons.forEach((schedule, i) => {
-        for (let made = false; !made; ) made = !!world.tryTo("new automation", () => world.automations.create({ schedule, timezone: "Europe/Vienna", goal: "look", agent: "fake", context: { provider: "test", ref: "x" }, writes: i ? [] : [{ directory: world.dirs[3]! }] }, PEOPLE.jo));
+        for (let made = false; !made; ) made = !!world.tryTo("new automation", () => world.automations.create({ schedule, timezone: "Europe/Vienna", goal: "look", agent: "fake", writes: i ? [] : [{ directory: world.dirs[3]! }] }, PEOPLE.jo));
       });
       for (let i = 0; i < STEPS; i++) {
         await world.step();
