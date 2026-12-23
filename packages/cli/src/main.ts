@@ -30,7 +30,7 @@ const HELP = `tjorch — run coding agents on tasks
                                                  tokens and turns; --by day,project combines a day with one other. Default: the last 30 days, by day
   tjorch quotas                                  what is used of each account's quota, when it starts anew, when that was measured,
                                                  credits, and which account a new task gets
-  tjorch person list | invite <id> [--name <name>] [--operator] | remove <id> | password
+  tjorch person list | invite <id> [--name <name>] [--operator] | remove <id> | name <your name> | password
                                                  who may log in; the invitation is a link with which they set a password
   tjorch plugin list | add <folder|package> | check [<id>|<folder>] | remove <id>
                                                  plugins run inside the server; adding one allows the version it has now

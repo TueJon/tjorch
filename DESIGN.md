@@ -433,7 +433,7 @@ packages/
   client/            types of every record and route, and a small HTTP client; no dependencies
   plugin-api/        the plugin contract (types only)
   core/              engine, store, brief, adapters, catalogue of agents, runner, dispatcher, checks, automations
-  server/            HTTP API, people and login, terminal, plugins, the small reference UI, serve()
+  server/            HTTP API, people and login, terminal, plugins, the small reference UI or another one, serve()
   cli/               the `tjorch` binary
   agentdock/         a pinned copy of agentdock, and how docks are found and agents started in them
 contrib/             a service file for systemd

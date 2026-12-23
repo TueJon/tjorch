@@ -322,6 +322,11 @@ after a lost connection has its effect once. While another program writes to the
 `busy` (503) and has changed nothing; the client asks again for some seconds. What a write takes is in [docs/api.md](docs/api.md), and a field that is not
 there is refused.
 
+The web UI that comes along is small. `ui = "/srv/my-ui/dist"` in `config.toml` serves the built files of
+another one in its place, from the same address, so that logging in and the terminal work as they do. It is a
+page `index.html` that routes behind `#`. Browsers keep what lies in `assets/` under a name with a hash, and ask
+again for everything else; a new build is there with the next visit. A page may load only from its own address.
+
 ## Access
 
 TJorch listens on `127.0.0.1`. The CLI uses the operator token in `~/.tjorch/operator-token`; whoever has it is

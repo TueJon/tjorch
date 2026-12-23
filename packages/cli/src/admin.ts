@@ -3,9 +3,9 @@ import { isAbsolute, resolve } from "node:path";
 import type { OfferedPlugin, PluginsResponse } from "@tjorch/client";
 import { askSecrets, client, out, readOptions, UsageError } from "./context.js";
 
-/** `tjorch person …`: who may log in, only for operators, and your own password. */
+/** `tjorch person …`: who may log in, only for operators, and your own name and password. */
 export async function personCommand(command: string, args: string[]): Promise<number> {
-  const { positionals, values } = readOptions("person", command, args, { name: { type: "string" }, operator: { type: "boolean" } }, { list: [0], invite: [1, "name", "operator"], remove: [1], password: [0] });
+  const { positionals, values } = readOptions("person", command, args, { name: { type: "string" }, operator: { type: "boolean" } }, { list: [0], invite: [1, "name", "operator"], remove: [1], name: [1], password: [0] });
   const api = client();
   const id = () => {
     if (!positionals[0]) throw new UsageError(`\`tjorch person ${command}\` needs the id of a person`);
@@ -27,6 +27,12 @@ export async function personCommand(command: string, args: string[]): Promise<nu
       const { tasks, automations } = (await api.removePerson(id())).stopped;
       const what = [tasks.length && `tasks ${tasks.join(", ")}`, automations.length && `automations ${automations.join(", ")}`].filter(Boolean).join("; ");
       out(`${id()} is signed out and cannot log in any more. What was theirs is yours now.${what ? ` Stopped until you say so: ${what}` : ""}`);
+      return 0;
+    }
+    case "name": {
+      if (!positionals[0]) throw new UsageError("`tjorch person name` needs how you want to be called");
+      await api.rename(positionals[0]);
+      out(`you are called ${positionals[0].trim()} now`);
       return 0;
     }
     case "password": {

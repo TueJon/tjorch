@@ -136,3 +136,20 @@ export function lastDue(schedule: Schedule, from: number, to: number, timeZone?:
   }
   return last === null ? null : { minute: last, count };
 }
+
+/** The first minute after `from` in which a schedule is due, within a year. */
+export function nextDue(schedule: Schedule, from: Date, timeZone?: string | null): Date | null {
+  const first = minuteOf(from) + 1;
+  for (let minute = first; minute < first + 366 * DAY; ) {
+    const offset = offsetOf(minute, timeZone);
+    const shown = minute + offset;
+    const now = fieldsAt(shown);
+    // As in lastDue: days and hours that do not match are left out as a whole, unless clocks change in them.
+    const span = !dateMatches(schedule, now) ? DAY : !schedule[1]!.has(now.hour) ? 60 : 1;
+    const end = minute + span - (shown % span);
+    if (span > 1 && offsetOf(minute - 1, timeZone) === offset && offsetOf(end, timeZone) === offset) minute = end;
+    else if (isDue(schedule, new Date(minute * 60_000), timeZone)) return new Date(minute * 60_000);
+    else minute++;
+  }
+  return null;
+}

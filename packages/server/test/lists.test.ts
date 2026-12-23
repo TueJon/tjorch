@@ -58,6 +58,20 @@ describe("lists", () => {
     expect(all).toBe(8);
   });
 
+  it("give the tasks that are named and the questions of one, in whatever state and whomever they work for, but none of a space one is not in", async () => {
+    const { api, engine, create, done, turn, home } = await start();
+    const [mine, over, theirs] = [create("mine"), create("over"), create("theirs", { person: "kim" })];
+    done(over.id);
+    engine.spaces.create({ title: "closed", dock: home, members: ["kim"] }, person("kim"));
+    const hidden = engine.createTask({ goal: "hidden", agent: "a", writes: [], space: "closed" }, person("kim"));
+    expect((await api.tasks({ ids: [mine.id, over.id, theirs.id, hidden.id, 999].join() })).items.map((t) => [t.id, t.state])).toEqual([[theirs.id, "queued"], [over.id, "done"], [mine.id, "queued"]]);
+    await expect(api.tasks({ ids: "1,x" })).rejects.toThrow(/ids must be numbers/);
+    for (const { id } of [mine, theirs, hidden]) turn(id, { kind: "ask", decision: { title: `Question ${id}?`, background: "Why now." } });
+    const asked = async (task: number) => (await api.decisions({ task, person: "*" })).items.map((d) => d.title);
+    expect(await asked(theirs.id)).toEqual([`Question ${theirs.id}?`]);
+    expect(await asked(hidden.id)).toEqual([]);
+  });
+
   it("return finished tasks only when asked, the last finished first", async () => {
     const { api, engine, create, done } = await start();
     const [a, b, c, d] = ["a", "b", "c", "d"].map((goal) => create(goal));
@@ -98,6 +112,7 @@ describe("lists", () => {
     engine.decisions.answer([1, 2, 3].map((decision) => ({ decision, revision: 1, text: `answer ${decision}` })), jo);
     expect((await api.decisions()).items).toEqual([]);
     expect((await api.decisions({ state: "answered" })).items.map((d) => d.answer!.text)).toEqual(["answer 3", "answer 2", "answer 1"]);
+    expect((await api.decisions({ state: "answered", task: 2 })).items.map((d) => d.title)).toEqual(["Deploy the blog?"]);
     expect((await api.decisions({ state: "answered", q: "deploy sho" })).items).toMatchObject([{ title: "Deploy the shop?", answer: { by: jo }, task: { project: "web" } }]);
   });
 
@@ -105,7 +120,7 @@ describe("lists", () => {
     const { api, engine, automations, home, create, turn, done } = await start();
     const a = automations.create({ schedule: "0 0 1 1 *", goal: "look", agent: "a", writes: [] }, jo);
     await automations.run(a.id, jo);
-    expect((await api.automations()).items).toMatchObject([{ id: a.id, lastRun: { outcome: "task" }, questionsThisMonth: 0 }]);
+    expect((await api.automations()).items).toMatchObject([{ id: a.id, lastRun: { outcome: "task" }, recent: ["task"], questionsThisMonth: 0 }]);
     expect((await api.automationRuns(a.id)).items).toHaveLength(1);
     const task = create("t");
     turn(task.id, { kind: "stuck", reason: "one" });
@@ -224,6 +239,16 @@ describe("references", () => {
 });
 
 describe("attachments", () => {
+  it("come along with a new task, all or nothing, so that its first turn has them", async () => {
+    const { api, engine } = await start();
+    const file = (name: string) => ({ name, mediaType: "text/plain", data: Buffer.from(name).toString("base64") });
+    const { task } = await api.createTask({ goal: "read this", attachments: [file("a.txt"), file("b.txt")] });
+    expect(engine.attachments.of(task.id).map((a) => a.name)).toEqual(["a.txt", "b.txt"]);
+    await expect(api.createTask({ goal: "read that", attachments: [file("a.txt"), { name: "", data: "eA==" }] })).rejects.toThrow(/needs a file name/);
+    await expect(api.createTask({ goal: "x".repeat(1_000_001), attachments: [file("a.txt")] })).rejects.toThrow(/larger than 1000 kB without/);
+    expect((await api.tasks()).items).toHaveLength(1);
+  });
+
   it("reach the agent as files under their own name, with the message they came with", async () => {
     const { api, engine, home, create } = await start();
     const task = create("t");

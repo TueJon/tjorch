@@ -124,7 +124,7 @@ export interface LogoutResponse {
   /** Where the browser has to go to be logged out at the login service as well. */
   redirect: string | null;
 }
-/** GET /people */
+/** GET /people, and POST /people/name { name }, which changes how you are called yourself */
 export interface PeopleResponse {
   people: Person[];
 }
@@ -191,9 +191,9 @@ export interface StopResponse {
  *
  * | Route | Returns | Filters |
  * |---|---|---|
- * | GET /tasks | TaskSummary | state (comma-separated; default: unfinished ones), person, project, parent, automation, needs=person, kind and ref |
+ * | GET /tasks | TaskSummary | state (comma-separated; default: unfinished ones), person, project, parent, automation, needs=person, kind and ref, ids |
  * | GET /tasks/:id/turns, /messages, /waits | Turn, Message, Wait | |
- * | GET /decisions | DecisionSummary | state: open (default), snoozed, answered, withdrawn; person, project, q |
+ * | GET /decisions | DecisionSummary | state: open (default), snoozed, answered, withdrawn; task, person, project, q |
  * | GET /automations, /automations/:id/runs | AutomationSummary, AutomationRun | person |
  * | GET /references | ReferenceGroup | kind, state, finished=true |
  * | GET /automations/:id/findings | Finding | |
@@ -213,6 +213,8 @@ export interface TaskQuery extends PageQuery {
   parent?: number;
   automation?: number;
   needs?: "person";
+  /** These tasks, separated by commas, in whatever state and whomever they work for: to look again at what is known. */
+  ids?: string;
   /** Kind and id of a reference. */
   kind?: string;
   ref?: string;
@@ -225,6 +227,7 @@ export interface PageQuery {
 
 export interface DecisionQuery extends PageQuery {
   state?: "open" | "snoozed" | "answered" | "withdrawn";
+  task?: number;
   person?: string;
   space?: string;
   project?: string;
@@ -363,6 +366,8 @@ export interface AutomationDetail {
   findings: Finding[];
   /** Questions asked this month by the automation's tasks. */
   questionsThisMonth: number;
+  /** When its schedule is due next, as in `AutomationSummary`. */
+  next: string | null;
   /**
    * The secret of its webhook, only when it was made just now: with `POST /automations`, `duplicate`,
    * `secret` (which replaces it), or the `update` that gave it a webhook.

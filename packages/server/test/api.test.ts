@@ -164,13 +164,13 @@ describe("API v1", () => {
   it("answers a body that is too large while it is still being sent", async () => {
     const { raw, server } = await start({ maxParallel: 0 });
     const began = Date.now();
-    const res = await raw("POST", "/tasks", { headers: { "idempotency-key": "k" }, body: { goal: "x".repeat(30_000_000) } });
+    const res = await raw("POST", "/pause", { headers: { "idempotency-key": "k" }, body: { reason: "x".repeat(30_000_000) } });
     expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([400, "the request body is larger than 1000 kB"]);
     expect(Date.now() - began).toBeLessThan(4000);
     // The connection is as good as before, for whoever goes on using it.
     const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-    const send = (body: string) => new Promise<number>((resolve, reject) => request(`${server.url}${API_PREFIX}/tasks`, { method: "POST", agent, headers: { authorization: `Bearer ${server.operatorToken}`, "content-type": "application/json", "idempotency-key": randomUUID() } }, (res) => res.resume().once("end", () => resolve(res.statusCode!))).once("error", reject).end(body));
-    expect([await send(`{"goal": "${"x".repeat(1_100_000)}"}`), await send('{"goal": "g", "writes": []}')]).toEqual([400, 200]);
+    const send = (body: string) => new Promise<number>((resolve, reject) => request(`${server.url}${API_PREFIX}/pause`, { method: "POST", agent, headers: { authorization: `Bearer ${server.operatorToken}`, "content-type": "application/json", "idempotency-key": randomUUID() } }, (res) => res.resume().once("end", () => resolve(res.statusCode!))).once("error", reject).end(body));
+    expect([await send(`{"reason": "${"x".repeat(1_100_000)}"}`), await send('{"reason": "r"}')]).toEqual([400, 200]);
     agent.destroy();
   });
 
@@ -343,7 +343,15 @@ describe("API v1", () => {
     expect((await api.task(task.id)).takeOverRequestedBy).toBeNull();
     server.engine.noteProgress(server.engine.activeTurn(task.id)!.id, { nativeId: "n-1", usage: null });
     server.engine.takeOver(task.id, "after_turn", jo);
-    expect((await api.task(task.id)).takeOverRequestedBy).toBe("jo");
+    const { session, takeOverRequestedBy } = await api.task(task.id);
+    expect(takeOverRequestedBy).toBe("jo");
+    // Whoever asked can think better of it, and the task goes on as it would have.
+    expect(() => server.engine.cancelTakeOver(task.id, person("kim"))).toThrow(/you have not asked/);
+    await api.cancelTakeOver(session!.id);
+    expect((await api.task(task.id)).takeOverRequestedBy).toBeNull();
+    await expect(api.cancelTakeOver(session!.id)).rejects.toThrow(/you have not asked/);
+    server.engine.takeOver(task.id, "now", jo);
+    expect(() => server.engine.cancelTakeOver(task.id, jo)).toThrow(/being stopped for it already/);
     go();
   });
 

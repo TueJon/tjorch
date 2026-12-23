@@ -589,6 +589,11 @@ export const MIGRATIONS: string[] = [
   alter table task_refs_of_spaces rename to task_refs;
   create index task_refs_ref on task_refs(ref, task_id);
   `,
+
+  // Why a task needs a person, for clients that say it in the language of their reader.
+  `
+  alter table waits add column cause text;
+  `,
 ];
 
 /** Why this version cannot work with a database, null if it can. */

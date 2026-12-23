@@ -167,6 +167,23 @@ export class People {
     });
   }
 
+  /** Changes how somebody is called. What they did stays stored under their id. */
+  rename(id: string, name: string): Person[] {
+    if (this.active !== "password") throw new CommandError("invalid_state", `people log in through "${this.active}" here, and are called what it says`);
+    const wanted = name.trim();
+    if (!wanted || wanted.length > 100 || /\p{Cc}/u.test(wanted)) throw new CommandError("invalid_input", "a name is one line of at most 100 characters");
+    return this.engine.tx(() => {
+      // The operator may never have been invited: the token is enough for them.
+      this.engine.run("insert into people (id, name, operator, created_at) values (?, ?, ?, ?) on conflict (id) do update set name = excluded.name", id, wanted, id === this.engine.operator ? 1 : 0, this.engine.stamp());
+      this.engine.emit(null, null, asPerson(id), "person.renamed", { person: id });
+      return this.list();
+    });
+  }
+
+  nameOf(id: string): string | null {
+    return (this.engine.one("select name from people where id = ?", id)?.name as string | null | undefined) ?? null;
+  }
+
   /** Signs somebody out for good. What they leave behind stops and is the operator's; see `Engine.handOver`. */
   remove(id: string, by: Actor): { tasks: number[]; automations: number[] } {
     if (id === this.engine.operator) throw new CommandError("invalid_state", `"${id}" holds the operator token of this server and stays`);

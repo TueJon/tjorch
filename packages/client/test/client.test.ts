@@ -39,8 +39,10 @@ it("a stream of events goes on where it was when its connection breaks, also bef
     if (n === 4) stream(res, 13);
   });
   const seen: number[] = [];
-  for await (const event of new TjorchClient({ url }).followEvents()) if (seen.push(event.id) === 3) break;
+  const alive: boolean[] = [];
+  for await (const event of new TjorchClient({ url }).followEvents(undefined, undefined, (connected) => connected !== alive.at(-1) && alive.push(connected))) if (seen.push(event.id) === 3) break;
   expect(seen).toEqual([11, 12, 13]);
+  expect(alive).toEqual([true, false, true, false, true]);
   expect(asked).toEqual(["/api/v1/events", "/api/v1/events?after=10", "/api/v1/events?after=10", "/api/v1/events?after=12"]);
 });
 

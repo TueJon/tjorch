@@ -39,6 +39,10 @@ const newTask = object({
 });
 export type NewTask = Infer<typeof newTask>;
 
+/** `attachments` are there before its first turn begins. */
+const createTask = object({ ...newTask.fields, attachments: maybe(list(newAttachment)) });
+export type CreateTaskRequest = Infer<typeof createTask>;
+
 const { goal, agent, model, space, docks, writes, title, urgent } = newTask.fields;
 /** What an agent may say about a task it creates from its own. */
 const childTask = object({ goal, title, agent, model, space, docks, writes, urgent });
@@ -194,6 +198,7 @@ export const BODIES = {
   "POST /login/password": object({ old: maybe(text), new: text }),
   "POST /logout": object({ everywhere: maybe(flag) }),
   "POST /people/invite": object({ id: name, name: maybe(name), operator: maybe(flag) }),
+  "POST /people/name": object({ name: text }),
   "POST /people/remove": object({ id: name }),
   "POST /plugins/add": object({ source: text }),
   "POST /plugins/remove": object({ id: name }),
@@ -208,7 +213,7 @@ export const BODIES = {
   "POST /instructions/:name": object({ space: maybe(name), text, revision: whole }),
   "POST /instructions/:name/restore": object({ space: maybe(name), version: whole, revision: whole }),
 
-  "POST /tasks": newTask,
+  "POST /tasks": createTask,
   "POST /tasks/:id/resume": nothing,
   "POST /tasks/:id/stop": nothing,
   "POST /tasks/:id/restart": nothing,
@@ -236,6 +241,8 @@ export const BODIES = {
     /** Takes the session from the person who holds it, who has to be named. */
     from: maybe(name),
   }),
+  /** The agent goes on, as long as its turn has not been stopped for the take-over. */
+  "POST /sessions/:id/takeover/cancel": nothing,
   "POST /sessions/:id/handback": object({ note: text }),
 
   "POST /automations": newAutomation,

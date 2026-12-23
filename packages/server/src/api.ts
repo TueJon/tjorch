@@ -1,8 +1,6 @@
 import { createReadStream, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import type { AccountResponse, Actor, Automation, Body, HealthResponse, InstructionsResponse, NewAttachment, OutputResponse, PluginsResponse, SearchHit, Space, StatusResponse, StopResponse, TaskCommand, TaskDetail, TaskEvent, TaskResponse, TaskState } from "@tjorch/client";
+import { API_PREFIX, type AccountResponse, type Actor, type Automation, type Body, type HealthResponse, type InstructionsResponse, type NewAttachment, type OutputResponse, type PluginsResponse, type SearchHit, type Space, type StatusResponse, type StopResponse, type TaskCommand, type TaskDetail, type TaskEvent, type TaskResponse, type TaskState } from "@tjorch/client";
 import { accountsOf, checkAgent, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, renderBrief, turnOutputFile, usageReport, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { Backups } from "./backups.js";
 import type { Gate } from "./gate.js";
@@ -11,6 +9,7 @@ import { Router, send, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
 import { loginRoutes } from "./login.js";
 import type { Plugins } from "./plugins.js";
+import type { createUi } from "./ui.js";
 import { LogStream, OutputReader, wantsStream } from "./stream.js";
 
 export interface ApiOptions {
@@ -33,19 +32,13 @@ export interface ApiOptions {
   known: Agents;
   defaultAgent?: string;
   plugins: Plugins;
+  ui: ReturnType<typeof createUi>;
   gate: Gate;
   backups: Backups;
   version: string;
   build: string;
   log: (message: string) => void;
 }
-
-const UI_DIR = join(dirname(fileURLToPath(import.meta.url)), "../ui");
-const UI_FILES: Record<string, [file: string, type: string]> = {
-  "/": ["index.html", "text/html; charset=utf-8"],
-  "/app.js": ["app.js", "text/javascript; charset=utf-8"],
-  "/style.css": ["style.css", "text/css; charset=utf-8"],
-};
 
 /** Events are read a few at a time, and an answer with a list of them ends at this many bytes; the cursor says where to go on. */
 const EVENTS_AT_ONCE = 5;
@@ -229,23 +222,27 @@ export function createApi(options: ApiOptions): Server {
     lists.tasks(
       {
         states: states(text(r, "state")),
-        // The children of a task are listed whomever they work for.
-        person: r.query.has("parent") && !r.query.has("person") ? undefined : person(r),
+        // The children of a task, and tasks that are named, are listed whomever they work for.
+        person: (r.query.has("parent") || r.query.has("ids")) && !r.query.has("person") ? undefined : person(r),
         spaces: seen(r),
         project: text(r, "project"),
         parent: number(r, "parent"),
         automation: number(r, "automation"),
         needsPerson: oneOf(r, "needs", ["person"]) === "person",
+        ids: text(r, "ids")?.split(",").map(Number),
         reference: r.query.has("kind") ? { kind: r.query.get("kind")!, id: r.query.get("ref") ?? "" } : undefined,
       },
       paging(r),
     ),
   );
   route("POST", "/tasks", ({ body, by }) => {
-    const task = engine.createTask(body, by);
+    const { attachments: files, ...wanted } = body;
+    if (JSON.stringify(wanted).length > 1_000_000) throw new CommandError("invalid_input", "the task is larger than 1000 kB without its attachments");
+    const task = engine.createTask(wanted, by);
+    for (const file of files ?? []) attachments.add(task.id, readFile(file), by);
     checkAgent(options.agents, task.agent, task.model); // which one it is follows from the space; a refusal takes the task back
     return answer(task.id);
-  });
+  }, { maxBody: 35_000_000 });
   route("GET", "/tasks/:id", (r) => detail(r.by, id(r)));
   route("GET", "/tasks/:id/turns", (r) => lists.turns(id(r), paging(r)));
   route("GET", "/tasks/:id/messages", (r) => lists.messages(id(r), paging(r)));
@@ -293,7 +290,7 @@ export function createApi(options: ApiOptions): Server {
   const seenDecisions = (ids: number[], by: Actor) => (ids.forEach((d) => spaces.require(by, "decisions", d)), ids);
   route("GET", "/decisions", (r) => {
     const state = oneOf(r, "state", ["open", "snoozed", "answered", "withdrawn"]) ?? "open";
-    return lists.decisions({ state, person: person(r), spaces: seen(r), project: text(r, "project"), text: text(r, "q") }, paging(r));
+    return lists.decisions({ state, task: number(r, "task"), person: person(r), spaces: seen(r), project: text(r, "project"), text: text(r, "q") }, paging(r));
   });
   route("GET", "/decisions/:id", (r) => ({ decision: engine.getDecision(id(r)), task: engine.getTask(engine.getDecision(id(r)).taskId) }));
   route("POST", "/decisions/answers", ({ body, by }) => {
@@ -323,6 +320,7 @@ export function createApi(options: ApiOptions): Server {
     engine.takeOver(task.id, r.body.when ?? "after_turn", r.by, r.body.from);
     return answer(task.id);
   });
+  route("POST", "/sessions/:id/takeover/cancel", (r) => answer(engine.cancelTakeOver(sessionTask(id(r)).id, r.by).id));
   route(
     "POST",
     "/sessions/:id/handback",
@@ -500,11 +498,8 @@ export function createApi(options: ApiOptions): Server {
       const ready = tickAgeSeconds !== null && tickAgeSeconds < 60;
       return send(res, ready ? 200 : 503, { ready, build: options.build, tickAgeSeconds } satisfies HealthResponse);
     }
-    // The UI itself is static and holds no data; everything it shows comes from the API.
-    const ui = req.method === "GET" ? UI_FILES[url.pathname] : undefined;
-    if (!ui) return void router.handle(req, res, url);
-    res.writeHead(200, { "content-type": ui[1], "cache-control": "no-cache", "content-security-policy": "default-src 'self'; img-src 'self' blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", "x-content-type-options": "nosniff", "referrer-policy": "same-origin" });
-    createReadStream(join(UI_DIR, ui[0])).on("error", () => res.end()).pipe(res);
+    if (req.method === "GET" && !url.pathname.startsWith(`${API_PREFIX}/`) && options.ui(req, res, url.pathname)) return;
+    void router.handle(req, res, url);
   });
   // Above the idle timeout of common reverse proxies, so the proxy never reuses a connection the server just closed.
   server.keepAliveTimeout = 120_000;

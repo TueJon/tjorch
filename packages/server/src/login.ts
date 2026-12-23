@@ -130,6 +130,10 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
     const { person, token } = people.invite(r.body, r.by);
     return { person, link: `${allowed.best(r.req.headers.host)}/#invitation=${token}` };
   }, operator);
+  route("POST", "/people/name", (r): PeopleResponse => {
+    if (r.by.kind !== "person") throw new CommandError("forbidden", "only people have a name to change");
+    return { people: people.rename(r.by.id, r.body.name) };
+  });
   route("POST", "/people/remove", (r): RemovedPersonResponse => ({ stopped: people.remove(r.body.id, r.by), people: people.list() }), operator);
 }
 
