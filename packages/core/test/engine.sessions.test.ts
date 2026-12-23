@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PROTOCOL, renderBrief } from "../src/index.js";
+import { protocol, renderBrief, TEXT_LIMITS } from "../src/index.js";
 import { jo, kim, setup, usage } from "./helpers.js";
 
 const fresh = { kind: "fresh", notes: "more to do" } as const;
@@ -81,6 +81,8 @@ describe("a session the CLI replaced", () => {
     expect(engine.currentSession(task.id)!.nativeId).toBe("second");
   });
 });
+
+const PROTOCOL = protocol(TEXT_LIMITS);
 
 describe("brief", () => {
   it("keeps the core instructions below 2 KB", () => {
@@ -201,7 +203,7 @@ describe("budgets", () => {
   it("is refilled only by a person sending the stopped task back to work", () => {
     const { engine, create, turn, claim } = setup({ turnBudget: 1 });
     const task = create();
-    turn(task.id, { kind: "ask", decision: { question: "go on?" } });
+    turn(task.id, { kind: "ask", decision: { title: "go on?", background: "Why now." } });
     engine.decisions.answer([{ decision: engine.activeDecision(task.id)!.id, revision: 1, text: "yes" }], jo);
     // An answer is no refill: the next start still stops at the budget.
     expect(engine.claim(task.id, { adapter: "fake", account: "acc", cwd: task.dock })).toBeNull();
@@ -399,7 +401,7 @@ describe("take over and hand back", () => {
   it("takes over a waiting task at once and withdraws its open decision", () => {
     const { engine, create, turn } = setup();
     const task = create();
-    turn(task.id, { kind: "ask", decision: { question: "which?" } });
+    turn(task.id, { kind: "ask", decision: { title: "which?", background: "Why now." } });
     const decision = engine.activeWait(task.id)!;
     engine.takeOver(task.id, "after_turn", jo);
     expect(engine.activeWait(task.id)!.kind).toBe("takeover");

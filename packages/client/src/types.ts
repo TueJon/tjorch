@@ -58,15 +58,32 @@ export type Failure =
   | { kind: "budget" }
   | { kind: "error" };
 
-export type RiskLevel = "low" | "medium" | "high";
+/** How long, in characters, the texts may be that people read about a task. Set in the configuration. */
+export interface TextLimits {
+  questionTitle: number;
+  background: number;
+  /** What an option of a question brings about. */
+  effect: number;
+  taskTitle: number;
+  /** The first line of a result. */
+  resultLine: number;
+  /** The instructions of the installation and of a space, each. */
+  instructions: number;
+}
 
 export interface DecisionOption {
   id: string;
   label: string;
+  /** What happens when it is chosen. */
+  effect: string;
   recommended: boolean;
 }
 
-/** A question to a person, as structured data, so it can be answered cold and in a batch. */
+/**
+ * A question to a person who knows nothing about the task: title, background and effects have to be
+ * enough to answer it. They are short, in the language of the space, and hold no hashes, paths, long
+ * ids or commands; `TextLimits` says how short.
+ */
 export interface Decision {
   id: number;
   taskId: number;
@@ -77,12 +94,12 @@ export interface Decision {
    * still be taken back. `answered`: the answer has taken effect. `withdrawn`: ended without one.
    */
   state: "open" | "snoozed" | "held" | "answered" | "withdrawn";
-  question: string;
-  /** What has been done so far. */
-  done: string | null;
-  /** What the answer sets in motion. */
-  effect: string | null;
-  risk: { level: RiskLevel; text: string } | null;
+  /** The question itself, ending with a question mark. */
+  title: string;
+  /** What this is about and why it comes now. */
+  background: string;
+  /** Everything else, for who wants to know more. Shown only on request. */
+  details: string | null;
   /** Empty for a free-text question; otherwise exactly one option is recommended. */
   options: DecisionOption[];
   /** What the agent wants to do, in a form a rule can allow. */
@@ -200,11 +217,10 @@ export interface RuleUse {
 }
 
 export interface DecisionInput {
-  question: string;
-  done?: string | null;
-  effect?: string | null;
-  risk?: { level: RiskLevel; text: string } | null;
-  options?: Array<{ id?: string; label: string; recommended?: boolean }>;
+  title: string;
+  background: string;
+  details?: string | null;
+  options?: Array<{ id?: string; label: string; effect: string; recommended?: boolean }>;
   /** `option` is the one that carries the action out; default: the recommended one. */
   action?: { class: string; targets: string[]; facts?: Action["facts"]; option?: string } | null;
   rule?: string | null;
@@ -291,6 +307,7 @@ export type Ending =
   | { kind: "ask"; decision: DecisionInput }
   | { kind: "wait"; reason: string; until?: string; forTask?: number; forChildren?: boolean; check?: { name: string; args?: Record<string, unknown> } }
   | { kind: "stuck"; reason: string }
+  /** The first line of the result says what is different now; what follows is for who wants to know more. */
   | { kind: "done"; result: string };
 
 /**

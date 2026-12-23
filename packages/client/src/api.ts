@@ -40,6 +40,7 @@ import type {
   TakeBackResult,
   Task,
   TaskEvent,
+  TextLimits,
   TaskSummary,
   Turn,
   Wait,
@@ -64,6 +65,8 @@ export interface StatusResponse {
   defaultAgent: string | null;
   /** The version of agentdock that comes with this server. */
   agentdock: string;
+  /** How long the texts may be that people read. */
+  texts: TextLimits;
   /** Conditions a task can wait on, as `<plugin>:<name>`. */
   checks: string[];
   plugins: string[];

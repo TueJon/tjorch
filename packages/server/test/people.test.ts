@@ -99,7 +99,7 @@ describe("a question", () => {
     const { task } = await as("kim").createTask({ goal: "g", agent: "a", space: "team", writes: [] });
     await until(() => engine.activeTurn(task.id) !== null, "the turn");
     const turn = engine.activeTurn(task.id)!;
-    engine.run("update turns set ending = ? where id = ?", JSON.stringify({ kind: "ask", decision: { question: "Deploy?" } }), turn.id);
+    engine.run("update turns set ending = ? where id = ?", JSON.stringify({ kind: "ask", decision: { title: "Deploy?", background: "Why now." } }), turn.id);
     engine.endTurn(turn.id, { exit: "ok" });
     const answers = [{ decision: 1, revision: 1, text: "yes" }];
     for (const who of ["lee", "bot-ci"]) await expect(as(who).answer(answers)).rejects.toMatchObject({ status: 403, message: expect.stringContaining("addressed to kim") });

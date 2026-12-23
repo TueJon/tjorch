@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { Automations, Checks, renderBrief, type EndTurn, type NewRule } from "../src/index.js";
 import { ci, jo, kim, setup } from "./helpers.js";
 
-const options = [{ label: "Merge", recommended: true }, { label: "Hold" }];
+const options = [{ label: "Merge", effect: "It happens.", recommended: true }, { label: "Hold", effect: "It happens." }];
 const merge = (facts: object = { ci: "green", files: 3 }, targets = ["acme/web#12"], extra: object = {}): EndTurn => ({
   kind: "ask",
-  decision: { question: "Merge it?", options, action: { class: "merge", targets, facts: facts as Record<string, string | number> }, ...extra },
+  decision: { title: "Merge it?", background: "Why now.", options, action: { class: "merge", targets, facts: facts as Record<string, string | number> }, ...extra },
 });
 const RULE: NewRule = { space: "ws", for: {}, class: "merge", targets: ["acme/web#*"], conditions: { ci: "green", files: { atMost: 10 } } };
 
@@ -52,8 +52,8 @@ describe("a rule", () => {
     expect(note(merge({ ci: "green", files: "3" }))).toContain('"files" is 3, not at most 10'); // a text is no number
     expect(note(merge({ ci: "green", files: 3 }, ["acme/web#12", "acme/api#1"]))).toContain("acme/api#1 is not among its targets");
     expect(note(merge(undefined, ["evil/acme/web#12"]))).toContain("is not among its targets");
-    expect(note({ kind: "ask", decision: { question: "Deploy?", options, action: { class: "deploy", targets: ["acme/web#12"] } } })).toBeNull(); // another class is not even close
-    expect(note({ kind: "ask", decision: { question: "Merge it?", options } })).toBeNull(); // no action, nothing to match
+    expect(note({ kind: "ask", decision: { title: "Deploy?", background: "Why now.", options, action: { class: "deploy", targets: ["acme/web#12"] } } })).toBeNull(); // another class is not even close
+    expect(note({ kind: "ask", decision: { title: "Merge it?", background: "Why now.", options } })).toBeNull(); // no action, nothing to match
     expect(engine.rules.get(1).uses).toBe(0);
   });
 
@@ -77,14 +77,14 @@ describe("a rule", () => {
     expect(await stateAfter(a!.id)).toBe("queued");
     expect(await stateAfter(b!.id)).toBe("waiting");
     engine.rules.create({ ...RULE, class: "restart", for: { project: "shop" } }, jo);
-    const restart: EndTurn = { kind: "ask", decision: { question: "Restart?", options, action: { class: "restart", targets: ["acme/web#1"], facts: { ci: "green", files: 1 } } } };
+    const restart: EndTurn = { kind: "ask", decision: { title: "Restart?", background: "Why now.", options, action: { class: "restart", targets: ["acme/web#1"], facts: { ci: "green", files: 1 } } } };
     expect(ask(restart, { project: "shop" }).task.state).toBe("queued");
     expect(ask(restart, { project: "blog" }).task.state).toBe("waiting");
     const parent = create("parent", { directory: "parent" });
     const c = claim(parent.id);
     const child = engine.createChildTask(c.turn.id, c.token, { goal: "part", writes: [] });
     engine.rules.create({ ...RULE, class: "delete", for: { task: parent.id } }, jo);
-    turn(child.id, { kind: "ask", decision: { question: "Delete?", options, action: { class: "delete", targets: ["acme/web#1"], facts: { ci: "green", files: 1 } } } });
+    turn(child.id, { kind: "ask", decision: { title: "Delete?", background: "Why now.", options, action: { class: "delete", targets: ["acme/web#1"], facts: { ci: "green", files: 1 } } } });
     expect(engine.getTask(child.id).state).toBe("queued");
   });
 
@@ -139,7 +139,7 @@ describe("a rule", () => {
     engine.run("delete from rules");
     expect(() => engine.rules.create({ ...RULE, class: "deploy" }, jo)).toThrow(/never goes by rule/);
     engine.run("insert into rules (title, person, class, targets, conditions, created_at) values ('old', 'jo', 'deploy', '[\"*\"]', '{}', 'x')"); // from before the configuration said so
-    const { decision } = ask({ kind: "ask", decision: { question: "Deploy?", options, action: { class: "deploy", targets: ["prod"] } } });
+    const { decision } = ask({ kind: "ask", decision: { title: "Deploy?", background: "Why now.", options, action: { class: "deploy", targets: ["prod"] } } });
     expect(decision).toMatchObject({ state: "open", ruleNote: '"deploy" never goes by rule' });
   });
 });
@@ -188,7 +188,7 @@ describe("a rule from an answered question", () => {
 
   it("needs an answer by a person that allowed the action", () => {
     const { engine, ask } = harness();
-    const [held, plain] = [ask(), ask({ kind: "ask", decision: { question: "Which name?", options } })];
+    const [held, plain] = [ask(), ask({ kind: "ask", decision: { title: "Which name?", background: "Why now.", options } })];
     engine.decisions.answer([{ decision: held.decision.id, revision: 1, option: "2" }, { decision: plain.decision.id, revision: 1, option: "1" }], jo);
     expect(() => engine.rules.create({ fromDecision: held.decision.id }, jo)).toThrow(/was not answered with the option that allows/);
     expect(() => engine.rules.create({ fromDecision: plain.decision.id }, jo)).toThrow(/names no action/);

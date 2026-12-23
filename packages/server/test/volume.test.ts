@@ -24,13 +24,13 @@ beforeAll(async () => {
   api = new TjorchClient({ url: server.url, token: server.operatorToken });
   const { engine, automations } = server;
   const automation = automations.create({ schedule: "0 0 1 1 *", goal: "watch the sites", agent: "a", writes: [] }, jo);
-  const ask: EndTurn = { kind: "ask", notes: "n", decision: { question: "Deploy version 2 of the shop?", options: [{ label: "Yes", recommended: true }, { label: "No" }], evidence: { reasoning: "r".repeat(5000) } } };
+  const ask: EndTurn = { kind: "ask", notes: "n", decision: { title: "Deploy version 2 of the shop?", background: "Why now.", options: [{ label: "Yes", effect: "It happens.", recommended: true }, { label: "No", effect: "It happens." }], evidence: { reasoning: "r".repeat(5000) } } };
   engine.tx(() => {
     for (let i = 1; i <= DONE + OPEN; i++) {
       const task = engine.createTask({ goal: `Task ${i}: repair the ${["invoice", "login", "backup", "search"][i % 4]} of site ${i}\n${"Details of the work. ".repeat(40)}`, agent: "a", writes: [], project: `p${i % 12}`, automationId: i % 3 ? undefined : automation.id }, jo);
       engine.references.link(task.id, { kind: "pull_request", id: `acme/web#${i >> 1}`, state: "open" }, jo);
       const claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
-      engine.endWith(claim.turn.id, claim.token, i % 2 ? ask : { kind: "done", result: `Repaired. ${"r".repeat(800)}` });
+      engine.endWith(claim.turn.id, claim.token, i % 2 ? ask : { kind: "done", result: `Repaired.\n${"r".repeat(800)}` });
       engine.endTurn(claim.turn.id, { exit: "ok", usage: { inputTokens: 9000, cachedTokens: 0, outputTokens: 100, contextTokens: 9100 } });
       const decision = engine.activeDecision(task.id);
       if (decision && i <= DONE) engine.decisions.answer([{ decision: decision.id, revision: 1, reject: true }], jo);

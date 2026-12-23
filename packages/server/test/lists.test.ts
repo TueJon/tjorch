@@ -63,7 +63,7 @@ describe("lists", () => {
     const [a, b, c, d] = ["a", "b", "c", "d"].map((goal) => create(goal));
     const tick = () => new Promise((r) => setTimeout(r, 2)); // finished in different milliseconds
     done(c!.id), await tick();
-    done(a!.id, "x".repeat(1000)), await tick();
+    done(a!.id, `Done.\n${"x".repeat(1000)}`), await tick();
     engine.close(b!.id, "not needed", jo);
     expect((await api.tasks()).items.map((t) => t.id)).toEqual([d!.id]);
     const past = await pages((q) => api.tasks({ ...q, state: "done,closed" }), 2);
@@ -77,8 +77,8 @@ describe("lists", () => {
     const { api, engine, create, turn } = await start();
     const [mine, kims, stuck, asks, put] = [create("mine"), create("kim's", { person: "kim" }), create("stuck"), create("asks"), create("put off")];
     turn(stuck!.id, { kind: "stuck", reason: "no access" });
-    turn(asks!.id, { kind: "ask", decision: { question: "Which?" } });
-    turn(put!.id, { kind: "ask", decision: { question: "Later?" } });
+    turn(asks!.id, { kind: "ask", decision: { title: "Which?", background: "Why now." } });
+    turn(put!.id, { kind: "ask", decision: { title: "Later?", background: "Why now." } });
     engine.decisions.snooze([2], { until: "2099-01-01T00:00:00Z", reason: "next century" }, jo);
     const ids = async (query: Parameters<typeof api.tasks>[0]) => (await api.tasks(query)).items.map((t) => t.id);
     expect(await ids({})).not.toContain(kims!.id);
@@ -86,19 +86,19 @@ describe("lists", () => {
     expect(await ids({ person: "kim" })).toEqual([kims!.id]);
     expect(await ids({ needs: "person" })).toEqual([asks!.id, stuck!.id]);
     expect((await api.tasks({ needs: "person" })).items[1]!.wait).toMatchObject({ kind: "person", reason: "no access" });
-    expect((await api.decisions()).items.map((d) => d.question)).toEqual(["Which?"]);
-    expect((await api.decisions({ state: "snoozed" })).items[0]).toMatchObject({ question: "Later?", snooze: { reason: "next century" } });
+    expect((await api.decisions()).items.map((d) => d.title)).toEqual(["Which?"]);
+    expect((await api.decisions({ state: "snoozed" })).items[0]).toMatchObject({ title: "Later?", snooze: { reason: "next century" } });
     expect((await api.decisions({ person: "kim" })).items).toEqual([]);
     void mine;
   });
 
   it("keep the history of answers, which can be searched", async () => {
     const { api, engine, create, turn } = await start();
-    for (const question of ["Deploy the shop?", "Deploy the blog?", "Rename the table?"]) turn(create("t", { project: "web" }).id, { kind: "ask", decision: { question } });
+    for (const question of ["Deploy the shop?", "Deploy the blog?", "Rename the table?"]) turn(create("t", { project: "web" }).id, { kind: "ask", decision: { title: question, background: "Why now." } });
     engine.decisions.answer([1, 2, 3].map((decision) => ({ decision, revision: 1, text: `answer ${decision}` })), jo);
     expect((await api.decisions()).items).toEqual([]);
     expect((await api.decisions({ state: "answered" })).items.map((d) => d.answer!.text)).toEqual(["answer 3", "answer 2", "answer 1"]);
-    expect((await api.decisions({ state: "answered", q: "deploy sho" })).items).toMatchObject([{ question: "Deploy the shop?", answer: { by: jo }, task: { project: "web" } }]);
+    expect((await api.decisions({ state: "answered", q: "deploy sho" })).items).toMatchObject([{ title: "Deploy the shop?", answer: { by: jo }, task: { project: "web" } }]);
   });
 
   it("exist for rules, automations with their last run, turns, messages and waits", async () => {
@@ -150,7 +150,7 @@ describe("search", () => {
     const invoice = create("Rechnungslauf auf Version 2 umstellen\nDie Größe der Datei prüfen");
     const mention = create("Something else\nmentions the Rechnungslauf only in passing");
     done(create("Old task").id, "the rechnungslauf was moved");
-    turn(invoice.id, { kind: "ask", decision: { question: "Rechnungslauf einschalten?" } });
+    turn(invoice.id, { kind: "ask", decision: { title: "Rechnungslauf einschalten?", background: "Why now." } });
     automations.create({ schedule: "0 0 1 1 *", goal: "watch", title: "Rechnungslauf nightly", agent: "a", writes: [] }, jo);
     engine.rules.create({ title: "Rechnungslauf neu starten", for: {}, class: "restart", targets: ["billing"] }, jo);
     const hits = (await api.search("rechn", { finished: true })).items;
@@ -168,8 +168,8 @@ describe("search", () => {
     const { api, engine, create, turn, done } = await start();
     const [mine, old, kims] = [create("Umzug planen"), create("Umzug bezahlen"), create("Umzug von Kim", { person: "kim" })];
     done(old!.id);
-    turn(mine!.id, { kind: "ask", decision: { question: "Umzug am Montag?" } });
-    turn(kims!.id, { kind: "ask", decision: { question: "Umzug am Dienstag?" } });
+    turn(mine!.id, { kind: "ask", decision: { title: "Umzug am Montag?", background: "Why now." } });
+    turn(kims!.id, { kind: "ask", decision: { title: "Umzug am Dienstag?", background: "Why now." } });
     engine.rules.create({ title: "Umzug bestellen", for: {}, class: "order", targets: ["van"] }, jo);
     const found = async (query = {}) => (await api.search("umzug", query)).items.map((h) => `${h.kind} ${h.id}`).sort();
     expect(await found()).toEqual(["decision 1", "rule 1", `task ${mine!.id}`]);
@@ -270,7 +270,7 @@ describe("evidence", () => {
       comparison: { title: "November", columns: ["", "Version 1", "Version 2"], rows: [["Invoices", "1.284", "1.284"]] },
       files: [{ path: "src/run.ts", added: 12, removed: 4, diff: "@@ -1 +1 @@\n-a\n+b" }],
     };
-    turn(task.id, { kind: "ask", decision: { question: "Switch on?", evidence } });
+    turn(task.id, { kind: "ask", decision: { title: "Switch on?", background: "Why now.", evidence } });
     expect((await api.decision(1)).decision.evidence).toEqual({ ...evidence, attachments: [] });
     expect((await api.decisions()).items[0]).toMatchObject({ hasEvidence: true });
     expect((await api.decisions()).items[0]).not.toHaveProperty("evidence");
@@ -280,7 +280,7 @@ describe("evidence", () => {
   it("that no client could show is refused", async () => {
     const { engine, home, create } = await start();
     const c = engine.claim(create("t").id, { adapter: "generic", account: "a", cwd: home })!;
-    const ask = (evidence: object) => () => engine.endWith(c.turn.id, c.token, { kind: "ask", notes: "n", decision: { question: "q", evidence } });
+    const ask = (evidence: object) => () => engine.endWith(c.turn.id, c.token, { kind: "ask", notes: "n", decision: { title: "q?", background: "Why now.", evidence } });
     expect(ask({ checks: [{ name: "Tests", state: "green" }] })).toThrow(/state of a check/);
     expect(ask({ comparison: { title: "t", columns: ["a", "b"], rows: [["1"]] } })).toThrow(/one cell per column/);
     expect(ask({ files: "src" })).toThrow(/must be a list/);

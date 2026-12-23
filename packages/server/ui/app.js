@@ -149,12 +149,11 @@ async function taskView(id) {
     needs = h(
       "div",
       { class: "needs-box" },
-      h("strong", null, "The agent needs a decision"),
+
       d.changed && h("div", { class: "text" }, `You had answered this. Then something changed: ${JSON.stringify(d.changed.evidence)}`),
-      h("div", { class: "text" }, d.question),
-      d.done && h("div", { class: "text" }, `Done so far: ${d.done}`),
-      d.effect && h("div", { class: "text" }, `Your answer starts: ${d.effect}`),
-      d.risk && h("div", { class: "text" }, `Risk (${d.risk.level}): ${d.risk.text}`),
+      h("strong", null, d.title),
+      h("div", { class: "text" }, d.background),
+      d.details && h("details", { class: "turn" }, h("summary", null, "Details"), h("div", { class: "text" }, d.details)),
       d.ruleNote && h("div", { class: "text" }, `Why no rule answers this: ${d.ruleNote}`),
       d.evidence && evidenceBlock(d.evidence),
       d.answer
@@ -163,7 +162,7 @@ async function taskView(id) {
             h("div", { class: "options" }, h("button", { onclick: async () => (await api("POST", "/decisions/answers/take-back", { answers: [{ decision: d.id, revision: d.revision }] }), render()) }, "Take it back")),
           ]
         : [
-            d.options.length > 0 && h("div", { class: "options" }, d.options.map((o) => h("button", { class: o.recommended ? "primary" : "", onclick: async () => (await answer({ option: o.id }), render()) }, o.recommended ? `${o.label} (recommended)` : o.label))),
+            d.options.map((o) => h("div", { class: "options" }, h("button", { class: o.recommended ? "primary" : "", onclick: async () => (await answer({ option: o.id }), render()) }, o.recommended ? `${o.label} (recommended)` : o.label), h("span", null, o.effect))),
             textForm(d.options.length ? "Or answer in your own words" : "Your answer", "Answer", (text) => answer({ text })),
             h("div", { class: "options" }, h("button", { class: "danger", onclick: async () => (await answer({ reject: true }), render()) }, "Reject: do not do this")),
           ],
@@ -194,7 +193,7 @@ async function taskView(id) {
     h("h1", null, `#${task.id} ${task.title}`),
     h("div", { class: "meta" }, badge(task, wait), h("span", null, `agent ${task.agent}`), h("span", null, `space ${task.space}`), task.parentId && h("a", { href: `#/task/${task.parentId}` }, `child of #${task.parentId}`), h("span", null, `updated ${ago(task.updatedAt)}`)),
     needs,
-    task.result && h("div", { class: "panel box" }, h("strong", null, "Result"), h("div", { class: "text" }, task.result)),
+    task.result && h("div", { class: "panel box" }, h("strong", null, task.result.split("\n")[0]), task.result.includes("\n") && h("details", { class: "turn" }, h("summary", null, "Details"), h("div", { class: "text" }, task.result.split("\n").slice(1).join("\n").trim()))),
     h(
       "div",
       { class: "actions" },

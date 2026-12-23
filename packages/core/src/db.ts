@@ -406,6 +406,27 @@ const MIGRATIONS: string[] = [
   create trigger search_automation_removed after update of removed_at on automations when new.removed_at is not null begin
     delete from search where rowid = new.id * 4 + 2;
   end;
+
+  -- A question is a title, its background, what each option brings about, and details.
+  drop trigger search_decision_new;
+  drop trigger search_decision;
+  alter table decisions rename column question to title;
+  alter table decisions add column background text not null default '';
+  alter table decisions add column details text;
+  update decisions set details = nullif(trim(coalesce('Done so far: ' || done || char(10), '') || coalesce('It starts: ' || effect || char(10), '') || coalesce('Risk (' || json_extract(risk, '$.level') || '): ' || json_extract(risk, '$.text'), ''), char(10)), ''),
+    options = (select json_group_array(json_set(value, '$.effect', '')) from json_each(options));
+  alter table decisions drop column done;
+  alter table decisions drop column effect;
+  alter table decisions drop column risk;
+  -- A turn that was cut off while it asked in the old form is asked again how it ends.
+  update turns set ending = null where ended_at is null and json_extract(ending, '$.kind') = 'ask';
+  create trigger search_decision_new after insert on decisions begin
+    insert into search (rowid, kind, title, body) values (new.id * 4 + 1, 'decision', new.title, new.background || ' ' || coalesce(new.details, ''));
+  end;
+  create trigger search_decision after update of title, background, details on decisions begin
+    delete from search where rowid = new.id * 4 + 1;
+    insert into search (rowid, kind, title, body) values (new.id * 4 + 1, 'decision', new.title, new.background || ' ' || coalesce(new.details, ''));
+  end;
   `,
 ];
 

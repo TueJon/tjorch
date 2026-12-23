@@ -41,7 +41,7 @@ async function start(options: Partial<ServeOptions> = {}) {
   const ask = async (taskId: number, question: string) => {
     await until(() => server!.engine.activeTurn(taskId) !== null, "the turn");
     const turn = server!.engine.activeTurn(taskId)!;
-    server!.engine.db.prepare("update turns set ending = ? where id = ?").run(JSON.stringify({ kind: "ask", decision: { question, options: [{ id: "1", label: "yes", recommended: true }, { id: "2", label: "no", recommended: false }] } }), turn.id);
+    server!.engine.db.prepare("update turns set ending = ? where id = ?").run(JSON.stringify({ kind: "ask", decision: { title: question, background: "Why now.", options: [{ id: "1", label: "yes", effect: "It happens.", recommended: true }, { id: "2", label: "no", effect: "It happens.", recommended: false }] } }), turn.id);
   };
   return { server: server!, api, raw, go, create, ask, directory, home };
 }
@@ -105,9 +105,9 @@ describe("API v1", () => {
     await until(async () => (await api.decisions()).items.length === 3, "three open decisions");
     const { items: decisions } = await api.decisions();
     const of = (title: string) => decisions.find((d) => d.task.title === title)!;
-    expect(of("a")).toMatchObject({ task: { id: tasks[0]!.id }, question: "Question a?", revision: 1, person: "jo", state: "open", hasEvidence: false });
+    expect(of("a")).toMatchObject({ task: { id: tasks[0]!.id }, title: "Question a?", revision: 1, person: "jo", state: "open", hasEvidence: false });
     const [a, b, c] = ["a", "b", "c"].map((title) => of(title).id);
-    await api.reviseDecision(c!, { effect: "changed meanwhile" });
+    await api.reviseDecision(c!, { details: "changed meanwhile" });
     const { results } = await api.answer([{ decision: a!, revision: 1, option: "1" }, { decision: b!, revision: 1, text: "neither" }, { decision: c!, revision: 1, option: "1" }]);
     expect(results.map((r) => r.result)).toEqual(["answered", "answered", "changed"]);
     expect((await api.answer([{ decision: a!, revision: 1, option: "2" }])).results[0]!.result).toBe("already_answered");

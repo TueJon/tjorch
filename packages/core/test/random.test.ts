@@ -195,7 +195,7 @@ class World {
     if (e.kind === "decision.answered") {
       this.trouble ??= this.unjustified(id, e.payload.answer as Answer);
       this.held.delete(id);
-      if (!(e.payload.answer as Answer).reject) this.answered.set(id, this.engine.getDecision(id).question);
+      if (!(e.payload.answer as Answer).reject) this.answered.set(id, this.engine.getDecision(id).title);
     }
   }
   trouble: string | null = null;
@@ -243,9 +243,9 @@ class World {
 
   question(): EndTurn {
     const { r } = this;
-    const q = `Q${++this.questions}.`;
+    const q = `Q${++this.questions}?`;
     const action = r.chance(0.85) ? { class: r.pick(["merge", "merge", "merge", "merge", "deploy"]), targets: r.pick([["web"], ["web"], ["docs/*"], ["docs/x"], ["web", "api"]]), facts: { lines: r.int(1, 20) } } : null;
-    return { kind: "ask", decision: { question: q, options: [{ label: "Yes", recommended: true }, { label: "No" }], action, premise: r.chance(0.6) ? { name: "test:it", args: { q } } : null } };
+    return { kind: "ask", decision: { title: q, background: "Why now.", options: [{ label: "Yes", effect: "It happens.", recommended: true }, { label: "No", effect: "It happens." }], action, premise: r.chance(0.6) ? { name: "test:it", args: { q } } : null } };
   }
 
   /** One thing an agent does: usually it ends its turn. */

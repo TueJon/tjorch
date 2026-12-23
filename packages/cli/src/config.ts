@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
+import { TEXT_LIMITS } from "@tjorch/core";
 import type { AccountConfig, AgentConfig } from "@tjorch/core";
 import { UsageError } from "./context.js";
 
@@ -27,6 +28,7 @@ const DEFAULTS = {
   plugins: [] as string[],
   plugin: {} as Record<string, Record<string, unknown>>,
   accounts: {} as Record<string, AccountConfig>,
+  texts: { ...TEXT_LIMITS },
   defaultAgent: "claude",
   agents: {} as Record<string, AgentConfig>,
 };
@@ -55,6 +57,15 @@ checkIntervalSeconds = 30  # how often a condition tasks wait on is checked, unl
 passEnv = []               # environment variables of the server that agents get besides PATH, HOME and the like, e.g. ["ANTHROPIC_API_KEY"]
 publicUrls = []            # addresses under which a proxy or tunnel makes the server reachable, e.g. ["https://tjorch.example.com"]
 plugins = []               # npm packages or paths (relative to this directory) of tjorch plugins
+
+# How long the texts may be that you read about a task, in characters; longer ones are refused.
+# [texts]
+# questionTitle = 90       # a question; it ends with a question mark
+# background = 280         # what the question is about and why it comes now
+# effect = 120             # what an option brings about
+# taskTitle = 90
+# resultLine = 140         # the first line of a result
+# instructions = 8000      # the instructions of the installation and of a space, each
 
 # An account at a provider. Agents name theirs with \`account = "…"\`; without it, it is the agent's name.
 # [accounts.claude]
@@ -115,6 +126,10 @@ export function readConfig(raw: Record<string, unknown>): Config {
     if (typeof value === "number" && !(value >= 0)) throw new UsageError(`config.toml: ${key} must not be negative`);
   }
   const config: Settings = { ...DEFAULTS, ...raw };
+  checkKeys("texts", config.texts, Object.keys(TEXT_LIMITS));
+  const limit = Object.entries(config.texts).find(([, value]) => !Number.isInteger(value) || (value as number) < 1);
+  if (limit) throw new UsageError(`config.toml: texts.${limit[0]} must be a whole number of characters, 1 or more`);
+  config.texts = { ...TEXT_LIMITS, ...config.texts };
   const names = Object.keys(config.agents);
   for (const name of names) {
     const agent = config.agents[name]!;

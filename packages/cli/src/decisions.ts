@@ -50,7 +50,7 @@ export async function decisionCommand(command: string, args: string[]): Promise<
     }
     case "show": {
       const { decision, task } = await api.decision(needId(positionals[0], "a decision id"));
-      printDecision(decision, task);
+      printDecision(decision, task, true);
       return 0;
     }
     case "answer": {

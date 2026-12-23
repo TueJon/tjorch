@@ -27,9 +27,9 @@ case "$brief" in
     printf 'a\\nb\\nc\\nd\\n' > "old name.txt"; echo one > größe.txt; git add . && git commit -qm 1
     git mv "old name.txt" new.txt; echo two > größe.txt; git commit -qam 2
     echo '{"reasoning": "smaller", "checks": [{"name": "tests", "state": "ok"}]}' > evidence.json
-    tjorch turn ask "Merge?" --notes n --recommend Merge --option Keep --evidence evidence.json --diff HEAD~1..HEAD ;;
+    tjorch turn ask "Merge?" --background "The build is smaller now." --notes n --recommend "Merge: customers get it" --option "Keep: nothing changes" --evidence evidence.json --diff HEAD~1..HEAD ;;
   *"Answer: blue"*) tjorch turn done "painted it blue" ;;
-  *"ASK"*) tjorch turn ask "Which colour?" --notes n --recommend red --option blue ;;
+  *"ASK"*) tjorch turn ask "Which colour?" --background "The door needs paint." --notes n --recommend "red: it stands out" --option "blue: it fits the house" --details "RAL 3020 or 5002" ;;
   *"children work"*) tjorch turn done "both children finished" ;;
   *"SNOOP"*) tjorch task list; echo "list exit: $?"; tjorch task stop 1; echo "stop exit: $?"; tjorch open; echo "open exit: $?"; tjorch turn done "tried" ;;
   *"PARENT"*)
@@ -122,7 +122,10 @@ describe("tjorch end to end", () => {
     await until(() => state(1) === "waiting", "decision");
     const shown = await tjorch("task", "show", "1");
     expect(shown).toContain("Which colour?");
-    expect(shown).toContain("1) red  (recommended)");
+    expect(shown).toContain("1) red  (recommended)\n       it stands out");
+    expect(shown).toContain("The door needs paint.");
+    expect(shown).not.toContain("RAL 3020"); // shown only on request
+    expect(await tjorch("decision", "show", "1")).toContain("RAL 3020");
     expect(shown).toContain("decision 1 (revision 1)");
     await expect(tjorch("decision", "answer", "1=blue")).rejects.toThrow(/write <decision id>@<revision>=/);
     expect(await tjorch("decision", "answer", "1@1=blue")).toContain("decision 1: answered");

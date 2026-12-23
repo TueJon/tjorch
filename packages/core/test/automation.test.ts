@@ -231,7 +231,7 @@ describe("findings of a probe", () => {
     const { engine, turn, report, hours } = probing();
     report("site-a");
     const [a] = await hours(1);
-    turn(a!.id, { kind: "ask", decision: { question: "Restart site-a?" } }); // waits for a person, for days
+    turn(a!.id, { kind: "ask", decision: { title: "Restart site-a?", background: "Why now." } }); // waits for a person, for days
     report("site-a", "site-b");
     expect((await hours(1)).map((t) => t.title)).toEqual(["site-b failed"]);
     expect(engine.getTask(a!.id).state).toBe("waiting");
@@ -462,7 +462,7 @@ describe("questions of an automation", () => {
     const parts = Array.from({ length: 12 }, (_, n) => engine.createChildTask(parent.turn.id, parent.token, { goal: `part ${n}`, writes: [] }));
     engine.endWith(parent.turn.id, parent.token, { notes: "n", kind: "wait", reason: "the parts", forChildren: true });
     engine.endTurn(parent.turn.id, { exit: "ok" });
-    for (const part of parts) turn(part.id, { kind: "ask", decision: { question: "Go on?" } });
+    for (const part of parts) turn(part.id, { kind: "ask", decision: { title: "Go on?", background: "Why now." } });
     expect(engine.openDecisions().map((d) => d.group)).toEqual(parts.map(() => null));
     expect(automations.detail(a.id).questionsThisMonth).toBe(12);
     setNow("2026-04-01T08:00:05");

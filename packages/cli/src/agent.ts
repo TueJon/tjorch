@@ -1,14 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import type { Action, EndTurn, Evidence, NewTask, RiskLevel } from "@tjorch/client";
+import type { Action, EndTurn, Evidence, NewTask } from "@tjorch/client";
 import { belongs, client, inTurn, needId, needText, out, parseTime, readArgs, readFile, readOptions, UsageError } from "./context.js";
 
 export const TURN_HELP = `Inside a turn. End it with exactly one of these; the first one counts. All but \`done\` also need
 --notes "<what is done, what is left>", unless you saved a checkpoint in this turn:
-  tjorch turn done "<result>"                  the goal is reached
-  tjorch turn ask "<question>" [--recommend "<option>" --option "<other>" …]
-        [--done "<what you did>"] [--effect "<what the answer starts>"]
-        [--risk low|medium|high --risk-text "<what could go wrong>"]
+  tjorch turn done "<what is different now>" [--details "<the rest>"]
+                                               the goal is reached
+  tjorch turn ask "<question>?" --background "<what this is about and why it comes now>"
+        [--recommend "<option>: <what happens then>" --option "<other>: <what happens then>" …]
+        [--details "<everything else: hashes, paths, commands, risks, what you did so far>"]
+                                               for somebody who does not know this task: everything but the details is short and
+                                               in words, in the language of the people in this space
         [--action <class> --target <what> … [--fact key=value …]]
                                                what the recommended option does, so that a standing rule can allow it
         [--rule "<standing rule you propose>"] [--group <key>] [--until <time after which an answer is useless>]
@@ -45,10 +48,8 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
     {
       option: { type: "string", multiple: true },
       recommend: { type: "string" },
-      done: { type: "string" },
-      effect: { type: "string" },
-      risk: { type: "string" },
-      "risk-text": { type: "string" },
+      background: { type: "string" },
+      details: { type: "string" },
       rule: { type: "string" },
       group: { type: "string" },
       until: { type: "string" },
@@ -68,8 +69,8 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       arg: { type: "string", multiple: true },
     },
     {
-      done: [1, "notes"],
-      ask: [1, "recommend", "option", "done", "effect", "risk", "risk-text", "action", "target", "fact", "rule", "group", "until", "evidence", "diff", "premise", "arg", "notes"],
+      done: [1, "details", "notes"],
+      ask: [1, "background", "recommend", "option", "details", "action", "target", "fact", "rule", "group", "until", "evidence", "diff", "premise", "arg", "notes"],
       wait: [1, "until", "for-task", "for-children", "check", "arg", "notes"],
       stuck: [1, "notes"],
       fresh: [1],
@@ -79,7 +80,7 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       link: [2, "url", "title", "state"],
     },
   );
-  for (const [option, to] of [["risk-text", "risk"], ["target", "action"], ["fact", "action"], ["arg", command === "ask" ? "premise" : "check"]] as const) belongs(values, option, to);
+  for (const [option, to] of [["target", "action"], ["fact", "action"], ["arg", command === "ask" ? "premise" : "check"]] as const) belongs(values, option, to);
   const scope = inTurn();
   if (!scope) throw new UsageError("`tjorch turn …` only works inside a turn started by tjorch");
   const turn = client().turn(scope);
@@ -115,11 +116,10 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       ending = {
         kind: "ask",
         decision: {
-          question: text,
-          options: [...(values.recommend ? [{ label: values.recommend, recommended: true }] : []), ...(values.option ?? []).map((label) => ({ label }))],
-          done: values.done,
-          effect: values.effect,
-          risk: values.risk ? { level: values.risk as RiskLevel, text: values["risk-text"] ?? "" } : undefined,
+          title: text,
+          background: needText(values.background, '--background "<what this is about and why it comes now>"'),
+          options: [...(values.recommend ? [{ ...readOption(values.recommend), recommended: true }] : []), ...(values.option ?? []).map(readOption)],
+          details: values.details,
           action: values.action ? { class: values.action, targets: values.target ?? [], facts: readArgs(values.fact) as Action["facts"] } : undefined,
           rule: values.rule,
           group: values.group,
@@ -143,7 +143,7 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       ending = { kind: "stuck", reason: text };
       break;
     case "done":
-      ending = { kind: "done", result: text };
+      ending = { kind: "done", result: values.details ? `${text}\n\n${values.details}` : text };
       break;
     default:
       process.stderr.write(`tjorch: unknown command "turn ${command}"\n${TURN_HELP}`);
@@ -152,6 +152,12 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
   await turn.end({ ...(values.notes ? { notes: values.notes } : {}), ...ending });
   out(`recorded: ${command}. End your turn now.`);
   return 0;
+}
+
+function readOption(option: string): { label: string; effect: string } {
+  const [, label, effect] = /^(.+?):\s+(.+)$/s.exec(option.trim()) ?? [];
+  if (!label || !effect) throw new UsageError(`say what happens when "${option}" is chosen: "<option>: <what happens then>"`);
+  return { label, effect };
 }
 
 /** The evidence of a question: what the file says, with the changes of a git range of the current repository. */

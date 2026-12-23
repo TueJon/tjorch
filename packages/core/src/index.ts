@@ -1,4 +1,5 @@
 export * from "./types.js";
+export { checkText, cut, TEXT_LIMITS } from "./texts.js";
 export { openDb } from "./db.js";
 export { Store } from "./store.js";
 export { actorOf, actorText, describeActor, person, service, TJORCH } from "./actors.js";
@@ -10,7 +11,7 @@ export { Rules } from "./rules.js";
 export { Spaces } from "./spaces.js";
 export type { DockRequest, Docks } from "./docks.js";
 export { Engine, type BriefData, type ClaimedTurn, type EngineOptions, type TurnOutcome } from "./engine.js";
-export { PROTOCOL, renderBrief, describeTurn } from "./brief.js";
+export { protocol, renderBrief, describeTurn } from "./brief.js";
 export { describeCheck, describeWait, waitKey, checkKey, canonical } from "./waits.js";
 export { Automations, MAX_EVENT } from "./automations.js";
 export { adapterOf, claudeAdapter, codexAdapter, genericAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";

@@ -133,7 +133,7 @@ describe("a space", () => {
     engine.rules.create({ space: "team", for: {}, class: "publish", targets: ["*"] }, jo);
     const asked = (space?: string) => {
       const c = claim(create(space ? { space } : {}).id);
-      engine.endWith(c.turn.id, c.token, { kind: "ask", notes: "n", decision: { question: "Publish?", options: [{ label: "Yes", recommended: true }, { label: "No" }], action: { class: "publish", targets: ["x"], facts: {} } } });
+      engine.endWith(c.turn.id, c.token, { kind: "ask", notes: "n", decision: { title: "Publish?", background: "Why now.", options: [{ label: "Yes", effect: "It happens.", recommended: true }, { label: "No", effect: "It happens." }], action: { class: "publish", targets: ["x"], facts: {} } } });
       engine.endTurn(c.turn.id, { exit: "ok" });
       return engine.getTask(c.turn.taskId).state;
     };

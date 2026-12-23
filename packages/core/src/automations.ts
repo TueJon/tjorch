@@ -6,6 +6,7 @@ import { normalizeWrites } from "./checkouts.js";
 import type { Engine } from "./engine.js";
 import { Findings, parseReports, type Report } from "./findings.js";
 import { inSpaces, page, type PageRequest } from "./lists.js";
+import { checkText, cut } from "./texts.js";
 import { rowToAutomation, rowToTask, type Row } from "./rows.js";
 import { CommandError, type Actor, type Automation, type AutomationEvent, type AutomationOutcome, type AutomationRun, type AutomationSummary, type Finding, type NewAutomation, type Page } from "./types.js";
 
@@ -82,7 +83,7 @@ export class Automations {
   /** A copy to change into something else. It starts switched off, and with a webhook of its own if it has one. */
   duplicate(id: number, by: Actor): Automation {
     const { title, ...original } = this.get(id);
-    return this.insert({ ...original, title: `${title} (copy)` }, by, false);
+    return this.insert({ ...original, title: `${cut(title, this.engine.texts.taskTitle - 7)} (copy)` }, by, false);
   }
 
   /** Changes an automation. `revision` is the one the edit was based on; an edit of an older state is refused. */
@@ -129,7 +130,7 @@ export class Automations {
     for (const name of ["remindAfterHours", "catchUpMinutes"] as const) if (input[name] !== undefined && !(input[name] >= 0)) fail(`${name} must be a number, 0 or more`);
     const text = (value: string | null | undefined) => value?.trim() || null;
     return {
-      title: input.title?.trim() || input.goal.trim().split("\n")[0]!.slice(0, 80),
+      title: input.title?.trim() ? checkText("the title", input.title, this.engine.texts.taskTitle, { words: false, rest: "goal" }) : cut(input.goal, this.engine.texts.taskTitle),
       trigger,
       schedule,
       event,
@@ -416,7 +417,7 @@ export class Automations {
         if (r.reports) {
           const due = this.findings.look(a, r.reports);
           const now = due.slice(0, this.options.tasksPerRun ?? 10);
-          for (const finding of now) this.findings.handOver(finding, create(finding.title, `${a.goal}\n\n## Finding\n${finding.title}\n${finding.body}\n\nThe probe of this automation reports it under the key ${finding.key}, since ${finding.since}.`));
+          for (const finding of now) this.findings.handOver(finding, create(cut(finding.title, engine.texts.taskTitle), `${a.goal}\n\n## Finding\n${finding.title}\n${finding.body}\n\nThe probe of this automation reports it under the key ${finding.key}, since ${finding.since}.`));
           if (now.length) outcome = "finding";
           if (due.length > now.length) output = `${due.length - now.length} more findings wait for the next run; one run creates at most ${now.length} tasks`;
         }

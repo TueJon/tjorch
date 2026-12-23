@@ -5,10 +5,11 @@ import { finished, NEEDS_PERSON } from "./records.js";
 import { rowToDecision } from "./rows.js";
 import { normalizeAction } from "./rules.js";
 import { blank } from "./store.js";
-import { CommandError, type Actor, type Answer, type AnswerInput, type AnswerRef, type AnswerResult, type CheckRef, type Decision, type DecisionInput, type DecisionOption, type Snooze, type SnoozeInput, type TakeBackResult, type Wait } from "./types.js";
+import { checkText } from "./texts.js";
+import { CommandError, type Actor, type Answer, type AnswerInput, type AnswerRef, type AnswerResult, type CheckRef, type Decision, type DecisionInput, type DecisionOption, type Snooze, type SnoozeInput, type TakeBackResult, type TextLimits, type Wait } from "./types.js";
 
 /** The parts of a decision its asker writes. */
-type Question = Pick<Decision, "question" | "done" | "effect" | "risk" | "options" | "action" | "rule" | "group" | "evidence" | "premise"> & { until?: string };
+type Question = Pick<Decision, "title" | "background" | "details" | "options" | "action" | "rule" | "group" | "evidence" | "premise"> & { until?: string };
 
 /** How often an unanswerable premise is tried before the question goes back to the person. */
 const PREMISE_TRIES = 5;
@@ -30,11 +31,11 @@ export class Decisions {
     const until = q.until ?? engine.hoursFromNow(this.limits.personWaitHours);
     const id = Number(
       engine.run(
-        "insert into decisions (task_id, person, question, done, effect, risk, options, action, rule, group_key, evidence, premise, until, asked_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        taskId, person, q.question, q.done, q.effect, json(q.risk), JSON.stringify(q.options), json(q.action), q.rule, q.group, json(q.evidence), json(q.premise), until, engine.stamp(),
+        "insert into decisions (task_id, person, title, background, details, options, action, rule, group_key, evidence, premise, until, asked_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        taskId, person, q.title, q.background, q.details, JSON.stringify(q.options), json(q.action), q.rule, q.group, json(q.evidence), json(q.premise), until, engine.stamp(),
       ).lastInsertRowid,
     );
-    engine.park(taskId, { kind: "decision", reason: q.question, until, decisionId: id }, by);
+    engine.park(taskId, { kind: "decision", reason: q.title, until, decisionId: id }, by);
     const { rule, ...none } = engine.rules.match(engine.getDecision(id));
     if (rule) {
       // Nobody is asked. The rule's answer takes the same way as a person's, premise included.
@@ -136,7 +137,7 @@ export class Decisions {
     if (obstacle) return this.giveBack(d, null, obstacle);
     engine.run("update decisions set closed_at = ? where id = ?", engine.stamp(), d.id);
     engine.emit(d.taskId, null, answer.by, "decision.answered", { decisionId: d.id, answer, ...(evidence === undefined ? {} : { evidence }) });
-    if (answer.reject) engine.finish(d.taskId, { state: "closed", cause: "rejected", by: answer.by, reason: answer.text ?? `rejected: ${d.question}` });
+    if (answer.reject) engine.finish(d.taskId, { state: "closed", cause: "rejected", by: answer.by, reason: answer.text ?? `rejected: ${d.title}` });
     else engine.wake(engine.activeWait(d.taskId)!, answer.by, "answered");
   }
 
@@ -190,14 +191,14 @@ export class Decisions {
       if (Object.keys(question).length && by.kind !== "service") this.mayDecide(d, by);
       if (d.closedAt !== null) throw new CommandError("invalid_state", `decision ${id} is no longer open`);
       if (d.answer) throw new CommandError("invalid_state", `decision ${id} has just been answered`);
-      const q = normalizeQuestion({ ...d, ...given(patch) });
+      const q = normalizeQuestion({ ...d, ...given(patch) }, engine.texts);
       if (patch.person !== undefined && blank(patch.person)) throw new CommandError("invalid_input", "person must not be empty");
       if (person !== undefined) engine.spaces.member(engine.spaces.get(engine.getTask(d.taskId).space), person.trim());
       engine.run(
-        "update decisions set person = ?, question = ?, done = ?, effect = ?, risk = ?, options = ?, action = ?, rule = ?, group_key = ?, evidence = ?, premise = ?, until = ?, revision = revision + 1 where id = ?",
-        patch.person?.trim() ?? d.person, q.question, q.done, q.effect, json(q.risk), JSON.stringify(q.options), json(q.action), q.rule, q.group, json(q.evidence), json(q.premise), q.until ?? d.until, id,
+        "update decisions set person = ?, title = ?, background = ?, details = ?, options = ?, action = ?, rule = ?, group_key = ?, evidence = ?, premise = ?, until = ?, revision = revision + 1 where id = ?",
+        patch.person?.trim() ?? d.person, q.title, q.background, q.details, JSON.stringify(q.options), json(q.action), q.rule, q.group, json(q.evidence), json(q.premise), q.until ?? d.until, id,
       );
-      engine.run("update waits set reason = ?, until = ? where decision_id = ?", q.question, q.until ?? d.until, id);
+      engine.run("update waits set reason = ?, until = ? where decision_id = ?", q.title, q.until ?? d.until, id);
       engine.emit(d.taskId, null, by, "decision.revised", { decision: this.forEvent(id) });
       return engine.getDecision(id);
     });
@@ -277,30 +278,35 @@ export class Decisions {
     const d = wait.decisionId === null ? null : this.engine.getDecision(wait.decisionId);
     if (!d?.answer) return null;
     const label = d.options.find((o) => o.id === d.answer!.option)?.label;
-    return { question: d.question, answer: [label, d.answer.text].filter(Boolean).join(" — "), by: d.answer.by };
+    return { question: d.title, answer: [label, d.answer.text].filter(Boolean).join(" — "), by: d.answer.by };
   }
 }
 
 const json = (value: unknown): string | null => (value === null || value === undefined ? null : JSON.stringify(value));
 const given = <T extends object>(patch: T): Partial<T> => Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) as Partial<T>;
 
-/** Checks a question an agent or plugin wrote and gives it its stored shape. */
-export function normalizeQuestion(input: DecisionInput): Question {
-  if (blank(input?.question)) throw new CommandError("invalid_input", "question must not be empty");
-  const options: DecisionOption[] = (input.options ?? []).map((option, i) => ({ id: blank(option.id) ? String(i + 1) : option.id.trim(), label: option.label?.trim() ?? "", recommended: option.recommended === true }));
-  if (options.some((o) => !o.label)) throw new CommandError("invalid_input", "every option needs a label");
+/** Checks a question an agent or plugin wrote and gives it its stored shape. Somebody who knows nothing about the task has to be able to answer it. */
+export function normalizeQuestion(input: Partial<DecisionInput>, limits: TextLimits): Question {
+  if (blank(input.title)) throw new CommandError("invalid_input", "a question needs a title: the question itself, for somebody who does not know this task");
+  if (blank(input.background)) throw new CommandError("invalid_input", "a question needs a background: what this is about and why it comes now");
+  const title = checkText("the title of the question", input.title, limits.questionTitle);
+  if (!/[?？؟]$/.test(title) || title.includes("\n")) throw new CommandError("invalid_input", "the title of the question must be a question and end with a question mark, on one line");
+  const background = checkText("the background", input.background, limits.background);
+  const options: DecisionOption[] = (input.options ?? []).map((option, i) => {
+    const label = option.label?.trim();
+    if (!label) throw new CommandError("invalid_input", "every option needs a label");
+    if (blank(option.effect)) throw new CommandError("invalid_input", `the option "${label}" needs an effect: what happens then`);
+    return { id: blank(option.id) ? String(i + 1) : option.id.trim(), label, effect: checkText(`the effect of "${label}"`, option.effect, limits.effect), recommended: option.recommended === true };
+  });
   if (new Set(options.map((o) => o.id)).size !== options.length || new Set(options.map((o) => o.label.toLowerCase())).size !== options.length) throw new CommandError("invalid_input", "options must differ in id and label");
   if (options.length === 1) throw new CommandError("invalid_input", "a question with options needs at least two; leave them out for a free-text answer");
   if (options.length && options.filter((o) => o.recommended).length !== 1) throw new CommandError("invalid_input", "mark exactly one option as recommended");
-  if (input.risk && (!["low", "medium", "high"].includes(input.risk.level) || blank(input.risk.text))) {
-    throw new CommandError("invalid_input", "risk needs a level (low, medium, high) and a text that says what could go wrong");
-  }
+
   const text = (value: string | undefined | null) => (blank(value) ? null : value.trim());
   return {
-    question: input.question.trim(),
-    done: text(input.done),
-    effect: text(input.effect),
-    risk: input.risk ? { level: input.risk.level, text: input.risk.text.trim() } : null,
+    title,
+    background,
+    details: text(input.details),
     options,
     action: input.action ? normalizeAction(input.action, options) : null,
     rule: text(input.rule),

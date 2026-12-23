@@ -42,7 +42,7 @@ describe("spaces", () => {
     const { attachment } = await kim.attach(task.id, { name: "a.txt", data: Buffer.from("x").toString("base64") });
     const claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" })!;
     engine.references.link(task.id, { kind: "pull_request", id: "acme/web#1", state: "open" }, person("kim"));
-    engine.endWith(claim.turn.id, claim.token, { kind: "ask", notes: "n", decision: { question: "Publish the secret plan?" } });
+    engine.endWith(claim.turn.id, claim.token, { kind: "ask", notes: "n", decision: { title: "Publish the secret plan?", background: "Why now." } });
     engine.endTurn(claim.turn.id, { exit: "ok" });
     const { rule } = await kim.createRule({ space: "team", for: {}, class: "publish", targets: ["secret"] });
     const { automation } = await kim.createAutomation({ space: "team", goal: "secret", schedule: "0 0 1 1 *", writes: [] });

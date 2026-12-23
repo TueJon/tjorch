@@ -171,14 +171,14 @@ describe("plugins", () => {
   const decision = async (s: Awaited<ReturnType<typeof start>>, question: string) => {
     const task = s.engine.createTask({ goal: question, agent: "a", writes: [{ directory: folder() }] }, jo);
     const claim = s.engine.claim(task.id, { adapter: "generic", account: "acc", cwd: "/" })!;
-    s.engine.endWith(claim.turn.id, claim.token, { kind: "ask", decision: { question }, notes: "n" });
+    s.engine.endWith(claim.turn.id, claim.token, { kind: "ask", decision: { title: question, background: "Why now." }, notes: "n" });
     s.engine.endTurn(claim.turn.id, { exit: "ok" });
     return task.id;
   };
 
   it("that cannot handle one event get the later ones all the same, and a person can see what was set aside", async () => {
     const heard: string[] = ((globalThis as Record<string, unknown>).heard = []);
-    const s = await start({ plugins: ["./p.mjs"], pluginRetryMs: 10, maxParallel: 0 }, { "p.mjs": plugin(`api.onEvent((e) => { if (e.kind !== "decision.asked") return; if (e.payload.decision.question === "first?") throw new Error("cannot send this one"); globalThis.heard.push(e.payload.decision.question); });`) });
+    const s = await start({ plugins: ["./p.mjs"], pluginRetryMs: 10, maxParallel: 0 }, { "p.mjs": plugin(`api.onEvent((e) => { if (e.kind !== "decision.asked") return; if (e.payload.decision.title === "first?") throw new Error("cannot send this one"); globalThis.heard.push(e.payload.decision.title); });`) });
     await decision(s, "first?");
     await decision(s, "second?");
     await until(() => heard.includes("second?"), "the event after the one that fails");
@@ -191,7 +191,7 @@ describe("plugins", () => {
     await decision(first, "long ago?");
     await first.server.close();
     servers = [];
-    const s = await start({ dataDir: first.home, plugins: ["./p.mjs"], maxParallel: 0 }, { "p.mjs": plugin(`api.onEvent((e) => { if (e.kind === "decision.asked") globalThis.heard2.push(e.payload.decision.question); });`) });
+    const s = await start({ dataDir: first.home, plugins: ["./p.mjs"], maxParallel: 0 }, { "p.mjs": plugin(`api.onEvent((e) => { if (e.kind === "decision.asked") globalThis.heard2.push(e.payload.decision.title); });`) });
     await decision(s, "now?");
     await until(() => heard.length > 0, "the new question");
     expect(heard).toEqual(["now?"]);

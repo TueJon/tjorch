@@ -163,7 +163,7 @@ describe("restart and another agent or model", () => {
     expect(engine.endTurn(running.turn.id, { exit: "stopped" }).state).toBe("queued"); // nobody has to resume it
     expect(claim(task.id).turn.mode).toBe("fresh");
     const asked = create("asked", { directory: "b" });
-    turn(asked.id, { kind: "ask", decision: { question: "?" } }, { exit: "ok", usage: usage(100) });
+    turn(asked.id, { kind: "ask", decision: { title: "?", background: "Why now." } }, { exit: "ok", usage: usage(100) });
     engine.restart(asked.id, jo);
     expect(engine.getDecision(1).state).toBe("withdrawn");
     expect(claim(asked.id).turn.mode).toBe("fresh"); // although the session was warm and small

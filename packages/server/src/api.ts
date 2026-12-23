@@ -109,6 +109,7 @@ export function createApi(options: ApiOptions): Server {
     accounts: options.accounts.list((account) => options.dispatcher().running(account), Object.entries(options.agents).map(([name, config]) => config.account ?? name)),
     defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
     agentdock: options.agentdock,
+    texts: engine.texts,
     checks: options.checks.names(),
     plugins: options.plugins(),
   }));

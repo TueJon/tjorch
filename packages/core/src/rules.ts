@@ -154,7 +154,7 @@ export class Rules {
       action: JSON.parse(r.action as string) as Action,
       at: r.at as string,
     });
-    return page(this.engine, { select: "select u.*, d.action, d.question from rule_uses u join decisions d on d.id = u.decision_id", where: [["u.rule_id = ?", id]], order: ["u.id"], row }, request);
+    return page(this.engine, { select: "select u.*, d.action, d.title question from rule_uses u join decisions d on d.id = u.decision_id", where: [["u.rule_id = ?", id]], order: ["u.id"], row }, request);
   }
 
   /**

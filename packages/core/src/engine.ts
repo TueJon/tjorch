@@ -16,7 +16,8 @@ import { rowToTask, rowToWait } from "./rows.js";
 import { Rules } from "./rules.js";
 import { Spaces } from "./spaces.js";
 import { blank, hash } from "./store.js";
-import { CommandError, type Actor, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Message, type NewTask, type Pause, type Session, type Space, type Task, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause } from "./types.js";
+import { checkResult, checkText, cut, TEXT_LIMITS } from "./texts.js";
+import { CommandError, type Actor, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Message, type NewTask, type Pause, type Session, type Space, type Task, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause } from "./types.js";
 
 export interface EngineOptions {
   /** The docks of this machine. */
@@ -45,6 +46,8 @@ export interface EngineOptions {
   attachmentsDir?: string;
   /** Classes of actions no rule may allow; a person decides about them every time. */
   neverByRule?: string[];
+  /** Limits of the texts people read about a task, where they differ from `TEXT_LIMITS`. */
+  texts?: Partial<TextLimits>;
   /** Clock, injectable for tests. */
   now?: () => Date;
 }
@@ -85,6 +88,7 @@ export interface BriefData {
   /** What an automation's task may do without asking. */
   scope: string | null;
   space: Space;
+  texts: TextLimits;
   /** The docks the task has besides the one it starts in. */
   docks: DockInfo[];
   now: string;
@@ -112,6 +116,8 @@ export class Engine extends Records {
   readonly lists: Lists;
   readonly operator: string;
   readonly holdSeconds: number;
+  /** How long the texts may be that people read about a task. */
+  readonly texts: TextLimits;
   private readonly holdLimitSeconds: number;
   /** Says whether a plugin provides a check; set by whoever owns the check registry. */
   checkExists: (name: string) => boolean = () => false;
@@ -122,6 +128,7 @@ export class Engine extends Records {
     this.docks = options.docks ?? noDocks;
     this.spaces = new Spaces(this, this.docks);
     this.holdSeconds = options.holdSeconds ?? 8;
+    this.texts = { ...TEXT_LIMITS, ...options.texts };
     this.holdLimitSeconds = options.holdLimitSeconds ?? 300;
     this.rules = new Rules(this, options.neverByRule);
     this.references = new References(this);
@@ -131,6 +138,14 @@ export class Engine extends Records {
   }
 
   // ---------------------------------------------------------------- commands (person / client)
+
+  /** People may leave the title to the goal and use words of their own; what programs and agents write has to tell a stranger what the task is about. */
+  private titleFor({ title, goal }: Pick<NewTask, "title" | "goal">, by: Actor): string {
+    const limit = this.texts.taskTitle;
+    const own = by.kind === "person" || (by.kind === TJORCH.kind && by.id === TJORCH.id);
+    if (!blank(title)) return checkText("the title", title, limit, { words: !own, rest: "goal" });
+    return own ? cut(goal, limit) : checkText("the title, here the first line of the goal,", goal.trim().split("\n")[0]!, limit, { rest: "goal" });
+  }
 
   createTask(input: NewTask & { automationId?: number; runId?: number }, by: Actor): Task {
     if (blank(input.goal)) throw new CommandError("invalid_input", "goal must not be empty");
@@ -143,7 +158,7 @@ export class Engine extends Records {
       const docks = this.spaces.reach(space, input.docks);
       const writes = normalizeWrites(input.writes, this.spaces.directoryOf(space.dock));
       const at = this.stamp();
-      const title = input.title?.trim() || input.goal.trim().split("\n")[0]!.slice(0, 80);
+      const title = this.titleFor(input, by);
       const usual = [parent?.person, by.kind === "person" ? by.id : this.operator].find((p) => p && space.members.includes(p)) ?? space.members[0]!;
       const person = this.spaces.member(space, input.person?.trim() || usual);
       // A default budget belongs to the task a person or automation started; tasks created from it count against it.
@@ -851,6 +866,7 @@ export class Engine extends Records {
       superseded: previousRow?.superseded === 1,
       scope: task.automationId === null ? null : ((this.one("select scope from automations where id = ? and removed_at is null", task.automationId)?.scope as string | null | undefined) ?? null),
       space: this.spaces.get(task.space),
+      texts: this.texts,
       docks: task.docks.flatMap((id) => this.docks.find(id) ?? []),
       now: this.stamp(),
     };
@@ -894,12 +910,12 @@ export class Engine extends Records {
         return { kind: "fresh" };
       case "done":
         need(d.result, "result");
-        return { kind: "done", result: d.result };
+        return { kind: "done", result: checkResult(d.result, this.texts) };
       case "stuck":
         need(d.reason, "reason");
         return { kind: "stuck", reason: d.reason };
       case "ask": {
-        const decision = normalizeQuestion(d.decision ?? { question: "" });
+        const decision = normalizeQuestion(d.decision ?? {}, this.texts);
         if (decision.premise) this.checkRef(decision.premise);
         return { kind: "ask", decision: { ...decision, ...(decision.until ? { until: this.future(decision.until) } : {}) } };
       }
@@ -936,7 +952,7 @@ export class Engine extends Records {
       case "done":
         return this.finish(taskId, { state: "done", result: d.result });
       case "ask":
-        return this.decisions.ask(taskId, normalizeQuestion(d.decision), by);
+        return this.decisions.ask(taskId, normalizeQuestion(d.decision, this.texts), by);
       case "stuck":
         return this.park(taskId, { kind: "person", reason: d.reason }, by);
       case "wait": {

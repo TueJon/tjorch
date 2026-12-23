@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Accounts, Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type Docks } from "@tjorch/core";
+import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
 import { AllowedHosts } from "./hosts.js";
@@ -34,6 +35,8 @@ export interface ServeOptions {
   holdSeconds?: number;
   /** Classes of actions no rule may allow. */
   neverByRule?: string[];
+  /** Limits of the texts people read about a task, where they differ from the defaults. */
+  texts?: Partial<TextLimits>;
   /** Events older than this are deleted. Default: none are. */
   keepEventsDays?: number | null;
   /** Deadline of a wait that names none: 24 hours, and a week where a person has to act. */
@@ -131,7 +134,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const secrets = protect(options.dataDir, Object.values(options.agents).some((agent) => agent.user));
   const unlock = lockDataDir(options.dataDir);
   const db = openDb(join(options.dataDir, "tjorch.db"));
-  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, neverByRule: options.neverByRule, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, neverByRule: options.neverByRule, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   engine.spaces.begin(firstDock);
   const token = operatorToken(options.dataDir);
   const authentication = new Authentication({ token, person: engine.operator }, log);

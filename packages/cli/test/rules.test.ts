@@ -28,7 +28,7 @@ function answered(targets: string[]): number {
   const { engine } = server;
   const task = engine.createTask({ goal: "g", agent: "a", writes: [] }, person("jo"));
   const claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
-  engine.endWith(claim.turn.id, claim.token, { kind: "ask", notes: "n", decision: { question: "Publish?", options: [{ label: "Yes", recommended: true }, { label: "No" }], action: { class: "publish", targets, facts: { lines: 3 } } } });
+  engine.endWith(claim.turn.id, claim.token, { kind: "ask", notes: "n", decision: { title: "Publish?", background: "Why now.", options: [{ label: "Yes", effect: "It happens.", recommended: true }, { label: "No", effect: "It happens." }], action: { class: "publish", targets, facts: { lines: 3 } } } });
   engine.endTurn(claim.turn.id, { exit: "ok" });
   const decision = engine.activeDecision(task.id)!;
   engine.decisions.answer([{ decision: decision.id, revision: 1, option: "1" }], person("jo"));
@@ -72,10 +72,11 @@ describe("what is typed", () => {
     const task = server.engine.createTask({ goal: "g", agent: "a", writes: [] }, person("jo"));
     const { turn, token } = server.engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
     const inTurn = (...args: string[]) => promisify(execFile)(bin, ["turn", ...args], { env: { ...process.env, TJORCH_URL: server.url, TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token } }).then((r) => r.stdout, (err: { stderr: string }) => err.stderr);
-    const ask = (...args: string[]) => inTurn("ask", "Merge?", "--notes", "n", "--recommend", "Yes", "--option", "No", ...args);
+    const ask = (...args: string[]) => inTurn("ask", "Merge?", "--background", "Why now.", "--notes", "n", "--recommend", "Yes: it lands", "--option", "No: it waits", ...args);
     expect(await ask("--fact", "lines=3")).toContain("--fact belongs to --action");
     expect(await ask("--action", "merge", "--target", "x", "--fact", "lines=3", "--fact", "lines=900")).toContain('"lines" is given twice');
-    expect(await ask("--risk-text", "all is lost")).toContain("--risk-text belongs to --risk");
+    expect(await inTurn("ask", "Merge?", "--background", "b", "--recommend", "Yes")).toContain('say what happens when "Yes" is chosen');
+    expect(await inTurn("ask", "Merge?", "--notes", "n")).toContain('expected --background "<what this is about and why it comes now>"');
     expect(await ask("--check", "git:commit")).toContain("`turn ask` takes no --check");
     expect(server.engine.getTurn(turn.id).ending).toBeNull();
   });

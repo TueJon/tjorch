@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
 import { describe, expect, it } from "vitest";
+import { TEXT_LIMITS } from "@tjorch/core";
 import { loadConfig, readConfig } from "../src/config.js";
 
 describe("config.toml", () => {
@@ -34,6 +35,9 @@ describe("config.toml", () => {
     expect(refusal("[agents.x]\ncommand = 'x'\nuser = '-u root'")).toBe("config.toml: agents.x.user must be the name of a user");
     expect(refusal("[accounts.x]\nreserv = 0.2")).toContain('there is no setting "reserv" in [accounts.x]');
     expect(refusal("defaultAgent = 'y'\n[agents.x]\ncommand = 'x'")).toBe('config.toml: defaultAgent is "y", but there is no [agents.y]');
+    expect(refusal("[texts]\nresultLines = 100")).toContain('there is no setting "resultLines" in [texts]');
+    expect(refusal("[texts]\nresultLine = 0")).toBe("config.toml: texts.resultLine must be a whole number of characters, 1 or more");
+    expect(readConfig(parse("[texts]\nresultLine = 100")).texts).toEqual({ ...TEXT_LIMITS, resultLine: 100 });
     expect(refusal("turnBudget = 0\n[agents.x]\ncommand = 'x'")).toBe("accepted");
   });
 });
