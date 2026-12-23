@@ -12,6 +12,8 @@ export const PLACE_OPTIONS = {
   "read-only": { type: "boolean" },
 } as const;
 
+export const PLACE_NAMES = Object.keys(PLACE_OPTIONS) as Array<keyof typeof PLACE_OPTIONS>;
+
 /** What the place options say; only what was given. */
 export function readPlace(v: { context?: string; provider?: string; writes?: string[]; worktree?: boolean; base?: string; "read-only"?: boolean }): Pick<Partial<NewTask>, "context" | "writes"> {
   if (v["read-only"] && (v.writes || v.worktree)) throw new UsageError("--read-only does not go together with --writes or --worktree");

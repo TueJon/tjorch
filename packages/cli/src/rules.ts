@@ -1,26 +1,46 @@
-import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import type { Condition, NewRule, RuleDraft, RuleResponse } from "@tjorch/client";
-import { client, inTurn, needId, out, parseTime, readArgs, UsageError } from "./context.js";
+import { belongs, client, inTurn, needCount, needId, out, parseTime, readArgs, readOptions, UsageError } from "./context.js";
 
 /** `ci=green`, `files<=10`, `score>=0.9`, `branch=main|next`. */
 function readCondition(text: string): [string, Condition] {
   const match = /^([\w.-]+)(<=|>=|=)(.+)$/.exec(text);
   if (!match) throw new UsageError(`cannot read the condition "${text}"; write fact=value, fact=one|other, fact<=number or fact>=number`);
   const [, fact, operator, rest] = match as unknown as [string, string, string, string];
+  if (operator !== "=") {
+    if (!/^-?\d+(\.\d+)?$/.test(rest)) throw new UsageError(`cannot read the condition "${text}": "${rest}" is not a number`);
+    return [fact, operator === "<=" ? { atMost: Number(rest) } : { atLeast: Number(rest) }];
+  }
   const values = rest.split("|").map((value) => readArgs([`v=${value}`]).v as string | number);
-  return [fact, operator === "<=" ? { atMost: Number(rest) } : operator === ">=" ? { atLeast: Number(rest) } : values.length > 1 ? { oneOf: values } : values[0]!];
+  return [fact, values.length > 1 ? { oneOf: values } : values[0]!];
+}
+
+/** All of them, or none: a condition that got lost would allow more than was meant. Only a lower and an upper bound go together. */
+function readConditions(texts: string[]): Record<string, Condition> {
+  const all: Record<string, Condition> = {};
+  for (const [fact, condition] of texts.map(readCondition)) {
+    const other = all[fact];
+    if (other === undefined) all[fact] = condition;
+    else if (typeof other === "object" && typeof condition === "object" && !other.oneOf && !condition.oneOf && !Object.keys(condition).some((bound) => bound in other)) all[fact] = { ...other, ...condition };
+    else throw new UsageError(`there are two conditions on "${fact}" that cannot be one`);
+  }
+  return all;
 }
 
 const describeCondition = ([fact, c]: [string, Condition]) => (typeof c !== "object" ? `${fact}=${c}` : [c.oneOf && `${fact}=${c.oneOf.join("|")}`, c.atLeast !== undefined && `${fact}>=${c.atLeast}`, c.atMost !== undefined && `${fact}<=${c.atMost}`].filter(Boolean).join(" "));
 
+const FIELDS = ["class", "target", "if", "automation", "project", "task", "everywhere", "until", "uses", "title", "premise", "arg"] as const;
+
 export async function ruleCommand(command: string, args: string[]): Promise<number> {
   if (inTurn()) throw new UsageError("rules are given by a person, not from inside a turn");
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = readOptions(
+    "rule",
+    command,
     args,
-    allowPositionals: true,
-    options: { from: { type: "string" }, class: { type: "string" }, target: { type: "string", multiple: true }, if: { type: "string", multiple: true }, automation: { type: "string" }, project: { type: "string" }, task: { type: "string" }, everywhere: { type: "boolean" }, until: { type: "string" }, uses: { type: "string" }, title: { type: "string" }, premise: { type: "string" }, arg: { type: "string", multiple: true }, yes: { type: "boolean" } },
-  });
+    { from: { type: "string" }, class: { type: "string" }, target: { type: "string", multiple: true }, if: { type: "string", multiple: true }, automation: { type: "string" }, project: { type: "string" }, task: { type: "string" }, everywhere: { type: "boolean" }, until: { type: "string" }, uses: { type: "string" }, title: { type: "string" }, premise: { type: "string" }, arg: { type: "string", multiple: true }, yes: { type: "boolean" } },
+    { list: [0], new: [0, "from", "yes", ...FIELDS], update: [1, ...FIELDS], show: [1], pause: [1], activate: [1], revoke: [1] },
+  );
+  belongs(values, "arg", "premise");
   const api = client();
   const id = () => needId(positionals[0], "a rule id");
   const scoped = values.automation || values.project || values.task || values.everywhere;
@@ -28,11 +48,11 @@ export async function ruleCommand(command: string, args: string[]): Promise<numb
     title: values.title,
     class: values.class,
     targets: values.target,
-    conditions: values.if ? Object.fromEntries(values.if.map(readCondition)) : undefined,
+    conditions: values.if ? readConditions(values.if) : undefined,
     premise: values.premise === undefined ? undefined : values.premise === "none" ? null : { name: values.premise, args: readArgs(values.arg) },
     for: scoped ? { automation: values.automation ? needId(values.automation) : null, project: values.project ?? null, task: values.task ? needId(values.task) : null } : undefined,
     expiresAt: values.until ? parseTime(values.until) : undefined,
-    maxUses: values.uses ? Number(values.uses) : undefined,
+    maxUses: needCount(values.uses, "uses"),
   };
   const printScope = (r: RuleDraft) => {
     const scope = [r.for.automation !== null && `automation ${r.for.automation}`, r.for.project !== null && `project ${r.for.project}`, r.for.task !== null && `task ${r.for.task} and what is created from it`].filter(Boolean).join(", ") || "everything";

@@ -21,6 +21,7 @@ export class Rules {
    * answered: whatever is not given is taken from it, as narrow as it was asked.
    */
   draft({ fromDecision, ...input }: NewRule, by: Actor): RuleDraft {
+    checkFields(input);
     if (by.kind !== "person") throw new CommandError("forbidden", "only a person can allow something by a rule");
     return { ...this.validate({ ...(fromDecision === undefined ? {} : this.asAnswered(fromDecision, by)), ...defined(input) }), person: by.id };
   }
@@ -63,6 +64,8 @@ export class Rules {
   update(id: number, patch: RulePatch, by: Actor): Rule {
     return this.change(id, by, "updated", (current) => {
       if (patch.revision !== current.revision) throw new CommandError("conflict", `rule ${id} was changed meanwhile (it is at revision ${current.revision}); load it again`);
+      const { revision: _revision, ...fields } = patch;
+      checkFields(fields);
       const { fromDecision: _, ...rule } = current;
       const r = this.validate({ ...rule, ...defined(patch) });
       this.engine.run(
@@ -101,10 +104,10 @@ export class Rules {
     if (!input.for) fail("say what the rule is for: an automation, a project, a task, or {} for everything");
     if (scope.task !== null) this.engine.getTask(scope.task);
     if (scope.automation !== null && !this.engine.one("select 1 from automations where id = ?", scope.automation)) fail(`automation ${scope.automation} does not exist`);
-    for (const [fact, condition] of Object.entries(input.conditions ?? {})) {
-      const known = typeof condition === "object" && condition !== null ? Object.keys(condition).length > 0 && Object.keys(condition).every((k) => ["atLeast", "atMost", "oneOf"].includes(k)) : ["string", "number", "boolean"].includes(typeof condition);
-      if (!known) fail(`the condition on "${fact}" must be a value, or atLeast, atMost or oneOf`);
-    }
+    for (const key of Object.keys(input.for!)) if (!(key in scope)) fail(`a rule is not for a "${key}"; it is for an automation, a project or a task`);
+    const conditions: unknown = input.conditions ?? {};
+    if (typeof conditions !== "object" || Array.isArray(conditions)) fail("conditions must name facts, each with what it has to be");
+    for (const [fact, condition] of Object.entries(conditions as object)) checkCondition(fact, condition, fail);
     if (input.premise != null && blank(input.premise.name)) fail("a premise needs the name of a check");
     if (input.maxUses != null && (!Number.isInteger(input.maxUses) || input.maxUses < 1)) fail("maxUses must be a whole number, 1 or more");
     return {
@@ -201,6 +204,25 @@ export class Rules {
 }
 
 const SELECT = "select r.*, (select count(*) from rule_uses u where u.rule_id = r.id) uses, (select max(at) from rule_uses u where u.rule_id = r.id) last_used_at from rules r";
+
+const FIELDS = ["title", "for", "class", "targets", "conditions", "premise", "expiresAt", "maxUses"];
+
+/** A field nobody knows was meant to say something, most likely what the rule does not allow. */
+function checkFields(input: object): void {
+  const unknown = Object.keys(input).find((key) => !FIELDS.includes(key));
+  if (unknown) throw new CommandError("invalid_input", `a rule has no "${unknown}"; it has ${FIELDS.join(", ")}`);
+}
+
+const isValue = (value: unknown): boolean => typeof value === "string" || typeof value === "boolean" || Number.isFinite(value);
+
+function checkCondition(fact: string, condition: unknown, fail: (message: string) => never): void {
+  if (isValue(condition)) return;
+  const { atLeast, atMost, oneOf, ...others } = (typeof condition === "object" && condition !== null ? condition : {}) as Record<string, unknown>;
+  if (Object.keys(others).length || (atLeast === undefined && atMost === undefined && oneOf === undefined)) fail(`the condition on "${fact}" must be a value, or atLeast, atMost or oneOf`);
+  for (const [name, bound] of Object.entries({ atLeast, atMost })) if (bound !== undefined && !Number.isFinite(bound)) fail(`the condition on "${fact}": ${name} must be a number`);
+  if (oneOf !== undefined && (!Array.isArray(oneOf) || !oneOf.length || !oneOf.every(isValue))) fail(`the condition on "${fact}": oneOf must be a list of values`);
+  if ((atLeast as number) > (atMost as number)) fail(`the condition on "${fact}" can never be met: "${fact}" can never be at least ${atLeast} and at most ${atMost}`);
+}
 
 const defined = <T extends object>(value: T): Partial<T> => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Partial<T>;
 

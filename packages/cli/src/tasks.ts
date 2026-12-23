@@ -1,16 +1,16 @@
-import { parseArgs } from "node:util";
 import { describeActor } from "@tjorch/core";
 import { childTask } from "./agent.js";
 import { loadConfig } from "./config.js";
-import { AGENT_ONLY, client, inTurn, needId, needText, out, readFile, UsageError } from "./context.js";
-import { PLACE_OPTIONS, readPlace } from "./place.js";
+import { AGENT_ONLY, client, inTurn, needCount, needId, needText, out, readFile, readOptions, UsageError } from "./context.js";
+import { PLACE_NAMES, PLACE_OPTIONS, readPlace } from "./place.js";
 import { describeContext, describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
 
 export async function taskCommand(command: string, args: string[]): Promise<number> {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = readOptions(
+    "task",
+    command,
     args,
-    allowPositionals: true,
-    options: {
+    {
       agent: { type: "string" },
       model: { type: "string" },
       ...PLACE_OPTIONS,
@@ -28,7 +28,24 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       limit: { type: "string" },
       url: { type: "string" },
     },
-  });
+    {
+      new: [1, "agent", "model", ...PLACE_NAMES, "title", "parent", "project", "urgent", "turns", "tokens"],
+      list: [0, "state", "project", "all", "limit"],
+      show: [1],
+      log: [1, "turn", "follow"],
+      message: [2],
+      attach: [2],
+      link: [3, "url", "title", "state"],
+      unsend: [1],
+      resume: [1],
+      stop: [1],
+      restart: [1],
+      assign: [1, "agent", "model"],
+      urgent: [1, "off"],
+      close: [2],
+      reopen: [2],
+    },
+  );
   const [first, second] = positionals;
   if (inTurn()) {
     if (command === "new") return childTask(first, { agent: values.agent, model: values.model, title: values.title, urgent: values.urgent, ...readPlace(values) });
@@ -47,13 +64,13 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
         project: values.project,
         parentId: values.parent ? needId(values.parent) : undefined,
         urgent: values.urgent,
-        budget: values.turns || values.tokens ? { turns: values.turns ? Number(values.turns) : undefined, tokens: values.tokens ? Number(values.tokens) : undefined } : undefined,
+        budget: values.turns || values.tokens ? { turns: needCount(values.turns, "turns"), tokens: needCount(values.tokens, "tokens") } : undefined,
       });
       out(`task ${task.id} created: ${task.title}`);
       return 0;
     }
     case "list": {
-      const { items, next } = await api.tasks({ state: values.state, project: values.project, person: values.all ? "*" : undefined, limit: values.limit ? Number(values.limit) : undefined });
+      const { items, next } = await api.tasks({ state: values.state, project: values.project, person: values.all ? "*" : undefined, limit: needCount(values.limit, "limit") });
       if (!items.length) out("no tasks");
       for (const t of items) out(`${String(t.id).padStart(4)}  ${describeState(t, t.wait).padEnd(22)}  ${t.title}${t.blocked ? `  (${t.blocked})` : ""}`);
       if (next) out(`… and more; use --limit, --project or \`tjorch search\``);
@@ -85,7 +102,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
     }
     case "log": {
       const id = needId(first);
-      const [turn] = (await api.turns(id, values.turn ? { limit: 200 } : { limit: 1 })).items.filter((t) => !values.turn || t.seq === Number(values.turn));
+      const [turn] = (await api.turns(id, values.turn ? { limit: 200 } : { limit: 1 })).items.filter((t) => !values.turn || t.seq === needCount(values.turn, "turn"));
       if (!turn) throw new UsageError("this task has no such turn");
       if (values.follow) for await (const entry of api.followOutput(turn.id)) out(entryText(entry));
       else for (const entry of (await api.output(turn.id)).entries) out(entryText(entry));

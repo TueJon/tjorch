@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { parseArgs } from "node:util";
 import type { Action, EndTurn, Evidence, NewTask, RiskLevel } from "@tjorch/client";
-import { client, inTurn, needId, needText, out, parseTime, readArgs, readFile, UsageError } from "./context.js";
+import { belongs, client, inTurn, needId, needText, out, parseTime, readArgs, readFile, readOptions, UsageError } from "./context.js";
 
 export const TURN_HELP = `Inside a turn. End it with exactly one of these; the first one counts. All but \`done\` also need
 --notes "<what is done, what is left>", unless you saved a checkpoint in this turn:
@@ -38,10 +37,11 @@ Times are ISO 8601 (2026-01-31T09:00:00Z) or from now (+30m, +2h, +1d).
 
 export async function turnCommand(command: string, args: string[]): Promise<number> {
   if (command === "help" || command === "--help") return out(TURN_HELP), 0;
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = readOptions(
+    "turn",
+    command,
     args,
-    allowPositionals: true,
-    options: {
+    {
       option: { type: "string", multiple: true },
       recommend: { type: "string" },
       done: { type: "string" },
@@ -66,7 +66,18 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       notes: { type: "string" },
       arg: { type: "string", multiple: true },
     },
-  });
+    {
+      done: [1, "notes"],
+      ask: [1, "recommend", "option", "done", "effect", "risk", "risk-text", "action", "target", "fact", "rule", "group", "until", "evidence", "diff", "premise", "arg", "notes"],
+      wait: [1, "until", "for-task", "for-children", "check", "arg", "notes"],
+      stuck: [1, "notes"],
+      fresh: [1],
+      checkpoint: [1],
+      attach: [1],
+      link: [2, "url", "title", "state"],
+    },
+  );
+  for (const [option, to] of [["risk-text", "risk"], ["target", "action"], ["fact", "action"], ["arg", command === "ask" ? "premise" : "check"]] as const) belongs(values, option, to);
   const scope = inTurn();
   if (!scope) throw new UsageError("`tjorch turn …` only works inside a turn started by tjorch");
   const turn = client().turn(scope);

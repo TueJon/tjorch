@@ -121,6 +121,22 @@ describe("a rule", () => {
     expect(() => engine.rules.create({ ...RULE, for: undefined }, jo)).toThrow(/say what the rule is for/);
     expect(() => engine.rules.create({ ...RULE, targets: [] }, jo)).toThrow(/at least one target/);
     expect(() => engine.rules.create({ ...RULE, conditions: { files: { lessThan: 3 } as never } }, jo)).toThrow(/atLeast, atMost or oneOf/);
+    const wrong: Array<[object, RegExp]> = [
+      [{ conditions: { files: { atMost: null } } }, /atMost must be a number/],
+      [{ conditions: { files: { atMost: "10" } } }, /atMost must be a number/],
+      [{ conditions: { files: { atLeast: 5, atMost: 3 } } }, /can never be/],
+      [{ conditions: { ci: { oneOf: [] } } }, /oneOf must be a list/],
+      [{ conditions: { ci: { oneOf: "green" } } }, /oneOf must be a list/],
+      [{ conditions: { ci: null } }, /must be a value/],
+      [{ conditions: ["ci"] }, /conditions must name facts/],
+      [{ condition: { ci: "green" } }, /a rule has no "condition"/], // misspelt, it would allow more than was meant
+      [{ for: { projekt: "shop" } }, /a rule is not for a "projekt"/],
+      [{ for: { task: 0 } }, /does not exist/],
+      [{ maxUses: Number.NaN }, /whole number/],
+    ];
+    for (const [part, why] of wrong) expect(() => engine.rules.create({ ...RULE, ...part }, jo), JSON.stringify(part)).toThrow(why);
+    expect(() => engine.rules.update(engine.rules.create({ ...RULE, title: "x" }, jo).id, { revision: 1, condition: {} } as never, jo)).toThrow(/a rule has no "condition"/);
+    engine.run("delete from rules");
     expect(() => engine.rules.create({ ...RULE, class: "deploy" }, jo)).toThrow(/never goes by rule/);
     engine.run("insert into rules (title, person, class, targets, conditions, created_at) values ('old', 'jo', 'deploy', '[\"*\"]', '{}', 'x')"); // from before the configuration said so
     const { decision } = ask({ kind: "ask", decision: { question: "Deploy?", options, action: { class: "deploy", targets: ["prod"] } } });

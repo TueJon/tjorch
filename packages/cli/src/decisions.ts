@@ -1,6 +1,5 @@
-import { parseArgs } from "node:util";
 import type { AnswerInput, DecisionQuery } from "@tjorch/client";
-import { AGENT_ONLY, client, inTurn, needId, out, parseTime, readArgs, UsageError } from "./context.js";
+import { AGENT_ONLY, belongs, client, inTurn, needId, out, parseTime, readArgs, readOptions, UsageError } from "./context.js";
 import { printDecision } from "./print.js";
 
 /** `<id>@<revision>`, as `decision list` shows it, and what follows after `=`. */
@@ -29,7 +28,16 @@ async function send(answers: AnswerInput[]): Promise<number> {
 
 export async function decisionCommand(command: string, args: string[]): Promise<number> {
   if (inTurn()) throw new UsageError(`${AGENT_ONLY}; decisions are answered by a person`);
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { until: { type: "string" }, "for-task": { type: "string" }, check: { type: "string" }, arg: { type: "string", multiple: true }, reason: { type: "string" }, state: { type: "string" }, all: { type: "boolean" } } });
+  const { values, positionals } = readOptions("decision", command, args, { until: { type: "string" }, "for-task": { type: "string" }, check: { type: "string" }, arg: { type: "string", multiple: true }, reason: { type: "string" }, state: { type: "string" }, all: { type: "boolean" } }, {
+    list: [0, "state", "all"],
+    show: [1],
+    answer: [Infinity],
+    reject: [2],
+    "take-back": [Infinity],
+    later: [Infinity, "until", "for-task", "check", "arg", "reason"],
+    now: [Infinity],
+  });
+  belongs(values, "arg", "check");
   const api = client();
   const ids = () => (positionals.length ? positionals.map((p) => needId(p, "a decision id")) : [needId(undefined, "one or more decision ids")]);
   switch (command) {

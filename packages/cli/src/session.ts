@@ -1,6 +1,5 @@
-import { parseArgs } from "node:util";
 import type { Session, TerminalClientMessage, TerminalServerMessage, TjorchClient } from "@tjorch/client";
-import { client, inTurn, needId, needText, out, UsageError } from "./context.js";
+import { client, inTurn, needId, needText, out, readOptions, UsageError } from "./context.js";
 
 const DETACH = "\x1d"; // Ctrl-]
 
@@ -11,7 +10,7 @@ async function sessionOf(api: TjorchClient, taskId: number): Promise<Session> {
 }
 
 export async function sessionCommand(command: string, args: string[]): Promise<number> {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { now: { type: "boolean" } } });
+  const { values, positionals } = readOptions("session", command, args, { now: { type: "boolean" } }, { takeover: [1, "now"], attach: [1], handback: [2] });
   if (inTurn()) throw new UsageError("sessions are taken over by a person, not from inside a turn");
   const api = client();
   const taskId = needId(positionals[0]);

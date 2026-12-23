@@ -1,18 +1,20 @@
-import { parseArgs } from "node:util";
 import type { AutomationRun } from "@tjorch/client";
 import { loadConfig } from "./config.js";
-import { client, inTurn, needId, needText, out, UsageError } from "./context.js";
-import { PLACE_OPTIONS, readPlace } from "./place.js";
+import { client, inTurn, needCount, needId, needText, out, readOptions, UsageError } from "./context.js";
+import { PLACE_NAMES, PLACE_OPTIONS, readPlace } from "./place.js";
 import { describeContext, describeWrites } from "./print.js";
 
 const describeRun = (r: AutomationRun) =>
   `  ${r.at}  ${r.outcome.padEnd(8)}${r.reported === null ? "" : `  ${r.reported} reported`}${r.tasks.map((t) => `  task ${t.id} (${t.state})`).join("")}${r.tasks.length ? `  ${r.cost.turns} turns, ${r.cost.tokens} tokens` : ""}${r.output ? `  ${r.output.split("\n")[0]}` : ""}`;
 
+const FIELDS = ["schedule", "timezone", "agent", ...PLACE_NAMES, "title", "project", "probe", "purpose", "scope", "questions", "remind-after", "catch-up"] as const;
+
 export async function automationCommand(command: string, args: string[]): Promise<number> {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = readOptions(
+    "automation",
+    command,
     args,
-    allowPositionals: true,
-    options: {
+    {
       schedule: { type: "string" },
       timezone: { type: "string" },
       agent: { type: "string" },
@@ -28,7 +30,8 @@ export async function automationCommand(command: string, args: string[]): Promis
       "remind-after": { type: "string" },
       "catch-up": { type: "string" },
     },
-  });
+    { new: [1, ...FIELDS], update: [1, "goal", "no-probe", ...FIELDS], list: [0], show: [1], enable: [1], disable: [1], run: [1], remove: [1] },
+  );
   if (inTurn()) throw new UsageError("automations are managed by a person, not from inside a turn");
   const api = client();
   const id = () => needId(positionals[0], "an automation id");
@@ -43,9 +46,9 @@ export async function automationCommand(command: string, args: string[]): Promis
     probe: values["no-probe"] ? null : values.probe,
     purpose: values.purpose,
     scope: values.scope,
-    questionsPerMonth: values.questions === undefined ? undefined : Number(values.questions),
-    remindAfterHours: values["remind-after"] === undefined ? undefined : Number(values["remind-after"]),
-    catchUpMinutes: values["catch-up"] === undefined ? undefined : Number(values["catch-up"]),
+    questionsPerMonth: needCount(values.questions, "questions"),
+    remindAfterHours: needCount(values["remind-after"], "remind-after"),
+    catchUpMinutes: needCount(values["catch-up"], "catch-up"),
   };
   switch (command) {
     case "new": {

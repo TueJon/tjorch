@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
+import { parseArgs, type ParseArgsConfig } from "node:util";
 import { TjorchClient, type NewAttachment } from "@tjorch/client";
 import { dataDir } from "./config.js";
 
@@ -28,6 +29,40 @@ export function client(): TjorchClient {
 
 export const out = (text: string) => void process.stdout.write(text + "\n");
 
+type Options = NonNullable<ParseArgsConfig["options"]>;
+type Read<T extends Options> = ReturnType<typeof parseArgs<{ args: string[]; allowPositionals: true; options: T }>>;
+
+/**
+ * Reads the arguments of `group command`. Whatever the command would not use is refused, not ignored:
+ * a dropped word or option means something else happens than what was typed, and with rules it means
+ * that more is allowed. `takes` names the options and the number of words of each command.
+ */
+export function readOptions<T extends Options>(group: string, command: string, args: string[], options: T, takes: Record<string, [words: number, ...options: Array<keyof T & string>]>): Read<T> {
+  const read = parseArgs({ args, allowPositionals: true, options, tokens: true });
+  const given = read.tokens.flatMap((t) => (t.kind === "option" ? [t.name] : []));
+  const twice = given.find((name, i) => given.indexOf(name) !== i && !options[name]!.multiple);
+  if (twice) throw new UsageError(`--${twice} is given twice`);
+  const known = takes[command];
+  if (known) {
+    const [words, ...names] = known;
+    const unused = given.find((name) => !names.includes(name));
+    if (unused) throw new UsageError(`\`${group} ${command}\` takes no --${unused}`);
+    if (read.positionals.length > words) throw new UsageError(`do not know what to do with "${read.positionals[words]}"; a text of several words needs quotes`);
+  }
+  return read as unknown as Read<T>;
+}
+
+/** Refuses an option that says nothing without another one. */
+export function belongs(values: Record<string, unknown>, option: string, to: string): void {
+  if (values[option] !== undefined && values[to] === undefined) throw new UsageError(`--${option} belongs to --${to}`);
+}
+
+export function needCount(value: string | undefined, option: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (!/^\d+$/.test(value)) throw new UsageError(`--${option} needs a whole number, not "${value}"`);
+  return Number(value);
+}
+
 export const needId = (value: string | undefined, what = "a task id"): number => {
   const id = Number(value);
   if (!Number.isInteger(id) || id <= 0) throw new UsageError(`expected ${what}`);
@@ -50,14 +85,15 @@ export function parseTime(value: string): string {
 
 /** `--arg key=value` and the like: numbers, true, false and null are read as such, everything else as text. */
 export function readArgs(pairs: string[] = []): Record<string, unknown> {
-  return Object.fromEntries(
-    pairs.map((pair) => {
-      const at = pair.indexOf("=");
-      if (at < 1) throw new UsageError(`expected key=value, got "${pair}"`);
-      const value = pair.slice(at + 1);
-      return [pair.slice(0, at), /^(-?\d+(\.\d+)?|true|false|null)$/.test(value) ? JSON.parse(value) : value];
-    }),
-  );
+  const args = pairs.map((pair): [string, unknown] => {
+    const at = pair.indexOf("=");
+    if (at < 1) throw new UsageError(`expected key=value, got "${pair}"`);
+    const value = pair.slice(at + 1);
+    return [pair.slice(0, at), /^(-?(0|[1-9]\d*)(\.\d+)?|true|false|null)$/.test(value) ? JSON.parse(value) : value];
+  });
+  const twice = args.find(([key], i) => args.findIndex(([other]) => other === key) !== i);
+  if (twice) throw new UsageError(`"${twice[0]}" is given twice`);
+  return Object.fromEntries(args);
 }
 
 /** A file as attachments are sent. */
