@@ -105,7 +105,7 @@ export class Router {
 
 export function send(res: ServerResponse, status: number, body: unknown): void {
   if (res.headersSent) return void res.destroy(); // a stream had begun; the client connects again
-  res.writeHead(status, { "content-type": "application/json" });
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
   res.end(JSON.stringify(body));
 }
 

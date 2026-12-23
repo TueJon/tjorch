@@ -95,7 +95,7 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
       enter(r, token);
       goTo(r.res, began.returnTo);
     } catch (err) {
-      log(`login failed: ${err instanceof Error ? err.message : err}`);
+      log(`login failed: ${String(err instanceof Error ? err.message : err).replace(/\p{Cc}/gu, " ").slice(0, 500)}`); // the address can say what it wants
       refuse(r.res, err);
     }
   }, { open: true });

@@ -357,6 +357,23 @@ describe("a login", () => {
   });
 });
 
+describe("the server", () => {
+  it("does not start with an operator token that is none", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "tjorch-login-"));
+    writeFileSync(join(dataDir, "operator-token"), "\n");
+    await expect(start({ dataDir })).rejects.toThrow("operator-token is empty or too short to be safe");
+  });
+
+  it("tells browsers to keep no answers, and to run and send nothing but its own", async () => {
+    const { url } = await start();
+    const answer = await fetch(`${url}${API_PREFIX}/login`);
+    expect([answer.headers.get("cache-control"), answer.headers.get("x-content-type-options")]).toEqual(["no-store", "nosniff"]);
+    const page = await fetch(url);
+    for (const rule of ["default-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"]) expect(page.headers.get("content-security-policy")).toContain(rule);
+    expect(page.headers.get("referrer-policy")).toBe("same-origin");
+  });
+});
+
 describe("the way to log in", () => {
   it("is exactly one: what a plugin says counts only if config.toml names it, and passwords do not then", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "tjorch-login-"));
@@ -430,7 +447,8 @@ describe("a central login, with the example plugin for OpenID Connect", () => {
     const who = { ...person };
     const { issuer, signed } = await fakeProvider(() => who);
     const config = { issuer, clientId: "tjorch", clientSecretEnv: "TJORCH_TEST_OIDC_SECRET", rolesClaim: "access.roles", members: ["tjorch"], operators: ["tjorch-admin"], loginHours: 12, title: "Log in at home" };
-    const started = await start({ login: "oidc-login", plugin: { "oidc-login": config } });
+    const logged: string[] = [];
+    const started = await start({ log: (line) => void logged.push(line), login: "oidc-login", plugin: { "oidc-login": config } });
     await started.operator.addPlugin(EXAMPLE);
     /** Goes to the provider and comes back. */
     const logIn = async (browser: Browser, back = "/#/task/7") => {
@@ -438,12 +456,12 @@ describe("a central login, with the example plugin for OpenID Connect", () => {
       const here = await fetch(there.headers.get("location")!, { redirect: "manual" });
       return { address: here.headers.get("location")!, res: await browser.fetch(here.headers.get("location")!) };
     };
-    return { ...started, who, issuer, signed, logIn };
+    return { ...started, logged, who, issuer, signed, logIn };
   }
   const KIM = { sub: "9f1c", name: "Kim", sid: "session-1", access: { roles: ["tjorch"] } };
 
   it("sends the browser there and takes it back as the person the provider signed for", async () => {
-    const { url, operator, who, logIn } = await withProvider(KIM);
+    const { url, operator, logged, who, logIn } = await withProvider(KIM);
     expect(await operator.login()).toMatchObject({ login: "oidc-login", kind: "redirect", title: "Log in at home", problem: null });
     const browser = new Browser(url);
     const { address, res } = await logIn(browser);
@@ -460,6 +478,11 @@ describe("a central login, with the example plugin for OpenID Connect", () => {
     const { res: refused } = await logIn(new Browser(url));
     expect(refused.status).toBe(403);
     expect(await refused.text()).toContain("your account is not allowed to use this tjorch");
+    // What comes back in the address writes no lines of its own into the log.
+    const lied = new Browser(url);
+    const away = new URL((await lied.fetch("/login/start")).headers.get("location")!);
+    await lied.fetch(`/login/callback?state=${away.searchParams.get("state")}&error_description=no%0Aeverything+is+fine`);
+    expect(logged.at(-1)).toBe("login failed: no everything is fine");
     expect(await (await fetch(`${url}${API_PREFIX}/login/callback?error=x&state=%3Cscript%3E`)).text()).not.toContain("<script>");
   });
 

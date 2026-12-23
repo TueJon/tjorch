@@ -85,7 +85,10 @@ export function operatorToken(dataDir: string): string {
     writeFileSync(file, randomBytes(24).toString("base64url") + "\n", { mode: 0o600 });
   }
   chmodSync(file, 0o600);
-  return readFileSync(file, "utf8").trim();
+  const token = readFileSync(file, "utf8").trim();
+  // Left empty by a full disk, it would let in whoever presents nothing.
+  if (token.length < 20) throw new Error(`${file} is empty or too short to be safe; delete it, and the next start makes a new one`);
+  return token;
 }
 
 /**
