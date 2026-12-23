@@ -288,7 +288,7 @@ that you look for nothing nobody wants to hear of. It changes whenever somebody 
 
 ### Pages and webhooks
 
-What a plugin answers lies below `/plugins/<id>/` of the server:
+What a plugin answers lies below `/plugins/<id>/` of the server (`page` in `GET /plugins` says for a web UI that there is something):
 
 ```ts
 api.http.register(({ method, by }) => {

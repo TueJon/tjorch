@@ -42,7 +42,7 @@ describe("a plugin", () => {
     const folder = plugin("probe", CHECK, { title: "Probes" });
     expect(await api.inspectPlugin(folder)).toMatchObject({ manifest: { id: "probe", version: "1.0.0" }, problem: null, added: null });
     expect((await api.status()).plugins).toEqual([]); // looking runs nothing
-    expect((await api.addPlugin(folder)).plugins).toEqual([{ id: "probe", title: "Probes", version: "1.0.0", provides: ["checks"], source: folder, origin: "added", running: true, problem: null, note: null }]);
+    expect((await api.addPlugin(folder)).plugins).toEqual([{ id: "probe", title: "Probes", version: "1.0.0", provides: ["checks"], source: folder, origin: "added", running: true, page: false, problem: null, note: null }]);
     expect((await api.status()).checks).toContain("probe:ready");
     expect(engine.events({ after: 0 }).at(-1)).toMatchObject({ kind: "plugin.added", actor: { kind: "person", id: "jo" }, payload: { plugin: "probe", version: "1.0.0" } });
     expect(statSync(join(dataDir, "plugins")).mode & 0o077).toBe(0);

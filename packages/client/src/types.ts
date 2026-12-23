@@ -61,6 +61,8 @@ export interface PluginState {
   /** `config`: named in config.toml, runs from where it lies. `added`: allowed in one version, runs from the server's own copy. */
   origin: "config" | "added";
   running: boolean;
+  /** There is something to see at `/plugins/<id>/`. */
+  page: boolean;
   /** Why it is switched off. */
   problem: string | null;
   /** Something about it that keeps nothing from working. */
