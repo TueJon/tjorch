@@ -141,6 +141,8 @@ export class TjorchClient {
   /** Changes your own password. */
   changePassword = (old: string, password: string) => this.post<LoggedInResponse>("/login/password", { old, new: password });
   people = () => this.get<PeopleResponse>("/people");
+  /** Changes how you are called. */
+  rename = (name: string) => this.post<PeopleResponse>("/people/name", { name });
   invite = (id: string, options: { name?: string; operator?: boolean } = {}) => this.post<InviteResponse>("/people/invite", { id, ...options });
   removePerson = (id: string) => this.post<RemovedPersonResponse>("/people/remove", { id });
 

@@ -127,7 +127,7 @@ export interface LogoutResponse {
   /** Where the browser has to go to be logged out at the login service as well. */
   redirect: string | null;
 }
-/** GET /people */
+/** GET /people, and POST /people/name { name }, which changes how you are called yourself */
 export interface PeopleResponse {
   people: Person[];
 }

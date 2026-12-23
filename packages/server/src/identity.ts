@@ -58,7 +58,10 @@ export class Authentication {
     // A browser cannot set headers on a WebSocket, so there the token travels as a subprotocol.
     const offered = String(req.headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim());
     const token = offered.find((p) => p.startsWith("token."))?.slice(6) ?? /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
-    if (token !== undefined && sameSecret(token, this.operator.token)) return { identity: { kind: "person", id: this.operator.person, operator: true }, login: null };
+    if (token !== undefined && sameSecret(token, this.operator.token)) {
+      const name = this.people.nameOf(this.operator.person);
+      return { identity: { kind: "person", id: this.operator.person, ...(name ? { name } : {}), operator: true }, login: null };
+    }
     const cookie = cookieOf(this.allowed, req);
     const login = cookie && this.kind && this.kind !== "request" ? this.people.find(cookie) : null;
     if (login) return { identity: login.identity, login: login.id };

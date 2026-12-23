@@ -15,6 +15,7 @@ tjorch person invite jo                # you, to log in from your phone without 
 tjorch person invite lee --operator
 tjorch person list
 tjorch person remove kim               # signs her out everywhere and stops what was hers
+tjorch person name "Jo Berger"         # how you are called yourself; others change theirs in the web UI
 tjorch person password                 # changes your own; in the web UI: Change password
 ```
 
@@ -111,6 +112,7 @@ else, so use what the provider promises that for, such as `sub`, and not a mail 
 | `POST /login` | `{person, password}` |
 | `POST /login/invitation` | `{token}` says whom it is for; with `password` it accepts it |
 | `POST /login/password` | `{old, new}`: changes your own; ends all your other logins |
+| `POST /people/name` | `{name}`: how you are called yourself; not with a login service, which says it |
 | `GET /login/start?return=/…` | sends the browser to the login service |
 | `POST /logout` | `{everywhere?}`; the answer may name an address to go on to |
 | `GET /people`, `POST /people/invite`, `POST /people/remove` | the last two only for operators; `remove` answers with the tasks and automations it `stopped` |

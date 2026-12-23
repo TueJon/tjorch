@@ -67,6 +67,13 @@ it("a person is invited, listed and removed", async () => {
   expect(await tjorch("person", "remove", "kim")).toEqual({ code: 1, text: 'tjorch: there is no person "kim"\n' });
 }, 30_000);
 
+it("the operator gets a name without an invitation", async () => {
+  const { tjorch } = await start("agents = {}");
+  expect(await tjorch("person", "name", " Jo Berger ")).toEqual({ code: 0, text: "you are called Jo Berger now\n" });
+  expect((await tjorch("person", "list")).text).toContain("\njo (Jo Berger): operator,");
+  expect((await tjorch("person", "name")).code).not.toBe(0);
+}, 30_000);
+
 it("a person changes their password without it being shown", async () => {
   const { tjorch, typed } = await start("agents = {}");
   const [address, token] = (await tjorch("person", "invite", "jo")).text.split("\n")[0]!.split("/#invitation=");
