@@ -42,7 +42,7 @@ export function agentdock({ registry = registryPath(), python = PYTHON }: { regi
   };
   const list = (): DockInfo[] => Object.entries(readRegistry(registry)).flatMap(([id, entry]) => {
     if (typeof entry?.path !== "string") return [];
-    const directory = entry.path.replace(/^~(?=\/|$)/, homedir());
+    const directory = expand(entry.path);
     const manifest = readManifest(directory);
     if (!manifest) return []; // its checkout is gone
     return [{ id, title: typeof manifest.title === "string" ? manifest.title : id, directory, attachable: manifest.isolated !== true && (entry.attach === "read" || entry.attach === "full") }];
@@ -63,8 +63,11 @@ export function agentdock({ registry = registryPath(), python = PYTHON }: { regi
       const path = realpathSync(directory);
       const known = list().find((d) => existsSync(d.directory) && realpathSync(d.directory) === path);
       if (known) return known.id;
-      const taken = Object.keys(readRegistry(registry));
-      const own = readManifest(path)?.id;
+      const registered = readRegistry(registry);
+      const taken = Object.keys(registered);
+      // Somebody has deleted the directory to begin anew, and the registry still has it: it gets the same id again.
+      const before = taken.find((id) => registered[id]?.path !== undefined && resolve(expand(String(registered[id]!.path))) === path);
+      const own = readManifest(path)?.id ?? before;
       let id = typeof own === "string" ? own : "tjorch";
       if (typeof own !== "string") for (let n = 2; taken.includes(id); n++) id = `tjorch-${n}`;
       await dock("init", "--id", id, "--title", "tjorch", "--dir", path);
@@ -105,9 +108,11 @@ A second dock, for a team or a customer, is any directory you make one with \`do
 /** Where agentdock keeps the docks of this user; the same rule as its own. */
 function registryPath(): string {
   const { AGENTDOCK_REGISTRY, XDG_CONFIG_HOME } = process.env;
-  if (AGENTDOCK_REGISTRY) return AGENTDOCK_REGISTRY.replace(/^~(?=\/|$)/, homedir());
+  if (AGENTDOCK_REGISTRY) return expand(AGENTDOCK_REGISTRY);
   return join(XDG_CONFIG_HOME?.startsWith("/") ? XDG_CONFIG_HOME : join(homedir(), ".config"), "agentdock", "registry.json");
 }
+
+const expand = (path: string): string => path.replace(/^~(?=\/|$)/, homedir());
 
 const readJson = (file: string): Record<string, unknown> | null => (existsSync(file) ? (JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")) as Record<string, unknown>) : null);
 
