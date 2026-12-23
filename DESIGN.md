@@ -71,6 +71,14 @@ process has exited cleanly. A `done` or `stuck` is set aside when a message arri
 | nothing but errors for 30 minutes | as passing trouble at the provider |
 | error exit, 30 minutes of silence, 24 hours of running time, stopped by a person | a person, with the reason and what the agent had chosen |
 
+**Silence and running time** count only while the server looks on: if the machine slept, or its clock was set, the time in
+between is nobody's. After a sleep an agent has as much time left as before it: enough to notice that its connection is
+gone and to begin again, and the limit still ends one that does not.
+
+**What an agent prints** is read as fast as it can be stored; an agent that prints faster has to wait. Of one turn 32 MB are kept.
+After that the output says so, only its last entries are added at the end, with how many are missing, and the agent
+goes on. All it prints counts as a sign of life, kept or not.
+
 The limits count since the last clean turn. To continue by itself a task needs a session the CLI can resume,
 because a fresh agent would repeat work it knows nothing about. Only an account that is held is no reason to wait for
 a person: the next agent is told that the turn before was cut off, and looks at what is there. An ending of a turn
@@ -86,8 +94,10 @@ trying; other tasks go on. What clears its own environment and leaves its proces
 **One broken record stops nothing else.** Whatever comes due, a message, an answer, a wait, a start, is done for each
 task apart from the others; where it fails, that task goes to a person with the reason. A stored value that cannot be
 read (after a mistake in an earlier version, or an edit by hand) is emptied when the server starts or as soon as it is
-in the way. The event `record.mended` keeps what stood there. If the database itself does not answer, nobody is asked
-and everything is tried again.
+in the way. The event `record.mended` keeps what stood there, and the task goes to a person once with all of it. That also holds for
+what a migration finds in a database from before. A pause that cannot be read stays a pause that anyone may lift: somebody had a reason. If the database itself does not answer, nobody is asked
+and everything is tried again; as the server stands still while it waits for another program that writes, it waits for a
+quarter of a second each time.
 
 **A task with unfinished children** is done only if the agent says why they go on without it. Whoever closes one, or
 rejects its question, is asked once whether all that was created from it is closed too.
@@ -117,8 +127,9 @@ whether a branch is at a commit. The server looks once per interval, however man
 condition, and at once when the plugin signals a change. What it sees is stored as evidence. A failing check
 counts as "not yet".
 
-A wait for a stuck task ends early only for something the waiter did not know when it began to wait, so an
-agent can decide to wait on. Waits in the past, in a circle, or on something that does not exist are refused
+A wait for a stuck task ends early only for something the waiter was not told at the start of the turn that chose to
+wait, so an agent can decide to wait on. What came first is told by the order of the records, not by the clock, which
+can be set back. Waits in the past, in a circle, or on something that does not exist are refused
 when the agent asks for them.
 
 ## Decisions
@@ -364,7 +375,9 @@ keeps the memory: one task per key; nothing new while that task is at work and f
 it; over when a complete look no longer shows it. With `settleMinutes` a finding counts only once it has
 lasted, and is over only once it has been missing as long. One run creates at most ten tasks, first for what
 has needed one the longest. Exit codes other
-than 0 are failed runs, reported after two in a row.
+than 0 are failed runs, reported after two in a row. A probe runs like an agent: as the user of its automation's agent,
+with the same environment and nothing else of the server's, marked, and over only when all it started is gone. After
+five minutes, or 4 MB of output, it is ended.
 
 An automation states its purpose and its scope: what its tasks may do without asking. That is a text for
 their brief; the server compares nothing with it. How many questions its tasks have asked this month is

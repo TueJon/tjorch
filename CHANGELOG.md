@@ -17,6 +17,8 @@ What is there:
   from you (`tjorch release`), and a record that cannot be read stops no other task.
 - Checkouts that are locked for one task, or git worktrees that start from what is new at `origin`, are there again when a
   task is reopened, and go afterwards unless something in them is nowhere else (`tjorch locks`, `tjorch worktrees`).
+- Turns and probes that end with everything they started, whose output is limited, and whose time stands still while the
+  machine sleeps.
 - Copies of the database, a health address, a planned stop, limits for disk and memory, and for how long files are kept.
 
 What is missing or untested: a release, macOS (there is code for it, but nobody runs the tests there), Windows.

@@ -131,6 +131,15 @@ describe.skipIf(!possible)("an agent that runs as another user", () => {
     expect(readFileSync(join(seen.cwd, "made.txt"), "utf8")).toBe("by the agent");
   });
 
+  it("has the probes of its automations run as that user as well, with nothing of the server's environment", async () => {
+    const { api, home } = await start();
+    process.env.TJORCH_TEST_SECRET = "token";
+    const look = 'printf \'{"key":"%s","title":"t"}\' "$(id -u) $USER [$TJORCH_TEST_SECRET$TJORCH_TOKEN] $(cat "$0" 2>/dev/null || echo refused)"';
+    const { automation } = await api.createAutomation({ goal: "g", agent: "apart", writes: [], probe: ["sh", "-c", look, join(home, "operator-token")] });
+    expect(await api.runAutomation(automation.id).finally(() => delete process.env.TJORCH_TEST_SECRET)).toMatchObject({ run: { outcome: "finding", output: null } });
+    expect((await api.automation(automation.id)).findings[0]!.key).toBe("2000 agent [] refused");
+  });
+
   it("is the same user in the terminal, and is ended with it", async () => {
     const { api, engine, reason } = await start();
     const task = engine.createTask({ goal: "g", agent: "apart", writes: [] }, person("jo"));

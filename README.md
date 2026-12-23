@@ -270,7 +270,8 @@ still be read. `--scope` is a text for the agent: what it may do without asking.
 A **probe** runs first, without an agent, and prints one JSON line per thing that needs somebody: `{"key":
 "…", "title": "…", "body": "…"}`. A new key gets a task. While that is at work, and for a week after it, the
 same key starts nothing; a key the probe stops reporting is over. A failing probe is reported after two
-failures in a row. Without a probe every run creates one task.
+failures in a row. Without a probe every run creates one task. A probe runs as the user and with the environment of the
+automation's agent (`passEnv` names what else it needs) and has five minutes.
 
 An **event** starts one run, in the order of arrival. It carries a key, so that the same event starts nothing
 twice, and up to 16 KB of JSON that the agent gets as data:

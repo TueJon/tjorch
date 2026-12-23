@@ -1,11 +1,13 @@
-import { execFile } from "node:child_process";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { assertTimeZone, lastDue, parseCron } from "./cron.js";
 import { TJORCH } from "./actors.js";
 import { normalizeWrites } from "./checkouts.js";
 import type { Engine } from "./engine.js";
+import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { Findings, parseReports, type Report } from "./findings.js";
 import { inSpaces, page, type PageRequest } from "./lists.js";
+import { insist } from "./patience.js";
+import { newMarker, supervise, type Supervised } from "./process.js";
 import { checkText, cut } from "./texts.js";
 import { rowToAutomation, rowToTask, type Row } from "./rows.js";
 import { CommandError, type Actor, type Automation, type AutomationEvent, type AutomationOutcome, type AutomationRun, type AutomationSummary, type Finding, type NewAutomation, type Page } from "./types.js";
@@ -14,11 +16,17 @@ export interface AutomationsOptions {
   now?: () => Date;
   /** A probe that runs longer than this counts as failed. Default 300. */
   probeTimeoutSeconds?: number;
+  /** The user and the environment of an agent; a probe gets the same as the agent of its automation. */
+  environmentOf?: (agent: string) => Promise<EnvironmentOptions>;
   /** Tasks one run may create; further findings wait for the next run. Default 10. */
   tasksPerRun?: number;
 }
 
 const MAX_OUTPUT = 16_000;
+/** What a probe may print. */
+const MAX_PRINTED = 4_000_000;
+/** What it gets between SIGTERM and SIGKILL. */
+const PROBE_GRACE_MS = 2000;
 /** How far back missed runs are looked for after a time without the server: far enough for a monthly one. */
 const LOOK_BACK_MINUTES = 62 * 24 * 60;
 /** The largest event in bytes. It goes into a brief. */
@@ -36,7 +44,8 @@ const same = (a: string, b: string): boolean => timingSafeEqual(createHash("sha2
 export class Automations {
   private readonly now: () => Date;
   /** The run in progress, per automation. */
-  private active = new Map<number, { id: number; slot: string; done: Promise<void> }>();
+  private active = new Map<number, { id: number; slot: string; done: Promise<void>; probe?: Supervised }>();
+  private stopping = false;
 
   readonly findings: Findings;
 
@@ -46,7 +55,7 @@ export class Automations {
   }
 
   /**
-   * Automations are managed by people: a probe is a program that runs with the server's rights. What
+   * Automations are managed by people: a probe is a program that runs on this machine. What
    * one may do without asking, by its scope, has been allowed by the person it works for;
    * so nobody else but the operator changes what it does.
    */
@@ -323,8 +332,9 @@ export class Automations {
 
   /** Starts the runs that are due. One that was cut off, by the end of the server or a database that took no writes, happens once more. */
   private startDue(): void {
+    if (this.stopping) return;
     const going = [...this.active.values()].map((a) => a.id);
-    for (const r of this.engine.all("select id, automation_id, slot, attempts, outcome from automation_runs where outcome in ('due', 'running') order by id")) {
+    for (const r of this.engine.all("select id, automation_id, slot, attempts, outcome from automation_runs where outcome in ('due', 'running') and marker is null order by id")) {
       const id = r.id as number;
       if (going.includes(id)) continue;
       const a = this.get(r.automation_id as number);
@@ -345,7 +355,14 @@ export class Automations {
     });
   }
 
-  /** Resolves when no run is in progress. For tests and shutdown. */
+  /** Ends the probes that run. What they were for happens again after the next start. */
+  async stop(): Promise<void> {
+    this.stopping = true;
+    for (const { probe } of this.active.values()) probe?.stop();
+    await this.idle();
+  }
+
+  /** Resolves when no run is in progress. */
   async idle(): Promise<void> {
     while (this.active.size) await Promise.all([...this.active.values()].map((a) => a.done));
   }
@@ -356,10 +373,11 @@ export class Automations {
 
   /** One run per automation at a time: a slow probe that overlaps with the next run would report the same finding twice. */
   private async start(a: Automation, id: number, slot: string, by: Actor): Promise<AutomationRun> {
-    if (this.active.has(a.id)) return this.finish(a, id, by, "skipped", { output: "the run before is still going on" });
+    if (this.active.has(a.id) || this.engine.one("select 1 from automation_runs where automation_id = ? and marker is not null", a.id)) return this.finish(a, id, by, "skipped", { output: "the run before is still going on" });
     this.engine.run("update automation_runs set outcome = 'running', attempts = attempts + 1 where id = ?", id);
-    const run = this.execute(a, id, by).finally(() => this.active.delete(a.id));
-    this.active.set(a.id, { id, slot, done: run.then(() => {}, () => {}) });
+    let over!: () => void;
+    this.active.set(a.id, { id, slot, done: new Promise((resolve) => (over = resolve)) });
+    const run = this.execute(a, id, by).finally(() => (this.active.delete(a.id), over()));
     return run;
   }
 
@@ -375,7 +393,8 @@ export class Automations {
       }
       return this.finish(a, runId, by, "task", {});
     }
-    const probe = await this.probe(a, event);
+    const probe = await this.probe(a, runId, event).catch((err: Error) => ({ stdout: "", error: err.message }));
+    if (!probe) return this.getRun(runId);
     if (probe.error !== null) return this.finish(a, runId, by, "error", { output: probe.error.slice(-MAX_OUTPUT) });
     let reports: Report[];
     try {
@@ -392,16 +411,49 @@ export class Automations {
     return last.findIndex((r) => r.outcome !== "skipped") === -1 ? last.length : 0;
   }
 
-  /** Runs the probe without a shell, in the entry dock, with the payload of an event in `TJORCH_EVENT`. Never rejects. */
-  private probe(a: Automation, event: AutomationEvent | null): Promise<{ stdout: string; error: string | null }> {
-    return new Promise((resolve) => {
-      const [command, ...args] = a.probe!;
-      execFile(command!, args, { cwd: this.engine.docks.find(this.engine.spaces.get(a.space).dock)?.directory, env: { ...process.env, ...(event ? { TJORCH_EVENT: JSON.stringify(event.payload) } : {}) }, timeout: (this.options.probeTimeoutSeconds ?? 300) * 1000, maxBuffer: 4_000_000 }, (err, stdout, stderr) => {
-        if (!err) return resolve({ stdout, error: null });
-        const said = stderr.trim() || stdout.trim() || "the probe printed nothing";
-        resolve({ stdout, error: typeof err.code === "number" ? `exit code ${err.code}: ${said}` : err.killed ? "the probe was stopped: it ran too long or printed too much" : err.message });
-      });
+  /**
+   * Runs the probe without a shell, in the entry dock, with the payload of an event in `TJORCH_EVENT`; as the user of the
+   * agent and with nothing else of the server's environment than it gets. Like an agent it is over only when all it
+   * started is gone. Null when the server stops meanwhile.
+   */
+  private async probe(a: Automation, runId: number, event: AutomationEvent | null): Promise<{ stdout: string; error: string | null } | null> {
+    const environment = (await this.options.environmentOf?.(a.agent)) ?? {};
+    if (this.stopping) return null;
+    const [command, ...args] = a.probe!;
+    const marker = newMarker(environment.user ?? null);
+    const said = { stdout: [] as string[], stderr: [] as string[] };
+    let printed = 0;
+    let stopped: string | null = null;
+    // Stored before it starts, so that a later server finds and ends it.
+    this.engine.run("update automation_runs set marker = ? where id = ?", marker, runId);
+    const probe = supervise({
+      command: command!, args, marker, stdin: null, killGraceMs: PROBE_GRACE_MS,
+      cwd: this.engine.docks.find(this.engine.spaces.get(a.space).dock)?.directory ?? null,
+      env: agentEnvironment(environment, event ? { TJORCH_EVENT: JSON.stringify(event.payload) } : {}),
+      onLine: (line, stream) => {
+        if ((printed += line.length + 1) <= MAX_PRINTED) said[stream].push(line);
+        else stop("it printed too much");
+      },
+      onLeft: (why) => {
+        try {
+          this.engine.run("update automation_runs set output = ? where id = ?", `the probe has ended, but not all it started: ${why}`, runId);
+        } catch {
+          // it is said again with the next look
+        }
+      },
     });
+    const stop = (why: string) => ((stopped ??= why), probe.stop());
+    this.active.get(a.id)!.probe = probe;
+    const timeout = setTimeout(() => stop("it ran too long"), (this.options.probeTimeoutSeconds ?? 300) * 1000);
+    const end = await probe.ended;
+    clearTimeout(timeout);
+    await insist("the end of a probe could not be stored", () => void this.engine.run("update automation_runs set marker = null where id = ?", runId));
+    const stdout = said.stdout.join("\n");
+    if (stopped) return { stdout, error: `the probe was stopped: ${stopped}` };
+    if (this.stopping) return null;
+    if (end.error !== undefined) return { stdout, error: end.error };
+    if (end.code === 0) return { stdout, error: null };
+    return { stdout, error: `${end.signal ? `ended from outside by ${end.signal}` : `exit code ${end.code}`}: ${said.stderr.join("\n").trim() || stdout.trim() || "the probe printed nothing"}` };
   }
 
   /** Closes the run, creates its tasks, and keeps the automation's error state, in one transaction. */

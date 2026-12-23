@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -382,6 +382,67 @@ describe("failing probes", () => {
     const slow = new Automations(setup().engine, { probeTimeoutSeconds: 0.2 });
     const b = slow.create({ ...daily, probe: probe("slow.sh", "sleep 5") }, jo);
     expect(await slow.run(b.id, jo)).toMatchObject({ outcome: "error", output: expect.stringContaining("ran too long") });
+  });
+});
+
+describe("the program of a probe", () => {
+  it("is ended for good when it runs too long, also if it does not want to, and with all it started", async () => {
+    const { engine, dir, daily, probe } = setup();
+    const automations = new Automations(engine, { probeTimeoutSeconds: 0.2 });
+    const a = automations.create({ ...daily, probe: probe("stubborn.sh", `trap '' TERM; setsid sleep 77 & echo $! > ${dir}/pid; while :; do sleep 0.1; done`) }, jo);
+    const began = Date.now();
+    expect(await automations.run(a.id, jo)).toMatchObject({ outcome: "error", output: "the probe was stopped: it ran too long" });
+    expect(Date.now() - began).toBeLessThan(10_000);
+    expect(() => process.kill(Number(readFileSync(join(dir, "pid"), "utf8")), 0)).toThrow(/ESRCH/);
+    expect(engine.leftoverMarkers()).toEqual([]);
+  });
+
+  it("is ended when it prints without end", async () => {
+    const { automations, daily } = setup();
+    const a = automations.create({ ...daily, probe: ["yes"] }, jo);
+    expect(await automations.run(a.id, jo)).toMatchObject({ outcome: "error", output: "the probe was stopped: it printed too much" });
+  });
+
+  it("gets the environment of the agent, and nothing else of the server's", async () => {
+    const { engine, daily, probe } = setup();
+    const automations = new Automations(engine, { environmentOf: async (agent) => (expect(agent).toBe("fake"), { passEnv: ["TJORCH_TEST_PASSED"] }) });
+    const a = automations.create({ ...daily, probe: probe("env.sh", `echo "{\\"key\\":\\"$TJORCH_TEST_SECRET-$TJORCH_TEST_PASSED\\",\\"title\\":\\"t\\"}"`) }, jo);
+    Object.assign(process.env, { TJORCH_TEST_SECRET: "token", TJORCH_TEST_PASSED: "yes" });
+    await automations.run(a.id, jo);
+    delete process.env.TJORCH_TEST_SECRET, delete process.env.TJORCH_TEST_PASSED;
+    expect(automations.findings.page(a, {}).items.map((f) => f.key)).toEqual(["-yes"]);
+  });
+
+  it("does not run at all if the user of its agent is not to be trusted with it", async () => {
+    const { engine, daily, probe, dir } = setup();
+    const automations = new Automations(engine, { environmentOf: () => Promise.reject(new Error("the user can read the secrets")) });
+    const a = automations.create({ ...daily, probe: probe("never.sh", `touch ${dir}/ran`) }, jo);
+    expect(await automations.run(a.id, jo)).toMatchObject({ outcome: "error", output: "the user can read the secrets" });
+    expect(existsSync(join(dir, "ran"))).toBe(false);
+  });
+
+  it("is ended when the server stops, and runs again after the next start", async () => {
+    const { engine, automations, daily, probe, setNow, dir } = setup();
+    const a = automations.create({ ...daily, probe: probe("long.sh", `[ -e ${dir}/again ] || { touch ${dir}/again; exec sleep 60; }`) }, jo);
+    setNow("2026-03-02T08:00:05");
+    automations.runDue();
+    while (!existsSync(join(dir, "again"))) await new Promise((r) => setTimeout(r, 10));
+    await automations.stop();
+    const next = new Automations(engine, { now: () => new Date("2026-03-02T08:00:10") });
+    next.runDue();
+    await next.idle();
+    expect(next.runs(a.id, { limit: 10 }).items.map((r) => r.outcome)).toEqual(["quiet"]);
+  });
+
+  it("that a server before this one has left is found by its marker, and nothing runs beside it", async () => {
+    const { engine, automations, daily, due } = setup();
+    const a = automations.create({ ...daily, probe: ["true"] }, jo);
+    engine.run("insert into automation_runs (automation_id, slot, at, outcome, attempts, marker) values (?, '2026-03-02T07:59', 'then', 'running', 1, 'left')", a.id);
+    expect(engine.leftoverMarkers()).toEqual(["left"]);
+    await due();
+    expect(await automations.run(a.id, jo)).toMatchObject({ outcome: "skipped", output: "the run before is still going on" });
+    engine.recover(["left"]);
+    expect(await automations.run(a.id, jo, "manual:next")).toMatchObject({ outcome: "quiet" });
   });
 });
 
