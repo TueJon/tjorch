@@ -137,6 +137,7 @@ export class People {
   welcome({ id, name, operator, expiresAt, session, keep }: LoggedIn): string {
     if (typeof id !== "string" || !id || id === "*" || id.length > 255 || /\p{Cc}/u.test(id)) throw new Error("the login did not say who this is");
     return this.engine.tx(() => {
+      if (!this.engine.one("select id from people where id = ?", id)) this.engine.emit(null, null, asPerson(id), "person.joined", { person: id });
       this.engine.run(
         "insert into people (id, name, operator, created_at) values (?, ?, ?, ?) on conflict (id) do update set name = excluded.name, operator = excluded.operator",
         id, name ?? null, operator === true ? 1 : 0, this.engine.stamp(),

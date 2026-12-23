@@ -1,0 +1,115 @@
+# Agents, logins and subscriptions
+
+tjorch starts programs. It never logs in at a provider, never reads or stores a provider's credentials, and
+never sends a request to a model itself. A subscription is used through the program its provider allows, by
+the person it belongs to, who logged in with that program.
+
+```sh
+tjorch agents             # installed? logged in? usable? and how to add others
+tjorch agents opencode    # the models it can be told to use
+```
+
+The API says the same: `GET /api/v1/agents` and `GET /api/v1/agents/models?agent=<name>`. tjorch finds out by
+asking the program (`claude auth status`, `codex login status`, `opencode auth list`), as the user and with
+the account the agent runs with. "Logged in" means that the program has a login. Whether the subscription
+behind it is paid shows with the first turn.
+
+## Adding one
+
+For an agent of the catalogue `tjorch agents` prints the lines for `config.toml`. Any other needs the same:
+
+```toml
+[agents.opencode]
+adapter = "opencode"
+command = "opencode"
+args = ["--auto"]                   # nobody is there to confirm anything
+terminalArgs = ["--auto"]
+model = "opencode-go/some-model"    # provider/model, as `tjorch agents opencode` lists them
+
+[agents.other]                      # any agent that speaks the Agent Client Protocol
+adapter = "acp"
+command = "my-agent"
+args = ["acp"]
+permissions = "allow"               # what it hears when it asks for permission; default "reject"
+terminalArgs = ["--session", "{session}"]   # only if the program can open a session for a person
+login = "my-agent login"            # shown to a person
+loginCheck = ["login", "status"]    # exits with 0 if somebody is logged in
+listModels = ["models"]             # prints one model per line
+```
+
+The catalogue itself is one list in `packages/core/src/catalogue.ts`.
+
+**Several accounts** at one provider are several `[accounts.<name>]`, each with the variable that makes the
+program use another login:
+
+| Program | Variable |
+|---|---|
+| Claude Code | `CLAUDE_CONFIG_DIR` |
+| Codex | `CODEX_HOME` |
+| OpenCode | `XDG_DATA_HOME` (the commands the agent runs see it as well) |
+
+## Adapters
+
+| | opencode | acp |
+|---|---|---|
+| headless | `opencode run --standalone --format json …`, the brief on stdin | the configured program; tjorch talks to it over stdin and stdout |
+| resume | `--session <id>` | `session/resume` or `session/load`, if the agent offers one. Otherwise every turn starts fresh |
+| model | `--model provider/model` | the session option of the category `model`; an agent without one refuses the turn |
+| tokens | every request, cached and reasoning tokens included | only if the agent sends them with its answer; the protocol has no field for them yet |
+| context | the last request | `usage_update`, if the agent sends it |
+| quota used up | known; when it starts anew is not | an error for a person |
+| terminal | `opencode --standalone --session <id>` | none, unless `terminalArgs` contains `{session}` |
+
+`--standalone` keeps OpenCode from handing the work to its background service. That service is shared, does not
+have the environment of the turn, and would go on after tjorch has ended it.
+
+An ACP agent works with the files and commands of the machine itself; tjorch offers it none over the
+protocol. Where it asks for permission, it hears what `permissions` says, once and never for good.
+
+## Which subscription can be used how
+
+As of 23 December 2026. **Documented**: the provider's own page says so. **Tried**: done with tjorch or by hand
+on a Linux machine. Terms change; the page counts, not this table.
+
+| Subscription | Way | State |
+|---|---|---|
+| Claude Pro, Max, Team | `claude` adapter: Claude Code itself, logged in by its owner | **Documented**: `claude -p` draws from the plan's limits [1]. **Tried**: installed and logged in is recognised |
+| | through another program with the plan's login | **Forbidden**: others may not offer the login of claude.ai or route requests through a plan's credentials [2]. This is why tjorch only starts the unmodified program |
+| | in OpenCode | OpenCode documents a "Claude Agent" that runs Claude Code itself [3]. Not tried |
+| ChatGPT Plus, Pro, Business, Enterprise | `codex` adapter: Codex, logged in with ChatGPT | **Documented**: Codex is part of these plans [4]; for automation OpenAI recommends an API key [5]. **Tried**: login and models are recognised |
+| ChatGPT Plus, Pro | OpenCode, "Sign in with ChatGPT" | Documented by OpenCode [3]. No page of OpenAI about it was found. Not tried |
+| GitHub Copilot Pro, Pro+, Business, Enterprise | OpenCode, login by device code | **Documented** by GitHub [6] and OpenCode [3]. Not tried |
+| | Copilot CLI over ACP (`copilot --acp`) | **Documented**, a public preview [7]. Not tried |
+| OpenCode Go, and the free models of OpenCode | `opencode` adapter | **Documented** [3]. **Tried**: see below |
+| Google AI Pro, Ultra, and unpaid | Gemini CLI | Since 18 June 2026 replaced by Antigravity CLI for these [8]. Whether that can be driven without a person is unknown |
+| | the login of Gemini CLI in other software | **Forbidden**; Google may suspend the account [8] |
+| Gemini API key, Vertex AI | `gemini --acp`, or OpenCode | **Documented** [3][9]. Not tried |
+| Kimi membership | `kimi acp` | **Documented**, with loading of sessions [10]. Not tried |
+| | OpenCode, Claude Code, Codex with the membership | **Documented** as supported [11]. Not tried |
+| Cursor | `agent acp` | **Unknown**: Cursor's own page could not be read. Not in the catalogue |
+| Grok | `grok agent stdio` | Documented [12]; nothing found on loading a session. Not in the catalogue |
+
+API keys work with every program that takes one: name the variable in `passEnv`, or set it for one account in
+`[accounts.<name>] env`.
+
+What was tried with OpenCode 2.6.7: one run with a free model, which wrote a file, ran a command and answered
+(the test data of the adapter come from it); one with an OpenCode Go model, which was refused because the
+subscription had ended, and reports that as an error for a person. Through tjorch, both `opencode run` and
+`opencode acp` were driven up to a model that does not exist, and refused it by name. Not tried: a whole turn
+through tjorch with a real model, resuming, and the terminal.
+
+[The list of agents that speak the protocol](https://agentclientprotocol.com/get-started/agents) names some 60.
+The protocol leaves it to an agent whether it can load a session.
+
+[1]: https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan
+[2]: https://code.claude.com/docs/en/legal-and-compliance
+[3]: https://opencode.ai/docs/providers
+[4]: https://learn.chatgpt.com/docs/pricing
+[5]: https://learn.chatgpt.com/docs/auth
+[6]: https://github.blog/changelog/2026-01-16-github-copilot-now-supports-opencode/
+[7]: https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server
+[8]: https://geminicli.com/docs/resources/tos-privacy
+[9]: https://geminicli.com/docs/cli/acp-mode/
+[10]: https://moonshotai.github.io/kimi-code/en/reference/kimi-acp.html
+[11]: https://www.kimi.com/help/kimi-code/third-party-agents
+[12]: https://docs.grok.com/build/cli/headless-scripting

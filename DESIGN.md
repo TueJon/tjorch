@@ -29,6 +29,8 @@ tjorch runs coding agents on tasks. One server process, one SQLite file, any age
 | Automation | schedule, goal, probe, purpose, scope, question budget; its runs and findings |
 | Reference, attachment | what a task is about outside of tjorch; files it was given |
 | Event | increasing id, task, turn, actor, kind, payload: the audit log and the feed of clients and plugins |
+| Person, login, invitation | who may use the server, and the browsers they are logged in with |
+| Plugin | which version an operator allowed, and the digest of its files |
 | Receipt | request key and first answer of a write, kept for a month, so that a repeat changes nothing |
 
 A task is `queued`, `running`, `waiting`, `done` or `closed` (ended without a result: closed by a person, or
@@ -197,15 +199,23 @@ It is started with the brief on stdin and a listed part of the server's environm
 the server's, everything about it goes through `sudo`, and nothing starts before tjorch has seen that this
 user cannot read its files ([docs/separate-user.md](docs/separate-user.md)).
 
-| | Claude Code | Codex | generic |
-|---|---|---|---|
-| headless | `claude -p --output-format stream-json …` | `codex exec --json … -` | the configured arguments |
-| resume | `… --resume <id>` | `codex exec resume --json … <id> -` | none |
-| tokens | the result, or the requests of a turn that was cut off | the difference of the thread's running total | unknown |
-| context, quota | the last request; the rate limit events | Codex's session file | unknown |
-| terminal | `claude --resume <id>` | `codex resume --no-daemon <id>` | none |
+| | Claude Code | Codex | OpenCode | ACP | generic |
+|---|---|---|---|---|---|
+| headless | `claude -p --output-format stream-json …` | `codex exec --json … -` | `opencode run --standalone --format json …` | a conversation: JSON-RPC over stdin and stdout | the configured arguments |
+| resume | `… --resume <id>` | `codex exec resume --json … <id> -` | `… --session <id>` | `session/resume` or `session/load`, if the agent has it | none |
+| tokens | the result, or the requests of a turn that was cut off | the difference of the thread's running total | the sum of the requests | if the agent says them | unknown |
+| context, quota | the last request; the rate limit events | Codex's session file | the last request; only that a quota is used up | `usage_update`; unknown | unknown |
+| terminal | `claude --resume <id>` | `codex resume --no-daemon <id>` | `opencode --standalone --session <id>` | if the configuration says how | none |
 
 Tokens that were not reported are stored as unknown, not as zero.
+
+Most agents get one text and end by themselves. One that speaks the **Agent Client Protocol** is talked to: its
+parser also writes, and says when the conversation is over. Then the runner closes stdin and ends an agent that
+stays. What such an agent asks permission for is refused unless its configuration says `permissions = "allow"`.
+
+A **catalogue** knows some agents: their configuration, how a person logs in, how to ask whether somebody has, how
+to list models. tjorch asks the program and never touches a login. Whether an agent is usable is said, not
+enforced: the program may know better a minute later ([docs/agents.md](docs/agents.md)).
 
 ## Take-over and terminal
 
@@ -241,12 +251,20 @@ hidden.
   leave out what is finished or somebody else's unless asked. Writes carry an
   `Idempotency-Key`: the same key returns the first answer, and is refused for another request. Events and
   output are lists or streams that go on where they broke off.
-- **Who is asking** is found out, never read from what the caller claims: the operator token, or a login in
-  front of the server that a plugin verifies. A plugin acts as a service, or `as(person)` for somebody it has
-  verified. The server answers only to its own address and the configured `publicUrls`.
+- **Who is asking** is found out, never read from what the caller claims: the operator token, or the one way to
+  log in that `login` names: the built-in password, or a plugin, which verifies every request or sends the browser
+  to a login service and says who came back. Cookie, sessions and signing out are the server's in either case.
+  If the plugin is missing, nobody but the operator gets in ([docs/login.md](docs/login.md)). A person is an
+  operator or a member; operators see to people and plugins. Passwords, links and tokens are never in a receipt or
+  an event, and are stored as hashes. A plugin acts as a service, or `as(person)` for somebody it has
+  verified. The server answers only to its own address and the configured `publicUrls`, and takes writes only from
+  pages of these.
 - **Plugins** get every event in order from a cursor of their own, at least once; `once(key, …)` makes an
   effect happen once. An event a plugin cannot handle is set aside after five tries and reported. They provide
-  checks, contexts, authentication and the choice of accounts.
+  checks, contexts, agents, a login and the choice of accounts.
+- **A plugin is a folder with a manifest** and runs inside the server. So it runs only after an operator added it,
+  from a copy whose digest is compared at every start; a context can only offer one. Whatever goes wrong with it
+  switches it off with a reason and takes back what it had added ([docs/plugins.md](docs/plugins.md)).
 
 What an agent may not do is enforced by tokens at the API. An agent that runs as the server's own user can read
 the operator token and get around that; one with a `user` of its own cannot.
@@ -257,10 +275,12 @@ the operator token and get around that; one with a `user` of its own cannot.
 packages/
   client/            types of every record and route, and a small HTTP client; no dependencies
   plugin-api/        the plugin contract (types only)
-  core/              engine, store, brief, adapters, runner, dispatcher, checks, automations
-  server/            HTTP API, terminal, plugin loader, the small reference UI, serve()
+  core/              engine, store, brief, adapters, catalogue of agents, runner, dispatcher, checks, automations
+  server/            HTTP API, people and login, terminal, plugins, the small reference UI, serve()
   cli/               the `tjorch` binary
   plugin-agentdock/  contexts from agentdock docks
+examples/
+  oidc-login/        a login at any OpenID Connect provider, as a plugin
 ```
 
 ## Decisions that could have gone the other way
@@ -277,6 +297,11 @@ packages/
   a field no rule has: with permissions, what is dropped in silence allows more than was meant.
 - **A wrong setting stops the start.** A server that runs with a guessed setting is worse than one that says
   what is wrong with it.
+- **A broken plugin does not stop the start, a wrong setting does.** The settings are one person's text, right
+  there to be corrected; a plugin is somebody else's program, and tasks can go on without it. Only the login is
+  never replaced by another way in.
+- **A plugin is copied when it is added.** Running it from its folder would let whoever can write there, an agent
+  for example, change what runs inside the server.
 - **References have no meaning.** That a pull request was merged is something a plugin knows; the core only
   groups tasks by it.
 - **Question budgets count in UTC days and months.**

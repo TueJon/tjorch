@@ -59,6 +59,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 input, textarea, select { font: inherit; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
 textarea { min-height: 96px; resize: vertical; }
 label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 4px; }
+form input + input { margin-top: 8px; }
+details { margin-top: 12px; }
 form.inline { display: flex; gap: 8px; margin-top: 10px; }
 form.inline input { flex: 1; }
 .box { padding: 16px; }

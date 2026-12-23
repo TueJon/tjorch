@@ -327,6 +327,7 @@ describe("a central login, with the example plugin for OpenID Connect", () => {
     who.access = { roles: ["tjorch-admin"] };
     expect((await logIn(browser)).res.status).toBe(302);
     expect(await browser.you()).toMatchObject({ id: "9f1c", operator: true });
+    expect((await operator.events()).events.filter((e) => e.kind === "person.joined")).toHaveLength(1);
     who.access = { roles: [] };
     const { res: refused } = await logIn(new Browser(url));
     expect(refused.status).toBe(403);

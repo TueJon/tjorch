@@ -145,6 +145,19 @@ describe("task lifecycle", () => {
     old.close();
     expect(() => openDb(join(root, "old.db"))).toThrow(/written by another version of tjorch/);
   });
+
+  it("brings a database from before people and plugins up to date and keeps what is in it", () => {
+    const { root } = setup();
+    const old = openDb(join(root, "before.db"));
+    const version = Number(old.prepare("pragma user_version").get()!.user_version);
+    old.exec("insert into plugin_cursors values ('kept', 7); drop table logins; drop table invitations; drop table people; drop table plugins");
+    old.exec(`pragma user_version = ${version - 1}`);
+    old.close();
+    const db = openDb(join(root, "before.db"));
+    for (const table of ["people", "invitations", "logins", "plugins"]) expect(db.prepare(`select count(*) as n from ${table}`).get()).toEqual({ n: 0 });
+    expect(db.prepare("select last_event_id from plugin_cursors").get()).toEqual({ last_event_id: 7 });
+    db.close();
+  });
 });
 
 describe("closing", () => {
