@@ -59,6 +59,7 @@ export function rowToTurn(r: Row): Turn {
     failure: json<Failure>(r.failure),
     ending: withoutEvidence(json<Ending>(r.ending)),
     diagnostic: text(r.diagnostic),
+    raw: text(r.raw),
     reminder: r.reminder === 1,
     stopRequested: r.stop_requested === 1,
     autoResumed: r.auto_resumed === 1,
@@ -104,6 +105,7 @@ export function rowToDecision(r: Row): Decision {
     until: r.until as string,
     revision: r.revision as number,
     changed: json(r.changed),
+    earlier: json(r.earlier),
     snooze,
     answer,
     askedAt: r.asked_at as string,
@@ -112,7 +114,7 @@ export function rowToDecision(r: Row): Decision {
 }
 
 export function rowToSpace(r: Row, members: string[]): Space {
-  return { id: r.id as string, title: r.title as string, owner: text(r.owner), members, dock: r.dock as string, docks: json(r.docks) ?? [], agent: text(r.agent), model: text(r.model), language: text(r.language), revision: r.revision as number, createdAt: r.created_at as string };
+  return { id: r.id as string, title: r.title as string, owner: text(r.owner), members, dock: r.dock as string, docks: json(r.docks) ?? [], agent: text(r.agent), model: text(r.model), language: text(r.language), worktree: r.worktree === 1, revision: r.revision as number, createdAt: r.created_at as string };
 }
 
 export function rowToMessage(r: Row): Message {
@@ -122,6 +124,7 @@ export function rowToMessage(r: Row): Message {
     from: actorOf(r.actor as string),
     text: r.text as string,
     state: r.state as Message["state"],
+    wake: r.wake === 1,
     effectiveAt: r.effective_at as string,
     turnId: num(r.turn_id),
     createdAt: r.created_at as string,
@@ -154,6 +157,15 @@ export function rowToAttachment(r: Row): Attachment {
   return { id: r.id as number, taskId: r.task_id as number, messageId: num(r.message_id), name: r.name as string, mediaType: r.media_type as string, size: r.size as number, by: actorOf(r.actor as string), createdAt: r.created_at as string };
 }
 
+/** Nothing depends on what an event says, and one that cannot be read must not hold up those after it. */
+function payloadOf(value: string): Record<string, unknown> {
+  try {
+    return JSON.parse(value) as Record<string, unknown>;
+  } catch {
+    return { unreadable: value };
+  }
+}
+
 export function rowToEvent(r: Row): TaskEvent {
   return {
     id: r.id as number,
@@ -161,7 +173,7 @@ export function rowToEvent(r: Row): TaskEvent {
     turnId: num(r.turn_id),
     actor: actorOf(r.actor as string),
     kind: r.kind as string,
-    payload: json(r.payload) ?? {},
+    payload: payloadOf(r.payload as string),
     at: r.at as string,
   };
 }

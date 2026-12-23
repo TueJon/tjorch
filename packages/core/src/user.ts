@@ -29,10 +29,10 @@ export function asUser(user: string | null, program: Program): Program & { cwd: 
 }
 
 /** Runs a short program to its end and returns what it printed. */
-export async function outputOf(user: string | null, command: string, args: string[], cwd: string | null = null): Promise<string> {
+export async function outputOf(user: string | null, command: string, args: string[], { cwd = null, timeout = 60_000 }: { cwd?: string | null; timeout?: number } = {}): Promise<string> {
   const program = asUser(user, { command, args, cwd, env: { PATH: process.env.PATH ?? "" } });
   // Without another user nothing is different from any other call: the environment stays as it is.
-  const options = { cwd: program.cwd, maxBuffer: 512 * 1024 * 1024, timeout: 60_000, ...(user === null ? {} : { env: program.env }) };
+  const options = { cwd: program.cwd, maxBuffer: 512 * 1024 * 1024, timeout, ...(user === null ? {} : { env: program.env }) };
   return (await promisify(execFile)(program.command, program.args, options)).stdout;
 }
 

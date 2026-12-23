@@ -1,48 +1,77 @@
-# tjorch
+# TJorch
 
-Run coding agents on tasks. One server, one SQLite file, any agent CLI.
+Run coding agents on tasks, and hear from them only when you are needed. One server, one SQLite file, any agent CLI.
 
-You give tjorch a task with a goal. It starts an agent (Claude Code, Codex, OpenCode, or any other CLI) in a
-*dock*, a directory with the instructions and tools for this kind of work. The agent works in *turns*, and
-**every turn must end with an explicit ending**: done, a question to you, a wait for a condition, stuck, or a
-fresh start. If an agent crashes or forgets, the task comes to you with the reason. tjorch never guesses what
-an agent meant.
+You give TJorch a task. It starts an agent (Claude Code, Codex, OpenCode, or any other program) on your machine, with
+your own login. The agent works in *turns*, and **every turn must end with an explicit ending**: done, a question to
+you, a wait for a condition, stuck, or a fresh start. Waiting costs nothing, a crash comes to you with the reason, and
+TJorch never guesses what an agent meant.
 
-> Status: early. Expect changes before 1.0. [DESIGN.md](DESIGN.md) describes the model and the
-> reasoning, [docs/requirements.md](docs/requirements.md) what is tested and why.
+- **Questions you can answer cold**: a title, why it comes now, what each option brings about. From the command line, the web UI
+  or a plugin for your chat app.
+- **Many tasks side by side**, with locks on checkouts or a git worktree for each, limits, budgets and several accounts.
+- **Take over at any time**: the agent's own session, in your terminal, and hand it back with a note.
+- **Automations** that start work on a schedule, for an event, or when a probe finds something.
 
-**Know this before you start it:** the default configuration runs agents with all permission checks of
-their CLI off, because nobody is there to confirm anything. Such an agent can do whatever your user can,
-including reading the operator token of tjorch itself, and with it answer its own questions. What keeps it
-from that is a user of its own on the machine: one line per agent, checked before every first start, see
-[docs/separate-user.md](docs/separate-user.md). Without it, the limits tjorch sets are instructions and
-bookkeeping, not a security boundary.
+**State: early.** There is no release and nothing on npm; commands, settings and the API still change
+([CHANGELOG.md](CHANGELOG.md)). It is developed and tested on Linux. There is code for macOS, but nobody tests it; Windows does not work.
+
+## Know this before you start it
+
+**Agents run without asking for confirmation**: the default configuration switches off the permission checks of their
+CLI, because nobody is there to confirm anything. Such an agent can do whatever your user can. It can also read TJorch's own operator
+token, and with it answer its own questions. What keeps it from that is a user of its own on the machine
+([docs/separate-user.md](docs/separate-user.md)); without one, the limits TJorch sets are instructions and bookkeeping,
+not a wall. Agents also use up your subscription or cost money by themselves; `turnBudget` and `maxParallel` limit how much.
+[SECURITY.md](SECURITY.md) has the rest.
 
 ## Quick start
 
-Requires Node.js 24 or newer, Python 3.9 or newer, a C++ compiler for the terminal's native part, and at
-least one agent CLI on your PATH.
+You need
+
+- Linux, git, [Node.js](https://nodejs.org) 24 or newer and [pnpm](https://pnpm.io/installation) 10,
+- Python 3.9 or newer as `python3`, and `make` and a C++ compiler for the terminal,
+- an agent CLI you are logged in with, such as `claude` or `codex`. To look around first, see [without an agent](#without-an-agent).
 
 ```sh
 git clone https://github.com/TueJon/tjorch.git
 cd tjorch
 pnpm install && pnpm build
-npm link ./packages/cli      # puts `tjorch` on your PATH
+mkdir -p ~/.local/bin && ln -s "$PWD/packages/cli/bin/tjorch" ~/.local/bin/tjorch   # or any other directory on your PATH
 tjorch serve
 ```
 
-The first start needs a dock. If you use [agentdock](https://github.com/TueJon/agentdock) already, tjorch
-begins in your dock, and asks you to name one if there are several. If you have none, it makes one in
-`~/.tjorch/dock`; write into its `AGENTS.md` what every agent should know.
-
-In another terminal, in the directory the agent should work on:
+In another terminal, in the git repository the agent should work on:
 
 ```sh
+tjorch agents      # which agents are installed and logged in, and what to write for others
 tjorch task new "Add a --json flag to the export command and cover it with a test"
 tjorch task list
 tjorch task log 1 --follow
 tjorch open        # prints the link to the web UI
 ```
+
+Every task starts in a *dock*, a directory with instructions and tools for this kind of work, as
+[agentdock](https://github.com/TueJon/agentdock) defines it. If you have none, the first start makes one in `~/.tjorch/dock`; write
+into its `AGENTS.md` what every agent should know. If you have several, it asks you to name one.
+
+`tjorch stop`, or Ctrl-C, ends the server; the next start goes on where it was. To keep it running, and for updates,
+copies and limits, see [docs/operation.md](docs/operation.md).
+
+### Without an agent
+
+Any program can play the agent. This one reads what it is told and says that it is done. Write it into
+`~/.tjorch/config.toml` before the first start, or into a directory of its own that `TJORCH_HOME` names:
+
+```toml
+[agents.pretend]
+command = "sh"
+args = ["-c", "cat; tjorch turn done 'Read it and did nothing'"]
+```
+
+`tjorch task new "Look around" --read-only` and `tjorch task log 1` then show the whole brief an agent gets.
+
+## Every day
 
 When a task needs you, it says so:
 
@@ -71,7 +100,7 @@ Inside a turn the agent uses the same CLI:
 | `tjorch turn fresh "<notes>"` | start me again with an empty context |
 
 You answer questions about many tasks and know none of them by heart. So a question, its background and what
-each option brings about are short and in plain words. tjorch refuses hashes, paths, long ids and commands
+each option brings about are short and in plain words. TJorch refuses hashes, paths, long ids and commands
 there and tells the agent to put them into `--details`, which you see when you ask for it. The same holds
 for the title of a task an agent creates and the first line of a result. `[texts]` in the configuration has
 the limits.
@@ -89,11 +118,13 @@ An agent can split its work: `tjorch task new …` inside a turn creates a child
 
 An agent that ends without choosing gets one reminder. A turn cut off by a restart of the server, a
 used-up quota or trouble at the provider goes on by itself, a limited number of times. Every other failure
-comes to you with the reason.
+comes to you with the reason. If it is the account that does not work, because its login was revoked or a bill
+was refused, you hear of that once, and all its tasks wait in the queue until it works again.
 
 ## Agents and accounts
 
-`tjorch serve` writes `~/.tjorch/config.toml` with every setting and its default. An agent is a few lines:
+The first `tjorch serve` writes `~/.tjorch/config.toml` with every setting and its default, unless there is one already.
+`tjorch check` says what is wrong with it, without starting anything. An agent is a few lines:
 
 ```toml
 [agents.claude]
@@ -132,13 +163,13 @@ env = { CODEX_HOME = "/home/me/.codex-second" }
 
 [docs/agents.md](docs/agents.md#several-accounts) has the rest: shared sessions, prepaid credits, what is known of a quota.
 
-With the `claude`, `codex` and `opencode` adapters tjorch continues a session while it is warm and small
+With the `claude`, `codex` and `opencode` adapters TJorch continues a session while it is warm and small
 (under 30 minutes and 60,000 tokens of context by default) and starts fresh otherwise, shows the output as it
 happens, and records tokens and what is known of the quota. The adapter `acp` runs every agent that speaks the
 [Agent Client Protocol](https://agentclientprotocol.com). Any other CLI that can run shell commands works with
 the generic adapter.
 
-`tjorch agents` says which agents are installed, logged in and usable, and what to write for others. tjorch
+`tjorch agents` says which agents are installed, logged in and usable, and what to write for others. TJorch
 never logs in for you: subscriptions are used through the program their provider allows.
 [docs/agents.md](docs/agents.md) says which that is.
 
@@ -152,6 +183,7 @@ budget is a question to you; it never ends a task. `tjorch pause "<reason>"` let
 `model` or `space` tells them apart, `--by day,project` for each day. `tjorch quotas` shows how much of each
 account's quota is used, when it starts anew, when that was measured, and which account a new task gets. The numbers
 come from the agents themselves, with each turn; an idle Codex account is asked through Codex now and then.
+`tjorch release <account>` lifts what holds an account: you have logged in again, paid, or bought more quota.
 
 ## Spaces and docks
 
@@ -170,12 +202,12 @@ A dock outside of the list is refused, for people and agents alike, and nobody b
 its tasks, questions and automations. This is a rule of the server, not a file permission: agents that run as
 one OS user can read whatever that user can.
 
-Docks come from [agentdock](https://github.com/TueJon/agentdock), which ships with tjorch; see
+Docks come from [agentdock](https://github.com/TueJon/agentdock), which ships with TJorch; see
 [docs/agentdock.md](docs/agentdock.md).
 
 ## Instructions
 
-Besides the dock, tjorch tells every agent three things: how a turn ends, a text for the whole installation,
+Besides the dock, TJorch tells every agent three things: how a turn ends, a text for the whole installation,
 and a text of the space. What an agent may do without asking belongs there.
 
 ```sh
@@ -198,7 +230,9 @@ tjorch task new "Rename the field" --writes ../api --writes ../web
 ```
 
 A checkout is locked for its task from the first turn until the task is finished, so that nobody builds on
-half-done work. Tasks with `--worktree` get a git worktree of their own and work side by side.
+half-done work. Tasks with `--worktree` get a git worktree of their own and work side by side;
+`tjorch space update <id> --worktree` makes that the default of a space. `tjorch locks` shows who keeps a checkout
+and who waits for it.
 
 ## Take over
 
@@ -250,45 +284,19 @@ Webhooks signed as GitHub does it (`X-Hub-Signature-256`) work as they are.
 
 ## Plugins
 
-```js
-// ~/.tjorch/ci.mjs
-export default {
-  name: "ci",
-  apiVersion: 2,
-  register(api) {
-    // A condition tasks can wait on: tjorch turn wait "CI" --check ci:run --arg pr=12 --until +2h
-    api.checks.register("run", {
-      async poll({ pr }) {
-        const run = await (await fetch(`${api.config.url}/pulls/${pr}/ci`)).json();
-        return { done: run.finished, evidence: { conclusion: run.conclusion, url: run.url } };
-      },
-    });
-    // Every event in order. If this throws, the same event comes again.
-    api.onEvent(async (event) => {
-      if (event.kind !== "decision.asked") return;
-      const { title, person } = event.payload.decision;
-      const res = await fetch(api.config.webhook, { method: "POST", body: `${person}: ${title}` });
-      if (!res.ok) throw new Error(`the webhook answered ${res.status}`);
-    });
-  },
-};
+A plugin adds what only your surroundings know: a condition tasks can wait for ("the build is through"), something that
+hears every event and passes questions on to a chat app, events that start automations, a login, the choice of accounts, agents. It is a
+folder with a manifest and one module in TypeScript or JavaScript:
+
+```sh
+tjorch plugin check ./examples/first-plugin   # reads the manifest and says what is missing; runs nothing
+tjorch plugin add ./examples/first-plugin
+tjorch plugin list
 ```
 
-```toml
-plugins = ["./ci.mjs"]
-
-[plugin.ci]
-url = "https://ci.example.com"
-webhook = "https://example.com/hook"
-```
-
-A plugin can provide checks and agents, start automations (`api.automations.event`), choose the account a turn
-runs on, log people in, and use the task commands, also on behalf of a person it has verified. It depends on
-`@tjorch/plugin-api` only.
-
-To use one somewhere else, put it in a folder with a manifest and add it: `tjorch plugin add ./ci`. It runs
-inside the server, so it runs only after you added it, and only in the version you added. One that breaks is
-switched off with a reason and stops nothing else. See [docs/plugins.md](docs/plugins.md).
+A plugin runs inside the server and can do whatever it can. So it runs only after you added it, and only in the version you
+added. One that breaks is switched off with a reason and stops nothing else. [docs/plugins.md](docs/plugins.md) leads
+from an empty folder to a private plugin for a company.
 
 ## API
 
@@ -304,7 +312,7 @@ await tjorch.answer(items.map((d) => ({ decision: d.id, revision: d.revision, op
 for await (const event of tjorch.followEvents(cursor)) console.log(event.kind);
 ```
 
-Lists come in pages, and a stream that breaks off goes on where it was. Every write carries a request key, so
+`@tjorch/client` is not on npm yet; it lies in `packages/client`. Lists come in pages, and a stream that breaks off goes on where it was. Every write carries a request key, so
 a request repeated after a lost connection has its effect once.
 
 The web UI that comes along is small. `ui = "/srv/my-ui/dist"` in `config.toml` serves the built files of
@@ -314,8 +322,8 @@ again for everything else; a new build is there with the next visit. A page may 
 
 ## Access
 
-tjorch listens on `127.0.0.1`. The CLI uses the operator token in `~/.tjorch/operator-token`; whoever has it is
-you. To reach tjorch from elsewhere, put a proxy, VPN or tunnel with HTTPS in front and name the address:
+TJorch listens on `127.0.0.1`. The CLI uses the operator token in `~/.tjorch/operator-token`; whoever has it is
+you. To reach TJorch from elsewhere, put a proxy, VPN or tunnel with HTTPS in front and name the address:
 `publicUrls = ["https://tjorch.example.com"]`.
 
 Other people, and you without the token, log in with a password. `tjorch person invite kim` prints a link with
@@ -328,17 +336,23 @@ a session can type in it. Programs answer nothing.
 ## Data
 
 Everything lives in `~/.tjorch` (or `$TJORCH_HOME`): `tjorch.db`, `config.toml`, `operator-token`, the output
-of the turns, attachments, worktrees, the plugins you added, and the first dock if tjorch made it. agentdock
-keeps the list of docks in `~/.config/agentdock`. Back up the directory while the server is stopped.
+of the turns, attachments, worktrees, the plugins you added, and the first dock if TJorch made it. agentdock
+keeps the list of docks in `~/.config/agentdock`. Nothing of that is deleted unless you say so (`keepFilesDays`,
+`keepEventsDays`). The server copies its database once a day into `backups/`;
+`tjorch backup <file>` makes a copy at any time. What else to keep, and how to go back:
+[docs/operation.md](docs/operation.md#copies-of-the-database).
 
-## Development
+## More
 
-```sh
-pnpm install
-pnpm build
-pnpm typecheck
-pnpm test
-```
+| | |
+|---|---|
+| [docs/operation.md](docs/operation.md) | run it as a service, update, copy and restore, limits |
+| [docs/agents.md](docs/agents.md) | agents, logins, several accounts |
+| [docs/login.md](docs/login.md), [docs/separate-user.md](docs/separate-user.md) | other people, and a wall between agents and the server |
+| [docs/plugins.md](docs/plugins.md) | write a plugin |
+| [docs/agentdock.md](docs/agentdock.md) | how docks are used |
+| [DESIGN.md](DESIGN.md) | the model and the reasons; [docs/requirements.md](docs/requirements.md) says what is tested |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | set up, test, change |
 
 ## License
 

@@ -39,7 +39,11 @@ function random(seed: number) {
   return { next, chance, pick, int: (from: number, to: number) => from + Math.floor(next() * (to - from + 1)) };
 }
 
-class Injected extends Error {}
+class Injected extends Error {
+  // What SQLite says when the disk does not answer: no record is to blame.
+  code = "ERR_SQLITE_ERROR";
+  errcode = 10;
+}
 
 /** An engine that can die, as a server does, and whose database sometimes refuses a write. */
 class MortalEngine extends Engine {
@@ -240,11 +244,16 @@ class World {
       return;
     }
     if (easy) {
-      this.tryTo(`agent ${agent.taskId} done`, () => engine.endWith(agent.turnId, agent.token, { kind: "done", result: "r" }));
+      this.tryTo(`agent ${agent.taskId} done`, () => engine.endWith(agent.turnId, agent.token, { kind: "done", result: "r", childrenGoOn: "they can" }));
       return agent.exit({ exit: "ok" });
     }
     if (r.chance(0.25)) return void this.tryTo(`agent ${agent.taskId} creates a child`, () => engine.createChildTask(agent.turnId, agent.token, { goal: "part", ...(r.chance(0.4) ? { writes: [] } : {}) }));
     const task = () => r.pick(this.ids("select id from tasks"));
+    if (r.chance(0.1)) {
+      const [id, text] = [task(), `M${this.messages.size + 1}.`];
+      const m = this.tryTo(`agent ${agent.taskId} tells ${id} ${text}`, () => engine.tell(agent.turnId, agent.token, id, text));
+      return void (m && this.messages.set(m.id, text));
+    }
     const hasChildren = engine.one("select 1 from tasks where parent_id = ? and finished_at is null", agent.taskId) !== undefined;
     // A deadline that passes while the child is being started is worth more than most things that can happen.
     const forChildren = (): EndTurn => ({ kind: "wait", reason: "w", forChildren: true, ...(r.chance(0.7) ? { until: new Date(Date.now() + r.int(5, 60) * SECOND).toISOString() } : {}) });
@@ -252,7 +261,7 @@ class World {
       () => this.question(),
       () => this.question(),
       () => this.question(),
-      () => ({ kind: "done", result: "r" }),
+      () => ({ kind: "done", result: "r", ...(r.chance(0.7) ? { childrenGoOn: "they can" } : {}) }),
       () => ({ kind: "wait", reason: "w", until: new Date(Date.now() + r.int(1, 300) * 60 * SECOND).toISOString() }),
       () => ({ kind: "wait", reason: "w", forTask: task() }),
       forChildren,
@@ -265,7 +274,7 @@ class World {
     if (r.chance(0.1)) return; // it goes on for a while
     const outcome = r.chance(0.75)
       ? { exit: "ok" as const }
-      : { exit: "failed" as const, failure: r.pick([{ kind: "error" }, { kind: "transient" }, { kind: "killed", signal: "SIGKILL" }, { kind: "quota", resetAt: new Date(Date.now() + HOUR).toISOString() }, { kind: "quota", resetAt: null }] as const) };
+      : { exit: "failed" as const, failure: r.pick([{ kind: "error" }, { kind: "transient" }, { kind: "account" }, { kind: "killed", signal: "SIGKILL" }, { kind: "quota", resetAt: new Date(Date.now() + HOUR).toISOString() }, { kind: "quota", resetAt: null }] as const) };
     this.note(`agent ${agent.taskId} exits: ${outcome.exit} ${"failure" in outcome ? outcome.failure!.kind : ""}`);
     agent.exit(outcome);
   }
@@ -304,7 +313,7 @@ class World {
       [4, () => { const d = engine.getDecision(one("select id from decisions where answer is not null order by id desc limit 3")); return this.tryTo(`take back ${d.id}`, () => decisions.takeBack([{ decision: d.id, revision: r.chance(0.8) ? d.revision : d.revision - 1 }], person(d.person))); }],
       [3, () => { const d = engine.getDecision(one("select id from decisions where closed_at is null")); return this.tryTo(`snooze ${d.id}`, () => decisions.snooze([d.id], r.pick([{ until: new Date(Date.now() + HOUR).toISOString() }, { forTask: task() }, { check: { name: "test:it", args: { n: 1 } } }]), person(d.person))); }],
       [2, () => { const id = one("select id from decisions where closed_at is null"); return this.tryTo(`revise ${id}`, () => decisions.revise(id, r.pick([{ details: "e" }, { person: r.pick(["jo", "kim"]) }]), who())); }],
-      [5, () => { const text = `M${this.messages.size + 1}.`; const id = task(); const m = this.tryTo(`message ${text} to ${id}`, () => engine.message(id, text, r.pick([PEOPLE.jo, service("bot")]), r.pick([0, 8, 60]))); if (m) this.messages.set(m.id, text); }],
+      [5, () => { const text = `M${this.messages.size + 1}.`; const id = task(); const m = this.tryTo(`message ${text} to ${id}`, () => engine.message(id, text, r.pick([PEOPLE.jo, service("bot")]), { holdSeconds: r.pick([0, 8, 60]) })); if (m) this.messages.set(m.id, text); }],
       [1, () => { const m = engine.getMessage(one("select id from messages order by id desc limit 5")); return this.tryTo(`cancel ${m.id}`, () => engine.cancelMessage(m.id, m.from)) && this.messages.delete(m.id); }],
       [3, () => { const id = task(); return this.tryTo(`take over ${id}`, () => engine.takeOver(id, r.pick(["now", "after_turn"]), PEOPLE.jo)); }],
       [4, () => { const id = one("select task_id id from waits where kind = 'takeover' and closed_at is null"); return this.tryTo(`hand back ${id}`, () => engine.handBack(id, "n", PEOPLE.jo)); }],
@@ -312,7 +321,7 @@ class World {
       [1, () => { const id = task(); return this.tryTo(`resume ${id}`, () => engine.resume(id, who())); }],
       [2, () => { const id = task(); return this.tryTo(`stop ${id}`, () => engine.stop(id, who())); }],
       [2, () => { const id = task(); return this.tryTo(`restart ${id}`, () => engine.restart(id, who())); }],
-      [1, () => { const id = task(); return this.tryTo(`close ${id}`, () => engine.close(id, null, who())); }],
+      [1, () => { const id = task(); return this.tryTo(`close ${id}`, () => engine.close(id, null, who(), r.pick([undefined, "close", "keep"]))); }],
       [1, () => { const id = one("select id from tasks where finished_at is not null"); return this.tryTo(`reopen ${id}`, () => { const text = `M${this.messages.size + 1}.`; engine.reopen(id, text, who()); this.messages.set(this.ids("select max(id) id from messages")[0]!, text); }); }],
       // An answer with a premise hangs on a check for a moment. That is when things have to go wrong.
       [

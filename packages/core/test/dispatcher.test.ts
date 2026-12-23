@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -52,7 +52,7 @@ describe("dispatcher", () => {
     await until(() => order().length === 2, "two starts");
     expect(order().sort()).toEqual([`start ${one.id}`, `start ${other.id}`]);
     await until(() => engine.getTask(two.id).blocked !== null, "the reason");
-    expect(engine.getTask(two.id)).toMatchObject({ state: "queued", blocked: `task ${one.id} is working in ${one.dock}` });
+    expect(engine.getTask(two.id)).toMatchObject({ state: "queued", blocked: expect.stringContaining(`task ${one.id} is working in ${one.dock} since 20`) });
     finish(one.id);
     await until(() => order().includes(`start ${two.id}`), "the second task in the same checkout");
     expect(engine.getTask(two.id).blocked).toBeNull();
@@ -98,6 +98,23 @@ describe("dispatcher", () => {
     expect(d.activeTurns).toBe(0);
   });
 
+  it("goes on with everything else when a record cannot be read, and gives that task to a person", async () => {
+    const { engine, make, create, order } = setup();
+    const [broken, asking, healthy] = [create("a"), create("b"), create("c")];
+    const c = engine.claim(asking.id, { adapter: "generic", account: "a", cwd: "/" })!;
+    engine.endWith(c.turn.id, c.token, { kind: "ask", notes: "n", decision: { title: "Go on?", background: "Why now." } });
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    engine.decisions.answer([{ decision: 1, revision: 1, text: "yes" }], jo, 60);
+    engine.run("update decisions set answer = '{oops', effective_at = '2020-01-01'");
+    engine.run("update tasks set writes = '{oops' where id = ?", broken.id);
+    await make().start();
+    await until(() => order().includes(`start ${healthy.id}`), "the healthy task");
+    expect(engine.activeWait(broken.id)).toMatchObject({ kind: "person", reason: expect.stringContaining("its record could not be read: tasks.writes was {oops.") });
+    expect(engine.activeWait(asking.id)).toMatchObject({ kind: "person", reason: expect.stringContaining("decisions.answer was {oops.") });
+    expect(engine.lists.tasks({}, {}).items).toHaveLength(3);
+    expect(engine.events().filter((e) => e.kind === "record.mended").map((e) => e.payload)).toContainEqual({ table: "tasks", id: broken.id, column: "writes", was: "{oops" });
+  });
+
   it("ends agents left by a crashed server before it recovers their turns", async () => {
     const { engine, make, create } = setup();
     const task = create("a");
@@ -125,7 +142,7 @@ describe("trouble in the dispatcher itself", () => {
     await sleep(100);
     expect(engine.getTurn(claim.turn.id).endedAt).toBeNull();
     expect(engine.getTask(task.id)).toMatchObject({ state: "running", blocked: "its last turn ended with the server, but not all it started: the running processes cannot be listed: no ps" });
-    expect(engine.getTask(same.id).blocked).toBe(`task ${task.id} is working in ${task.dock}`);
+    expect(engine.getTask(same.id).blocked).toContain(`task ${task.id} is working in ${task.dock}`);
     expect(engine.leftoverMarkers()).toContain(claim.marker);
     answer = () => ({ killed: 1, left: [] });
     await until(() => engine.getTurn(claim.turn.id).endedAt !== null, "the recovery");
@@ -195,6 +212,22 @@ describe("locks", () => {
     await until(() => order().includes(`start ${two.id}`), "the task with both");
   });
 
+  it("can be looked up: who keeps one, since when, and who waits for it", () => {
+    const { engine, create, ws } = setup();
+    const [holder, next, apart] = [create("same"), create("same"), create("other")];
+    const before = new Date().toISOString();
+    for (const task of [holder, next, apart]) engine.lockCheckouts(engine.getTask(task.id));
+    const [lock, other] = engine.locks();
+    expect(lock).toMatchObject({ path: ws("same"), task: { id: holder.id, title: "g", state: "queued" }, waiting: [next.id] });
+    expect(lock!.since >= before && lock!.since <= new Date().toISOString()).toBe(true);
+    expect(other).toMatchObject({ path: ws("other"), waiting: [] });
+    expect(engine.locks({ task: holder.id })).toEqual([lock]);
+    expect(engine.locks({ spaces: [] })).toEqual([]);
+    expect(engine.getTask(next.id).blocked).toBe(`task ${holder.id} is working in ${ws("same")} since ${lock!.since}`);
+    engine.close(holder.id, null, jo);
+    expect(engine.locks({ task: holder.id })).toEqual([]);
+  });
+
   it("let those in whom the holder waits for, and the holder comes first again when it is woken", () => {
     const { engine, create } = setup();
     const parent = create("same");
@@ -237,7 +270,7 @@ describe("one writer per checkout", () => {
     await until(() => engine.one("select 1 from locks where admitted = 1") !== undefined, "the child being prepared");
     engine.run("update waits set until = '2020-01-01' where task_id = ?", parent.id);
     await until(() => engine.getTask(parent.id).blocked !== null, "the parent to be woken by its deadline");
-    expect(engine.getTask(parent.id)).toMatchObject({ state: "queued", blocked: `task ${child.id} is working in ${ws("repo")}` });
+    expect(engine.getTask(parent.id)).toMatchObject({ state: "queued", blocked: expect.stringContaining(`task ${child.id} is working in ${ws("repo")}`) });
     expect(engine.claim(parent.id, { adapter: "generic", account: "a", cwd: "/" })).toBeNull(); // whoever asks
     release();
     await until(() => started.length === 1, "the start");
@@ -370,7 +403,7 @@ describe("docks", () => {
     await make({ maxParallel: 2, answerTimeoutMs: 80 }).start();
     await until(() => order().includes(`start ${fine.id}`), "the task behind the two that hang");
     expect(engine.activeWait(one.id)!.reason).toBe("could not start: agentdock (open) did not answer within 0.08 seconds");
-    expect(engine.activeWait(two.id)!.kind).toBe("person");
+    await until(() => engine.activeWait(two.id)?.kind === "person", "the second one that hangs");
   });
 
   it("does not start an agent whose turn was stopped while its command was being prepared", async () => {
@@ -425,10 +458,36 @@ describe("worktrees", () => {
     expect(checkout).toMatchObject({ checkout: repo, path: join(root, "worktrees", `task-${one.id}`, "repo"), branch: `tjorch/task-${one.id}` });
     expect(engine.currentSession(one.id)!.cwd).toBe(join(checkout!.path, "api")); // the same place, in the worktree
     expect(renderBrief(engine.briefData(engine.activeTurn(one.id)!.id), checkouts.of(one))).toContain(`- ${checkout!.path}, your own worktree of ${repo} on the branch tjorch/task-${one.id}`);
+    git("-C", checkout!.path, "commit", "-q", "--allow-empty", "-m", "the work");
     finish(one.id);
     await until(() => !existsSync(checkout!.path), "the release");
-    expect(git("branch", "--list", "tjorch/*")).toContain(`tjorch/task-${one.id}`);
+    expect(git("branch", "--list", "tjorch/*")).toContain(`tjorch/task-${one.id}`); // it is nowhere else yet
     finish(two.id);
+    await until(() => !git("branch", "--list", "tjorch/*").includes(`tjorch/task-${two.id}`), "the end of a branch without work of its own");
+  });
+
+  it("and their branches go later as well, once the work is committed and merged", async () => {
+    const { engine, repo, git, create, make, checkouts, prepare } = repository();
+    const [merged, open, dirty] = [create(), create(), create()];
+    for (const task of [merged, open, dirty]) {
+      const { path } = await prepare(task);
+      git("-C", path, "commit", "-q", "--allow-empty", "-m", `work of ${task.id}`);
+    }
+    const { path } = checkouts.of(dirty)[0]!;
+    writeFileSync(join(path, "new.txt"), "not committed");
+    for (const task of [merged, open, dirty]) engine.close(task.id, null, jo);
+    git("merge", "-q", "--no-edit", `tjorch/task-${merged.id}`, `tjorch/task-${dirty.id}`);
+    const dispatcher = make();
+    const branches = () => git("branch", "--list", "--format=%(refname:short)", "tjorch/*").split("\n");
+    await dispatcher.tidy();
+    expect(branches()).toEqual([`tjorch/task-${open.id}`, `tjorch/task-${dirty.id}`]);
+    expect(await dispatcher.leftWorktrees()).toEqual([{ task: { id: dirty.id, title: "g" }, path, branch: `tjorch/task-${dirty.id}`, uncommitted: 1 }]);
+    expect(await dispatcher.leftWorktrees(["somewhere else"])).toEqual([]);
+    rmSync(join(path, "new.txt"));
+    await dispatcher.tidy();
+    expect(await dispatcher.leftWorktrees()).toEqual([]);
+    expect(branches()).toEqual([`tjorch/task-${open.id}`]);
+    expect(existsSync(repo)).toBe(true);
   });
 
   it("start from the default branch, the parent's branch or a named base, never from what happens to be checked out", async () => {
@@ -446,6 +505,34 @@ describe("worktrees", () => {
     await prepare(named);
     expect(subject(named)).toBe("half-done experiment");
     await expect(prepare(create({}, "nope"))).rejects.toThrow(/no branch or commit "nope"/);
+  });
+
+  it("start from what is at the remote now; if it cannot be reached, the agent is told", async () => {
+    const { git, create, checkouts, repo, root, engine } = repository();
+    const remote = join(root, "remote.git");
+    git("clone", "-q", "--bare", repo, remote), git("remote", "add", "origin", remote), git("fetch", "-q", "origin");
+    git("commit", "-q", "--allow-empty", "-m", "news"), git("push", "-q", remote, "main"), git("reset", "-q", "--hard", "HEAD~1");
+    const subject = (task: Task) => git("log", "-1", "--format=%s", `tjorch/task-${task.id}`);
+    const brief = (task: Task, from = checkouts) => renderBrief(engine.briefData(engine.claim(task.id, { adapter: "a", account: "a", cwd: "/" })!.turn.id), from.of(task));
+    const [one, two] = [create(), create()];
+    await Promise.all([checkouts.prepare(one), checkouts.prepare(two)]);
+    expect([subject(one), subject(two)]).toEqual(["news", "news"]);
+    expect(brief(one)).not.toContain("could not be fetched");
+    git("remote", "set-url", "origin", join(root, "gone.git"));
+    const three = create();
+    await checkouts.prepare(three);
+    expect(subject(three)).toBe("news");
+    expect(brief(three)).toMatch(/What is new at origin could not be fetched \(fatal: .*gone\.git.*\), so it may start from an old state/);
+    // A remote that does not answer is not waited for.
+    git("remote", "set-url", "origin", "ext::sleep 60"), git("config", "protocol.ext.allow", "always");
+    const impatient = new Checkouts(join(root, "worktrees"), 200);
+    const four = create();
+    await impatient.prepare(four);
+    expect(brief(four, impatient)).toContain("could not be fetched (no answer within 0.2 seconds)");
+    // A child starts from its parent's branch, for which nothing has to be fetched.
+    const child = create({ parentId: one.id });
+    await impatient.prepare(child);
+    expect(impatient.of(child)[0]!.outdated).toBeNull();
   });
 
   it("are not taken for a task's own just because the directory has the right name", async () => {

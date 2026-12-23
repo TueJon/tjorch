@@ -5,8 +5,8 @@ import { belongs, client, inTurn, needId, needText, out, parseTime, readArgs, re
 
 export const TURN_HELP = `Inside a turn. End it with exactly one of these; the first one counts. All but \`done\` also need
 --notes "<what is done, what is left>", unless you saved a checkpoint in this turn:
-  tjorch turn done "<what is different now>" [--details "<the rest>"]
-                                               the goal is reached
+  tjorch turn done "<what is different now>" [--details "<the rest>"] [--children-go-on "<why>"]
+                                               the goal is reached; the last one only if child tasks are not finished
   tjorch turn ask "<question>?" --background "<what this is about and why it comes now>"
         [--recommend "<option>: <what happens then>" --option "<other>: <what happens then>" …]
         [--details "<everything else: hashes, paths, commands, risks, what you did so far>"]
@@ -26,8 +26,11 @@ export const TURN_HELP = `Inside a turn. End it with exactly one of these; the f
 
 While you work:
   tjorch turn checkpoint "<state and next steps>"   saves your notes; does not end the turn
-  tjorch task new "<goal>" [--title <text>] [--agent <name>] [--model <name>] [--urgent] [--dock <id> …] [--read-only | --writes <dir> … [--worktree]]
+  tjorch task new "<goal>" [--title <text>] [--agent <name>] [--model <name>] [--urgent] [--dock <id> …] [--read-only | --writes <dir> … [--worktree | --in-place]]
                                                     creates a child task; it writes where you do and has your docks unless you say otherwise
+
+  tjorch turn tell <task id> "<text>"               a message to another task of the same tree or space: read in its next
+                                                    turn, or at once if it waits for this very task
 
   tjorch turn attach <file>                         keeps a file with the task, for the person or as evidence
   tjorch turn fetch <id> [<path>]                   writes a file somebody gave you, if you cannot read it where it lies
@@ -59,15 +62,17 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       title: { type: "string" },
       state: { type: "string" },
       notes: { type: "string" },
+      "children-go-on": { type: "string" },
       arg: { type: "string", multiple: true },
     },
     {
-      done: [1, "details", "notes"],
+      done: [1, "details", "children-go-on", "notes"],
       ask: [1, "background", "recommend", "option", "details", "until", "evidence", "diff", "premise", "arg", "notes"],
       wait: [1, "until", "for-task", "for-children", "check", "arg", "notes"],
       stuck: [1, "notes"],
       fresh: [1],
       checkpoint: [1],
+      tell: [2],
       attach: [1],
       fetch: [2],
       link: [2, "url", "title", "state"],
@@ -92,6 +97,11 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
   if (command === "link") {
     const { reference } = await turn.link({ kind: needText(positionals[0], "a kind, such as pull_request"), id: needText(positionals[1], "an id, such as acme/web#12"), url: values.url, title: values.title, state: values.state });
     out(`this task is about ${reference.kind} ${reference.id}`);
+    return 0;
+  }
+  if (command === "tell") {
+    const { effect } = await turn.tell(needId(positionals[0]), needText(positionals[1], "a message"));
+    out(effect);
     return 0;
   }
   const text = needText(positionals[0], "a text argument");
@@ -133,7 +143,7 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       ending = { kind: "stuck", reason: text };
       break;
     case "done":
-      ending = { kind: "done", result: values.details ? `${text}\n\n${values.details}` : text };
+      ending = { kind: "done", result: values.details ? `${text}\n\n${values.details}` : text, childrenGoOn: values["children-go-on"] };
       break;
     default:
       process.stderr.write(`tjorch: unknown command "turn ${command}"\n${TURN_HELP}`);

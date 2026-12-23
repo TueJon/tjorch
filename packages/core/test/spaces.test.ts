@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,6 +93,22 @@ describe("a space", () => {
     expect(() => engine.spaces.create({ title: "Mine", dock: "team" }, jo)).toThrow('no space of yours reaches the dock "team"; ann can give it to a space');
     team();
     expect(engine.spaces.create({ title: "Mine", dock: "team", docks: [{ id: "home" }] }, jo)).toMatchObject({ dock: "team", docks: [{ id: "home", attach: "always" }], members: ["jo"] });
+  });
+
+  it("can give its tasks a worktree of their own, unless they say otherwise", () => {
+    const { engine, known, team, create } = setup();
+    execFileSync("git", ["init", "-q"], { cwd: known[1]!.directory });
+    const lab = known[2]!.directory; // no git there
+    const writes = (input?: object) => create({ space: "team", writes: input && [input] }).writes;
+    const repo = { directory: known[1]!.directory, base: null };
+    team();
+    expect(writes()).toEqual([{ ...repo, worktree: false }]);
+    expect(engine.spaces.update("team", { revision: 1, worktree: true }, jo).worktree).toBe(true);
+    expect(writes()).toEqual([{ ...repo, worktree: true }]);
+    expect(writes({ directory: ".", base: "main" })).toEqual([{ ...repo, base: "main", worktree: true }]);
+    expect(writes({ directory: ".", worktree: false })).toEqual([{ ...repo, worktree: false }]);
+    expect(writes({ directory: lab })).toEqual([{ directory: lab, worktree: false, base: null }]);
+    expect(new Automations(engine).create({ goal: "g", space: "team" }, jo).writes).toEqual([{ ...repo, worktree: true }]);
   });
 
   it("refuses docks that are not there, cannot be attached or are named twice", () => {

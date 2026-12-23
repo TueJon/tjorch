@@ -1,10 +1,10 @@
 // Lists, search, references, attachments and evidence: what an app shows.
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { TjorchClient, type EndTurn, type NewTask, type Page, type PageQuery } from "@tjorch/client";
-import { person, renderBrief, service } from "@tjorch/core";
+import { forgetFiles, person, renderBrief, service } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
 
@@ -300,6 +300,28 @@ describe("evidence", () => {
 });
 
 describe("housekeeping", () => {
+  it("removes output and attachments some time after the end of their task, and nothing else", async () => {
+    const { engine, home } = await start();
+    const files = { turns: join(home, "turns"), attachments: join(home, "attachments") };
+    const [old, fresh, open] = ["old", "fresh", "open"].map((goal) => {
+      const task = engine.createTask({ goal, agent: "a", writes: [] }, jo);
+      const turn = engine.claim(task.id, { adapter: "a", account: "a", cwd: "/" })!.turn;
+      mkdirSync(files.turns, { recursive: true });
+      writeFileSync(join(files.turns, `${turn.id}.jsonl`), "{}\n");
+      const attachment = engine.attachments.add(task.id, { name: "a.txt", data: Buffer.from("x") }, jo);
+      engine.endTurn(turn.id, { exit: "stopped" });
+      if (goal !== "open") engine.close(task.id, null, jo);
+      return { task, output: join(files.turns, `${turn.id}.jsonl`), attachment, there: () => [existsSync(join(files.turns, `${turn.id}.jsonl`)), engine.attachments.exists(attachment)] };
+    });
+    writeFileSync(join(files.turns, "notes.txt"), "somebody's own");
+    engine.run("update tasks set finished_at = '2020-01-01T00:00:00.000Z' where id = ?", old!.task.id);
+    expect(await forgetFiles(engine, files, 30)).toBe(2);
+    expect([old!.there(), fresh!.there(), open!.there()]).toEqual([[false, false], [true, true], [true, true]]);
+    expect(existsSync(join(files.turns, "notes.txt"))).toBe(true);
+    expect(engine.attachments.of(old!.task.id)).toEqual([old!.attachment]); // that there was one can still be read
+    expect(await forgetFiles(engine, files, 30)).toBe(0);
+  });
+
   it("forgets request keys after a month, and events only when told to", async () => {
     const { engine } = await start();
     engine.run("insert into receipts values ('person:jo', 'old', 'f', 'null', '2020-01-01T00:00:00Z')");

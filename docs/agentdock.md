@@ -1,8 +1,8 @@
-# tjorch and agentdock
+# TJorch and agentdock
 
 [agentdock](https://github.com/TueJon/agentdock) keeps the instructions, skills, hooks and tools of
-several workspaces ("docks") apart and lets one session attach others. Every tjorch task starts in a dock.
-agentdock works without tjorch, and tjorch knows nothing about docks beyond what this page lists.
+several workspaces ("docks") apart and lets one session attach others. Every TJorch task starts in a dock.
+agentdock works without TJorch, and TJorch knows nothing about docks beyond what this page lists.
 
 ## What ships
 
@@ -10,7 +10,7 @@ agentdock works without tjorch, and tjorch knows nothing about docks beyond what
 install but Python 3.9 or newer. A `dock` that is installed beside it uses the same registry, and agents find
 the copy as `dock` on their PATH. To update: replace the directory, change `AGENTDOCK_VERSION`, run the tests.
 
-tjorch reads the registry (`$AGENTDOCK_REGISTRY`, or `~/.config/agentdock/registry.json`) and each dock's
+TJorch reads the registry (`$AGENTDOCK_REGISTRY`, or `~/.config/agentdock/registry.json`) and each dock's
 `agentdock.json`, because no command prints them for programs yet. It writes neither. Only where there is no
 dock at all, the first start makes one with `dock init` and `dock link`.
 
@@ -18,29 +18,29 @@ dock at all, the first start makes one with `dock init` and `dock link`.
 
 Everything goes through agentdock's own command:
 
-| tjorch needs | It calls |
+| TJorch needs | It calls |
 |---|---|
 | Can this dock be used here? | `dock run <id> [--with <id>]… [--with-mcp] --dry-run`: exit code, and stderr as the reason |
 | A headless turn | `dock run <id> [--with <id>]… [--with-mcp] --agent claude -- -p … --resume <id>` |
 | A terminal | the same with the arguments for a person |
 
-- `dock run` replaces itself with the agent, so tjorch still supervises the agent's own process.
+- `dock run` replaces itself with the agent, so TJorch still supervises the agent's own process.
 - `AGENTDOCK_SESSION_ID` is `tjorch-<session>`: one agentdock session per agent session, for turns and
   terminals alike. Headless turns also get `AGENTDOCK_TIME_DISABLED=1`.
 - `--with` attaches docks, with their MCP servers. agentdock can do that for `claude` and `codex`; for other
   agents the brief says where the attached docks lie.
 - A dock another space attaches needs `attach` set to `read` or `full` (`dock link <id> <path> --attach full`).
-- The checkouts a task writes are tjorch's business and are named by their full path.
+- The checkouts a task writes are TJorch's business and are named by their full path.
 - `AGENTDOCK_REGISTRY` is passed on to every agent. For other variables of agentdock, such as
   `AGENTDOCK_STATE_DIR`, add `passEnv = ["AGENTDOCK_*"]` to `config.toml`.
 
 ## What agentdock should add
 
-In the order of how much each would remove from tjorch or make possible:
+In the order of how much each would remove from TJorch or make possible:
 
 1. **`dock tree --json`**, or `dock inspect [<id>] --json`: per dock `id`, `title`, `path`, `parent`,
    `attach`, `inherit`, `launch`, and `usable` with a `reason` (missing checkout, other host). `dock tree`
-   prints for people: a path with a space cannot be told from what follows it. Until then tjorch reads
+   prints for people: a path with a space cannot be told from what follows it. Until then TJorch reads
    agentdock's files itself, and `--dry-run` stands in for a check.
 2. **`dock run --unattended`**: a profile for sessions nobody watches. It should keep inherited rules,
    attachments and MCP servers, record no time, and tell hook providers that there is no person

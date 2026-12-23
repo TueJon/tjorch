@@ -65,7 +65,7 @@ describe("instructions", () => {
     const { engine, create, turn } = setup();
     const task = create("Repair the login");
     turn(task.id, { kind: "stuck", reason: "no access" });
-    engine.message(task.id, "the password is changed", jo, 0);
+    engine.message(task.id, "the password is changed", jo, { holdSeconds: 0 });
     const brief = renderBrief(engine.briefPreview({ task: task.id }));
     for (const part of ["Turn 2.", "## Goal\nRepair the login", "the password is changed"]) expect(brief).toContain(part);
     expect(engine.getTask(task.id).notes === null || brief.includes(engine.getTask(task.id).notes!)).toBe(true);

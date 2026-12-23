@@ -95,6 +95,31 @@ describe("API v1", () => {
     await expect(api.createTask({ goal: "g", agent: "slow", writes: [{ directory: "/does/not/exist" }] })).rejects.toBeInstanceOf(TjorchError);
   });
 
+  it("shows an account that does not work, and lets a person open it again", async () => {
+    const { api, server, create, go } = await start();
+    const task = await create();
+    await until(() => server.engine.activeTurn(task.id) !== null, "the turn");
+    const turn = server.engine.activeTurn(task.id)!;
+    server.engine.endTurn(turn.id, { exit: "failed", failure: { kind: "account" }, diagnostic: "token revoked" });
+    expect((await api.status()).accounts).toMatchObject([{ name: "slow", trouble: { text: "token revoked" } }]);
+    go();
+    await until(() => !!server.engine.getTask(task.id).blocked, "the reason why it does not start");
+    expect((await api.releaseAccount("slow")).account).toMatchObject({ name: "slow", trouble: null, heldUntil: null });
+    await until(() => server.engine.listTurns(task.id).length === 2, "the next turn");
+    await expect(api.releaseAccount("slow")).rejects.toMatchObject({ code: "invalid_state" });
+  });
+
+  it("shows the tasks again after one that cannot be read", async () => {
+    const { api, server, raw, create } = await start();
+    const [one, two] = [await create("one"), await create("two")];
+    for (const { id } of [one, two]) await api.taskCommand(id, { command: "close", reason: "enough" });
+    await until(async () => (await api.tasks({ state: "closed" })).items.length === 2, "both closed");
+    server.engine.run("update tasks set closed = '{oops' where id = ?", one.id);
+    expect((await raw("GET", "/tasks?state=closed")).status).toBe(500);
+    expect((await api.tasks({ state: "closed" })).items.map((t) => t.id)).toEqual([two.id, one.id]);
+    expect((await raw("POST", "/tasks", { body: undefined, headers: { "idempotency-key": "k" } })).status).toBe(400);
+  });
+
   it("answers many decisions in one call with a result per item", async () => {
     const { api, server, create, ask, go } = await start({ maxParallel: 3 });
     const tasks = [await create("a"), await create("b"), await create("c")];
@@ -201,7 +226,11 @@ describe("API v1", () => {
     await expect(agent.createTask({ goal: "part", agent: "nope" })).rejects.toThrow(/no agent named "nope"/);
     const wrong = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token: "guess" });
     for (const attempt of [wrong.checkpoint("x"), wrong.end({ kind: "done", result: "x" }), wrong.createTask({ goal: "x" }), wrong.link({ kind: "k", id: "i" }), wrong.attach({ name: "a", data: "eA==" })]) await expect(attempt).rejects.toMatchObject({ status: 403 });
-    await agent.end({ kind: "done", result: "ok" });
+    const other = await api.createTask({ goal: "elsewhere", writes: [] });
+    expect(await agent.tell(other.task.id, "the interface is there")).toMatchObject({ message: { from: { kind: "agent", id: String(task.id) } }, effect: "the agent reads it in the next turn" });
+    await expect(api.taskCommand(task.id, { command: "close" })).rejects.toMatchObject({ code: "unfinished_children", status: 409 });
+    await expect(agent.end({ kind: "done", result: "ok" })).rejects.toThrow(/a task created from this one is not finished/);
+    await agent.end({ kind: "done", result: "ok", childrenGoOn: "it is not needed for this" });
     server.engine.endTurn(turn.id, { exit: "ok" });
     await expect(agent.checkpoint("too late")).rejects.toMatchObject({ status: 409 });
     void api, go();

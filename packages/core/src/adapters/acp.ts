@@ -20,6 +20,7 @@ const AUTH_REQUIRED = -32000;
 const NOT_FOUND = -32601;
 
 class Conversation implements OutputParser {
+  readonly logsApart = true;
   nativeId: string | null = null;
   /**
    * Never known. The `usage` some agents add to their answer is, by the protocol's own account of it, the tokens of
@@ -158,6 +159,7 @@ class Conversation implements OutputParser {
   private explain({ code, message, data }: Json): string {
     const detail = typeof data === "string" ? data : (data?.details ?? data?.message);
     const text = `${message ?? "the agent reported an error"}${detail ? `: ${detail}` : ""}`;
+    if (code === AUTH_REQUIRED) this.failure = { kind: "account" };
     return code === AUTH_REQUIRED ? `the agent is not logged in (${text}); log in with its own program, \`tjorch agents\` says how` : text;
   }
 }

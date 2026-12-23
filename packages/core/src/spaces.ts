@@ -113,7 +113,7 @@ export class Spaces {
       if (!s.members.length) throw new CommandError("invalid_input", "a space needs at least one member, or nobody sees what is in it");
       const working = this.outsider(id, s.members);
       if (working) throw new CommandError("invalid_state", `unfinished tasks, open questions or automations here are ${working}'s; end them or hand them over first`);
-      this.engine.run("update spaces set title = ?, dock = ?, docks = ?, agent = ?, model = ?, language = ?, revision = revision + 1 where id = ?", s.title, s.dock, JSON.stringify(s.docks), s.agent, s.model, s.language, id);
+      this.engine.run("update spaces set title = ?, dock = ?, docks = ?, agent = ?, model = ?, language = ?, worktree = ?, revision = revision + 1 where id = ?", s.title, s.dock, JSON.stringify(s.docks), s.agent, s.model, s.language, s.worktree ? 1 : 0, id);
       this.setMembers(id, s.members);
       this.engine.emit(null, null, by, "space.changed", { space: id, change: "updated" });
       return this.get(id);
@@ -148,7 +148,7 @@ export class Spaces {
   private insert(input: NewSpace & { id: string }, owner: string | null, members: string[], by: Actor): Space {
     const { engine } = this;
     const s = this.validate({ ...input, members }, by, null, owner !== null);
-    engine.run("insert into spaces (id, title, owner, dock, docks, agent, model, language, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)", input.id, s.title, owner, s.dock, JSON.stringify(s.docks), s.agent, s.model, s.language, engine.stamp());
+    engine.run("insert into spaces (id, title, owner, dock, docks, agent, model, language, worktree, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", input.id, s.title, owner, s.dock, JSON.stringify(s.docks), s.agent, s.model, s.language, s.worktree ? 1 : 0, engine.stamp());
     this.setMembers(input.id, s.members);
     engine.emit(null, null, by, "space.changed", { space: input.id, change: "created" });
     return this.get(input.id);
@@ -187,7 +187,7 @@ export class Spaces {
     }
     if (input.model && !input.agent) fail("a model belongs to an agent; name both");
     const members = [...new Set((input.members ?? []).map((m) => m.trim()).filter(Boolean))].sort();
-    return { title: input.title.trim(), members, dock: input.dock, docks, agent: text(input.agent), model: text(input.model), language };
+    return { title: input.title.trim(), members, dock: input.dock, docks, agent: text(input.agent), model: text(input.model), language, worktree: input.worktree === true };
   }
 
   /** An id nobody has, close to a name. */

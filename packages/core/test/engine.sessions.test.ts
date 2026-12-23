@@ -284,9 +284,11 @@ describe("failures that are not the task's fault", () => {
   });
 
   it("try again after trouble at the provider: after 1, 5 and 15 minutes, then a person decides", () => {
-    const { engine, create, claim, clock } = setup();
+    const { engine, create, claim, clock, turn } = setup();
     const task = create();
     for (const minutes of [1, 5, 15]) {
+      // The provider answers others, or the account would be held and nobody asked.
+      turn(create("another", { writes: [] }).id, { kind: "done", result: "Fine." });
       engine.endTurn(claim(task.id).turn.id, { exit: "failed", failure: { kind: "transient" }, diagnostic: "overloaded" });
       const wait = engine.activeWait(task.id)!;
       expect(wait.kind).toBe("time");
@@ -294,6 +296,7 @@ describe("failures that are not the task's fault", () => {
       clock.advance(minutes * 60_000);
       engine.tick();
     }
+    turn(create("another", { writes: [] }).id, { kind: "done", result: "Fine." });
     engine.endTurn(claim(task.id).turn.id, { exit: "failed", failure: { kind: "transient" }, diagnostic: "overloaded" });
     expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "the turn failed: overloaded" });
   });

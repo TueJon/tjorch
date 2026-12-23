@@ -140,7 +140,9 @@ export type TurnExit = "ok" | "failed" | "stopped" | "interrupted";
 export type Failure =
   /** The account's quota is used up. The account is held until `resetAt`, or for half an hour if that is unknown, and the task goes on with another one, or on this one then. */
   | { kind: "quota"; resetAt: string | null }
-  /** The provider was overloaded or the connection broke. */
+  /** The provider refused the login or the bill. The account is held, and the task goes on with another one, or on this one once it works again. */
+  | { kind: "account" }
+  /** The provider was overloaded or the connection broke. After the third time in a row on an account that is held as well. */
   | { kind: "transient" }
   /** The server stopped during the turn: `planned` when it was asked to, otherwise it crashed. */
   | { kind: "restart"; planned: boolean }
@@ -209,6 +211,8 @@ export interface Decision {
   revision: number;
   /** Why the question came back although it had been answered. */
   changed: { at: string; evidence: unknown; answer: Answer } | null;
+  /** The latest answer to the same question, asked before by this task or another one of its automation. */
+  earlier: { decision: number; at: string; by: Actor; answer: string } | null;
   snooze: Snooze | null;
   answer: Answer | null;
   askedAt: string;
@@ -317,7 +321,7 @@ export type Ending =
   | { kind: "wait"; reason: string; until?: string; forTask?: number; forChildren?: boolean; check?: { name: string; args?: Record<string, unknown> } }
   | { kind: "stuck"; reason: string }
   /** The first line of the result says what is different now; what follows is for who wants to know more. */
-  | { kind: "done"; result: string };
+  | { kind: "done"; result: string; /** Why child tasks that are not finished go on without it. Needed if there are any. */ childrenGoOn?: string };
 
 /**
  * Where tasks live. Its members see its tasks, questions and automations, and nobody else
@@ -340,6 +344,8 @@ export interface Space {
   model: string | null;
   /** The language its people read, as a tag such as `de`; null when nothing is said about it. */
   language: string | null;
+  /** Its tasks change git repositories in a worktree of their own, unless they say otherwise. */
+  worktree: boolean;
   revision: number;
   createdAt: string;
 }
@@ -369,6 +375,7 @@ export interface NewSpace {
   agent?: string | null;
   model?: string | null;
   language?: string | null;
+  worktree?: boolean;
 }
 
 /** `revision` is the one the edit was based on. */
@@ -395,6 +402,24 @@ export interface Write {
 
 export type WriteInput = Pick<Write, "directory"> & Partial<Write>;
 
+/** A checkout a task keeps for itself until it is finished. */
+export interface Lock {
+  path: string;
+  task: { id: number; title: string; state: TaskState };
+  since: string;
+  /** The queued tasks that want to change something there. */
+  waiting: number[];
+}
+
+/** A worktree that outlived its task, because there is something in it that is not committed. */
+export interface LeftWorktree {
+  task: { id: number; title: string };
+  path: string;
+  branch: string;
+  /** How many files are not committed. */
+  uncommitted: number;
+}
+
 /** Where a task really writes. */
 export interface Checkout {
   checkout: string;
@@ -403,6 +428,8 @@ export interface Checkout {
   /** The worktree's branch; null when the task works in the checkout itself. */
   branch: string | null;
   base: string | null;
+  /** Why the repository could not be brought up to date when the worktree was made; it may start from an old state. */
+  outdated: string | null;
 }
 
 export interface Task {
@@ -566,7 +593,10 @@ export interface Turn {
   exit: TurnExit | null;
   failure: Failure | null;
   ending: Ending | null;
+  /** Why it did not end well, in one sentence. */
   diagnostic: string | null;
+  /** What the agent itself printed about that, if it is not the sentence: JSON, or many lines. */
+  raw: string | null;
   /** True when this turn exists only because the previous one ended without an ending. */
   reminder: boolean;
   stopRequested: boolean;
@@ -633,6 +663,8 @@ export interface Message {
   from: Actor;
   text: string;
   state: MessageState;
+  /** False for a note: it is read with the next turn, but starts none. */
+  wake: boolean;
   /** Until then it is held back, so that it can be taken back before it has any effect. */
   effectiveAt: string;
   /** The turn whose brief carried the message. */
@@ -918,8 +950,15 @@ export interface AccountState {
   /** What the provider last said about each window of the quota that is not over. */
   quotas: Quota[];
   credits: Credits | null;
-  /** A turn found its quota used up; none starts on it before. */
+  /** No turn starts on it before: its quota is used up, or it does not work. */
   heldUntil: string | null;
+  trouble: AccountTrouble | null;
+}
+
+/** An account that does not work: its login or a bill was refused, or its provider is down. One turn an hour tries it, and a person can say that it works again. */
+export interface AccountTrouble {
+  text: string;
+  since: string;
 }
 
 /** What somebody has paid for beyond the quota of a plan, as the provider last said it. */
@@ -945,6 +984,7 @@ export interface AccountQuotas {
   /** Turns may go beyond the quota while more credits than this are left. Null: never. */
   creditsDownTo: number | null;
   heldUntil: string | null;
+  trouble: AccountTrouble | null;
   /** Why no turn can start on it now. */
   problem: string | null;
 }
@@ -976,4 +1016,4 @@ export interface Pause {
   at: string;
 }
 
-export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict";
+export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict" | "unfinished_children";

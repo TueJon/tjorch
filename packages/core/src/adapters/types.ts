@@ -25,7 +25,7 @@ export interface AgentConfig {
   accounts?: string[];
   /** These accounts keep their sessions in one place, so that one account can continue what another began. */
   sharedSessions?: boolean;
-  /** A turn that prints nothing for this long is reported, and ended as failed. Defaults 15 and 30. */
+  /** A turn that prints nothing, or nothing but errors, for this long is reported, and ended as failed. Defaults 15 and 30. */
   silenceWarnMinutes?: number;
   silenceStopMinutes?: number;
   /** A turn is ended as failed after this long, however busy it is. Default 24 hours. */
@@ -38,6 +38,8 @@ export type EntryBody = Entry extends infer E ? (E extends unknown ? Omit<E, "se
 /** Reads the output of one turn, line by line. It may throw on a line it cannot read; the turn goes on. */
 export interface OutputParser {
   line(text: string, stream: "stdout" | "stderr"): EntryBody[];
+  /** What it does comes on stdout. Whatever it prints on stderr is a log, and no sign that it gets on. */
+  readonly logsApart?: boolean;
   /** The id the CLI gave its conversation, as soon as a line carried it. */
   nativeId: string | null;
   /** Looks up what the output does not say, where the CLI keeps it elsewhere. Called now and then, and at the end. */
@@ -109,6 +111,9 @@ export interface AgentAdapter {
 
 /** `--model <name>`, understood by both Claude Code and Codex. */
 export const modelArgs = (model: string | null): string[] => (model === null ? [] : ["--model", model]);
+
+/** HTTP statuses with which a provider refuses an account: the login, the bill, the permission. */
+export const REFUSED = [401, 402, 403];
 
 /** Parses a line of JSON output; null for anything that is not a JSON object. */
 export function jsonLine(text: string): Record<string, any> | null {

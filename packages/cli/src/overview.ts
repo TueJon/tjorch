@@ -2,10 +2,11 @@ import { parseArgs } from "node:util";
 import type { Actor } from "@tjorch/client";
 import { stringify } from "smol-toml";
 import { describeActor } from "@tjorch/core";
+import { describeLock } from "./print.js";
 import { quotasCommand, usageCommand } from "./usage.js";
 import { AGENT_ONLY, client, inTurn, needText, out, UsageError } from "./context.js";
 
-export const OVERVIEW = ["agents", "waits", "docks", "status", "usage", "quotas", "events", "pause", "unpause", "search", "references"];
+export const OVERVIEW = ["agents", "waits", "locks", "worktrees", "docks", "status", "usage", "quotas", "events", "release", "pause", "unpause", "search", "references"];
 
 /** Commands of one word: what is going on, all in all. */
 export async function overviewCommand(command: string, args: string[]): Promise<number> {
@@ -20,16 +21,31 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       for (const w of items) out(`task${w.tasks.length > 1 ? "s" : ""} ${w.tasks.join(", ")}: ${w.sentence} (since ${w.since})`);
       return 0;
     }
+    case "locks": {
+      const { locks } = await api.locks();
+      if (!locks.length) out("no checkout is locked");
+      for (const l of locks) out(`task ${l.task.id} (${l.task.state}) "${l.task.title}" keeps ${describeLock(l)}`);
+      return 0;
+    }
+    case "worktrees": {
+      const { worktrees } = await api.worktrees();
+      if (!worktrees.length) out("no finished task has left a worktree");
+      for (const w of worktrees) out(`task ${w.task.id} "${w.task.title}" left ${w.path} on ${w.branch}, ${w.uncommitted} file${w.uncommitted === 1 ? "" : "s"} not committed`);
+      return 0;
+    }
     case "docks": {
       for (const d of (await api.docks()).docks) out(`${d.id.padEnd(16)}  ${d.title.padEnd(24)}  ${d.directory}${d.attachable ? "" : "  (cannot be attached to others)"}`);
       return 0;
     }
     case "status": {
       const s = await api.status();
-      out(`tjorch ${s.version} (API v${s.apiVersion}), running since ${s.startedAt}, ${s.activeTurns} turns running`);
+      out(`tjorch ${s.build} (API v${s.apiVersion}), running since ${s.startedAt}, ${s.activeTurns} turns running`);
       if (s.pause) out(`PAUSED by ${describeActor(s.pause.by)} since ${s.pause.at}: ${s.pause.reason}`);
-      for (const a of s.accounts) out(`account:   ${a.name}: ${a.running}${a.parallel === null ? "" : ` of ${a.parallel}`} turns running${a.quotas.map((q) => `, ${Math.round(q.used * 100)} % of ${q.window} used${q.resetAt ? ` until ${q.resetAt}` : ""}`).join("")}${a.reserve ? `, ${Math.round(a.reserve * 100)} % kept for you` : ""}${a.heldUntil ? `, used up until ${a.heldUntil}` : ""}`);
+      if (s.blocked) out(`NO TURN STARTS: ${s.blocked}`);
+      for (const a of s.accounts) out(`account:   ${a.name}: ${a.running}${a.parallel === null ? "" : ` of ${a.parallel}`} turns running${a.quotas.map((q) => `, ${Math.round(q.used * 100)} % of ${q.window} used${q.resetAt ? ` until ${q.resetAt}` : ""}`).join("")}${a.reserve ? `, ${Math.round(a.reserve * 100)} % kept for you` : ""}${a.heldUntil && !a.trouble ? `, used up until ${a.heldUntil}` : ""}`);
+      for (const { name, trouble, heldUntil } of s.accounts) if (trouble) out(`           ${name} NEEDS YOU since ${trouble.since}: ${trouble.text}\n           ${heldUntil ? `one turn tries it again at ${heldUntil}` : "one turn tries it now"}; once it works again: tjorch release ${name}`);
       out(`agents:    ${s.agents.map((a) => `${a.name} (${a.adapter}${a.takeOver ? ", terminal" : ""})`).join(", ") || "(none)"}`);
+      out(`backup:    ${s.lastBackup ?? "none yet"}`);
       out(`agentdock: ${s.agentdock}`);
       out(`checks:    ${s.checks.join(", ") || "(none)"}`);
       out(`plugins:   ${s.plugins.join(", ") || "(none)"}`);
@@ -69,6 +85,11 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       await api.pause(needText(args[0], "the reason"));
       out("paused: running turns go on, no new one starts until `tjorch unpause`");
       return 0;
+    case "release": {
+      const { account } = await api.releaseAccount(needText(args[0], "the name of an account"));
+      out(`turns start on the account ${account.name} again`);
+      return 0;
+    }
     case "unpause":
       await api.unpause(args[0]);
       out("turns start again");

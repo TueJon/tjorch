@@ -1,7 +1,9 @@
 import { createReadStream, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { API_PREFIX, type Actor, type Automation, type CreateTaskRequest, type InstructionsResponse, type NewTask, type PluginsResponse, type SearchHit, type Space, type StatusResponse, type TaskDetail, type TaskResponse, type TaskState } from "@tjorch/client";
-import { accountsOf, adapterOf, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, readEntries, renderBrief, usageReport, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
+import { API_PREFIX, type AccountResponse, type Actor, type Automation, type CreateTaskRequest, type HealthResponse, type InstructionsResponse, type NewTask, type PluginsResponse, type SearchHit, type Space, type StatusResponse, type StopResponse, type TaskDetail, type TaskResponse, type TaskState } from "@tjorch/client";
+import { accountsOf, checkAgent, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, readEntries, renderBrief, usageReport, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
+import type { Backups } from "./backups.js";
+import type { Gate } from "./gate.js";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
@@ -30,7 +32,10 @@ export interface ApiOptions {
   defaultAgent?: string;
   plugins: Plugins;
   ui: ReturnType<typeof createUi>;
+  gate: Gate;
+  backups: Backups;
   version: string;
+  build: string;
   log: (message: string) => void;
 }
 
@@ -72,6 +77,7 @@ export function createApi(options: ApiOptions): Server {
   const detail = (taskId: number): TaskDetail => ({
     ...answer(taskId),
     checkouts: options.checkouts.of(engine.getTask(taskId)),
+    locks: engine.locks({ task: taskId }),
     references: references.of(taskId),
     attachments: attachments.of(taskId),
     turns: lists.turns(taskId, { limit: 20 }),
@@ -87,13 +93,6 @@ export function createApi(options: ApiOptions): Server {
     if (engine.currentSession(session.taskId)?.id !== session.id) throw new CommandError("invalid_state", `session ${sessionId} is no longer the current session of task ${session.taskId}`);
     return engine.getTask(session.taskId);
   };
-  /** Refuses an agent nobody configured, and a model for an agent that cannot be told one. */
-  const checkAgent = (agent: string, model?: string | null) => {
-    const config = options.agents[agent];
-    if (!config) throw new CommandError("invalid_input", `no agent named "${agent}"; configured: ${Object.keys(options.agents).join(", ") || "none"}`);
-    if (model && !adapterOf(config)?.models) throw new CommandError("invalid_input", `the agent "${agent}" cannot be told which model to use`);
-  };
-
   // ---- the server
   const running = (account: string) => options.dispatcher().running(account);
   /** The configured agents and those of plugins, each with the accounts it runs on. */
@@ -101,13 +100,16 @@ export function createApi(options: ApiOptions): Server {
   route("GET", "/status", ({ by }): StatusResponse => ({
     you: by,
     version: options.version,
+    build: options.build,
     apiVersion: 1,
     startedAt,
     activeTurns: options.dispatcher().activeTurns,
     pause: engine.getPause(),
+    blocked: options.gate.reason,
     agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", model: config.model ?? null, accounts: accountsOf(name, config), takeOver: opensTerminal(config) })),
     accounts: options.accounts.list(running, agentAccounts().flatMap((a) => a.accounts)),
     defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
+    lastBackup: options.backups.latest,
     agentdock: options.agentdock,
     texts: engine.texts,
     checks: options.checks.names(),
@@ -115,6 +117,11 @@ export function createApi(options: ApiOptions): Server {
   }));
   route("GET", "/usage", (r) => usageReport(engine, { from: text(r, "from"), to: text(r, "to"), by: text(r, "by")?.split(","), spaces: seen(r), limit: number(r, "limit") }));
   route("GET", "/quotas", () => options.accounts.quotas(agentAccounts(), running));
+  route("POST", "/accounts/release", ({ body, by }): AccountResponse => {
+    const account = String(body.account ?? "");
+    engine.holds.release(account, by);
+    return { account: options.accounts.list(running).find((a) => a.name === account)! };
+  });
   loginRoutes(route, options);
   route("GET", "/agents", async (r) => ({ agents: await options.known.list(r.query.get("fresh") === "true"), offered: await options.known.offered() }));
   route("GET", "/agents/models", async (r) => ({ models: await options.known.models(text(r, "agent") ?? "") }));
@@ -127,11 +134,16 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/plugins/check", async (r) => (await options.plugins.check(r.body.id), plugins()), operator);
   route("POST", "/plugins/inspect", (r) => options.plugins.inspect(String(r.body.source ?? "")), operator);
   route("POST", "/pause", ({ body, by }) => ({ pause: engine.pause(String(body.reason ?? ""), by) }));
+  route("POST", "/stop", ({ body, by }): StopResponse => {
+    if (typeof body.minutes !== "number" || !(body.minutes >= 0 && body.minutes <= 10_080)) throw new CommandError("invalid_input", "minutes must be a number from 0 to 10080, a week");
+    options.gate.stopWhenIdle(body.minutes, by);
+    return { activeTurns: options.dispatcher().activeTurns };
+  }, operator);
   route("POST", "/unpause", ({ body, by }) => (engine.unpause(by, body.of), { pause: engine.getPause() }));
   route("GET", "/search", (r) => lists.search({ text: text(r, "q") ?? "", kind: text(r, "kind") as SearchHit["kind"], person: person(r), spaces: seen(r), finished: r.query.get("finished") === "true" }, paging(r)));
 
   // ---- spaces and docks
-  const checkSpaceAgent = (space: Space) => (space.agent !== null && checkAgent(space.agent, space.model), { space });
+  const checkSpaceAgent = (space: Space) => (space.agent !== null && checkAgent(options.agents, space.agent, space.model), { space });
   route("GET", "/spaces", ({ by }) => ({ spaces: spaces.list(by) }));
   route("POST", "/spaces", ({ body, by }) => checkSpaceAgent(spaces.create(body, by)));
   route("GET", "/spaces/:name", (r) => ({ space: spaces.seenBy(r.by, r.params.name!) }));
@@ -188,14 +200,18 @@ export function createApi(options: ApiOptions): Server {
     const { goal, agent, model, space, docks, writes, title, parentId, urgent, budget, project, person } = body as NewTask;
     const task = engine.createTask({ goal, agent, model, space, docks, writes, title, parentId, urgent, budget, project, person }, by);
     for (const file of (body as CreateTaskRequest).attachments ?? []) attachments.add(task.id, readFile(file), by);
-    checkAgent(task.agent, task.model); // which one it is follows from the space; a refusal takes the task back
+    checkAgent(options.agents, task.agent, task.model); // which one it is follows from the space; a refusal takes the task back
     return answer(task.id);
   }, { maxBody: 35_000_000 });
   route("GET", "/tasks/:id", (r) => detail(id(r)));
   route("GET", "/tasks/:id/turns", (r) => lists.turns(id(r), paging(r)));
   route("GET", "/tasks/:id/messages", (r) => lists.messages(id(r), paging(r)));
   route("GET", "/tasks/:id/waits", (r) => lists.waits(id(r), paging(r)));
-  route("POST", "/tasks/:id/messages", (r) => ({ message: engine.message(id(r), String(r.body.text ?? ""), r.by, r.body.holdSeconds, r.body.attachments) }));
+  route("POST", "/tasks/:id/messages", (r) => {
+    const { holdSeconds, attachments, wake } = r.body;
+    const message = engine.message(id(r), String(r.body.text ?? ""), r.by, { holdSeconds, attachments, wake });
+    return { message, effect: engine.whenRead(message) };
+  });
   route("DELETE", "/messages/:id", (r) => ({ message: engine.cancelMessage(id(r), r.by) }));
   route("POST", "/tasks/:id/attachments", (r) => ({ attachment: attachments.add(id(r), readFile(r.body), r.by) }), { maxBody: 35_000_000 });
   route("GET", "/attachments/:id", (r) => {
@@ -218,19 +234,21 @@ export function createApi(options: ApiOptions): Server {
       resume: () => engine.resume(id(r), by),
       stop: () => engine.stop(id(r), by),
       restart: () => engine.restart(id(r), by),
-      close: () => engine.close(id(r), body.reason ?? null, by),
+      close: () => engine.close(id(r), body.reason ?? null, by, body.children),
       move: () => engine.move(id(r), { space: String(body.space ?? ""), docks: body.docks }, by),
       reopen: () => engine.reopen(id(r), String(body.instructions ?? ""), by),
       urgent: () => engine.setUrgent(id(r), body.urgent !== false, by),
       assign: () => {
-        checkAgent(body.agent ?? engine.getTask(id(r)).agent, body.model);
-        engine.assign(id(r), { agent: body.agent, model: body.model }, by);
+        const task = engine.assign(id(r), { agent: body.agent, model: body.model }, by);
+        checkAgent(options.agents, task.agent, task.model); // a refusal takes it back
       },
     };
     if (!Object.hasOwn(commands, r.params.command!)) throw new CommandError("not_found", `unknown task command "${r.params.command}"`);
     commands[r.params.command!]!();
     return answer(id(r));
   });
+  route("GET", "/locks", (r) => ({ locks: engine.locks({ spaces: seen(r) }) }));
+  route("GET", "/worktrees", async (r) => ({ worktrees: await options.dispatcher().leftWorktrees(seen(r)) }));
   route("GET", "/references", (r) => references.groups({ kind: text(r, "kind"), state: text(r, "state"), finished: r.query.get("finished") === "true", spaces: seen(r) }, paging(r)));
   route("POST", "/references", ({ body, by }) => ({ reference: references.update(body, by) }));
 
@@ -301,7 +319,7 @@ export function createApi(options: ApiOptions): Server {
   const withSecret = (automation: Automation) => ({ ...automations.detail(automation.id), ...(automation.webhook ? { secret: automations.secretOf(automation.id)! } : {}) });
   /** What an automation names has to be here. A refusal takes the change back. */
   const checked = (automation: Automation) => {
-    checkAgent(automation.agent);
+    checkAgent(options.agents, automation.agent);
     const plugin = automation.event?.split(":")[0];
     if (plugin !== undefined && !options.plugins.names.includes(plugin)) throw new CommandError("invalid_input", `there is no plugin "${plugin}" here that could send the event "${automation.event}"; there are: ${options.plugins.names.join(", ") || "none"}`);
     return automation;
@@ -404,7 +422,7 @@ export function createApi(options: ApiOptions): Server {
     return undefined;
   });
 
-  // ---- what a running agent may do, all of it on its own task
+  // ---- what a running agent may do, on its own task except for `tell`
   // The router has checked the turn before it read the body; the commands check it again, because it may have ended since.
   const turn = (path: string, command: (r: Request) => unknown, maxBody?: number) => route("POST", `/turn/${path}`, command, { agent: true, maxBody });
   const own = ({ turn: { id, token } }: Request) => {
@@ -413,10 +431,14 @@ export function createApi(options: ApiOptions): Server {
   };
   turn("end", ({ turn: { id, token }, body }) => (engine.endWith(id, token, body.ending), { ok: true }));
   turn("checkpoint", ({ turn: { id, token }, body }) => (engine.checkpoint(id, token, String(body.notes ?? "")), { ok: true }));
+  turn("tell", ({ turn: { id, token }, body }) => {
+    const message = engine.tell(id, token, Number(body.task), String(body.text ?? ""));
+    return { message, effect: engine.whenRead(message) };
+  });
   turn("tasks", (r) => {
     const { goal, title, agent, model, space, docks, writes, urgent } = (r.body.task ?? {}) as NewTask;
     const parent = engine.getTask(own(r).taskId).agent;
-    if (agent || model) checkAgent(agent ?? parent, model);
+    if (agent || model) checkAgent(options.agents, agent ?? parent, model);
     // Or an agent that is kept from the server's files would ask one that is not to read them.
     const { user } = options.agents[parent] ?? {};
     if (user && options.agents[agent ?? parent]!.user !== user) throw new CommandError("forbidden", `this agent runs as the user "${user}"; its child tasks need an agent that does so too`);
@@ -436,6 +458,12 @@ export function createApi(options: ApiOptions): Server {
     if (!options.allowed.host(req.headers.host)) return send(res, 403, { error: "host not allowed", code: "forbidden" });
     const url = URL.parse(req.url ?? "/", "http://local");
     if (!url) return send(res, 400, { error: "this is not an address", code: "invalid_input" });
+    if (req.method === "GET" && url.pathname === "/health") {
+      const { tickedAt } = options.dispatcher();
+      const tickAgeSeconds = tickedAt === null ? null : Math.round((Date.now() - tickedAt) / 1000);
+      const ready = tickAgeSeconds !== null && tickAgeSeconds < 60;
+      return send(res, ready ? 200 : 503, { ready, build: options.build, tickAgeSeconds } satisfies HealthResponse);
+    }
     if (req.method === "GET" && !url.pathname.startsWith(`${API_PREFIX}/`) && options.ui(req, res, url.pathname)) return;
     void router.handle(req, res, url);
   });

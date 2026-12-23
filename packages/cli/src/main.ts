@@ -8,6 +8,7 @@ import { personCommand, pluginCommand } from "./admin.js";
 import { inTurn, out, serverUrl, UsageError } from "./context.js";
 import { automationCommand } from "./automations.js";
 import { decisionCommand } from "./decisions.js";
+import { OPERATE, operateCommand } from "./operate.js";
 import { OVERVIEW, overviewCommand } from "./overview.js";
 import { instructionsCommand } from "./instructions.js";
 import { spaceCommand } from "./spaces.js";
@@ -17,6 +18,10 @@ import { sessionCommand } from "./session.js";
 const HELP = `tjorch — run coding agents on tasks
 
   tjorch serve                                   start the server (API, dispatcher, web UI)
+  tjorch check                                   whether the configuration and the plugins are in order; starts nothing
+  tjorch stop [--when-idle <minutes>]            stop the server; with --when-idle no turn starts any more, and the running
+                                                 ones get that long to end. Those that are cut off go on at the next start
+  tjorch backup <file>                           a copy of the database, also while the server runs
   tjorch open                                    print the link to the web UI
   tjorch status                                  agents, accounts, checks, plugins
   tjorch agents [<name>]                         which agents are installed, logged in and usable, and how to add others;
@@ -29,20 +34,23 @@ const HELP = `tjorch — run coding agents on tasks
                                                  who may log in; the invitation is a link with which they set a password
   tjorch plugin list | add <folder|package> | check [<id>|<folder>] | remove <id>
                                                  plugins run inside the server; adding one allows the version it has now
+  tjorch release <account>                       lift what holds an account: somebody has logged in or paid, or there is more quota
   tjorch pause "<reason>"                        let no turn start; running ones go on
   tjorch unpause [<whose>]                       somebody else's pause is lifted by naming them
 
   tjorch task new "<goal>" [--agent <name>] [--model <name>] [--title <text>] [--parent <id>] [--project <name>] [--urgent] [--turns <n>] [--tokens <n>]
         [--space <id>]                           the space it lives in; default: your own
         [--dock <id> …]                          docks it needs besides those every task of the space has
-        [--writes <dir> …] [--worktree [--base <branch>]] [--read-only]
+        [--writes <dir> …] [--worktree [--base <branch>] | --in-place] [--read-only]
                                                  the checkouts it changes (default: this directory), locked for it until
-                                                 it is finished, or in a git worktree of its own
+                                                 it is finished, or in a git worktree of its own; the space says
+                                                 which of the two it is without either option
   tjorch task list [--state <state>[,<state>…]] [--space <id>] [--project <name>] [--all] [--limit <n>]
                                                  your unfinished tasks; done and closed ones only by --state; --all: everybody's
   tjorch task show <id>
   tjorch task log <id> [--turn <seq>] [--follow]  output of the latest (or given) turn
-  tjorch task message <id> "<text>"              goes into the next brief; resumes a task waiting for you
+  tjorch task message <id> "<text>" [--no-wake]  goes into the next brief and ends what the task waits for, except a question;
+                                                 --no-wake: only a note, it goes on waiting
   tjorch task attach <id> <file>                 give the agent a file
   tjorch task link <id> <kind> <ref> [--url <url>] [--title <text>] [--state <text>]   what it is about, e.g. pull_request acme/web#12
   tjorch task unsend <message id>                take a message back before a turn got it
@@ -52,7 +60,8 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch task assign <id> [--agent <name>] [--model <name>]   from its next turn on
   tjorch task urgent <id> [--off]                start it before all others
   tjorch task move <id> --to <space> [--dock <id> …]   it starts anew in the entry dock there, with its notes
-  tjorch task close <id> ["<why>"]                end it without a result
+  tjorch task close <id> ["<why>"] [--with-children | --keep-children]   end it without a result; the options say what
+                                                 becomes of unfinished tasks created from it
   tjorch task reopen <id> "<instructions>"       continue a finished task
 
   tjorch decision list [--state open|snoozed|answered|withdrawn] [--all]   questions, with what they need to be answered cold
@@ -67,11 +76,15 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch search <words> [--finished]             tasks, questions and automations; --finished: also what is over
   tjorch references                              what unfinished tasks are about, grouped
   tjorch waits                                   what tasks hang on, and since when
+  tjorch locks                                   which checkouts tasks keep for themselves, since when, and who waits for them
+  tjorch worktrees                               what finished tasks have left behind because it is not committed; commit it or
+                                                 throw it away, and the worktree goes by itself
   tjorch space list
   tjorch space new <id> --entry <dock> [--with <dock> …] [--on-request <dock> …] [--member <person> …]
-        [--title <text>] [--agent <name> [--model <name>]] [--language <tag>]
+        [--title <text>] [--agent <name> [--model <name>]] [--language <tag>] [--worktree | --in-place]
                                                  where tasks live: every one starts in the entry dock and has those named by
-                                                 --with; one that asks for it gets those named by --on-request. Members see it
+                                                 --with; one that asks for it gets those named by --on-request. Members see it.
+                                                 --worktree: tasks work in a git worktree of their own unless they say otherwise
   tjorch space show|update <id> [the options of new]
   tjorch instructions show [--space <id>]        what tjorch tells every agent, besides its dock: the protocol, the text of the
                                                  installation and that of the space, with their sizes
@@ -106,12 +119,20 @@ A key the probe stops reporting is forgotten. Exit codes other than 0 are failed
 ${TURN_HELP}`;
 
 export async function main(argv: string[]): Promise<number> {
+  const [group, command, ...rest] = argv;
+  // Whoever reads the output may have seen enough, such as `head`. That ends a command, but never a server.
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code !== "EPIPE") throw err;
+      if (group !== "serve") process.exit(0);
+    });
+  }
   try {
-    const [group, command, ...rest] = argv;
     // Starting the server and printing the link that carries the operator token are not for agents.
-    if ((group === "serve" || group === "open") && inTurn()) throw new UsageError(`"tjorch ${group}" is for a person, not for use inside a turn`);
+    if ((group === "serve" || group === "open" || (group && OPERATE.includes(group))) && inTurn()) throw new UsageError(`"tjorch ${group}" is for a person, not for use inside a turn`);
     if (group === "serve") return await serveCommand();
     if (group === "open") return out(`${serverUrl()}/#token=${operatorToken(dataDir())}`), 0;
+    if (group && OPERATE.includes(group)) return await operateCommand(group, argv.slice(1));
     if (group === "task" && command) return await taskCommand(command, rest);
     if (group === "decision" && command) return await decisionCommand(command, rest);
     if (group === "automation" && command) return await automationCommand(command, rest);
@@ -151,11 +172,15 @@ async function serveCommand(): Promise<number> {
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
-  running = await serve({ dataDir: dir, binDir, ...config });
+  running = await serve({ dataDir: dir, binDir, ...config }).catch((err: Error) => {
+    // What is wrong with the machine is said in one line; a mistake of tjorch keeps its stack.
+    throw err.constructor === Error ? new UsageError(err.message) : err;
+  });
   if (stopRequested) return await running.close(), 0;
   out(
     `tjorch is running at ${running.url}\n  data: ${dir}\n  agents: ${Object.keys(config.agents).join(", ") || "(none configured)"}\n  plugins: ${running.plugins.names.join(", ") || "(none)"}\n  web UI: run \`tjorch open\` for the link`,
   );
+  void running.stopRequested.then(shutdown);
   await done;
   return 0;
 }

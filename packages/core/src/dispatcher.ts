@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { accountsOf, describeRefusal, isRefusal, type AccountRequest, type Accounts, type ChosenAccount, type KnownAccounts, type Refusal } from "./accounts.js";
 import { adapterOf, opensTerminal, type AccountReading, type AgentAdapter, type AgentConfig } from "./adapters/index.js";
@@ -11,7 +12,7 @@ import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { endMarked } from "./process.js";
 import { finished } from "./records.js";
 import { runTurn, settle, type RunningTurn } from "./runner.js";
-import type { Task } from "./types.js";
+import type { LeftWorktree, Task } from "./types.js";
 import { insist, within } from "./patience.js";
 import { checkUser } from "./user.js";
 
@@ -41,6 +42,8 @@ export interface DispatcherOptions {
   answerTimeoutMs?: number;
   /** Called on every tick before tasks are started: checks, automations. */
   onTick?: () => void;
+  /** Why no turn may start now, whatever the tasks are; null if they may. */
+  hold?: () => string | null;
   log?: (message: string) => void;
 }
 
@@ -66,6 +69,8 @@ export class Dispatcher {
   private timer: NodeJS.Timeout | undefined;
   private soon: NodeJS.Immediate | undefined;
   private stopping = false;
+  /** When a tick last went through without an error; null before the first one. */
+  tickedAt: number | null = null;
 
   constructor(private readonly engine: Engine, private readonly options: DispatcherOptions) {
     engine.onEvent((event) => {
@@ -124,15 +129,16 @@ export class Dispatcher {
 
   tick(): void {
     if (this.stopping) return;
+    let broken = false;
     try {
       this.engine.tick();
       try {
         this.options.onTick?.();
       } catch (err) {
         // Checks and automations are extras; a broken one must not keep tasks from starting.
-        this.options.log?.(`tick hook failed: ${err instanceof Error ? err.message : err}`);
+        this.failed("tick hook", err);
       }
-      if (this.engine.getPause()) return;
+      if (this.engine.getPause() || this.options.hold?.()) return;
       const queue = this.engine.queue();
       for (const id of this.accounts.keys()) if (!queue.some((t) => t.id === id)) this.accounts.delete(id);
       const known: KnownAccounts = new Map();
@@ -140,34 +146,53 @@ export class Dispatcher {
       for (const task of queue) {
         if (this.slots.size >= (this.options.maxParallel ?? 2)) return;
         if (this.slots.has(task.id) || this.releasing.has(task.id)) continue;
-        // A task that cannot start goes to a person and leaves the queue; it never blocks the tasks behind it.
-        const config = this.options.agents[task.agent];
-        const adapter = config ? adapterOf(config) : null;
-        if (!config || !adapter) this.engine.failStart(task.id, config ? `agent "${task.agent}" names an unknown adapter "${config.adapter}"` : `no agent named "${task.agent}" is configured`);
-        else {
-          // Whatever keeps the task from starting is found out before it takes a place or a checkout from others.
-          if (!this.engine.withinBudget(task.id)) continue;
-          const mine = lockedPaths(task);
-          // Whoever is in a checkout already is who the others wait for.
-          const promise = this.engine.isAdmitted(task.id) ? undefined : promised.find((p) => mine.some((path) => overlap(path, p.path)));
-          const obstacle = promise ? { reason: `task ${promise.task} has waited longer for ${promise.path}`, soon: false } : this.engine.inTheWay(task);
-          if (obstacle) {
-            this.engine.setBlocked(task.id, obstacle.reason);
-            // A task that needs several checkouts would wait for ever if others always took one of them meanwhile.
-            if (obstacle.soon && this.engine.now().getTime() - Date.parse(this.engine.queuedSince(task.id)) > PATIENCE_MS) promised.push(...mine.map((path) => ({ task: task.id, path })));
-            continue;
-          }
-          const account = this.account(task, config, adapter, known);
-          if (!account || !this.engine.lockCheckouts(task)) continue;
-          // The slot is taken here, before anything asynchronous, so no other tick can start the task as well.
-          const slot: Slot = { account: account.account, started: Promise.resolve() };
-          this.slots.set(task.id, slot);
-          this.options.accounts.begins(account.account);
-          slot.started = this.begin(task, slot, account, config, adapter);
+        try {
+          this.consider(task, known, promised);
+        } catch (err) {
+          this.engine.failed(task.id, err);
         }
       }
     } catch (err) {
-      this.options.log?.(`dispatcher tick failed: ${err instanceof Error ? err.message : err}`);
+      broken = true;
+      this.failed("dispatcher tick", err);
+    } finally {
+      if (!broken) this.tickedAt = Date.now();
+    }
+  }
+
+  /** Starts a queued task, or says why it does not start. One that cannot goes to a person and leaves the queue; it never blocks the tasks behind it. */
+  private consider(task: Task, known: KnownAccounts, promised: Array<{ task: number; path: string }>): void {
+    const config = this.options.agents[task.agent];
+    const adapter = config ? adapterOf(config) : null;
+    if (!config || !adapter) return this.engine.failStart(task.id, config ? `agent "${task.agent}" names an unknown adapter "${config.adapter}"` : `no agent named "${task.agent}" is configured`);
+    // Whatever keeps the task from starting is found out before it takes a place or a checkout from others.
+    if (!this.engine.withinBudget(task.id)) return;
+    const mine = lockedPaths(task);
+    // Whoever is in a checkout already is who the others wait for.
+    const promise = this.engine.isAdmitted(task.id) ? undefined : promised.find((p) => mine.some((path) => overlap(path, p.path)));
+    const obstacle = promise ? { reason: `task ${promise.task} has waited longer for ${promise.path}`, soon: false } : this.engine.inTheWay(task);
+    if (obstacle) {
+      this.engine.setBlocked(task.id, obstacle.reason);
+      // A task that needs several checkouts would wait for ever if others always took one of them meanwhile.
+      if (obstacle.soon && this.engine.now().getTime() - Date.parse(this.engine.queuedSince(task.id)) > PATIENCE_MS) promised.push(...mine.map((path) => ({ task: task.id, path })));
+      return;
+    }
+    const account = this.account(task, config, adapter, known);
+    if (!account || !this.engine.lockCheckouts(task)) return;
+    // The slot is taken here, before anything asynchronous, so no other tick can start the task as well.
+    const slot: Slot = { account: account.account, started: Promise.resolve() };
+    this.slots.set(task.id, slot);
+    this.options.accounts.begins(account.account);
+    slot.started = this.begin(task, slot, account, config, adapter);
+  }
+
+  /** Logs what never should have happened, and mends records if they are to blame, so that it does not happen with every tick. */
+  private failed(what: string, err: unknown): void {
+    this.options.log?.(`${what} failed: ${err instanceof Error ? err.message : err}`);
+    try {
+      this.engine.mend(err);
+    } catch {
+      // the database does not answer now
     }
   }
 
@@ -321,12 +346,43 @@ export class Dispatcher {
     const task = this.engine.getTask(taskId);
     if (this.releasing.has(taskId)) return;
     this.releasing.add(taskId);
+    const user = this.userOf(task);
     try {
-      await this.answer(this.options.checkouts.release(task, this.options.agents[task.agent]?.user ?? null), "git");
+      await this.answer(this.options.checkouts.release(task, user), "git");
+      for (const { directory, worktree } of task.writes) if (worktree) await this.forgetMerged(directory, user);
     } catch (err) {
       this.options.log?.(`the worktrees of task ${taskId} stay: ${err instanceof Error ? err.message.trim() : err}`);
     } finally {
       this.releasing.delete(taskId);
+    }
+  }
+
+  private userOf = (task: Task): string | null => this.options.agents[task.agent]?.user ?? null;
+
+  private forgetMerged(directory: string, user: string | null): Promise<void> {
+    const isFinished = (id: number) => this.engine.one("select 1 from tasks where id = ? and finished_at is not null", id) !== undefined;
+    return this.answer(this.options.checkouts.forgetMerged(directory, isFinished, user), "git");
+  }
+
+  /** The worktrees finished tasks have left behind, because there is something in them that is not committed. */
+  async leftWorktrees(spaces?: string[]): Promise<LeftWorktree[]> {
+    const left: LeftWorktree[] = [];
+    for (const id of this.options.checkouts.tasksWithWorktrees()) {
+      if (!this.engine.one("select 1 from tasks where id = ? and finished_at is not null", id) || this.releasing.has(id)) continue;
+      const task = this.engine.getTask(id);
+      if (spaces && !spaces.includes(task.space)) continue;
+      for (const worktree of await this.answer(this.options.checkouts.worktrees(task, this.userOf(task)), "git")) left.push({ task: { id, title: task.title }, ...worktree });
+    }
+    return left;
+  }
+
+  /** Removes what has become superfluous since the tasks ended: worktrees somebody has cleaned up, and branches that were merged later. Called now and then. */
+  async tidy(): Promise<void> {
+    const failed = (what: string) => (err: unknown) => this.options.log?.(`${what}: ${err instanceof Error ? err.message.trim() : err}`);
+    const dirty = new Set((await this.leftWorktrees()).filter((w) => w.uncommitted > 0).map((w) => w.task.id));
+    for (const id of this.options.checkouts.tasksWithWorktrees()) if (!dirty.has(id) && this.engine.one("select 1 from tasks where id = ? and finished_at is not null", id)) await this.release(id);
+    for (const { agent, directory } of this.engine.all("select distinct t.agent, w.value ->> 'directory' directory from tasks t, json_each(t.writes) w where t.finished_at is not null and w.value ->> 'worktree' = 1")) {
+      if (existsSync(directory as string)) await this.forgetMerged(directory as string, this.options.agents[agent as string]?.user ?? null).catch(failed(`merged branches of ${directory} stay`));
     }
   }
 

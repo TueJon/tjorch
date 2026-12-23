@@ -1,6 +1,9 @@
-import type { Decision, Entry, Task, Turn, Wait, Write } from "@tjorch/client";
+import type { Decision, Entry, Lock, Task, Turn, Wait, Write } from "@tjorch/client";
 import { describeActor } from "@tjorch/core";
 import { out } from "./context.js";
+
+/** A checkout a task keeps for itself, for whoever wonders why nothing starts. */
+export const describeLock = ({ path, since, waiting }: Lock) => `${path} since ${since}, ${waiting.length ? `and task${waiting.length > 1 ? "s" : ""} ${waiting.join(", ")} wait${waiting.length > 1 ? "" : "s"} for it` : "nobody waits for it"}`;
 
 export const describeWrites = (writes: Write[]) => writes.map((w) => `${w.directory}${w.worktree ? " (own worktree)" : ""}`).join(", ") || "nothing";
 
@@ -31,6 +34,7 @@ export function entryText(e: Entry): string {
 export function printDecision(d: Omit<Decision, "evidence"> & { evidence?: Decision["evidence"] }, task: Pick<Task, "id" | "title">, full = false): void {
   out(`decision ${d.id} (revision ${d.revision}) · task ${task.id}: ${task.title}${d.state === "open" ? "" : ` · ${d.state}`}`);
   if (d.changed) out(`  CHANGED since it was answered at ${d.changed.answer.at}: ${JSON.stringify(d.changed.evidence)}`);
+  if (d.earlier) out(`  asked before (decision ${d.earlier.decision}); ${describeActor(d.earlier.by)} said at ${d.earlier.at}: ${d.earlier.answer}`);
   if (d.snooze) out(`  put off ${d.snooze.reason}, at the latest until ${d.snooze.until}`);
   out(`  ${d.title}\n  ${d.background}`);
   for (const o of d.options) out(`    ${o.id}) ${o.label}${o.recommended ? "  (recommended)" : ""}\n       ${o.effect}`);

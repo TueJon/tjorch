@@ -3,7 +3,7 @@ import { childTask } from "./agent.js";
 
 import { AGENT_ONLY, client, inTurn, needCount, needId, needText, out, readFile, readOptions, UsageError } from "./context.js";
 import { PLACE_NAMES, PLACE_OPTIONS, readPlace } from "./place.js";
-import { describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
+import { describeLock, describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
 
 export async function taskCommand(command: string, args: string[]): Promise<number> {
   const { values, positionals } = readOptions(
@@ -19,6 +19,9 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       project: { type: "string" },
       urgent: { type: "boolean" },
       off: { type: "boolean" },
+      "no-wake": { type: "boolean" },
+      "with-children": { type: "boolean" },
+      "keep-children": { type: "boolean" },
       turns: { type: "string" },
       tokens: { type: "string" },
       state: { type: "string" },
@@ -34,7 +37,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       list: [0, "state", "space", "project", "all", "limit"],
       show: [1],
       log: [1, "turn", "follow"],
-      message: [2],
+      message: [2, "no-wake"],
       attach: [2],
       link: [3, "url", "title", "state"],
       unsend: [1],
@@ -44,7 +47,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       assign: [1, "agent", "model"],
       urgent: [1, "off"],
       move: [1, "to", "dock"],
-      close: [2],
+      close: [2, "with-children", "keep-children"],
       reopen: [2],
     },
   );
@@ -79,7 +82,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       return 0;
     }
     case "show": {
-      const { task, wait, decision, checkouts, references, attachments, turns, children, messages, session, usage } = await api.task(needId(first));
+      const { task, wait, decision, checkouts, locks, references, attachments, turns, children, messages, session, usage } = await api.task(needId(first));
       out(`task ${task.id}: ${task.title}`);
       out(`state:     ${describeState(task, wait)}`);
       out(`agent:     ${task.agent}${task.model ? ` (${task.model})` : ""}   space: ${task.space}   docks: ${[task.dock, ...task.docks].join(", ")}   writes: ${describeWrites(task.writes)}`);
@@ -93,7 +96,8 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       if (task.closed) out(`${(task.closed.cause + ":").padEnd(11)}by ${describeActor(task.closed.by)}${task.closed.reason ? `: ${task.closed.reason}` : ""}`);
       out(`\ngoal:\n${task.goal}`);
       if (decision) (out(""), printDecision(decision, task));
-      for (const c of checkouts.filter((c) => c.branch)) out(`worktree:  ${c.path} on ${c.branch}`);
+      for (const c of checkouts.filter((c) => c.branch)) out(`worktree:  ${c.path} on ${c.branch}${c.outdated ? ` (made without what is new at origin: ${c.outdated})` : ""}`);
+      for (const l of locks) out(`keeps:     ${describeLock(l)}`);
       for (const r of references) out(`about:     ${r.kind} ${r.id}${r.state ? ` (${r.state})` : ""}${r.title ? ` ${r.title}` : ""}${r.url ? `  ${r.url}` : ""}`);
       for (const a of attachments) out(`file:      ${a.id}  ${a.name} (${a.size} bytes)`);
       const queued = messages.items.filter((m) => m.state === "queued");
@@ -108,11 +112,12 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       if (!turn) throw new UsageError("this task has no such turn");
       if (values.follow) for await (const entry of api.followOutput(turn.id)) out(entryText(entry));
       else for (const entry of (await api.output(turn.id)).entries) out(entryText(entry));
+      if (turn.raw) out(`\nIt failed: ${turn.diagnostic}. What it printed about that:\n${turn.raw}`);
       return 0;
     }
     case "message": {
-      const { message } = await api.message(needId(first), needText(second, "a message"));
-      out(`message ${message.id} queued; it goes into the next turn's brief (take it back with: tjorch task unsend ${message.id})`);
+      const { message, effect } = await api.message(needId(first), needText(second, "a message"), { wake: !values["no-wake"] });
+      out(`message ${message.id}: ${effect}${message.state === "queued" ? ` (take it back with: tjorch task unsend ${message.id})` : ""}`);
       return 0;
     }
     case "attach": {
@@ -149,10 +154,15 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       out(`task ${task.id} is in the space ${task.space} now and starts anew in ${task.dock}`);
       return 0;
     }
-    case "close":
-      await api.taskCommand(needId(first), { command: "close", reason: second });
+    case "close": {
+      if (values["with-children"] && values["keep-children"]) throw new UsageError("--with-children and --keep-children are opposites");
+      const children = values["with-children"] ? "close" : values["keep-children"] ? "keep" : undefined;
+      await api.taskCommand(needId(first), { command: "close", reason: second, children }).catch((err) => {
+        throw err.code === "unfinished_children" ? new UsageError(`${err.message} Repeat it with --with-children or --keep-children`) : err;
+      });
       out("task closed without a result");
       return 0;
+    }
     case "reopen":
       await api.taskCommand(needId(first), { command: "reopen", instructions: needText(second, "instructions") });
       out("task reopened");

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -85,6 +85,9 @@ describe("agentdock", () => {
     expect(await docks.ensure(first)).toBe("tjorch");
     expect(readFileSync(join(first, "AGENTS.md"), "utf8")).toBe("mine\n");
     expect(await docks.ensure(join(root, "other/dock"))).toBe("tjorch-2");
+    rmSync(join(root, "data"), { recursive: true }); // whoever deletes everything to begin anew can do so
+    expect(await docks.ensure(first)).toBe("tjorch");
+    expect(docks.find("tjorch")?.directory).toBe(first);
   });
 });
 

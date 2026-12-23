@@ -19,7 +19,7 @@ Your reader knows nothing about this task and has many others. Write questions, 
 
 Whoever continues may start without your memory: \`ask\`, \`wait\` and \`stuck\` need \`--notes "<what is done, what is left>"\`, or \`tjorch turn checkpoint "<notes>"\` before, which does not end the turn. Save one before long steps.
 
-\`tjorch task new "<goal>" --title "<what it is about>"\` creates a child task. Being blocked by a task or a check is a wait, not a question. Times: ISO 8601 or \`+30m\`.`;
+\`tjorch task new "<goal>" --title "<what it is about>"\` creates a child task. Being blocked by a task or a check is a wait, not a question. Everything you start ends with your turn: what must go on belongs into a service, then wait for it with a check. Times: ISO 8601 or \`+30m\`.`;
 
 const RESUMED = "## How to end this turn\nAs before: exactly one `tjorch turn` command (`tjorch turn --help` lists them), then stop.";
 
@@ -71,7 +71,7 @@ function docks({ task, docks, space }: BriefData): string[] {
 
 function places(checkouts: Checkout[]): string[] {
   if (!checkouts.length) return ["Nowhere: this task only reads. Other tasks may be changing what you see."];
-  return checkouts.map((c) => `- ${c.path}${c.branch ? `, your own worktree of ${c.checkout} on the branch ${c.branch}` : ", reserved for you until this task is finished"}`);
+  return checkouts.map((c) => `- ${c.path}${c.branch ? `, your own worktree of ${c.checkout} on the branch ${c.branch}${c.outdated ? `. What is new at origin could not be fetched (${c.outdated}), so it may start from an old state: try \`git fetch\`, and say in your result if you built on it` : ""}` : ", reserved for you until this task is finished"}`);
 }
 
 function reasons(data: BriefData): string[] {
@@ -84,9 +84,9 @@ function reasons(data: BriefData): string[] {
   }
   if (turn.reminder) lines.push("Your previous turn ended without a next action. Do not redo the work. Choose the next action now.");
   const chosen = data.superseded ? previous?.ending : null;
-  if (chosen?.kind === "done" || chosen?.kind === "stuck") {
-    const what = chosen.kind === "done" ? `reported done ("${chosen.result.split("\n")[0]}")` : `handed back ("${chosen.reason}")`;
-    lines.push(`You ${what}, but a message arrived that you had not seen. Deal with it, then end the turn again.`);
+  if (chosen && chosen.kind !== "fresh") {
+    const what = { done: () => `reported done ("${(chosen as { result: string }).result.split("\n")[0]}")`, stuck: () => `handed back ("${(chosen as { reason: string }).reason}")`, wait: () => `chose to wait ("${(chosen as { reason: string }).reason}")`, ask: () => `asked "${(chosen as { decision: { title: string } }).decision.title}"` }[chosen.kind]();
+    lines.push(`You ${what}, but a message arrived that you had not seen, so that did not take effect. Deal with it, then end the turn again. If there is none below, it was taken back.`);
   }
   for (const wait of data.waits) lines.push(...wakeReason(wait, data.awaited));
   return lines;
@@ -123,6 +123,7 @@ function wakeReason(wait: BriefData["waits"][number], awaited: Task[]): string[]
     case "restart":
       return [`A person restarted the task with an empty context. It had been waiting for ${wait.sentence}.`];
     case "message":
+      if (wait.kind !== "person") return [`Somebody wrote to you while you waited; see the messages below. If there is none, it was taken back. ${waited}`, "What you waited for has not come. If you still need it, wait for it again."];
       return ["Somebody replied; see the messages below. If there is none, it was taken back."];
     default:
       return [];

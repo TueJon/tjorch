@@ -1,6 +1,7 @@
 export * from "./types.js";
 export { checkText, cut, TEXT_LIMITS } from "./texts.js";
-export { openDb } from "./db.js";
+export { MIGRATIONS, openDb } from "./db.js";
+export { copyDb, copyDbAside, copyDbFile } from "./backup.js";
 export { Store } from "./store.js";
 export { actorOf, actorText, describeActor, person, service, TJORCH } from "./actors.js";
 export { Attachments } from "./attachments.js";
@@ -15,12 +16,13 @@ export { Engine, type BriefData, type ClaimedTurn, type EngineOptions, type Turn
 export { protocol, renderBrief, describeTurn } from "./brief.js";
 export { describeCheck, describeWait, waitKey, checkKey, canonical } from "./waits.js";
 export { Automations, MAX_EVENT } from "./automations.js";
-export { acpAdapter, adapterOf, opensTerminal, claudeAdapter, codexAdapter, genericAdapter, opencodeAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
+export { acpAdapter, adapterOf, checkAgent, opensTerminal, claudeAdapter, codexAdapter, genericAdapter, opencodeAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
 export { runTurn, settle, type Launch, type RunContext, type RunningTurn, type Stop } from "./runner.js";
 export { MARKER, endMarked, insistEnded, newMarker, signalMarked, supervise, type Ended } from "./process.js";
 export { insist, within } from "./patience.js";
 export { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 export { OutputHub, Recorder, readEntries, turnOutputFile } from "./output.js";
+export { forgetFiles } from "./cleanup.js";
 export { Checkouts, canonicalDirectory, startDirectory } from "./checkouts.js";
 export { Checks, type CheckResult, type ChecksOptions } from "./checks.js";
 export type { Argv, CheckProvider } from "@tjorch/plugin-api";

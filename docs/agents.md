@@ -1,6 +1,6 @@
 # Agents, logins and subscriptions
 
-tjorch starts programs. It never logs in at a provider, never reads or stores a provider's credentials, and
+TJorch starts programs. It never logs in at a provider, never reads or stores a provider's credentials, and
 never sends a request to a model itself. A subscription is used through the program its provider allows, by
 the person it belongs to, who logged in with that program.
 
@@ -9,7 +9,7 @@ tjorch agents             # installed? logged in? usable? and how to add others
 tjorch agents opencode    # the models it can be told to use
 ```
 
-The API says the same: `GET /api/v1/agents` and `GET /api/v1/agents/models?agent=<name>`. tjorch finds out by
+The API says the same: `GET /api/v1/agents` and `GET /api/v1/agents/models?agent=<name>`. TJorch finds out by
 asking the program (`claude auth status`, `codex login status`, `opencode auth list`), as the user and with
 the account the agent runs with. "Logged in" means that the program has a login. Whether the subscription
 behind it is paid shows with the first turn.
@@ -79,21 +79,28 @@ for half an hour if the program does not say when. The task goes on with the nex
 and it does not count as a failed try, only as a turn of the budget. When no account is left, the task says so and
 starts by itself at the earliest of these times.
 
+**When an account does not work** (its login was revoked, a bill was refused, or the provider fails three times in a
+row), it is held as well, and you hear of it once: `tjorch status` and the web UI show the account and what the
+provider said. Its tasks stay in the queue or go on with the next account. One turn an hour tries it again. Once you
+have logged in or paid, `tjorch release <account>` starts its tasks at once. That also lifts a used-up quota, for
+instance after you have bought more. A provider's refusal is recognised for Claude Code, Codex, OpenCode and, for the
+login only, agents of the `acp` adapter.
+
 **What the agent notices.** On another account it starts with an empty context: with the goal, the notes that were
 saved, and the hint that the turn before was cut off and may have left something behind. So it is worth saving notes
 during a long turn (`tjorch turn checkpoint`). If the homes share their sessions, for Codex by making `sessions` of
-one a symbolic link to that of the other, say `sharedSessions = true`, and it goes on where it was. tjorch does not
+one a symbolic link to that of the other, say `sharedSessions = true`, and it goes on where it was. TJorch does not
 check that they do; if they do not, the turn fails because the program does not find the session.
 
-**Prepaid credits.** Codex goes on with credits by itself once a quota is used up. tjorch ends such a turn within
+**Prepaid credits.** Codex goes on with credits by itself once a quota is used up. TJorch ends such a turn within
 some seconds and gives the task to another account, unless `credits` allows it, and then only down to that number. Quota
 that is still there on another account goes first. An account that is billed by use, with credits "without limit",
 never goes beyond its quota; if it has no quota at all, it is only used by an agent that names no other account. Only
-Codex says how many credits there are. Extra usage that you have switched on at another provider is not seen by tjorch;
+Codex says how many credits there are. Extra usage that you have switched on at another provider is not seen by TJorch;
 switch it off there if you do not want it.
 
-**What tjorch knows of a quota** is what the program says during a turn. An account on which no turn runs says nothing,
-so what you use yourself shows with the next turn. When nothing is known, or what was known is over, tjorch asks
+**What TJorch knows of a quota** is what the program says during a turn. An account on which no turn runs says nothing,
+so what you use yourself shows with the next turn. When nothing is known, or what was known is over, TJorch asks
 Codex: it starts `codex app-server` with the account's login and sends `account/rateLimits/read` [13], every ten
 minutes at most, one account at a time, never beside a turn. Claude Code documents no such way, so there it stays
 unknown until the next turn. `tjorch quotas` shows all of it.
@@ -102,29 +109,30 @@ unknown until the next turn. `tjorch quotas` shows all of it.
 
 | | opencode | acp |
 |---|---|---|
-| headless | `opencode run --standalone --format json …`, the brief on stdin | the configured program; tjorch talks to it over stdin and stdout |
+| headless | `opencode run --standalone --format json …`, the brief on stdin | the configured program; TJorch talks to it over stdin and stdout |
 | resume | `--session <id>` | `session/resume` or `session/load`, if the agent offers one. Otherwise every turn starts fresh |
 | model | `--model provider/model` | the session option of the category `model`; an agent without one refuses the turn |
 | tokens | every request, cached and reasoning tokens included | unknown: some agents send a number with their answer, but the protocol leaves open whether it is that of the turn or a running total. So `turnBudget` limits such an agent, `tokenBudget` does not |
 | context | the last request | `usage_update`, if the agent sends it |
 | quota used up | known; when it starts anew is not | an error for a person |
+| login or bill refused | known: the account is held | the login: the account is held |
 | terminal | `opencode --standalone --session <id>` | none, unless `terminalArgs` contains `{session}` |
 
 `--standalone` keeps OpenCode from handing the work to its background service. That service is shared, does not
-have the environment of the turn, and would go on after tjorch has ended it.
+have the environment of the turn, and would go on after TJorch has ended it.
 
-An ACP agent works with the files and commands of the machine itself; tjorch offers it none over the
+An ACP agent works with the files and commands of the machine itself; TJorch offers it none over the
 protocol. Where it asks for permission, it hears what `permissions` says, once and never for good.
 
 ## Which subscription can be used how
 
-As of 23 December 2026. **Documented**: the provider's own page says so. **Tried**: done with tjorch or by hand
+As of 23 December 2026. **Documented**: the provider's own page says so. **Tried**: done with TJorch or by hand
 on a Linux machine. Terms change; the page counts, not this table.
 
 | Subscription | Way | State |
 |---|---|---|
 | Claude Pro, Max, Team | `claude` adapter: Claude Code itself, logged in by its owner | **Documented**: `claude -p` draws from the plan's limits [1]. **Tried**: installed and logged in is recognised |
-| | through another program with the plan's login | **Forbidden**: others may not offer the login of claude.ai or route requests through a plan's credentials [2]. This is why tjorch only starts the unmodified program |
+| | through another program with the plan's login | **Forbidden**: others may not offer the login of claude.ai or route requests through a plan's credentials [2]. This is why TJorch only starts the unmodified program |
 | | in OpenCode | OpenCode documents a "Claude Agent" that runs Claude Code itself [3]. Not tried |
 | ChatGPT Plus, Pro, Business, Enterprise | `codex` adapter: Codex, logged in with ChatGPT | **Documented**: Codex is part of these plans [4]; for automation OpenAI recommends an API key [5]. **Tried**: login and models are recognised |
 | ChatGPT Plus, Pro | OpenCode, "Sign in with ChatGPT" | Documented by OpenCode [3]. No page of OpenAI about it was found. Not tried |
@@ -144,9 +152,9 @@ API keys work with every program that takes one: name the variable in `passEnv`,
 
 What was tried with OpenCode 2.6.7: one run with a free model, which wrote a file, ran a command and answered
 (the test data of the adapter come from it); one with an OpenCode Go model, which was refused because the
-subscription had ended, and reports that as an error for a person. Through tjorch, both `opencode run` and
+subscription had ended, and reports that as an error for a person. Through TJorch, both `opencode run` and
 `opencode acp` were driven up to a model that does not exist, and refused it by name. Not tried: a whole turn
-through tjorch with a real model, resuming, and the terminal.
+through TJorch with a real model, resuming, and the terminal.
 
 [The list of agents that speak the protocol](https://agentclientprotocol.com/get-started/agents) names some 60.
 The protocol leaves it to an agent whether it can load a session.

@@ -1,4 +1,4 @@
-import type { AccountQuotas, AccountState, ChooseAccount, Credits, Quota, QuotaWindow } from "@tjorch/plugin-api";
+import type { AccountQuotas, AccountState, AccountTrouble, ChooseAccount, Credits, Quota, QuotaWindow } from "@tjorch/plugin-api";
 import type { AccountReading, AgentConfig } from "./adapters/types.js";
 import type { Engine } from "./engine.js";
 import { within } from "./patience.js";
@@ -44,6 +44,7 @@ interface Known {
   windows: Array<Quota & { until: string; current: boolean }>;
   credits: Credits | null;
   heldUntil: string | null;
+  trouble: AccountTrouble | null;
 }
 /** What is known, looked up once for all tasks of a tick. */
 export type KnownAccounts = Map<string, Known>;
@@ -145,9 +146,9 @@ export class Accounts {
         return { window: r.window as string, used: r.used as number, resetAt, seenAt, until, current: until > now };
       })
       .sort((x, y) => (x.until < y.until ? 1 : -1));
-    const row = this.engine.one("select * from accounts where account = ?", account);
-    const held = (row?.held_until ?? null) as string | null;
-    const known = { windows, credits: row?.credits ? (JSON.parse(row.credits as string) as Credits) : null, heldUntil: held !== null && held > now ? held : null };
+    const credits = this.engine.one("select credits from accounts where account = ?", account)?.credits;
+    const { heldUntil, trouble } = this.engine.holds.of(account);
+    const known = { windows, credits: credits ? (JSON.parse(credits as string) as Credits) : null, heldUntil: heldUntil !== null && heldUntil > now ? heldUntil : null, trouble };
     seen?.set(account, known);
     return known;
   }
@@ -162,9 +163,9 @@ export class Accounts {
   list(running: (account: string) => number, used: string[] = []): AccountState[] {
     return this.names(used).map((name) => {
       const { parallel = null, reserve = 0 } = this.config[name] ?? {};
-      const { windows, credits, heldUntil } = this.known(name);
+      const { windows, credits, heldUntil, trouble } = this.known(name);
       const quotas = windows.filter((q) => q.current).map(({ window, used, resetAt, seenAt }) => ({ window, used, resetAt, seenAt }));
-      return { name, running: running(name), parallel, reserve, quotas, credits, heldUntil };
+      return { name, running: running(name), parallel, reserve, quotas, credits, heldUntil, trouble };
     });
   }
 
@@ -181,7 +182,7 @@ export class Accounts {
         const windows = known.windows.map(({ window, used, resetAt, seenAt, current }): QuotaWindow => ({ window, state: current ? "current" : "expired", used: current ? used : null, resetAt, measuredAt: seenAt }));
         const { reserve = 0, credits: creditsDownTo = null } = this.config[account] ?? {};
         const refusal = this.refusal(account, running(account), known);
-        return { account, reserve, state: windows.some((w) => w.state === "current") ? "current" : windows.length ? "expired" : "unknown", used: usedOf(known), windows, credits: known.credits, creditsDownTo, heldUntil: known.heldUntil, problem: refusal && describeRefusal(refusal) };
+        return { account, reserve, state: windows.some((w) => w.state === "current") ? "current" : windows.length ? "expired" : "unknown", used: usedOf(known), windows, credits: known.credits, creditsDownTo, heldUntil: known.heldUntil, trouble: known.trouble, problem: refusal && describeRefusal(refusal) };
       }),
       chosenByPlugin: this.chosenByPlugin,
     };
@@ -190,7 +191,9 @@ export class Accounts {
   /** What keeps an account from starting another turn, or null if nothing does. Every window of its quota has to allow it. */
   refusal(account: string, running: number, known = this.known(account)): Refusal | null {
     const { parallel, reserve = 0 } = this.config[account] ?? {};
-    const { heldUntil } = known;
+    const { heldUntil, trouble } = known;
+    if (trouble && heldUntil !== null) return { reason: `the account "${account}" is held, because ${trouble.text}`, until: heldUntil };
+    if (trouble && running > 0) return { reason: `one turn tries whether the account "${account}" works again`, until: null };
     const full = known.windows.find((q) => q.current && q.used >= 1 - reserve && !(q.used >= 1 && this.mayPay(account, known)));
     if (full) {
       const used = Math.round(full.used * 100);

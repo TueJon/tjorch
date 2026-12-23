@@ -107,7 +107,7 @@ describe("agents and the database", () => {
     other.exec("rollback");
     other.close();
     await until(() => engine.getTask(id).state === "waiting", "the turn to be settled after all");
-    expect(engine.listTurns(id)[0]).toMatchObject({ exit: "failed", diagnostic: "exit code 3 — oops", usage: { inputTokens: 7 } });
+    expect(engine.listTurns(id)[0]).toMatchObject({ exit: "failed", diagnostic: "the agent ended with exit code 3: oops", usage: { inputTokens: 7 } });
     expect((await api.status()).activeTurns).toBe(0);
   });
 

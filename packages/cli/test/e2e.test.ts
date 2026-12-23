@@ -107,6 +107,16 @@ async function until(check: () => boolean, what: string) {
 const state = (id: number) => server.engine.getTask(id).state;
 
 describe("tjorch end to end", () => {
+  it("ends quietly when nobody reads its output any more", async () => {
+    await start();
+    for (let i = 0; i < 40; i++) server.engine.createTask({ goal: `task ${i}`, agent: "fake", writes: [] }, { kind: "person", id: "jo" });
+    // `events --follow` would go on for ever, and what comes after the first line finds the pipe closed.
+    const script = `set -o pipefail; "${join(binDir, "tjorch")}" events --follow --after 0 | head -n 1`;
+    const { stdout, stderr } = await run("bash", ["-c", script], { cwd: directory, timeout: 20_000, env: { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "" } });
+    expect(stdout.split("\n")).toHaveLength(2);
+    expect(stderr).toBe("");
+  });
+
   it("runs a task created from the CLI to done", async () => {
     await start();
     expect(await tjorch("task", "new", "write the changelog", "--agent", "fake")).toContain("task 1 created");
@@ -171,7 +181,7 @@ describe("tjorch end to end", () => {
     await start();
     await tjorch("task", "new", "CRASH please", "--agent", "fake");
     await until(() => state(1) === "waiting", "handed back");
-    expect(await tjorch("task", "show", "1")).toContain('the turn failed: exit code 7');
+    expect(await tjorch("task", "show", "1")).toContain('the turn failed: the agent ended with exit code 7');
     expect(await tjorch("task", "list", "--state", "waiting")).toContain("needs you");
   });
 

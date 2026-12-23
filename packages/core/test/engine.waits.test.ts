@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderBrief, type EndTurn } from "../src/index.js";
-import { jo, setup } from "./helpers.js";
+import { ci, jo, kim, setup } from "./helpers.js";
 
 describe("waits the server checks", () => {
   it("wakes a time wait when the time has come, not before", () => {
@@ -283,15 +283,73 @@ describe("messages", () => {
     expect(renderBrief(engine.briefData(claim(task.id).turn.id))).toContain("important");
   });
 
-  it("wake a task that waits for a person, and only that", () => {
-    const { engine, create, turn, later } = setup();
-    const handed = create("handed", { directory: "a" });
-    const timed = create("timed", { directory: "b" });
-    turn(handed.id, { kind: "stuck", reason: "need credentials" });
-    turn(timed.id, { kind: "wait", reason: "later", until: later(60_000) });
-    engine.message(handed.id, "they are in the vault", jo);
-    engine.message(timed.id, "fyi", jo);
-    expect(engine.getTask(handed.id).state).toBe("queued");
-    expect(engine.getTask(timed.id).state).toBe("waiting");
+  it("of a person end whatever the task waits for, unless they are only a note", () => {
+    const { engine, create, turn, claim, later } = setup();
+    const [handed, timed, checked, behind, noted] = ["a", "b", "c", "d", "e"].map((name) => create(name, { writes: [] }));
+    turn(handed!.id, { kind: "stuck", reason: "need credentials" });
+    turn(timed!.id, { kind: "wait", reason: "the night", until: later(86_400_000) });
+    turn(checked!.id, { kind: "wait", reason: "CI", check: { name: "test:ci" }, until: later(86_400_000) });
+    turn(behind!.id, { kind: "wait", reason: "the first part", forTask: noted!.id });
+    turn(noted!.id, { kind: "wait", reason: "the night", until: later(86_400_000) });
+    for (const task of [handed, timed, checked, behind]) {
+      engine.message(task!.id, "leave out the export", ci);
+      expect(engine.getTask(task!.id).state).toBe("waiting"); // what a program says is read later
+      engine.message(task!.id, "leave out the export", jo);
+      expect(engine.getTask(task!.id).state).toBe("queued");
+    }
+    const brief = renderBrief(engine.briefData(claim(timed!.id).turn.id));
+    expect(brief).toContain("Somebody wrote to you while you waited; see the messages below. If there is none, it was taken back. You waited: the night");
+    const note = engine.message(noted!.id, "for your information", jo, { wake: false });
+    engine.tick();
+    expect(engine.getTask(noted!.id).state).toBe("waiting");
+    expect(engine.whenRead(note)).toMatch(/^the task goes on waiting for .*; the agent reads it after that$/);
+  });
+
+  it("of a task reach others of its tree or space, and end a wait only for that very task", () => {
+    const { engine, create, turn, claim } = setup();
+    const [speaker, waiting, busy] = ["a", "b", "c"].map((name) => create(name, { writes: [] }));
+    turn(waiting!.id, { kind: "wait", reason: "the interface of a", forTask: speaker!.id });
+    turn(busy!.id, { kind: "wait", reason: "the second part", forTask: waiting!.id });
+    const c = claim(speaker!.id);
+    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
+    const tell = (id: number, text = "the interface is there") => engine.whenRead(engine.tell(c.turn.id, c.token, id, text));
+    tell(busy!.id);
+    expect(engine.getTask(busy!.id).state).toBe("waiting");
+    tell(waiting!.id);
+    expect(engine.getTask(waiting!.id).state).toBe("queued");
+    expect(tell(child.id)).toBe("the agent reads it in the next turn");
+    expect(renderBrief(engine.briefData(claim(waiting!.id).turn.id))).toContain(`- the agent of task ${speaker!.id}, `);
+    expect(() => tell(speaker!.id)).toThrow(/that is this task itself/);
+    expect(() => tell(99)).toThrow(/does not exist in this space/);
+    const elsewhere = engine.createTask({ goal: "g", writes: [] }, kim);
+    expect(() => tell(elsewhere.id)).toThrow(/does not exist in this space/);
+    engine.close(child.id, null, jo);
+    expect(() => tell(child.id)).toThrow(/is finished/);
+  });
+
+  it("say what happens to them when a question is open", () => {
+    const { engine, create, turn } = setup();
+    const task = create();
+    turn(task.id, { kind: "ask", decision: { title: "Merge now?", background: "Why now." } });
+    expect(engine.whenRead(engine.message(task.id, "merge it", jo))).toBe('the task waits for an answer to "Merge now?" (decision 1). The message is no answer; the agent reads it once somebody has answered');
+    expect(engine.getTask(task.id).state).toBe("waiting");
+  });
+
+  it("that cross with a wait or a question come first, once they can no longer be taken back", () => {
+    for (const ending of ["wait", "ask"] as const) {
+      const { engine, create, claim, clock, later } = setup({ holdSeconds: 60 });
+      const task = create();
+      const c = claim(task.id);
+      engine.message(task.id, "do not wait for the night", jo);
+      engine.endWith(c.turn.id, c.token, ending === "wait" ? { notes: "n", kind: "wait", reason: "the night", until: later(86_400_000) } : { notes: "n", kind: "ask", decision: { title: "Now or at night?", background: "Why now." } });
+      engine.endTurn(c.turn.id, { exit: "ok" });
+      expect(engine.activeDecision(task.id)).toBeNull();
+      expect(engine.getTask(task.id).state).toBe("waiting");
+      clock.advance(60_000);
+      engine.tick();
+      const brief = renderBrief(engine.briefData(claim(task.id).turn.id));
+      expect(brief).toContain(`You ${ending === "wait" ? 'chose to wait ("the night")' : 'asked "Now or at night?"'}, but a message arrived`);
+      expect(brief).toContain("do not wait for the night");
+    }
   });
 });

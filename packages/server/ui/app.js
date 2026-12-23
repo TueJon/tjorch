@@ -45,7 +45,7 @@ async function api(method, path, body) {
   if (res.status === 401 && path !== "/login") localStorage.removeItem(TOKEN_KEY); // a token that is not the right one any more
   if (res.status === 401) throw Object.assign(new Error("unauthorized"), { unauthorized: true });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error ?? `request failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(data.error ?? `request failed (${res.status})`), { code: data.code });
   return data;
 }
 
@@ -78,7 +78,7 @@ async function getMeta() {
 }
 
 async function tasksView() {
-  const [{ items: tasks, next }, { items: finished }, { pause }, { you, kind }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status"), api("GET", "/login")]);
+  const [{ items: tasks, next }, { items: finished }, { pause, blocked, accounts }, { you, kind }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status"), api("GET", "/login")]);
   const groups = [
     ["Needs you", tasks.filter((t) => t.state === "waiting" && t.wait && t.wait.kind in NEEDS)],
     ["Running", tasks.filter((t) => t.state === "running")],
@@ -87,13 +87,15 @@ async function tasksView() {
     ["Finished lately", finished],
   ].filter(([, list]) => list.length);
   const me = h("div", { class: "actions" }, h("span", { class: "meta" }, `You are ${you.id}`), kind === "password" && h("a", { class: "button", href: "#/password" }, "Change password"), h("button", { onclick: () => signOut(false) }, "Sign out"), h("button", { onclick: () => signOut(true) }, "Sign out everywhere"));
-  if (!groups.length && !pause) {
-    return h("div", null, h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
+  if (!groups.length && !pause && !blocked) {
+    return h("div", null, accounts.map(accountBar), h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
   }
   return h(
     "div",
     null,
+    blocked && h("div", { class: "needs-box" }, h("strong", null, "No turn starts"), h("div", { class: "text" }, blocked)),
     pauseBar(pause),
+    accounts.map(accountBar),
     next && h("div", { class: "meta" }, "Only the latest 200 unfinished tasks are shown."),
     groups.map(([title, list]) => [
       h("h2", null, `${title} · ${list.length}`),
@@ -113,13 +115,25 @@ function pauseBar(pause) {
     h("div", { class: "options" }, h("button", { class: "primary", onclick: async () => (await api("POST", "/unpause", { of: pause.by.id }), render()) }, "Let turns start again")));
 }
 
+/** What holds an account holds every task on it. One that does not work needs a person; a used-up quota starts anew by itself. */
+function accountBar({ name, trouble, heldUntil, quotas }) {
+  const full = quotas.find((q) => q.used >= 1);
+  if (!trouble && !heldUntil && !full) return null;
+  const release = h("button", { class: trouble ? "primary" : "", onclick: async () => (await api("POST", "/accounts/release", { account: name }), render()) }, trouble ? "Try again" : "There is more quota: use it again");
+  const end = heldUntil ?? full?.resetAt;
+  const until = end && new Date(end).toLocaleString();
+  return h("div", { class: trouble ? "needs-box" : "panel box" }, h("strong", null, trouble ? `The account ${name} does not work` : `The quota of the account ${name} is used up${until ? ` until ${until}` : ""}`),
+    trouble && h("div", { class: "text" }, `${trouble.text}\nSince ${ago(trouble.since)}. Its tasks stay in the queue; ${until ? `one turn tries again at ${until}` : "one turn tries it now"}.`),
+    h("div", { class: "options" }, release));
+}
+
 function taskRow(task, wait) {
   const sub = task.state === "waiting" && wait ? (wait.reason) : task.state === "done" ? task.result : task.closed ? task.closed.reason : task.blocked ?? ago(task.updatedAt);
   return h("a", { class: "row", href: `#/task/${task.id}` }, h("span", { class: "id" }, `#${task.id}`), h("span", { class: "title" }, task.title), h("span", { class: "sub" }, sub ?? ""), badge(task, wait));
 }
 
 async function taskView(id) {
-  const { task, wait, decision, references, attachments, turns: { items: turns }, children: { items: children }, messages: { items: messages }, session } = await api("GET", `/tasks/${id}`);
+  const { task, wait, decision, locks, references, attachments, turns: { items: turns }, children: { items: children }, messages: { items: messages }, session } = await api("GET", `/tasks/${id}`);
   const act = (path, body) => async () => {
     await api("POST", `/tasks/${id}/${path}`, body ?? {});
     render();
@@ -145,6 +159,15 @@ async function taskView(id) {
     );
   };
 
+  /** One question about all that was created from it. */
+  const closeTask = async () => {
+    if (!confirm("Close this task without a result?")) return;
+    await act("close")().catch((err) => {
+      if (err.code !== "unfinished_children") throw err;
+      return act("close", { children: confirm(`${err.message}\n\nOK closes them too, Cancel lets them go on.`) ? "close" : "keep" })();
+    });
+  };
+
   let needs = null;
   if (decision) {
     const d = decision;
@@ -159,6 +182,7 @@ async function taskView(id) {
       d.changed && h("div", { class: "text" }, `You had answered this. Then something changed: ${JSON.stringify(d.changed.evidence)}`),
       h("strong", null, d.title),
       h("div", { class: "text" }, d.background),
+      d.earlier && h("div", { class: "text" }, `The same was asked before. ${d.earlier.by.id} said ${ago(d.earlier.at)}: ${d.earlier.answer}`),
       d.details && fold(`decision ${d.id}`, "Details", d.details),
       d.evidence && evidenceBlock(d.evidence),
       d.answer
@@ -186,6 +210,7 @@ async function taskView(id) {
       { class: "needs-box" },
       h("strong", null, "This task is waiting for you"),
       h("div", { class: "text" }, wait.reason),
+      rawOf(turns[0]),
       textForm("Tell the agent what to do next", "Send and resume", (text) => api("POST", `/tasks/${id}/messages`, { text })),
     );
   } else if (task.state === "waiting" && wait) {
@@ -205,12 +230,12 @@ async function taskView(id) {
       task.state === "running" && h("button", { class: "danger", onclick: act("stop") }, "Stop turn"),
       task.state === "queued" && h("button", { onclick: act("stop") }, "Take out of the queue"),
       !task.finishedAt && wait?.kind !== "takeover" && h("button", { onclick: act("restart") }, "Restart with an empty context"),
-      !task.finishedAt && wait?.kind !== "takeover" && h("button", { class: "danger", onclick: async () => confirm("Close this task without a result?") && act("close")() }, "Close"),
+      !task.finishedAt && wait?.kind !== "takeover" && h("button", { class: "danger", onclick: closeTask }, "Close"),
       task.state === "waiting" && wait && !(wait.kind in NEEDS) && h("button", { onclick: act("resume") }, "Resume now"),
       !task.finishedAt && session?.nativeId && wait?.kind !== "takeover" && h("button", { onclick: sessionAct("takeover", { when: task.state === "running" ? "after_turn" : "now" }) }, task.state === "running" ? "Take over after this turn" : "Take over"),
       !task.finishedAt && h("button", { onclick: act("urgent", { urgent: !task.urgent }) }, task.urgent ? "Not urgent" : "Urgent"),
     ),
-    !task.finishedAt && !(task.state === "waiting" && wait?.kind === "person") && textForm("Send a message to the agent (delivered in its next turn)", "Send", (text) => api("POST", `/tasks/${id}/messages`, { text })),
+    !task.finishedAt && !(task.state === "waiting" && wait?.kind === "person") && textForm(decision ? "Send a message to the agent. It is no answer: it is read once the question is answered" : "Send a message to the agent", "Send", (text) => api("POST", `/tasks/${id}/messages`, { text })),
     task.finishedAt && textForm("Continue this task with new instructions", "Reopen", (instructions) => api("POST", `/tasks/${id}/reopen`, { instructions })),
     messages.some((m) => m.state === "queued") && [
       h("h2", null, "Messages not yet delivered"),
@@ -219,6 +244,10 @@ async function taskView(id) {
     (references.length > 0 || attachments.length > 0) && [
       h("h2", null, "About"),
       h("div", { class: "panel" }, references.map((r) => h("a", { class: "row", href: r.url ?? "#", target: "_blank", rel: "noreferrer" }, h("span", { class: "title" }, `${r.kind} ${r.id} ${r.title ?? ""}`), r.state && h("span", { class: "badge" }, r.state))), attachments.map((a) => h("div", { class: "row" }, h("span", { class: "title" }, a.name), h("span", { class: "sub" }, `${Math.ceil(a.size / 1000)} KB`)))),
+    ],
+    locks.length > 0 && [
+      h("h2", null, "Keeps for itself"),
+      h("div", { class: "panel" }, locks.map((l) => h("div", { class: "row" }, h("span", { class: "title" }, l.path), h("span", { class: "sub" }, `since ${ago(l.since)}${l.waiting.length ? `; ${count(l.waiting.length, "task")} waiting: ${l.waiting.map((n) => `#${n}`).join(", ")}` : ""}`)))),
     ],
     h("h2", null, "Goal"),
     h("div", { class: "panel box text" }, task.goal),
@@ -258,6 +287,9 @@ const unfolded = new Set();
 const fold = (key, title, text) =>
   h("details", { class: "turn", open: unfolded.has(key), ontoggle: (e) => (e.target.open ? unfolded.add(key) : unfolded.delete(key)) }, h("summary", null, title), h("div", { class: "text" }, text));
 
+/** What an agent printed about its failure; the sentence made of it stands elsewhere. */
+const rawOf = (turn) => turn?.raw && fold(`raw ${turn.id}`, "What the agent printed", turn.raw);
+
 function turnBlock(turn, latest) {
   const running = turn.endedAt === null;
   const pre = h("pre", { class: "log" }, "…");
@@ -286,6 +318,7 @@ function turnBlock(turn, latest) {
       turn.ending && h("span", { class: "badge" }, `→ ${turn.ending.kind}`),
       h("span", { class: `badge ${running ? "running" : turn.exit === "ok" ? "done" : "failed"}` }, running ? "running" : turn.exit),
     ),
+    rawOf(turn),
     pre,
   );
   if (open) load();

@@ -13,7 +13,7 @@ function setup(options: Partial<RunContext> = {}) {
   const task = engine.createTask({ goal: "say hello", space: spaceAt(engine, dir), agent: "sh" }, jo);
   const hub = new OutputHub();
   const logs: string[] = [];
-  const start = (agent: AgentConfig) => {
+  const start = (agent: AgentConfig, args?: string[]) => {
     const adapter = adapterOf(agent)!;
     const claim = engine.claim(task.id, { adapter: adapter.id, account: "acc", cwd: dir })!;
     const headless = adapter.headless(agent, { brief: renderBrief(engine.briefData(claim.turn.id)), resume: null, model: null });
@@ -21,14 +21,14 @@ function setup(options: Partial<RunContext> = {}) {
     const running = runTurn(
       engine,
       claim,
-      { command: agent.command, args: headless.args, cwd: dir, env, stdin: headless.stdin, parser: adapter.parser({ resume: null, env }), limits: agent },
+      { command: agent.command, args: args ?? headless.args, cwd: dir, env, stdin: headless.stdin, parser: adapter.parser({ resume: null, env }), limits: agent },
       { outputFile: join(dir, "turns", `${claim.turn.id}.jsonl`), killGraceMs: 200, hub, log: (m) => logs.push(m), ...options },
     );
     return { claim, running };
   };
   const result = (turnId: number) => ({ turn: engine.getTurn(turnId), entries: readEntries(dir, turnId), text: readEntries(dir, turnId).map((e) => ("text" in e ? e.text : "")).join("\n") });
-  const run = async (agent: AgentConfig, during?: (running: RunningTurn) => void) => {
-    const { claim, running } = start(agent);
+  const run = async (agent: AgentConfig, during?: (running: RunningTurn) => void, args?: string[]) => {
+    const { claim, running } = start(agent, args);
     during?.(running);
     await running.done;
     return result(claim.turn.id);
@@ -66,9 +66,20 @@ describe("runTurn", () => {
   it("records a failing exit with the last output line", async () => {
     const { run, engine, task } = setup();
     const { turn, entries } = await run(sh("echo boom >&2; exit 3"));
-    expect(turn).toMatchObject({ exit: "failed", diagnostic: "exit code 3 — boom", failure: { kind: "error" } });
+    expect(turn).toMatchObject({ exit: "failed", diagnostic: "the agent ended with exit code 3: boom", raw: null, failure: { kind: "error" } });
     expect(entries).toMatchObject([{ seq: 1, type: "text", text: "boom", stream: "stderr" }]);
     expect(engine.activeWait(task.id)!.kind).toBe("person");
+  });
+
+  it("says why a turn failed in a sentence, and keeps what the agent printed", async () => {
+    const said = (line: string, adapter: string) => setup().run({ adapter, command: "sh" }, undefined, ["-c", `cat >/dev/null; echo '${line}'; exit 1`]).then(({ turn }) => [turn.diagnostic, turn.raw]);
+    const inner = JSON.stringify({ type: "error", status: 400, error: { type: "invalid_request_error", message: "The model x is not supported." } });
+    const codex = JSON.stringify({ type: "turn.failed", error: { message: inner } });
+    expect(await said(codex, "codex")).toEqual(["the agent ended with exit code 1: The model x is not supported.", inner]);
+    const claude = JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, result: `API Error: 400 ${inner}` });
+    expect(await said(claude, "claude")).toEqual(["the agent ended with exit code 1: API Error: 400: The model x is not supported.", `API Error: 400 ${inner}`]);
+    const event = JSON.stringify({ type: "system", subtype: "init", tools: ["a"] });
+    expect(await said(event, "claude")).toEqual(["the agent ended with exit code 1", event]);
   });
 
   it("turns a program that cannot be started into a failed turn", async () => {
@@ -213,6 +224,17 @@ describe("runTurn", () => {
     expect(engine.getTurn(claim.turn.id)).toMatchObject({ exit: "failed", failure: { kind: "silence" }, diagnostic: "the agent printed nothing for 0.01 minutes" });
     expect(kinds.filter((k) => k.startsWith("turn."))).toEqual(["turn.started", "turn.silent", "turn.ended"]);
     expect(engine.activeWait(claim.task.id)!.kind).toBe("person");
+  });
+
+  it("ends a turn that prints nothing but retries, as trouble of the provider that passes", async () => {
+    const retry = '{"type":"error","message":"Reconnecting... unexpected status 429 Too Many Requests"}';
+    const script = (first: string) => ["-c", `cat >/dev/null; for i in 1 2 3 4 5 6 7 8; do ${first}; echo "log line" >&2; sleep 0.2; done; echo '{"type":"turn.completed"}'`];
+    const codex: AgentConfig = { adapter: "codex", command: "sh", silenceWarnMinutes: 0.005, silenceStopMinutes: 0.01 };
+    const failed = await setup().run(codex, undefined, script(`echo '${retry}'`));
+    expect(failed.turn).toMatchObject({ exit: "failed", failure: { kind: "transient" }, diagnostic: "nothing but errors for 0.01 minutes: Reconnecting... unexpected status 429 Too Many Requests" });
+    // One that gets on in between is only slow.
+    const slow = await setup().run(codex, undefined, script(`echo '${retry}'; echo '{"type":"item.started","item":{"type":"command_execution"}}'`));
+    expect(slow.turn.exit).toBe("ok");
   });
 
   it("does not end a turn that keeps printing", async () => {

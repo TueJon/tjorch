@@ -55,7 +55,7 @@ interface Route {
 /** Somebody who is not known. A person without a name is a member of no space, so whatever forgets to ask shows them nothing. */
 const NOBODY: Actor = { kind: "person", id: "" };
 
-const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthorized: 401, forbidden: 403, not_found: 404, invalid_state: 409, conflict: 409 };
+const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthorized: 401, forbidden: 403, not_found: 404, invalid_state: 409, conflict: 409, unfinished_children: 409 };
 
 /** Finds the route of a request, the caller and the body, and turns results and errors into responses. */
 export class Router {
@@ -111,7 +111,11 @@ export class Router {
       if (result !== undefined) send(res, 200, result);
     } catch (err) {
       if (err instanceof CommandError) return send(res, STATUS[err.code], { error: err.message, code: err.code });
-      if (err instanceof SyntaxError) return send(res, 400, { error: "the body is not valid JSON", code: "invalid_input" });
+      try {
+        this.engine.mend(err); // the next request finds nothing in its way
+      } catch {
+        // the database does not answer now
+      }
       send(res, 500, { error: err instanceof Error ? err.message : String(err) });
     }
   }
@@ -142,7 +146,12 @@ async function readText(req: IncomingMessage, max: number): Promise<string> {
 }
 
 function asJson(text: string): any {
-  const body = text ? JSON.parse(text) : {};
+  let body: unknown = {};
+  try {
+    if (text) body = JSON.parse(text);
+  } catch {
+    throw new CommandError("invalid_input", "the body is not valid JSON");
+  }
   if (body === null || typeof body !== "object" || Array.isArray(body)) throw new CommandError("invalid_input", "the request body must be a JSON object");
   return body;
 }

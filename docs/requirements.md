@@ -1,16 +1,16 @@
 # Requirements
 
-Before tjorch there was a private server that let coding agents work for a small team. It was read
+Before TJorch there was a private server that let coding agents work for a small team. It was read
 through for everything it had learned the hard way: 167 requirements, each with the incident or the
 code behind it. This page says what became of every one of them.
 
 Each answer begins with one word:
 
-- **Yes**: tjorch does this, and the named test fails without it. Where no test is named, it says why
+- **Yes**: TJorch does this, and the named test fails without it. Where no test is named, it says why
   it cannot be otherwise.
 - **Differently**: the problem is real, the rule here is another one.
 - **Plugin**: not the core's business. It says which plugin would own it, and what the core gives it.
-- **No**: tjorch does not have what the requirement is about, or does not do it; with the reason.
+- **No**: TJorch does not have what the requirement is about, or does not do it; with the reason.
 
 Beyond the single cases, `random.test.ts` drives everything together through random steps, with crashes and
 refused writes, and looks after each one whether the promises still hold.
@@ -60,7 +60,7 @@ that every test named here exists.
 | 18 | The turn is closed before anything slower is written | **Yes**: closing the turn and moving the task on are one transaction `runner › settles the turn when the database accepts it again` |
 | 19 | Messages are consumed in the transaction that opens the turn | **Yes** `waits › go into exactly one brief` |
 | 20 | A task that cannot start blocks no other | **Yes** `dispatcher › parks a task that cannot start` |
-| 21 | Nothing unreadable stops the dispatcher | **Yes** `dispatcher › is logged and keeps no task from starting` |
+| 21 | Nothing unreadable stops the dispatcher | **Yes** `dispatcher › goes on with everything else when a record cannot be read` `mend › goes to a person, and the others go on` |
 | 22 | A failed write of a budget is not a free turn | **Yes**: the budget is computed from the stored turns, there is nothing to write `sessions › when its turns are used up` |
 | 86 | A stop during the start takes effect | **Yes** `dispatcher › whose turn was stopped while its command was being prepared` |
 | 87 | A turn number is never used twice | **Yes**: a unique index on task and number |
@@ -74,7 +74,7 @@ that every test named here exists.
 | 95 | A turn's token ends with the turn, whichever way it ends | **Yes** `lifecycle › only from the running turn with its token` |
 | 96 | A session that cannot be resumed is tried once more with an empty context | **No**: the failure goes to a person, who can restart the task in one step `accounts › begins again with an empty context and the notes` |
 | 97 | A session never continues under another agent, account or model | **Yes**, except on accounts that share their sessions, if the configuration says so `accounts › only on the account and with the model it began with` `several-accounts › if they share them` `sessions › with another adapter` |
-| 98 | Changing the provider after a failure starts one turn, not two | **No**: there is no automatic change of provider; see 41 |
+| 98 | Changing the provider after a failure starts one turn, not two | **Yes**, where a plugin does it: `assign` and `restart` lead to one turn; see 41 `plugins › can give a task whose turn failed to another agent` |
 | 99 | A deployment knows how many turns it would interrupt | **Differently**: it need not wait. A planned stop hands every turn on to the next server `sessions › two deployments in one long turn are nobody's fault`. The status names the running turns |
 | 100 | A task that does not start says why | **Yes** `accounts › the task says what it waits for` `dispatcher › runs what does not get in each other's way` |
 
@@ -107,8 +107,8 @@ that every test named here exists.
 | 37 | No task can keep itself busy without end | **Yes** `sessions › hands a task to a person when its turns are used up` |
 | 38 | A budget is refilled only by something the task cannot do itself | **Yes** `sessions › is refilled only by a person` |
 | 39 | Looking again and again by ending turns is not waiting | **Yes**: the server looks `checks › polls once per condition and interval, without starting an agent` |
-| 40 | No retry against a spent quota | **Yes** `sessions › the account is held until it starts anew` `several-accounts › used up let the task wait` `accounts › the short one starting anew does not open the long one` |
-| 41 | A failure moves work to another provider only when it is proven to be the provider's | **Yes** between the accounts of an agent `several-accounts › follow each other when a quota is used up`; the core never changes the agent by itself. A plugin can choose otherwise `accounts › names the account and its environment` |
+| 40 | No retry against a spent quota | **Yes** `sessions › the account is held until it starts anew` `several-accounts › used up let the task wait` `accounts › the short one starting anew does not open the long one`; the same for an account whose login or bill is refused `several-accounts › costs one turn, not one per task` |
+| 41 | A failure moves work to another provider only when it is proven to be the provider's | **Yes** between the accounts of an agent `several-accounts › follow each other when a quota is used up`; the core never changes the agent by itself. A plugin can choose the account, and give a task whose turn failed to another agent `accounts › names the account and its environment` `plugins › can give a task whose turn failed to another agent` |
 | 42 | Alternating kinds of failure do not reset each other's count | **Yes**: each kind counts since the last clean turn `sessions › may resume alone again after a clean turn` |
 | 43 | A recovery step happens now or not at all | **Differently**: a retry is a wait with a stored time that everybody sees `sessions › after 1, 5 and 15 minutes` |
 | 44 | A restart does not reset the time of a retry | **Yes**: the time is stored with the wait, or with the account `several-accounts › over a restart` |
@@ -120,7 +120,7 @@ that every test named here exists.
 | 45 | No wait in the past, beside an open question, or on a task that cannot run | **Yes** `waits › refuses a wait in the past`; a task has one wait at a time, so the rest cannot occur |
 | 46 | No wait for children that do not exist or are finished | **Yes** `waits › without a target` |
 | 47 | No wait in a circle | **Yes** `waits › refuses a wait that would close a circle` |
-| 48 | A task with unfinished children is not finished without a reason | **No**: children are tasks of their own; an unfinished one shows up by itself |
+| 48 | A task with unfinished children is not finished without a reason | **Yes** `lifecycle › is done only with a reason why they go on`. A person who closes one says once what becomes of all of them `lifecycle › is closed with one answer` |
 | 49 | An automatic end applies only to the wait that was looked at | **Yes** `between › applies a check result only to the waits the poll was started for` |
 | 54 | Being blocked by another task is a wait, not a question | **Yes**, by the instructions every agent gets `sessions › gives a fresh agent goal, notes and instructions`. The core does not judge prose |
 | 55 | Everything that waits has an owner and an end | **Yes** `waits › every wait has one` |
@@ -170,12 +170,12 @@ that every test named here exists.
 | 56 | Creating a task twice with one request key creates one task | **Yes** `api › applies a repeated request once` |
 | 57 | A message with a known request key is accepted once, also after it was delivered | **Yes** `api › accepts a message once, also after it has left the queue` |
 | 104 | A message to a finished task opens it again | **Differently**: it is refused and names `reopen`, so that nobody reopens by accident `lifecycle › reopens a done one with instructions` |
-| 105 | A message sent during a turn is read before the turn's wait begins | **Differently**: before a `done` or `stuck` takes effect `between › when a message crossed with its hand-back`; with a wait or a question it is in the next brief |
+| 105 | A message sent during a turn is read before the turn's wait begins | **Yes**; before a wait or a question only that of a person `between › when a message crossed with its hand-back` `waits › that cross with a wait or a question come first` |
 | 106 | A request key used for something else is a conflict | **Yes** `between › refuses a request key that is used again` |
 | 107 | The receipt outlives what was requested | **Yes**, for a month `lists › forgets request keys after a month` |
 | 108 | A repeated message never answers a later question | **Yes**: no message answers a question |
-| 109 | A person's note wakes a waiting task | **Differently**: only one that waits for a person, and only if it was sent after that wait began; `resume` wakes any other `waits › wake a task that waits for a person, and only that` `waits › do not wake a task that was stopped or has failed after they were said` |
-| 110 | A message from another task ends a wait | **Differently**: as 109. A task that must hear of another waits for it |
+| 109 | A person's note wakes a waiting task | **Yes**, if it was sent after the wait began; not with `--no-wake`, and never past an open question `waits › of a person end whatever the task waits for` `waits › do not wake a task that was stopped or has failed after they were said` |
+| 110 | A message from another task ends a wait | **Yes**, if it waits for that very task; any other reads it in its next turn `waits › of a task reach others of its tree or space` |
 
 ## Tasks
 

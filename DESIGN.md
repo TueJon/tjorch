@@ -1,11 +1,11 @@
-# tjorch — design
+# TJorch — design
 
-tjorch runs coding agents on tasks. One server process, one SQLite file, any agent CLI.
+TJorch runs coding agents on tasks. One server process, one SQLite file, any agent CLI.
 
 ## Principles
 
 1. **Every turn ends with exactly one explicit ending.** Nothing else decides what happens next.
-2. **No guessing.** tjorch never infers progress from prose and never repeats work whose effects it cannot
+2. **No guessing.** TJorch never infers progress from prose and never repeats work whose effects it cannot
    know. A failure is recorded and handed to a person, except where it is provably not the task's fault.
 3. **Waiting costs no agent.** A waiting task hangs on a condition the server looks at. Every wait ends.
 4. **Only a person decides.** Neither an agent nor the server answers a question. What an agent may do without
@@ -28,7 +28,7 @@ tjorch runs coding agents on tasks. One server process, one SQLite file, any age
 | Message | a note to a task: queued, delivered to a turn, or cancelled |
 | Automation | what starts it, goal, probe, purpose, scope; its runs and findings |
 | Instructions | the text of the installation or of a space, every version |
-| Reference, attachment | what a task is about outside of tjorch; files it was given |
+| Reference, attachment | what a task is about outside of TJorch; files it was given |
 | Event | increasing id, task, turn, actor, kind, payload: the audit log and the feed of clients and plugins |
 | Person, login, invitation | who may use the server, and the browsers they are logged in with |
 | Plugin | which version an operator allowed, and the digest of its files |
@@ -57,28 +57,39 @@ ends nothing; **fresh** is the ending that keeps nothing but them. `ask`, `wait`
 turn that has saved no notes, because the next turn often starts an hour later without this one's memory.
 
 The first ending stands: repeating it is harmless, changing it is refused. It takes effect when the agent's
-process has exited cleanly. A `done` or `stuck` is set aside when a message arrived that the agent never saw:
-the task gets another turn with the message.
+process has exited cleanly. A `done` or `stuck` is set aside when a message arrived that the agent never saw, a
+`wait` or `ask` when a person sent it: the task gets another turn with the message.
 
 | What happened instead | Result |
 |---|---|
 | clean exit without an ending | one reminder turn; after that a person |
-| quota used up | continues at once on another account, or on the same one when its quota starts anew, however often |
-| trouble at the provider | continues after 1, 5 and 15 minutes |
+| quota used up; login or bill refused; the provider down for longer | the account is held, not the task: it continues at once on another account, or on the same one when that is free again, however often |
+| passing trouble at the provider | continues after 1, 5 and 15 minutes |
 | killed from outside, or the server crashed | continues at once; one time |
 | the server was stopped on purpose | continues at the next start, however often |
+| nothing but errors for 30 minutes | as passing trouble at the provider |
 | error exit, 30 minutes of silence, 24 hours of running time, stopped by a person | a person, with the reason and what the agent had chosen |
 
 The limits count since the last clean turn. To continue by itself a task needs a session the CLI can resume,
-because a fresh agent would repeat work it knows nothing about. Only a used-up quota is no reason to wait for a
-person: the next agent is told that the turn before was cut off, and looks at what is there. An ending of a turn that did not end cleanly
-does not take effect; the next brief names it.
+because a fresh agent would repeat work it knows nothing about. Only an account that is held is no reason to wait for
+a person: the next agent is told that the turn before was cut off, and looks at what is there. An ending of a turn
+that did not end cleanly does not take effect; the next brief names it. Why a turn failed is told in one sentence, also where the CLI wraps it in
+JSON; what it printed is kept beside it (`raw`) and shown on request.
 
 Each process gets a random marker in its environment, stored before the start. A turn is settled only when no
 process carries its marker any more, whatever became of the parents. A starting server first ends what the
 last one left and recovers the turns of which nothing is left. If the processes cannot be listed or do not
 die, those turns stay open and their checkouts locked, with the reason on the task, and the server keeps
 trying; other tasks go on. What clears its own environment and leaves its process group escapes this.
+
+**One broken record stops nothing else.** Whatever comes due, a message, an answer, a wait, a start, is done for each
+task apart from the others; where it fails, that task goes to a person with the reason. A stored value that cannot be
+read (after a mistake in an earlier version, or an edit by hand) is emptied when the server starts or as soon as it is
+in the way. The event `record.mended` keeps what stood there. If the database itself does not answer, nobody is asked
+and everything is tried again.
+
+**A task with unfinished children** is done only if the agent says why they go on without it. Whoever closes one
+is asked once whether all that was created from it is closed too.
 
 ## Waits
 
@@ -90,6 +101,11 @@ trying; other tasks go on. What clears its own environment and leaves its proces
 | `check` | the check is true |
 | `person` | a person sends a message or resumes the task |
 | `takeover` | the person hands the session back |
+
+A message of a person ends any of them except `decision` and `takeover`, or it could lie unread for a day; the
+brief says that what was waited for has not come. `--no-wake` makes it a note, which is read with the next turn.
+Agents write to each other with `tjorch turn tell`, within a tree or a space. That is read with the next turn as well,
+and ends a wait only if the task waits for the very one that writes; otherwise pairs of tasks would wake each other.
 
 Every wait has a deadline (24 hours, or a week where a person has to act, unless given). When it passes, the
 agent is woken and told that nothing has come true, with the last evidence. Where only a person can go on, the
@@ -125,6 +141,8 @@ answer names the revision that was shown, so it never lands on a question that h
   nothing is sent and the question comes back with what was found.
 - **Rejected.** "Do not do this" closes the task. That is not `done`, and whoever waits for it is told.
 - **Put off.** The person can snooze a question until a time, a task or a check, with a reason.
+- **Asked again.** If the task, or another one of its automation, has had an answer to the same question before, the
+  question shows it.
 - **No answer in time.** The question goes back to the agent, and nothing has been decided.
 - **Only the addressee decides.** Nobody else can answer, put off or change a question, not even another
   person. The addressee, or the operator when they are away, hands it over; that is recorded. A program that
@@ -132,30 +150,30 @@ answer names the revision that was shown, so it never lands on a question that h
 - **One answer at a time.** Taking an answer back begins a new revision. What a second window sends late, an
   answer or a take-back, is about the old one and changes nothing.
 
-A plain message never answers a question. Where a task waits for a person without a question, a message or
-`resume` of a person ends that; what programs write is read in the next turn.
+A plain message never answers a question; whoever sends one is told that the task goes on waiting for the answer.
+What programs write is no go-ahead: it is read in the next turn.
 
 ## Sessions and the brief
 
 A turn continues the task's session if agent, account and model are the same (or the account shares its sessions
 with the one before), the last turn ended less than 30 minutes ago, and the context is known to be below 60,000
 tokens. Otherwise it starts fresh. After a hand-back and when a task continues by itself, the session is always
-resumed, unless the quota of its account is used up and another account takes over.
+resumed, unless its account is held and another one takes over.
 
 The brief is made from stored state only. A fresh agent gets the goal, the saved notes, the docks it has, the
 instructions of the installation and of the space, the scope of its automation, and the protocol: how a turn
-ends (1.5 KB; the rest comes from `tjorch turn --help` and from refusals). A resumed agent has all that and gets
+ends (1.6 KB; the rest comes from `tjorch turn --help` and from refusals). A resumed agent has all that and gets
 only what is new: the answer, the evidence, messages, how the last turn failed. What a turn was told counts as
 delivered only when it ended cleanly.
 
 ### Instructions
 
-What tjorch itself tells an agent can be read in one place (`GET /instructions`): the protocol, which is part of
-tjorch, the text of the installation, which its operator writes, the text of the space, which its members
+What TJorch itself tells an agent can be read in one place (`GET /instructions`): the protocol, which is part of
+TJorch, the text of the installation, which its operator writes, the text of the space, which its members
 write, and the brief they make, with sizes in bytes. A text is saved on the revision it is based on, every
 version is kept, and going back saves an old one again. Agents cannot change them. A session that is resumed
 keeps what it was told when it began; a restart of the task gives it the new text. An empty installation adds
-nothing: the brief of a new task is then about 1.6 KB plus its goal.
+nothing: the brief of a new task is then about 1.8 KB plus its goal.
 
 ## Spaces and docks
 
@@ -178,8 +196,8 @@ other docks included. Where that matters, give agents a user of their own
 
 agentdock is the only way a task gets its context. A pinned copy ships in `packages/agentdock`, unchanged, and
 agents are started through its `dock run`, turns and terminals alike. It is a Python program without
-dependencies, so tjorch needs `python3`, 3.9 or newer: without it the server does not start, says so, and has
-created nothing. The docks are those of the user the server runs as, so a `dock` installed beside tjorch sees
+dependencies, so TJorch needs `python3`, 3.9 or newer: without it the server does not start, says so, and has
+created nothing. The docks are those of the user the server runs as, so a `dock` installed beside TJorch sees
 the same ones. Which dock the first space begins in: the one `dock` in the configuration names, or the only one
 there is; with several the server asks for that setting, and with none it makes one in its data directory. The
 interface `Docks` in the core exists for tests and is no setting.
@@ -190,9 +208,14 @@ interface `Docks` in the core exists for tests and is no setting.
 finished, also while it waits, so that nobody builds on work that is not committed. A task that waits for others
 lets those in and comes first again afterwards, but never beside a turn that runs or is being prepared, or a
 person at the terminal of a session. Who starts gets a checkout before anything is prepared and gives it back
-if nothing comes of it. With `worktree` a task gets a git worktree on the branch
-`tjorch/task-<id>` instead, starting from its parent's branch, the default branch or a named base; a worktree
-with uncommitted work is never removed.
+if nothing comes of it. `tjorch locks` shows who keeps which checkout since when, and who waits for it.
+
+With `worktree` a task gets a git worktree on the branch `tjorch/task-<id>` instead, starting from its parent's
+branch, the default branch or a named base. Before it is made, `origin` is fetched, for 20 seconds at most; if that
+fails, the task starts from what is there and its brief says so. A space can make worktrees the default for its
+tasks, and `--in-place` is the exception then. When a task ends its worktree goes, and its branch once all of it is
+in the default branch. What git cannot recognise stays: a branch that was squashed, and a worktree with files that
+are not committed, which `tjorch worktrees` lists.
 
 ## What starts, and when
 
@@ -220,6 +243,12 @@ the accounts share theirs (`sharedSessions`). If all accounts are used up, the t
 starts by itself then. A session that has to go on, after a hand-back or a turn that was cut off, waits for a place on
 its account rather than begin anew, but not for its quota.
 
+An account that **does not work** is held the same way: its login was revoked, a bill was refused, or its provider has
+failed three times in a row (turns side by side count as one). That needs a person, but once and not on every task: one
+event (`account.held`), one entry before the tasks that need somebody, and all its tasks stay in the queue. One turn an
+hour tries it, and the first answer of the provider opens it. `tjorch release <account>` ("try again") opens it at
+once. The same command lifts a used-up quota after somebody has bought more, and forgets what was said of it.
+
 Prepaid **credits** are never spent unless `credits` says down to which number. A turn that goes on with them all the
 same is ended, and its task moves on. Credits without an end are a bill: they are never used beyond a quota, and an
 account that has nothing else is not chosen beside others. What is unknown of an idle account is asked of its program,
@@ -233,11 +262,25 @@ person refills it. A result that is already there is never refused.
 An index that holds every number needed answers this for 500,000 turns in a third of a second, and for a month
 in a tenth of that. Totals kept beside the turns would be a second truth to keep right.
 
+## Running it
+
+- **Health.** `GET /health` needs no login and says whether the tasks were looked through without an error in the last
+  minute. That is what stops when something is wrong, while everything else goes on answering.
+- **A nearly full disk** lets no turn start, and running ones go on: SQLite survives a full disk, the work of an agent
+  often does not.
+- **Stop.** `tjorch stop --when-idle` lets no turn start and gives the running ones time. It is kept in memory only,
+  unlike a pause: after the stop everything begins as usual.
+- **Copies.** The database is one file, and its schema only changes forward. So it is copied once a day, in a process
+  of its own, and always before the schema changes; if that copy cannot be made, nothing is changed.
+- **Memory** is limited by the operating system: a service file for all, a systemd scope around an agent for one turn.
+
+[docs/operation.md](docs/operation.md) has the commands.
+
 ## Agents and adapters
 
 An agent is configuration: an adapter, a program, arguments, a model, an account, and the OS `user` it runs as.
 It is started with the brief on stdin and a listed part of the server's environment. With a `user` that is not
-the server's, everything about it goes through `sudo`, and nothing starts before tjorch has seen that this
+the server's, everything about it goes through `sudo`, and nothing starts before TJorch has seen that this
 user cannot read its files ([docs/separate-user.md](docs/separate-user.md)).
 
 | | Claude Code | Codex | OpenCode | ACP | generic |
@@ -256,7 +299,7 @@ parser also writes, and says when the conversation is over. Then the runner clos
 stays. What such an agent asks permission for is refused unless its configuration says `permissions = "allow"`.
 
 A **catalogue** knows some agents: their configuration, how a person logs in, how to ask whether somebody has, how
-to list models. tjorch asks the program and never touches a login. Whether an agent is usable is said, not
+to list models. TJorch asks the program and never touches a login. Whether an agent is usable is said, not
 enforced: the program may know better a minute later ([docs/agents.md](docs/agents.md)).
 
 ## Take-over and terminal
@@ -287,9 +330,10 @@ none is left out.
 On a schedule each minute is served once, also across restarts and when clocks change: which runs are due is
 stored together with how far the clock has been read. A run missed while the server was down is made up for
 within `catchUpMinutes` and recorded as missed after that, so that nobody takes silence for "all is well". One
-that was cut off happens once more.
+that was cut off happens once more. Without a probe a run is left out while the task of the one before is unfinished;
+three left out in a row are reported like a failure, with what that task waits for.
 
-A **probe** is a program that runs first and prints one JSON line per finding, `{key, title, body}`. tjorch
+A **probe** is a program that runs first and prints one JSON line per finding, `{key, title, body}`. TJorch
 keeps the memory: one task per key; nothing new while that task is at work and for `remindAfterHours` after
 it; over when a complete look no longer shows it. With `settleMinutes` a finding counts only once it has
 lasted, and is over only once it has been missing as long. One run creates at most ten tasks, first for what
@@ -316,8 +360,9 @@ readable.
   verified. The server answers only to its own address and the configured `publicUrls`, and takes writes only from
   pages of these.
 - **Plugins** get every event in order from a cursor of their own, at least once; `once(key, …)` makes an
-  effect happen once. An event a plugin cannot handle is set aside after five tries and reported. They provide
-  checks, events for automations, agents, a login and the choice of accounts.
+  effect happen once. A plugin may give a task to another agent, and restart one whose turn failed: a fallback is a
+  plugin of a few lines, not a rule of the core. An event a plugin cannot handle is set aside after five tries and
+  reported. They provide checks, events for automations, agents, a login and the choice of accounts.
 - **A plugin is a folder with a manifest** and runs inside the server. So it runs only after an operator added it,
   from a copy whose digest is compared at every start; a dock can only offer one. Whatever goes wrong with it
   switches it off with a reason and takes back what it had added ([docs/plugins.md](docs/plugins.md)).
@@ -335,7 +380,10 @@ packages/
   server/            HTTP API, people and login, terminal, plugins, the small reference UI or another one, serve()
   cli/               the `tjorch` binary
   agentdock/         a pinned copy of agentdock, and how docks are found and agents started in them
+contrib/             a service file for systemd
 examples/
+  first-plugin/      the smallest one, with its test
+  company-plugin/    one that uses every part of the contract; docs/plugins.md is written along it
   oidc-login/        a login at any OpenID Connect provider, as a plugin
 ```
 
@@ -343,11 +391,11 @@ examples/
 
 - **Locks last until the task is finished, not only while a turn runs.** That costs parallel work in one
   checkout. Worktrees give it back.
-- **A message wakes only a task that waits for a person.** Any other goes on waiting and reads it in its next
-  turn; `resume` wakes it now.
+- **A person's message costs a turn at once.** It could be read whenever the task goes on, but then a correction
+  would lie there for a day behind a check. Whoever only wants to leave a note says so.
 - **A take-over withdraws an open question and wins over the ending of the turn it follows.** After the
   hand-back the agent chooses again, knowing the note.
-- **Trust questions of the agent CLIs are not answered by tjorch.** That would mean writing into their
+- **Trust questions of the agent CLIs are not answered by TJorch.** That would mean writing into their
   settings. They appear once, in the terminal, in front of a person.
 - **What is not understood is refused, not ignored.** An option a command does not take or a setting nobody
   knows was meant to say something.

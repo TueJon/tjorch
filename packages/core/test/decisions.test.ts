@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { directoryDocks, spaceAt } from "./docks.js";
-import { Checks, Engine, gitCommitCheck, openDb, renderBrief, type EndTurn } from "../src/index.js";
+import { Automations, Checks, Engine, gitCommitCheck, openDb, renderBrief, type EndTurn } from "../src/index.js";
 import { ci, jo, kim, setup } from "./helpers.js";
 
 const ask = (question = "Merge now?", extra: object = {}): EndTurn => ({
@@ -43,6 +43,7 @@ describe("questions", () => {
         until: expect.any(String),
         revision: 1,
         changed: null,
+        earlier: null,
         snooze: null,
         answer: null,
         askedAt: expect.any(String),
@@ -85,6 +86,23 @@ describe("questions", () => {
     expect(brief(0)).toContain("so nothing has been decided: Merge now?");
   });
 
+  it("show what was said when the same was asked before, by the task or another one of its automation", () => {
+    const { engine, create, turn } = setup();
+    const automations = new Automations(engine);
+    const [a, b] = ["a", "b"].map((title) => automations.create({ title, goal: "g", agent: "fake", writes: [], schedule: "0 8 * * *" }, jo).id);
+    const of = (automationId?: number) => engine.createTask({ goal: "g", writes: [], automationId }, jo).id;
+    const asks = (task: number, title = "Restart the server?") => (turn(task, ask(title)), engine.activeDecision(task)!);
+    const [first, second, other, alone] = [of(a), of(a), of(b), of()];
+    const { id } = asks(first);
+    expect(engine.getDecision(id).earlier).toBeNull();
+    engine.decisions.answer([{ decision: id, revision: 1, option: "1", text: "but at night" }], jo);
+    const earlier = { decision: id, by: jo, at: engine.getDecision(id).answer!.at, answer: "Merge — but at night" };
+    expect(asks(first, "restart the server?").earlier).toEqual(earlier);
+    expect(asks(second).earlier).toEqual(earlier);
+    expect(asks(other).earlier).toBeNull();
+    expect(asks(alone).earlier).toBeNull();
+  });
+
   it("are never answered by a plain message or a resume", () => {
     const { engine, decisions, state } = asked([["Merge now?"]]);
     engine.message(decisions[0]!.taskId, "merge it", jo);
@@ -125,7 +143,7 @@ describe("who decides", () => {
     expect(() => engine.restart(task.id, ci)).toThrow(/only a person/);
     engine.message(task.id, "the build is red", ci);
     expect(engine.getTask(task.id).state).toBe("waiting"); // it will be read, but it is no go-ahead
-    const mine = engine.message(task.id, "you have access now", jo, 60);
+    const mine = engine.message(task.id, "you have access now", jo, { holdSeconds: 60 });
     expect(() => engine.cancelMessage(mine.id, kim)).toThrow(/from jo, who alone/);
     engine.message(task.id, "you have access now", jo);
     expect(engine.getTask(task.id).state).toBe("queued");

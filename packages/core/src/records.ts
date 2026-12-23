@@ -37,9 +37,9 @@ export class Records extends Store {
     return this.all(`select * from tasks where parent_id = ? and ${UNFINISHED} order by id`, taskId).map(rowToTask);
   }
 
-  /** Queued tasks in the order they should start: urgent ones first, then first in, first out. */
-  queue(): Task[] {
-    return this.all("select * from tasks where state = 'queued' order by urgent desc, queued_at, id").map(rowToTask);
+  /** The unfinished tasks created from a task, and from those, whatever has become of the ones between. */
+  unfinishedDescendants(taskId: number): Task[] {
+    return this.all(`with recursive below(id) as (select id from tasks where parent_id = ? union select t.id from tasks t join below b on t.parent_id = b.id) select * from tasks where id in (select id from below) and ${UNFINISHED} order by id`, taskId).map(rowToTask);
   }
 
   /** Since when a task has been in the queue. */
@@ -139,11 +139,11 @@ export class Records extends Store {
     return row ? rowToSession(row) : null;
   }
 
-  /** Turns and tokens used by a task and every task created from it. */
+  /** Turns and tokens used by a task and every task created from it. A turn whose account was refused has done nothing and is not counted. */
   subtreeUsage(taskId: number): { turns: number; tokens: number } {
     return this.one(
       `with recursive tree(id) as (select ? union all select t.id from tasks t join tree on t.parent_id = tree.id)
-       select count(*) turns, coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0) tokens from turns where task_id in (select id from tree)`,
+       select coalesce(sum(coalesce(failure ->> '$.kind', '') != 'account'), 0) turns, coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0) tokens from turns where task_id in (select id from tree)`,
       taskId,
     ) as { turns: number; tokens: number };
   }

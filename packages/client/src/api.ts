@@ -7,7 +7,7 @@
  * - Every write (POST, DELETE) carries an `Idempotency-Key` header. Sending the same key again
  *   returns the first response and changes nothing; the same key with another request is a 409.
  * - Errors are `{ error, code }` with status 400 (invalid_input), 401 (unauthorized), 403 (forbidden),
- *   404 (not_found) or 409 (invalid_state, conflict).
+ *   404 (not_found) or 409 (invalid_state, conflict, unfinished_children).
  */
 import type {
   AccountQuotas,
@@ -27,6 +27,8 @@ import type {
   Entry,
   Finding,
   InstructionsText,
+  LeftWorktree,
+  Lock,
   Message,
   NewAutomation,
   Identity,
@@ -61,6 +63,8 @@ export interface StatusResponse {
   /** Who the server says you are. */
   you: Actor;
   version: string;
+  /** The version with the commit it was built from, `0.1.0+1a2b3c4`; `-dirty` at the end if there were changes beyond that. */
+  build: string;
   apiVersion: 1;
   startedAt: string;
   /** Turns running right now. */
@@ -69,7 +73,11 @@ export interface StatusResponse {
   accounts: AccountState[];
   /** Set while nothing is allowed to start. */
   pause: Pause | null;
+  /** Why no turn starts although nobody has paused anything: the disk is nearly full, or the server is about to stop. */
+  blocked: string | null;
   defaultAgent: string | null;
+  /** When the server last made its daily copy of the database. */
+  lastBackup: string | null;
   /** The version of agentdock that comes with this server. */
   agentdock: string;
   /** How long the texts may be that people read. */
@@ -92,6 +100,14 @@ export interface QuotasResponse {
   accounts: AccountQuotas[];
   /** A plugin chooses the accounts. What it leaves open is chosen by what is said here. */
   chosenByPlugin: boolean;
+}
+
+/**
+ * POST /accounts/release { account }: lets turns start on it again, because somebody has logged in or paid, or because there
+ * is more quota than the provider last said → { account }
+ */
+export interface AccountResponse {
+  account: AccountState;
 }
 
 /** GET /login, open to everybody */
@@ -157,6 +173,23 @@ export interface PauseResponse {
 }
 
 /**
+ * GET /health, without the prefix of the API and open to everybody, for whoever watches the server from outside.
+ * The status is 200 when `ready`, otherwise 503: while the server starts, and when tasks have not been looked
+ * through for a minute.
+ */
+export interface HealthResponse {
+  ready: boolean;
+  build: string;
+  /** Seconds since the tasks were last looked through without an error; null before the first time. */
+  tickAgeSeconds: number | null;
+}
+
+/** POST /stop { minutes }, only for operators: no turn starts any more, and the server stops when the running ones have ended, or after `minutes`. */
+export interface StopResponse {
+  activeTurns: number;
+}
+
+/**
  * Lists. Every one takes `cursor` and `limit` (default 50, at most 200) and returns a `Page`.
  *
  * | Route | Returns | Filters |
@@ -218,6 +251,8 @@ export type CreateTaskRequest = NewTask & { attachments?: NewAttachment[] };
 export interface TaskDetail extends TaskResponse {
   /** Where the task writes, its worktrees included. */
   checkouts: Checkout[];
+  /** The checkouts it keeps for itself now, and who waits for them. */
+  locks: Lock[];
   references: Reference[];
   attachments: Attachment[];
   /** The latest, newest first; their own routes have the rest. */
@@ -230,6 +265,16 @@ export interface TaskDetail extends TaskResponse {
   takeOverRequestedBy: string | null;
   /** Turns and tokens of this task and the tasks created from it. */
   usage: { turns: number; tokens: number };
+}
+
+/** GET /locks: the checkouts tasks of your spaces keep for themselves, the oldest first */
+export interface LocksResponse {
+  locks: Lock[];
+}
+
+/** GET /worktrees: those that outlived their tasks. They go by themselves once everything in them is committed or thrown away */
+export interface WorktreesResponse {
+  worktrees: LeftWorktree[];
 }
 
 /** GET /spaces: those you are a member of, your own first */
@@ -271,7 +316,7 @@ export interface DocksResponse {
 }
 
 /** POST /tasks/:id/resume | stop | reopen | urgent | close | restart | assign | move → TaskResponse */
-export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean } | { command: "close"; reason?: string } | { command: "restart" } | { command: "assign"; agent?: string; model?: string | null } | { command: "move"; space: string; docks?: string[] };
+export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean } | { command: "close"; reason?: string; /** What becomes of unfinished tasks created from it; needed if there are any. */ children?: "close" | "keep" } | { command: "restart" } | { command: "assign"; agent?: string; model?: string | null } | { command: "move"; space: string; docks?: string[] };
 
 /** POST /tasks/:id/attachments, GET /attachments/:id (the file itself). `data` is base64; at most 25 MB. */
 export interface NewAttachment {
@@ -288,9 +333,16 @@ export interface ReferenceResponse {
   reference: Reference;
 }
 
-/** POST /tasks/:id/messages { text, holdSeconds?, attachments? } → { message }; DELETE /messages/:id → { message } */
+/**
+ * POST /tasks/:id/messages { text, holdSeconds?, attachments?, wake? } → { message, effect }; DELETE /messages/:id → { message }.
+ * What a person writes also ends what the task waits for, unless that is a question or a take-over, or `wake` is false.
+ */
 export interface MessageResponse {
   message: Message;
+}
+export interface SentMessageResponse extends MessageResponse {
+  /** One sentence for whoever wrote it: when the agent reads the message. */
+  effect: string;
 }
 
 /** GET /decisions/:id, with its evidence */
@@ -398,7 +450,8 @@ export interface OutputResponse {
 }
 
 /**
- * What a running agent may do, all of it on its own task: POST /turn/end { ending }, /turn/checkpoint { notes },
+ * What a running agent may do, on its own task unless it says otherwise: POST /turn/end { ending }, /turn/checkpoint { notes },
+ * /turn/tell { task, text }, a message to another task of the same tree or space, answered like one of a person,
  * /turn/tasks { task }, /turn/references { reference }, /turn/attachments (NewAttachment) and
  * /turn/attachments/fetch { id }, which answers with the file as base64 in `data`.
  */

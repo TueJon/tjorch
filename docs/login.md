@@ -40,7 +40,7 @@ address in `publicUrls`. The web UI logs nobody in over plain http, except on `l
   cannot ([separate-user.md](separate-user.md)).
 - **Removing somebody** also stops their work; see below. If they could have read the operator token, delete
   `operator-token` and start the server again; it makes a new one.
-- **Give tjorch a host name of its own.** A browser sends a cookie to every port of a host, also to a page an agent
+- **Give TJorch a host name of its own.** A browser sends a cookie to every port of a host, also to a page an agent
   has just started on another one.
 - **The operator token in a browser** (`tjorch open`) stays there, readable for the page, until you sign out. Use it on
   your own machine; elsewhere, invite yourself.
@@ -73,18 +73,18 @@ a new browser. Whoever needs more puts a login service in the place of the passw
 The cookie holds a random number, and the server looks up whose it is with every request. So signing out, a new
 password and removing somebody count at once. A signed token is valid until it runs out, unless the server
 keeps a list of those that are not, and then it is a lookup again. A token would also have to lie where scripts can
-read it, or in the same cookie. Such tokens are right between services: the login service below signs one, tjorch
+read it, or in the same cookie. Such tokens are right between services: the login service below signs one, TJorch
 checks it once and then gives out its own cookie.
 
 ## With a plugin
 
-`login = "<id of the plugin>"`. If that plugin does not run, nobody but the operator gets in; tjorch never
+`login = "<id of the plugin>"`. If that plugin does not run, nobody but the operator gets in; TJorch never
 falls back to another way. A plugin does it in one of two ways:
 
 - **A verified identity with every request** (`api.identity.register`), for a login in front of the server that
   signs who somebody is into a header.
-- **A login of its own** (`api.login.register`). tjorch sends the browser where `start` says and takes it back at
-  `/api/v1/login/callback`; `finish` says who it is, whether an operator, and until when. tjorch makes sure that it
+- **A login of its own** (`api.login.register`). TJorch sends the browser where `start` says and takes it back at
+  `/api/v1/login/callback`; `finish` says who it is, whether an operator, and until when. TJorch makes sure that it
   is the browser it sent away, and keeps cookie, sessions and signing out itself. `end` signs out at the login
   service as well. `notify` takes its call to `/api/v1/login/notify` when somebody was signed out or locked there.
   Without `notify`, that and a change of roles count from the next login, so let `finish` give a short time.

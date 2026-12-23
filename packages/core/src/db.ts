@@ -515,14 +515,31 @@ export const MIGRATIONS: string[] = [
     credits text
   ) without rowid;
   `,
+
+  // Accounts that do not work, notes, failures in words, questions asked again, worktrees as a default, and since when a checkout is locked.
+  `
+  alter table accounts add column trouble text; -- why it is held, if not for its quota: {text, since}
+  alter table accounts add column failures integer not null default 0; -- in a row, at the provider
+  alter table accounts add column failed_at text;
+
+  alter table messages add column wake integer not null default 1; -- 0: a note that starts no turn
+
+  alter table turns add column raw text; -- what the agent printed about its failure, where the diagnostic says it in words
+  alter table decisions add column earlier text; -- what was answered when the same was asked before
+
+  alter table spaces add column worktree integer not null default 0; -- tasks get a worktree unless they say otherwise
+  alter table locks add column since text not null default '';
+  update locks set since = coalesce((select min(started_at) from turns where task_id = locks.task_id), '');
+  `,
+
   // Why a task needs a person, for clients that say it in the language of their reader.
   `
   alter table waits add column cause text;
   `,
 ];
 
-/** Opens (and migrates) a tjorch database. Use ":memory:" in tests. */
-export function openDb(path: string): DatabaseSync {
+/** Opens (and migrates) a tjorch database. Use ":memory:" in tests. `beforeMigration` gets one that is about to change, and the number of its new schema; what it throws keeps it as it is. */
+export function openDb(path: string, beforeMigration?: (db: DatabaseSync, schema: number) => void): DatabaseSync {
   const db = new DatabaseSync(path);
   // Foreign keys are a per-connection setting in SQLite; without this line they are not enforced.
   db.exec("pragma journal_mode = WAL; pragma foreign_keys = ON; pragma busy_timeout = 5000;");
@@ -532,6 +549,7 @@ export function openDb(path: string): DatabaseSync {
     db.close();
     throw new Error(`${path} was written by another version of tjorch, which this one does not read; start with a new data directory`);
   }
+  if (found > 0 && found < MIGRATIONS.length) beforeMigration?.(db, MIGRATIONS.length);
   for (let v = found; v < MIGRATIONS.length; v++) {
     db.exec("begin immediate");
     try {

@@ -1,5 +1,6 @@
 import {
   API_PREFIX,
+  type AccountResponse,
   type AgentModelsResponse,
   type AgentsResponse,
   type AnswersResponse,
@@ -22,17 +23,21 @@ import {
   type LoggedInResponse,
   type LoginResponse,
   type LogoutResponse,
+  type LocksResponse,
+  type WorktreesResponse,
   type MessageResponse,
   type NewAttachment,
   type OutputResponse,
   type PageQuery,
   type PauseResponse,
+  type StopResponse,
   type PeopleResponse,
   type PluginsResponse,
   type QuotasResponse,
   type ReferenceResponse,
   type RemovedPersonResponse,
   type ReviseDecisionRequest,
+  type SentMessageResponse,
   type SessionResponse,
   type StatusResponse,
   type TakeBackResponse,
@@ -112,12 +117,17 @@ export class TjorchClient {
   agents = (fresh = false) => this.get<AgentsResponse>("/agents", { fresh });
   agentModels = (agent: string) => this.get<AgentModelsResponse>("/agents/models", { agent });
   pause = (reason: string, o?: WriteOptions) => this.post<PauseResponse>("/pause", { reason }, o);
+  /** Lets no turn start any more and stops the server when the running ones have ended, after `minutes` at the latest. */
+  stop = (minutes: number) => this.post<StopResponse>("/stop", { minutes });
   unpause = (of?: string, o?: WriteOptions) => this.post<PauseResponse>("/unpause", { of }, o);
 
   /** Tokens and turns by day, by something else, or both. Days are `2026-01-31`. */
   usage = (query: { from?: string; to?: string; by?: UsageBy[]; space?: string; limit?: number } = {}) => this.get<UsageResponse>("/usage", { ...query, by: query.by?.join(",") });
   /** What is known about the quota of every account. */
   quotas = () => this.get<QuotasResponse>("/quotas");
+
+  /** Lifts what holds an account: it works again, or there is more quota. */
+  releaseAccount = (account: string, o?: WriteOptions) => this.post<AccountResponse>("/accounts/release", { account }, o);
 
   /** How people log in here, and who you are. */
   login = () => this.get<LoginResponse>("/login");
@@ -159,7 +169,7 @@ export class TjorchClient {
   messages = (taskId: number, query: PageQuery = {}) => this.get<Page<Message>>(`/tasks/${taskId}/messages`, query);
   waitHistory = (taskId: number, query: PageQuery = {}) => this.get<Page<Wait>>(`/tasks/${taskId}/waits`, query);
   taskCommand = (id: number, command: TaskCommand, o?: WriteOptions) => this.post<TaskResponse>(`/tasks/${id}/${command.command}`, command, o);
-  message = (taskId: number, text: string, o?: WriteOptions & HoldOptions & { attachments?: number[] }) => this.post<MessageResponse>(`/tasks/${taskId}/messages`, { text, holdSeconds: o?.holdSeconds, attachments: o?.attachments }, o);
+  message = (taskId: number, text: string, o?: WriteOptions & HoldOptions & { attachments?: number[]; wake?: boolean }) => this.post<SentMessageResponse>(`/tasks/${taskId}/messages`, { text, holdSeconds: o?.holdSeconds, attachments: o?.attachments, wake: o?.wake }, o);
   cancelMessage = (id: number, o?: WriteOptions) => this.write<MessageResponse>("DELETE", `/messages/${id}`, undefined, o);
 
   attach = (taskId: number, file: NewAttachment, o?: WriteOptions) => this.post<AttachmentResponse>(`/tasks/${taskId}/attachments`, file, o);
@@ -176,6 +186,8 @@ export class TjorchClient {
   snooze = (decisions: number[], until: SnoozeInput, o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/snooze", { ...until, decisions }, o);
   unsnooze = (decisions: number[], o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/unsnooze", { decisions }, o);
   reviseDecision = (id: number, patch: ReviseDecisionRequest, o?: WriteOptions) => this.post<{ decision: Decision }>(`/decisions/${id}/revise`, patch, o);
+  worktrees = () => this.get<WorktreesResponse>("/worktrees");
+  locks = () => this.get<LocksResponse>("/locks");
   waits = (query: PageQuery & { person?: string; space?: string } = {}) => this.get<Page<WaitGroup>>("/waits", query);
 
   session = (id: number) => this.get<SessionResponse>(`/sessions/${id}`);
@@ -220,6 +232,7 @@ export class TjorchClient {
     return {
       end: (ending: EndTurn, o?: WriteOptions) => post<{ ok: true }>("end", { ending }, o),
       checkpoint: (notes: string, o?: WriteOptions) => post<{ ok: true }>("checkpoint", { notes }, o),
+      tell: (task: number, text: string, o?: WriteOptions) => post<SentMessageResponse>("tell", { task, text }, o),
       createTask: (task: Partial<CreateTaskRequest>, o?: WriteOptions) => post<TaskResponse>("tasks", { task }, o),
       link: (reference: ReferenceInput, o?: WriteOptions) => post<ReferenceResponse>("references", { reference }, o),
       fetch: (id: number) => post<AttachmentResponse & { data: string }>("attachments/fetch", { id }),

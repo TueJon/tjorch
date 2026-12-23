@@ -9,7 +9,7 @@ import { jo, setup as engineSetup } from "./helpers.js";
 
 /**
  * Both read `limits.json` in the home of their login: `used` in percent, `resets` in seconds since 1970, `balance`,
- * `unlimited`. A turn says what it reads there and runs until `go-<task>` exists or its quota is used up. A session
+ * `unlimited`, `refused` for a login that does not work. A turn says what it reads there and runs until `go-<task>` exists or its quota is used up. A session
  * can only be continued from a home that has it.
  */
 const PROGRAM = String.raw`
@@ -52,7 +52,10 @@ if (args[0] === "app-server") {
       else say({ type: "rate_limit_event", rate_limit_info: { status: over ? "rejected" : "allowed", rateLimitType: "five_hour", resetsAt: l.resets, unifiedWindows: { five_hour: { utilization: l.used / 100, resetsAt: l.resets } } } });
     }
     last = text;
-    if (over) {
+    if (l.refused) {
+      say(codex ? { type: "turn.failed", error: { message: "unexpected status 401 Unauthorized: token revoked" } } : { type: "result", is_error: true, api_error_status: 401, result: "token revoked" });
+      process.exitCode = 1;
+    } else if (over) {
       if (codex) (say({ type: "error", message: "You've hit your usage limit." }), say({ type: "turn.failed", error: { message: "You've hit your usage limit." } }));
       else say({ type: "result", is_error: true, api_error_status: 429, result: "limit" });
       process.exitCode = 1;
@@ -63,7 +66,7 @@ if (args[0] === "app-server") {
 }
 `;
 
-type Limits = { used?: number; resets?: number; balance?: number; unlimited?: boolean; silent?: boolean; away?: boolean };
+type Limits = { used?: number; resets?: number; balance?: number; unlimited?: boolean; silent?: boolean; away?: boolean; refused?: boolean };
 interface TurnSeen {
   task: number;
   turn: number;
@@ -128,7 +131,7 @@ function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent 
 
 describe.each(["codex", "claude"] as const)("two accounts of %s", (adapter) => {
   it("get turns by what is used of their quota, and a task stays on the account of its session", async () => {
-    const { engine, dispatcher, registry, set, started, create, again, hour } = setup(adapter, { limits: { one: { used: 60 }, two: { used: 20 } } });
+    const { engine, dispatcher, registry, set, turns, started, create, again, hour } = setup(adapter, { limits: { one: { used: 60 }, two: { used: 20 } } });
     const seenAt = new Date().toISOString();
     for (const [name, used] of [["one", 0.6], ["two", 0.2]] as const) registry.note(name, { quotas: [{ window: adapter === "codex" ? "5h" : "five_hour", used, resetAt: new Date(hour() * 1000).toISOString(), seenAt }] });
     create();
@@ -140,8 +143,9 @@ describe.each(["codex", "claude"] as const)("two accounts of %s", (adapter) => {
     (await again(turn))();
     expect(await started(2)).toMatchObject({ home: "two", resume: true }); // although the other has more left
     expect(engine.getTurn(2)).toMatchObject({ account: "two", mode: "resume" });
-    create();
-    expect(await started(3)).toMatchObject({ home: "one", task: 2 });
+    // The first task may have had its reminder turn by then.
+    const { id } = create();
+    expect(await until(() => turns().find((t) => t.task === id), "the turn of the other task")).toMatchObject({ home: "one" });
   });
 
   it("run as many turns as each may; the next task waits for one of them", async () => {
@@ -216,6 +220,29 @@ describe.each(["codex", "claude"] as const)("two accounts of %s", (adapter) => {
     clock.ahead = 2 * 3_600_000 + 1000;
     set("two", { used: 0 });
     expect(await started(3)).toMatchObject({ home: "two", resume: true }); // what it had begun there goes on
+  });
+});
+
+describe.each(["codex", "claude"] as const)("an account of %s whose login was revoked", (adapter) => {
+  it("costs one turn, not one per task: the others go on elsewhere or wait, and one turn an hour tries it again", async () => {
+    const { engine, dispatcher, set, turns, started, create, clock, blocked } = setup(adapter, { limits: { one: { refused: true }, two: { refused: true } }, accounts: { one: { parallel: 1 }, two: { parallel: 1 } } });
+    const tasks = [1, 2, 3, 4].map(() => create());
+    await dispatcher.start();
+    await started(2);
+    for (const { id } of tasks) await until(() => /"one" is held, .*"two" is held, /.test(engine.getTask(id).blocked ?? ""), "the reason on every task");
+    expect(engine.all("select * from waits")).toEqual([]); // no task went to a person
+    expect(engine.events({ after: 0 }).filter((e) => e.kind === "account.held")).toHaveLength(2);
+    set("two", {});
+    clock.ahead = 3_601_000;
+    await until(() => turns().slice(2).some((t) => t.home === "two"), "the turn that tries");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(turns()).toHaveLength(4); // one on each
+    const trial = turns().find((t, i) => i > 1 && t.home === "two")!;
+    engine.endWith(trial.turn, trial.token, { kind: "done", result: "Done." });
+    for (const { id } of tasks) writeFileSync(join(dispatcher["options"].dataDir, `go-${id}`), "");
+    await started(5);
+    expect(turns()[4]!.home).toBe("two");
+    expect(await blocked(tasks.map((t) => t.id).find((id) => engine.getTask(id).state === "queued")!)).toBeTruthy();
   });
 });
 

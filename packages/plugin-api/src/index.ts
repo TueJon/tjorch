@@ -135,15 +135,24 @@ export interface TaskCommands {
   /** What a task hangs on right now. An event may be older than that; it carries what it was about. */
   wait(id: number): Wait | null;
   decision(id: number): Decision;
-  message(id: number, text: string): Message;
+  /** What a person writes also ends what the task waits for, unless that is a question or `wake` is false. What a plugin writes itself is read with the next turn. */
+  message(id: number, text: string, options?: { wake?: boolean }): Message;
   /** Changes an open decision, e.g. when what it was about has moved on. */
   reviseDecision(id: number, patch: Partial<DecisionInput> & { person?: string }): Decision;
   resume(id: number): Task;
+  /** Gives the task to another agent or model, from its next turn on, which then starts with an empty context and the saved notes. */
+  assign(id: number, to: { agent?: string; model?: string | null }): Task;
+  /**
+   * Lets the task begin anew with an empty context and the saved notes. A plugin may do so by itself for a task whose
+   * last turn failed (event `turn.ended` with the exit `failed`), so that it can go on with another agent; for any
+   * other that waits for a person only in the name of one.
+   */
+  restart(id: number): Task;
   stop(id: number): Task;
   reopen(id: number, instructions: string): Task;
   setUrgent(id: number, urgent: boolean): Task;
-  /** Ends a task without a result. */
-  close(id: number, reason: string): Task;
+  /** Ends a task without a result. If tasks created from it are not finished, `children` has to say whether they are closed too or go on. */
+  close(id: number, reason: string, children?: "close" | "keep"): Task;
   /** Says which thing outside of tjorch a task is about, and what is known about that. */
   link(id: number, reference: ReferenceInput): Reference;
   /** Says what has become of such a thing, for all tasks that are about it. */
@@ -154,6 +163,8 @@ export interface TaskCommands {
 export interface PersonCommands extends TaskCommands {
   /** Answers one or many decisions; each item gets its own result. */
   answer(items: AnswerInput[], options?: { holdSeconds?: number }): AnswerResult[];
+  /** Lifts what holds an account (event `account.held`): it works again, or there is more quota. */
+  releaseAccount(account: string): void;
 }
 
 /**

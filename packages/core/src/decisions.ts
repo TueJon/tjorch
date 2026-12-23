@@ -30,12 +30,24 @@ export class Decisions {
     const until = q.until ?? engine.hoursFromNow(this.limits.personWaitHours);
     const id = Number(
       engine.run(
-        "insert into decisions (task_id, person, title, background, details, options, evidence, premise, until, asked_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        taskId, person, q.title, q.background, q.details, JSON.stringify(q.options), json(q.evidence), json(q.premise), until, engine.stamp(),
+        "insert into decisions (task_id, person, title, background, details, options, evidence, premise, until, earlier, asked_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        taskId, person, q.title, q.background, q.details, JSON.stringify(q.options), json(q.evidence), json(q.premise), until, json(this.earlier(taskId, q.title)), engine.stamp(),
       ).lastInsertRowid,
     );
     engine.park(taskId, { kind: "decision", reason: q.title, until, decisionId: id }, by);
     engine.emit(taskId, null, by, "decision.asked", { decision: this.forEvent(id) });
+  }
+
+  /** Whoever answered the same question before sees that, and what they said. */
+  private earlier(taskId: number, title: string): Decision["earlier"] {
+    const row = this.engine.one(
+      `select d.* from decisions d join tasks t on t.id = d.task_id join tasks own on own.id = ? where (t.id = own.id or t.automation_id = own.automation_id)
+         and d.closed_at is not null and d.answer is not null and lower(d.title) = lower(?) order by d.id desc limit 1`,
+      taskId, title,
+    );
+    if (!row) return null;
+    const d = rowToDecision(row);
+    return { decision: d.id, at: d.answer!.at, by: d.answer!.by, answer: d.answer!.reject ? "rejected" : answerText(d) };
   }
 
   /** A decision as events carry it: whoever hears of it later still knows what it was about. The evidence is too large for that. */
@@ -111,8 +123,8 @@ export class Decisions {
 
   /** Lets the answers take effect whose hold is over. Those with a premise wait until that has been checked. */
   applyDue(): number {
-    const due = this.engine.all("select * from decisions where closed_at is null and effective_at <= ? and premise is null order by id", this.engine.stamp()).map(rowToDecision);
-    due.forEach((d) => this.apply(d));
+    const due = this.engine.all("select id, task_id from decisions where closed_at is null and effective_at <= ? and premise is null order by id", this.engine.stamp());
+    for (const { id, task_id } of due) this.engine.about(task_id as number, () => this.apply(this.engine.getDecision(id as number)));
     return due.length;
   }
 
@@ -240,15 +252,17 @@ export class Decisions {
 
   settleSnoozes(): void {
     const { engine } = this;
-    for (const d of engine.all("select * from decisions where closed_at is null and answer is null and snooze is not null").map(rowToDecision)) {
-      const { until, forTask, at } = d.snooze!;
-      if (until <= engine.stamp()) this.unsnooze(d.id, TJORCH, "the time has come");
-      else if (forTask !== null) {
+    for (const { id, task_id } of engine.all("select id, task_id from decisions where closed_at is null and answer is null and snooze is not null")) {
+      engine.about(task_id as number, () => {
+        const d = engine.getDecision(id as number);
+        const { until, forTask, at } = d.snooze!;
+        if (until <= engine.stamp()) return void this.unsnooze(d.id, TJORCH, "the time has come");
+        if (forTask === null) return;
         const task = engine.getTask(forTask);
         const wait = engine.activeWait(forTask);
         if (finished(task)) this.unsnooze(d.id, TJORCH, `task ${forTask} is ${task.state}`);
         else if (wait && NEEDS_PERSON.includes(wait.kind) && wait.createdAt > at) this.unsnooze(d.id, TJORCH, `task ${forTask} needs a person itself`);
-      }
+      });
     }
   }
 
@@ -261,10 +275,12 @@ export class Decisions {
   outcome(wait: Wait): { question: string; answer: string; by: Actor } | null {
     const d = wait.decisionId === null ? null : this.engine.getDecision(wait.decisionId);
     if (!d?.answer) return null;
-    const label = d.options.find((o) => o.id === d.answer!.option)?.label;
-    return { question: d.title, answer: [label, d.answer.text].filter(Boolean).join(" — "), by: d.answer.by };
+    return { question: d.title, answer: answerText(d), by: d.answer.by };
   }
 }
+
+/** An answer in words: the label of the option, the text, or both. */
+const answerText = ({ options, answer }: Decision): string => [options.find((o) => o.id === answer!.option)?.label, answer!.text].filter(Boolean).join(" — ");
 
 const json = (value: unknown): string | null => (value === null || value === undefined ? null : JSON.stringify(value));
 const given = <T extends object>(patch: T): Partial<T> => Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) as Partial<T>;
