@@ -178,6 +178,29 @@ describe("a login", () => {
     expect(await three.you()).toBeNull();
   });
 
+  it("closes the terminal it had open, which itself runs on", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "tjorch-login-"));
+    writeFileSync(join(dataDir, "cli"), `#!/bin/sh\ncase " $* " in *" -p "*) cat >/dev/null; echo '{"type":"system","session_id":"s"}'; sleep 30;; *) echo ready; cat;; esac\n`, { mode: 0o755 });
+    const { url, operator } = await start({ dataDir, agents: { a: { adapter: "claude", command: join(dataDir, "cli") } }, run: { killGraceMs: 100 } });
+    const kim = await joined(url, operator, "kim");
+    const { engine } = server!;
+    const until = async (check: () => boolean) => {
+      for (let i = 0; i < 400 && !check(); i++) await new Promise((r) => setTimeout(r, 20));
+      expect(check()).toBe(true);
+    };
+    const { task } = await kim.post("/tasks", { goal: "g", agent: "a", context: { ref: dataDir }, writes: [] });
+    await until(() => !!engine.currentSession(task.id)?.nativeId);
+    const { id } = engine.currentSession(task.id)!;
+    await kim.post(`/sessions/${id}/takeover`, { when: "now" });
+    await until(() => engine.activeWait(task.id)?.kind === "takeover");
+    const socket = new WS(`${url.replace("http", "ws")}${API_PREFIX}/sessions/${id}/terminal`, ["tjorch-terminal"], { headers: { cookie: kim.cookie, origin: url } });
+    const closed = new Promise((resolve) => socket.on("close", resolve));
+    expect(String(await new Promise((resolve) => socket.once("message", resolve)))).toContain('"controller":true');
+    await kim.post("/logout");
+    expect(await closed).toBe(4401);
+    expect(server!.terminals.running(id)).toBe(true);
+  });
+
   it("ends when the person is removed; the operator of the machine cannot be", async () => {
     const { url, operator } = await start();
     const kim = await joined(url, operator, "kim");
