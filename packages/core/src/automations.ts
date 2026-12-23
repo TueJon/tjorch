@@ -178,6 +178,7 @@ export class Automations {
       slot: r.slot as string,
       at: r.at as string,
       outcome: r.outcome as AutomationOutcome,
+      missedBefore: r.missed as number,
       reported: (r.reported as number | null) ?? null,
       output: (r.output as string | null) ?? null,
       tasks: tasks.map(({ id, title, state, result }) => ({ id, title, state, result })),
@@ -237,8 +238,7 @@ export class Automations {
       count++;
     }
     if (last === null) return;
-    const output = count > 1 ? `the server was not running; ${count} runs were missed, this one last` : "the server was not running";
-    this.engine.run("insert or ignore into automation_runs (automation_id, slot, at, outcome, output) values (?, ?, ?, 'due', ?)", a.id, new Date(last * 60_000).toISOString().slice(0, 16), this.engine.stamp(), output);
+    this.engine.run("insert or ignore into automation_runs (automation_id, slot, at, outcome, missed) values (?, ?, ?, 'due', ?)", a.id, new Date(last * 60_000).toISOString().slice(0, 16), this.engine.stamp(), count - 1);
   }
 
   /** Starts the runs that are due. One that was cut off, by the end of the server or a database that took no writes, happens once more. */
@@ -258,7 +258,7 @@ export class Automations {
 
   private missed(a: Automation, runId: number, slot: string): void {
     this.engine.tx(() => {
-      this.engine.run("update automation_runs set outcome = 'missed', output = coalesce(output, 'the server was not running') where id = ?", runId);
+      this.engine.run("update automation_runs set outcome = 'missed', output = 'the server was not running' where id = ?", runId);
       this.engine.emit(null, null, TJORCH, "automation.missed", { automationId: a.id, slot });
     });
   }
@@ -275,7 +275,7 @@ export class Automations {
   /** One run per automation at a time: a slow probe that overlaps with the next run would report the same finding twice. */
   private async start(a: Automation, id: number, slot: string, by: Actor): Promise<AutomationRun> {
     if (this.active.has(a.id)) return this.finish(a, id, by, "skipped", { output: "the run before is still going on" });
-    this.engine.run("update automation_runs set outcome = 'running', attempts = attempts + 1, output = null where id = ?", id);
+    this.engine.run("update automation_runs set outcome = 'running', attempts = attempts + 1 where id = ?", id);
     const run = this.execute(a, id, by).finally(() => this.active.delete(a.id));
     this.active.set(a.id, { id, slot, done: run.then(() => {}, () => {}) });
     return run;

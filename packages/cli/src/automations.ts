@@ -5,7 +5,7 @@ import { PLACE_NAMES, PLACE_OPTIONS, readPlace } from "./place.js";
 import { describeContext, describeWrites } from "./print.js";
 
 const describeRun = (r: AutomationRun) =>
-  `  ${r.at}  ${r.outcome.padEnd(8)}${r.reported === null ? "" : `  ${r.reported} reported`}${r.tasks.map((t) => `  task ${t.id} (${t.state})`).join("")}${r.tasks.length ? `  ${r.cost.turns} turns, ${r.cost.tokens} tokens` : ""}${r.output ? `  ${r.output.split("\n")[0]}` : ""}`;
+  `  ${r.at}  ${r.outcome.padEnd(8)}${r.missedBefore ? `  ${r.missedBefore} missed before` : ""}${r.reported === null ? "" : `  ${r.reported} reported`}${r.tasks.map((t) => `  task ${t.id} (${t.state})`).join("")}${r.tasks.length ? `  ${r.cost.turns} turns, ${r.cost.tokens} tokens` : ""}${r.output ? `  ${r.output.split("\n")[0]}` : ""}`;
 
 const FIELDS = ["schedule", "timezone", "agent", ...PLACE_NAMES, "title", "project", "probe", "purpose", "scope", "questions", "remind-after", "catch-up"] as const;
 

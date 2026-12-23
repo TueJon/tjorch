@@ -665,6 +665,8 @@ export interface AutomationRun {
   slot: string;
   at: string;
   outcome: AutomationOutcome;
+  /** Runs before this one that did not happen because the server was not running. */
+  missedBefore: number;
   /** How many findings the probe reported, known ones included; null without a probe. */
   reported: number | null;
   /** What went wrong, or was left out. */

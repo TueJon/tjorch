@@ -146,7 +146,7 @@ describe("schedules the server slept through", () => {
     setNow("2026-03-04T12:00:00");
     await due();
     expect(engine.listTasks()).toHaveLength(0);
-    expect(automations.runs(a.id, { limit: 10 }).items).toMatchObject([{ slot: new Date("2026-03-04T08:00:00").toISOString().slice(0, 16), outcome: "missed", output: "the server was not running; 3 runs were missed, this one last" }]);
+    expect(automations.runs(a.id, { limit: 10 }).items).toMatchObject([{ slot: new Date("2026-03-04T08:00:00").toISOString().slice(0, 16), outcome: "missed", output: "the server was not running", missedBefore: 2 }]);
     expect(events.filter((e) => e.kind === "automation.missed")).toHaveLength(1);
   });
 

@@ -278,6 +278,7 @@ const MIGRATIONS: string[] = [
     at text not null,
     outcome text not null,
     attempts integer not null default 0,
+    missed integer not null default 0,
     reported integer,
     output text,
     unique (automation_id, slot)
