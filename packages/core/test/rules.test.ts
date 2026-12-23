@@ -14,7 +14,7 @@ function harness(engineOptions: Parameters<typeof setup>[0] = {}) {
   const s = setup(engineOptions);
   let n = 0;
   const ask = (ending: EndTurn = merge(), extra: object = {}) => {
-    const task = s.create("t", { workspace: `w${n++}`, ...extra });
+    const task = s.create("t", { directory: `w${n++}`, ...extra });
     s.turn(task.id, ending);
     const row = s.engine.one("select id from decisions where task_id = ?", task.id)!;
     return { task: s.engine.getTask(task.id), decision: s.engine.getDecision(row.id as number) };
@@ -81,7 +81,7 @@ describe("a rule", () => {
     const restart: EndTurn = { kind: "ask", decision: { question: "Restart?", options, action: { class: "restart", targets: ["acme/web#1"], facts: { ci: "green", files: 1 } } } };
     expect(ask(restart, { project: "shop" }).task.state).toBe("queued");
     expect(ask(restart, { project: "blog" }).task.state).toBe("waiting");
-    const parent = create("parent", { workspace: "parent" });
+    const parent = create("parent", { directory: "parent" });
     const c = claim(parent.id);
     const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
     engine.rules.create({ ...RULE, class: "delete", for: { task: parent.id } }, jo);

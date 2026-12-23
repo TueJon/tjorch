@@ -33,7 +33,7 @@ describe("task lifecycle", () => {
     expect(() => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "stuck", reason: "b" })).toThrow(/already ended with "done"/);
   });
 
-  it("accepts a ending only from the running turn with its token", () => {
+  it("accepts an ending only from the running turn with its token", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
     expect(() => engine.endWith(c.turn.id, "wrong", { kind: "done", result: "x" })).toThrow(/wrong turn token/);
@@ -60,7 +60,7 @@ describe("task lifecycle", () => {
     const c = claim(create().id);
     engine.endWith(c.turn.id, c.token, { kind: "done", result: "x" });
     const after = engine.endTurn(c.turn.id, { exit: "failed", diagnostic: "exit code 7" });
-    expect(after.state).toBe("waiting"); // a process exit is not a ending, and a failed one applies none
+    expect(after.state).toBe("waiting"); // a process exit is not an ending, and a failed one applies none
     expect(engine.activeWait(after.id)!.reason).toBe('the turn failed: exit code 7 (the agent had chosen "done")');
   });
 
@@ -96,7 +96,7 @@ describe("task lifecycle", () => {
     expect(renderBrief(engine.briefData(c.turn.id))).toContain("also do v2");
   });
 
-  it("stores the canonical workspace path and refuses a missing one", () => {
+  it("stores the canonical directory path and refuses a missing one", () => {
     const { engine, ws, root } = setup();
     const real = ws("real");
     symlinkSync(real, join(root, "link"));
@@ -105,7 +105,7 @@ describe("task lifecycle", () => {
     expect(engine.createTask({ goal: "g", agent: "fake", context: { provider: "dock", ref: "anything" }, writes: [] }, jo).context.ref).toBe("anything");
   });
 
-  it("makes a child of the calling turn's task, in the same workspace", () => {
+  it("makes a child of the calling turn's task, in the same directory", () => {
     const { engine, create, claim } = setup();
     const parent = create("parent", { urgent: true });
     const c = claim(parent.id);
@@ -150,14 +150,14 @@ describe("task lifecycle", () => {
 describe("closing", () => {
   it("ends a task without a result, whatever it was doing, and tells who did it and why", () => {
     const { engine, create, turn, claim } = setup();
-    const asked = create("asked", { workspace: "a" });
+    const asked = create("asked", { directory: "a" });
     turn(asked.id, { kind: "ask", decision: { question: "Go on?" } });
     const decision = engine.activeDecision(asked.id)!;
     engine.close(asked.id, "not needed any more", jo);
     expect(engine.getTask(asked.id)).toMatchObject({ state: "closed", result: null, closed: { cause: "closed", by: jo, reason: "not needed any more" } });
     expect(engine.getDecision(decision.id).state).toBe("withdrawn");
     expect(engine.activeWait(asked.id)).toBeNull();
-    const running = create("running", { workspace: "b" });
+    const running = create("running", { directory: "b" });
     const c = claim(running.id);
     engine.close(running.id, null, jo);
     expect(engine.getTurn(c.turn.id).stopRequested).toBe(true);

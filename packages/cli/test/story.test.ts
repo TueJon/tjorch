@@ -82,7 +82,7 @@ async function until<T>(check: () => T | Promise<T>, what: string, ms = 30_000):
 
 function setup() {
   const home = mkdtempSync(join(tmpdir(), "tjorch-story-home-"));
-  const workspace = mkdtempSync(join(tmpdir(), "tjorch-story-ws-"));
+  const directory = mkdtempSync(join(tmpdir(), "tjorch-story-ws-"));
   writeFileSync(join(home, "fake-claude"), AGENT);
   chmodSync(join(home, "fake-claude"), 0o755);
   writeFileSync(join(home, "ci.mjs"), PLUGIN);
@@ -91,7 +91,7 @@ function setup() {
     `port = 0\nperson = "jo"\nholdSeconds = 0\nmaxParallel = 3\ndefaultAgent = "fake"\nplugins = ["./ci.mjs"]\n[agents.fake]\nadapter = "claude"\ncommand = "${join(home, "fake-claude")}"\n[plugin.ci]\ndir = "${home}"\n`,
   );
   const env = { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "", TJORCH_TURN: "", TJORCH_TOKEN: "" };
-  const tjorch = async (...args: string[]) => (await run(bin, args, { cwd: workspace, env })).stdout;
+  const tjorch = async (...args: string[]) => (await run(bin, args, { cwd: directory, env })).stdout;
   /** Starts `tjorch serve` as its own process and waits until it answers. */
   const serve = async () => {
     child = spawn(bin, ["serve"], { env, stdio: "ignore" });
@@ -105,8 +105,8 @@ function setup() {
       return false;
     }
   };
-  const mergingPids = () => (existsSync(join(workspace, "merging.pids")) ? readFileSync(join(workspace, "merging.pids"), "utf8").trim().split("\n").map(Number) : []);
-  return { home, workspace, tjorch, serve, api, alive, mergingPids };
+  const mergingPids = () => (existsSync(join(directory, "merging.pids")) ? readFileSync(join(directory, "merging.pids"), "utf8").trim().split("\n").map(Number) : []);
+  return { home, directory, tjorch, serve, api, alive, mergingPids };
 }
 
 async function story(killServerInTheMiddle: boolean) {

@@ -50,13 +50,12 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch decision take-back <id> […]             take answers back within the seconds before they take effect
   tjorch decision later <id> […] --until <time> | --for-task <id> | --check <name> [--arg key=value] [--reason <text>]
   tjorch decision now <id> […]                   bring questions back that you put off
+  tjorch rule list
   tjorch rule new --from <decision id>           allow without asking what you have just allowed: same class, targets and facts
   tjorch rule new --class <class> --target <what, * for any text> … [--if <fact>=<value> | <fact><=<n> …]
         (--automation <id> | --project <name> | --task <id> | --everywhere) [--until <time>] [--uses <n>] [--title <text>]
   tjorch rule show|pause|activate|revoke <id>    what it allows and what it was used for
   tjorch rule update <id> [the options of new]
-
-  tjorch rule list
 
   tjorch search <words>                          tasks, questions, automations and rules
   tjorch references                              what unfinished tasks are about, grouped

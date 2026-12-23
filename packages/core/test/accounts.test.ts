@@ -142,12 +142,12 @@ describe("restart and another agent or model", () => {
     expect(engine.getTurn(running.turn.id).stopRequested).toBe(true);
     expect(engine.endTurn(running.turn.id, { exit: "stopped" }).state).toBe("queued"); // nobody has to resume it
     expect(claim(task.id).turn.mode).toBe("fresh");
-    const asked = create("asked", { workspace: "b" });
+    const asked = create("asked", { directory: "b" });
     turn(asked.id, { kind: "ask", decision: { question: "?" } }, { exit: "ok", usage: usage(100) });
     engine.restart(asked.id, jo);
     expect(engine.getDecision(1).state).toBe("withdrawn");
     expect(claim(asked.id).turn.mode).toBe("fresh"); // although the session was warm and small
-    expect(claim(create("other", { workspace: "c" }).id).turn.mode).toBe("fresh");
+    expect(claim(create("other", { directory: "c" }).id).turn.mode).toBe("fresh");
   });
 
   it("the task keeps its model with its agent, and a child gets both from its parent", () => {

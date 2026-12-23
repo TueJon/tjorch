@@ -39,7 +39,7 @@ function setup(options: Partial<DispatcherOptions> = {}) {
   const go = (id: number | "all") => writeFileSync(join(root, `go-${id}`), "");
   /** Lets the running turn of a task end with `done`. */
   const finish = (id: number) => (engine.run("update turns set ending = ? where task_id = ? and ended_at is null", JSON.stringify({ kind: "done", result: "r" }), id), go(id));
-  const create = (workspace: string, extra: object = {}) => engine.createTask({ goal: "g", agent: "a", context: { ref: ws(workspace) }, ...extra }, jo);
+  const create = (directory: string, extra: object = {}) => engine.createTask({ goal: "g", agent: "a", context: { ref: ws(directory) }, ...extra }, jo);
   return { root, engine, ws, make, order, go, finish, create };
 }
 
@@ -108,6 +108,30 @@ describe("dispatcher", () => {
     expect(logs).toEqual(["recovered 1 interrupted turns and ended 1 leftover processes"]);
     expect(await endMarked([claim.marker])).toBe(0);
     expect(engine.listTurns(task.id)[0]).toMatchObject({ exit: "interrupted", failure: { kind: "restart", planned: false } });
+  });
+});
+
+describe("trouble in the dispatcher itself", () => {
+  it("is logged and keeps no task from starting: a failed recovery, a failed tick, a failed hook", async () => {
+    const { engine, make, order, go, create } = setup();
+    const task = create("a");
+    const failing = <T extends "recover" | "tick">(name: T) => {
+      const real = engine[name].bind(engine);
+      engine[name] = () => {
+        engine[name] = real; // only the first call fails
+        throw new Error(`${name} went wrong`);
+      };
+    };
+    failing("recover"), failing("tick");
+    const logs: string[] = [];
+    let hooks = 0;
+    const onTick = () => {
+      if (hooks++ === 0) throw new Error("the hook went wrong");
+    };
+    make({ log: (m) => logs.push(m), onTick }).start();
+    await until(() => order().length === 1, "the start");
+    expect(logs).toEqual(["recovery failed: recover went wrong", "dispatcher tick failed: tick went wrong", "tick hook failed: the hook went wrong"]);
+    go(task.id);
   });
 });
 

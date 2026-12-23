@@ -15,7 +15,7 @@ const ask = (question = "Merge now?", extra: object = {}): EndTurn => ({
 function asked(questions: Array<[string, object?]>, options: Parameters<typeof setup>[0] = {}) {
   const s = setup(options);
   const decisions = questions.map(([question, extra], i) => {
-    const task = s.create(question, { workspace: `w${i}` });
+    const task = s.create(question, { directory: `w${i}` });
     s.turn(task.id, ask(question, extra));
     return s.engine.activeDecision(task.id)!;
   });
@@ -178,7 +178,7 @@ describe("a rejection", () => {
   it("closes the task: it is not done, and whoever waits for it is told so", () => {
     const { engine, create, turn, claim, decisions } = asked([["Switch on version 2?"]]);
     const { id, taskId } = decisions[0]!;
-    const waiter = create("dunning run on version 2", { workspace: "other" });
+    const waiter = create("dunning run on version 2", { directory: "other" });
     turn(waiter.id, { kind: "wait", reason: "version 2 is on", forTask: taskId });
     engine.decisions.answer([{ decision: id, revision: 1, reject: true, text: "not this year" }], jo);
     expect(engine.getTask(taskId)).toMatchObject({ state: "closed", result: null, closed: { cause: "rejected", by: jo, reason: "not this year" } });
@@ -273,7 +273,7 @@ describe("putting a question off", () => {
 
   it("brings it back when a task is finished, or needs a person itself, or when a check is true", async () => {
     const { engine, decisions, create, turn } = asked([["a"], ["b"], ["c"]]);
-    const [good, bad] = [create("good", { workspace: "g" }), create("bad", { workspace: "b" })];
+    const [good, bad] = [create("good", { directory: "g" }), create("bad", { directory: "b" })];
     engine.decisions.snooze([1], { forTask: good.id }, jo);
     engine.decisions.snooze([2], { forTask: bad.id }, jo);
     const checks = new Checks(engine);

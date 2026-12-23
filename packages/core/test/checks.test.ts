@@ -7,7 +7,7 @@ function harness() {
   let now = 0;
   const c = new Checks(s.engine, { now: () => now, intervalSeconds: 30 });
   const park = (name: string, args: Record<string, unknown>, check = "ci:run") => {
-    const task = s.create(name, { workspace: name });
+    const task = s.create(name, { directory: name });
     s.turn(task.id, { kind: "wait", reason: `wait for ${check}`, check: { name: check, args }, until: s.later(3_600_000) });
     return task;
   };

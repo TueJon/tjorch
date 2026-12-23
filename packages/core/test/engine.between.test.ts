@@ -91,7 +91,7 @@ describe("between commands", () => {
   it("answers the rest of a batch when one decision lost the chosen option", () => {
     const { engine, create, turn } = setup();
     const ask = (q: string): EndTurn => ({ kind: "ask", decision: { question: q, options: [{ label: "yes", recommended: true }, { label: "no" }, { label: "later" }] } });
-    const [a, b] = [create("a", { workspace: "a" }), create("b", { workspace: "b" })];
+    const [a, b] = [create("a", { directory: "a" }), create("b", { directory: "b" })];
     turn(a.id, ask("A?"));
     turn(b.id, ask("B?"));
     const [wa, wb] = [engine.activeWait(a.id)!, engine.activeWait(b.id)!];

@@ -51,13 +51,13 @@ esac
 
 async function start() {
   const home = mkdtempSync(join(tmpdir(), "tjorch-term-home-"));
-  const workspace = mkdtempSync(join(tmpdir(), "tjorch-term-ws-"));
+  const directory = mkdtempSync(join(tmpdir(), "tjorch-term-ws-"));
   const cli = join(home, "fake-cli");
   writeFileSync(cli, FAKE_CLI);
   chmodSync(cli, 0o755);
   server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, agents: { fake: { adapter: "claude", command: cli, terminalArgs: ["--fast"] } }, tickMs: 20, run: { killGraceMs: 200 }, log: () => {} });
   const api = new TjorchClient({ url: server.url, token: server.operatorToken });
-  const { task } = await api.createTask({ goal: "fix it", agent: "fake", context: { ref: workspace } });
+  const { task } = await api.createTask({ goal: "fix it", agent: "fake", context: { ref: directory } });
   const engine = server.engine;
   await until(() => !!engine.currentSession(task.id)?.nativeId, "the session to be named");
   const session = engine.currentSession(task.id)!;
@@ -81,7 +81,7 @@ async function start() {
     await api.takeOver(session.id, "now");
     await until(() => engine.activeWait(task.id)?.kind === "takeover", "the take-over");
   };
-  return { server: server!, engine, api, task, session, workspace, home, connect, takeOver, go: () => writeFileSync(join(workspace, "go"), "") };
+  return { server: server!, engine, api, task, session, directory, home, connect, takeOver, go: () => writeFileSync(join(directory, "go"), "") };
 }
 
 describe("terminal of a taken-over session", () => {
@@ -96,15 +96,15 @@ describe("terminal of a taken-over session", () => {
     expect(stranger.messages).toEqual([]);
   });
 
-  it("stops the running turn on take-over now and opens the agent's own session in the workspace", async () => {
-    const { engine, task, workspace, connect, takeOver } = await start();
+  it("stops the running turn on take-over now and opens the agent's own session in the directory", async () => {
+    const { engine, task, directory, connect, takeOver } = await start();
     await takeOver();
     expect(engine.listTurns(task.id)[0]).toMatchObject({ exit: "stopped" });
     const terminal = await connect();
     expect(terminal.hello()).toMatchObject({ controller: true, running: true });
     // The CLI's resume command, the adapter's terminal arguments, the task's directory, and no turn token.
     await until(() => terminal.screen().includes("interactive"), "the CLI's greeting");
-    expect(terminal.screen()).toContain(`interactive --fast --resume sess-${task.id} in ${workspace} turn-token=none task=${task.id}`);
+    expect(terminal.screen()).toContain(`interactive --fast --resume sess-${task.id} in ${directory} turn-token=none task=${task.id}`);
     terminal.type("hello there");
     await until(() => terminal.screen().includes("you said: hello there"), "the echo");
     expect(engine.currentSession(task.id)).toMatchObject({ heldBy: "jo", terminal: true });
@@ -259,7 +259,7 @@ describe("terminal lifecycle", () => {
     await s.takeOver();
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
-    const terminals = new Terminals({ engine: s.engine, killGraceMs: 100, command: async () => (await gate, { command: "sh", args: ["-c", "echo ready; cat"], cwd: s.workspace, env: {} }) });
+    const terminals = new Terminals({ engine: s.engine, killGraceMs: 100, command: async () => (await gate, { command: "sh", args: ["-c", "echo ready; cat"], cwd: s.directory, env: {} }) });
     return { ...s, terminals, release };
   }
   const attach = (terminals: Terminals, sessionId: number) => {

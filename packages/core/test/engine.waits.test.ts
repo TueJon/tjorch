@@ -46,8 +46,8 @@ describe("waits the server checks", () => {
 
   it("refuses a wait that would close a circle", () => {
     const { engine, create, claim, turn } = setup();
-    const a = create("a", { workspace: "a" });
-    const b = create("b", { workspace: "b" });
+    const a = create("a", { directory: "a" });
+    const b = create("b", { directory: "b" });
     turn(a.id, { kind: "wait", reason: "needs b", forTask: b.id });
     const c = claim(b.id);
     expect(() => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "needs a", forTask: a.id })).toThrow(/itself waiting for this task/);
@@ -55,9 +55,9 @@ describe("waits the server checks", () => {
 
   it("says in one sentence what each wait hangs on, since when, and which tasks hang on it", () => {
     const { engine, create, turn, later } = setup();
-    const target = create("target", { workspace: "t" });
+    const target = create("target", { directory: "t" });
     const until = later(3_600_000);
-    const [a, b, c] = [create("a", { workspace: "a" }), create("b", { workspace: "b" }), create("c", { workspace: "c" })];
+    const [a, b, c] = [create("a", { directory: "a" }), create("b", { directory: "b" }), create("c", { directory: "c" })];
     turn(a!.id, { kind: "wait", reason: "ci", check: { name: "test:ci", args: { pr: 12, repo: "x/y" } }, until });
     turn(b!.id, { kind: "wait", reason: "ci too", check: { name: "test:ci", args: { repo: "x/y", pr: 12 } }, until });
     turn(c!.id, { kind: "wait", reason: "needs target", forTask: target.id });
@@ -73,7 +73,7 @@ describe("waiting for a task that is stuck", () => {
   /** `a` waits for `b`. */
   function pair() {
     const s = setup({ waitHours: 24 });
-    const [a, b] = [s.create("a", { workspace: "a" }), s.create("b", { workspace: "b" })];
+    const [a, b] = [s.create("a", { directory: "a" }), s.create("b", { directory: "b" })];
     s.turn(a.id, { kind: "wait", reason: "needs b", forTask: b.id });
     const state = () => s.engine.getTask(a.id).state;
     const brief = () => renderBrief(s.engine.briefData(s.claim(a.id).turn.id));
@@ -132,9 +132,9 @@ describe("waiting for a task that is stuck", () => {
 describe("deadlines", () => {
   it("every wait has one: the configured default when the agent names none", () => {
     const { engine, create, turn, clock } = setup({ waitHours: 6 });
-    const [a, b] = [create("a", { workspace: "a" }), create("b", { workspace: "b" })];
+    const [a, b] = [create("a", { directory: "a" }), create("b", { directory: "b" })];
     turn(a.id, { kind: "wait", reason: "needs b", forTask: b.id });
-    const c = create("c", { workspace: "c" });
+    const c = create("c", { directory: "c" });
     turn(c.id, { kind: "wait", reason: "ci", check: { name: "test:ci" } });
     for (const t of [a, c]) {
       const wait = engine.activeWait(t.id)!;
@@ -163,7 +163,7 @@ describe("deadlines", () => {
 describe("check waits", () => {
   const polled = (s: ReturnType<typeof setup>) => s.engine.openChecks().find((c) => c.check.args.pr === 12)!;
   const park = (s: ReturnType<typeof setup>, name = "a") => {
-    const task = s.create(name, { workspace: name });
+    const task = s.create(name, { directory: name });
     s.turn(task.id, { kind: "wait", reason: "CI of PR 12", check: { name: "test:ci", args: { pr: 12 } }, until: s.later(3_600_000) });
     return task;
   };
@@ -182,7 +182,7 @@ describe("check waits", () => {
   it("wakes every task hanging on the check when it is true, with the evidence in the brief", () => {
     const s = setup();
     const [a, b] = [park(s, "a"), park(s, "b")];
-    const other = s.create("other", { workspace: "o" });
+    const other = s.create("other", { directory: "o" });
     s.turn(other.id, { kind: "wait", reason: "CI of PR 13", check: { name: "test:ci", args: { pr: 13 } }, until: s.later(3_600_000) });
     expect(s.engine.recordCheck(polled(s), { done: true, evidence: { conclusion: "success", sha: "abc" } })).toBe(2);
     expect([a, b, other].map((t) => s.engine.getTask(t.id).state)).toEqual(["queued", "queued", "waiting"]);
@@ -268,8 +268,8 @@ describe("messages", () => {
 
   it("wake a task that waits for a person, and only that", () => {
     const { engine, create, turn, later } = setup();
-    const handed = create("handed", { workspace: "a" });
-    const timed = create("timed", { workspace: "b" });
+    const handed = create("handed", { directory: "a" });
+    const timed = create("timed", { directory: "b" });
     turn(handed.id, { kind: "stuck", reason: "need credentials" });
     turn(timed.id, { kind: "wait", reason: "later", until: later(60_000) });
     engine.message(handed.id, "they are in the vault", jo);

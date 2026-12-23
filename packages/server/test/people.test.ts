@@ -48,7 +48,7 @@ export default {
 
 async function start() {
   const home = mkdtempSync(join(tmpdir(), "tjorch-people-"));
-  const workspace = mkdtempSync(join(tmpdir(), "tjorch-people-ws-"));
+  const directory = mkdtempSync(join(tmpdir(), "tjorch-people-ws-"));
   writeFileSync(join(home, "login.mjs"), LOGIN);
   const cli = join(home, "cli");
   writeFileSync(cli, `#!/bin/sh\ncase " $* " in *" -p "*) cat >/dev/null; echo '{"type":"system","session_id":"s"}'; sleep 30;; *) echo ready; while read -r l; do echo "said $l"; done;; esac\n`, { mode: 0o755 });
@@ -64,7 +64,7 @@ async function start() {
     await until(() => messages.length > 0, `the terminal for ${who}`);
     return { messages, type: (text: string) => socket.send(JSON.stringify({ type: "input", data: `${text}\n` })), control: () => socket.send(JSON.stringify({ type: "control" })), screen: () => messages.map((m) => (m.type === "hello" ? m.replay : m.type === "output" ? m.data : "")).join("") };
   };
-  return { engine, url, workspace, as, terminal, operator: new TjorchClient({ url, token: server.operatorToken }) };
+  return { engine, url, directory, as, terminal, operator: new TjorchClient({ url, token: server.operatorToken }) };
 }
 
 describe("identity", () => {
@@ -77,14 +77,14 @@ describe("identity", () => {
   });
 
   it("is not taken from a header the caller sets", async () => {
-    const { url, workspace } = await start();
-    const res = await fetch(`${url}${API_PREFIX}/tasks`, { method: "POST", headers: { authorization: `Bearer ${server!.operatorToken}`, "idempotency-key": "k", "x-tjorch-actor": "kim" }, body: JSON.stringify({ goal: "g", agent: "a", context: { ref: workspace } }) });
+    const { url, directory } = await start();
+    const res = await fetch(`${url}${API_PREFIX}/tasks`, { method: "POST", headers: { authorization: `Bearer ${server!.operatorToken}`, "idempotency-key": "k", "x-tjorch-actor": "kim" }, body: JSON.stringify({ goal: "g", agent: "a", context: { ref: directory } }) });
     expect(await res.json()).toMatchObject({ task: { createdBy: { kind: "person", id: "jo" }, person: "jo" } });
   });
 
   it("decides whom a task works for: its creator, whoever is named, or the operator for a service", async () => {
-    const { as, workspace } = await start();
-    const create = async (who: string, extra: object = {}) => (await as(who).createTask({ goal: "g", agent: "a", context: { ref: workspace }, ...extra })).task;
+    const { as, directory } = await start();
+    const create = async (who: string, extra: object = {}) => (await as(who).createTask({ goal: "g", agent: "a", context: { ref: directory }, ...extra })).task;
     expect(await create("kim")).toMatchObject({ person: "kim", createdBy: person("kim") });
     expect(await create("kim", { person: "lee" })).toMatchObject({ person: "lee", createdBy: person("kim") });
     expect(await create("bot-ci")).toMatchObject({ person: "jo", createdBy: { kind: "service", id: "bot-ci" } });
@@ -93,8 +93,8 @@ describe("identity", () => {
 
 describe("a taken-over session", () => {
   it("belongs to one person: others watch, only the holder types and hands back", async () => {
-    const { engine, as, terminal, workspace } = await start();
-    const { task } = await as("kim").createTask({ goal: "g", agent: "a", context: { ref: workspace } });
+    const { engine, as, terminal, directory } = await start();
+    const { task } = await as("kim").createTask({ goal: "g", agent: "a", context: { ref: directory } });
     await until(() => !!engine.currentSession(task.id)?.nativeId, "the session");
     const { id } = engine.currentSession(task.id)!;
     await expect(as("bot-ci").takeOver(id, "now")).rejects.toMatchObject({ status: 403 });

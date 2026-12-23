@@ -5,7 +5,7 @@ import { jo, kim, setup, usage } from "./helpers.js";
 const fresh = { kind: "fresh", notes: "more to do" } as const;
 
 describe("sessions", () => {
-  it("records adapter, native id, workspace, owner, last use and context size", () => {
+  it("records adapter, native id, directory, owner, last use and context size", () => {
     const { engine, create, claim } = setup();
     const task = create();
     const c = claim(task.id, null);
@@ -39,10 +39,10 @@ describe("sessions", () => {
 
   it("starts fresh at 60,000 tokens of context, and when the size is unknown", () => {
     const { create, again, claim } = setup();
-    const big = create("big", { workspace: "a" });
+    const big = create("big", { directory: "a" });
     again(big.id, { exit: "ok", usage: usage(60_000) });
     expect(claim(big.id).turn.mode).toBe("fresh");
-    const unknown = create("unknown", { workspace: "b" });
+    const unknown = create("unknown", { directory: "b" });
     again(unknown.id, { exit: "ok", usage: usage(500, 10, null) });
     expect(claim(unknown.id).turn.mode).toBe("fresh");
   });
@@ -63,12 +63,22 @@ describe("sessions", () => {
     engine.endTurn(c.turn.id, { exit: "ok", usage: usage(100) });
     engine.resume(task.id, jo);
     expect(claim(task.id, null).turn.mode).toBe("fresh");
-    const other = create("other", { workspace: "o" });
+    const other = create("other", { directory: "o" });
     const o = claim(other.id);
     engine.endWith(o.turn.id, o.token, { notes: "n", kind: "stuck", reason: "r" });
     engine.endTurn(o.turn.id, { exit: "ok", usage: usage(100) });
     engine.resume(other.id, jo);
     expect(engine.claim(other.id, { adapter: "another", account: "acc", cwd: other.context.ref })!.turn.mode).toBe("fresh");
+  });
+});
+
+describe("a session the CLI replaced", () => {
+  it("is the one that is continued and taken over from then on", () => {
+    const { engine, create, claim } = setup();
+    const task = create();
+    const c = claim(task.id, "first");
+    engine.noteProgress(c.turn.id, { nativeId: "second", usage: null }); // resumed, but the CLI began a new session without saying so
+    expect(engine.currentSession(task.id)!.nativeId).toBe("second");
   });
 });
 
@@ -308,9 +318,9 @@ describe("failures that are not the task's fault", () => {
 
   it("resume after a kill from outside, but not after a stop a person asked for", () => {
     const { engine, create, claim } = setup();
-    const killed = create("killed", { workspace: "a" });
+    const killed = create("killed", { directory: "a" });
     expect(engine.endTurn(claim(killed.id).turn.id, { exit: "failed", failure: { kind: "killed", signal: "SIGKILL" }, diagnostic: "killed by SIGKILL" }).state).toBe("queued");
-    const stopped = create("stopped", { workspace: "b" });
+    const stopped = create("stopped", { directory: "b" });
     const c = claim(stopped.id);
     engine.stop(stopped.id, jo);
     engine.endTurn(c.turn.id, { exit: "failed", failure: { kind: "killed", signal: "SIGTERM" } });
@@ -328,7 +338,7 @@ describe("failures that are not the task's fault", () => {
   it("leave everything else to a person: errors and timeouts", () => {
     const { engine, create, claim } = setup();
     for (const [i, failure] of ([{ kind: "error" }, { kind: "timeout" }] as const).entries()) {
-      const task = create(`t${i}`, { workspace: `w${i}` });
+      const task = create(`t${i}`, { directory: `w${i}` });
       engine.endTurn(claim(task.id).turn.id, { exit: "failed", failure });
       expect(engine.activeWait(task.id)!.kind).toBe("person");
     }
@@ -336,9 +346,9 @@ describe("failures that are not the task's fault", () => {
 
   it("recover open turns at startup: interrupted, resumed once, repeatable", () => {
     const { engine, create, claim } = setup();
-    const a = create("a", { workspace: "a" });
-    const b = create("b", { workspace: "b" });
-    const waiting = create("c", { workspace: "c" });
+    const a = create("a", { directory: "a" });
+    const b = create("b", { directory: "b" });
+    const waiting = create("c", { directory: "c" });
     claim(a.id);
     claim(b.id, null);
     engine.stop(waiting.id, jo);
@@ -462,9 +472,9 @@ describe("take over and hand back", () => {
 
   it("needs a session the agent CLI has named", () => {
     const { engine, create, claim } = setup();
-    const never = create("never ran", { workspace: "a" });
+    const never = create("never ran", { directory: "a" });
     expect(() => engine.takeOver(never.id, "now", jo)).toThrow(/no agent session/);
-    const generic = create("generic", { workspace: "b" });
+    const generic = create("generic", { directory: "b" });
     claim(generic.id, null);
     expect(() => engine.takeOver(generic.id, "now", jo)).toThrow(/no agent session/);
     expect(() => engine.handBack(generic.id, "x", jo)).toThrow(/not taken over/);

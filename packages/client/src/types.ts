@@ -435,7 +435,7 @@ export interface Turn {
   failure: Failure | null;
   ending: Ending | null;
   diagnostic: string | null;
-  /** True when this turn exists only because the previous one ended without a ending. */
+  /** True when this turn exists only because the previous one ended without an ending. */
   reminder: boolean;
   stopRequested: boolean;
   /** True when this failed turn was resumed without a person. */
