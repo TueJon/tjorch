@@ -1,12 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { adapterOf, checkAgent, CommandError, databaseFails, person, service, TJORCH, untilStored, within, type Accounts, type AgentConfig, type Automations, type Checks, type Engine } from "@tjorch/core";
-import { PLUGIN_API_VERSION, type Actor, type LoginProvider, type OfferedPlugin, type PersonCommands, type PluginApi, type PluginPart, type PluginState, type Task, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
+import { PLUGIN_API_VERSION, type Actor, type LoginProvider, type OfferedPlugin, type PersonCommands, type PluginApi, type PluginPart, type PluginState, type ReferenceGroup, type Task, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
 import type { Authentication } from "./identity.js";
-import { copyFolder, digestOf, foldersIn, MANIFEST, missing, readManifest, removeFolder } from "./manifest.js";
+import type { PluginHttp } from "./plugin-http.js";
+import { copyFolder, digestOf, foldersIn, MANIFEST, missing, NAME, readManifest, removeFolder } from "./manifest.js";
 
 /** The task commands a plugin gets, all done in the name of `by`. */
 const commands = (engine: Engine, agents: Record<string, AgentConfig>, by: Actor): PersonCommands => {
@@ -27,6 +28,7 @@ const commands = (engine: Engine, agents: Record<string, AgentConfig>, by: Actor
     decision: (id) => engine.getDecision(decision(id)),
     message: (id, text, options) => engine.message(task(id), text, by, options),
     answer: (items, options) => (items.forEach((item) => decision(item.decision)), engine.decisions.answer(items, by, options?.holdSeconds)),
+    takeBack: (answers) => (answers.forEach((answer) => decision(answer.decision)), engine.decisions.takeBack(answers, by)),
     releaseAccount: (account) => engine.holds.release(account, by),
     reviseDecision: (id, patch) => engine.decisions.revise(decision(id), patch, by),
     resume: (id) => engine.resume(task(id), by),
@@ -37,9 +39,15 @@ const commands = (engine: Engine, agents: Record<string, AgentConfig>, by: Actor
     setUrgent: (id, urgent) => engine.setUrgent(task(id), urgent, by),
     close: (id, reason, children) => engine.close(task(id), reason, by, children),
     link: (id, reference) => engine.references.link(task(id), reference, by),
-    updateReference: (reference) => engine.references.update(reference, by),
+    updateReference: (reference, spaces) => {
+      if (spaces !== "*" && !Array.isArray(spaces)) throw new CommandError("invalid_input", 'updateReference() needs the spaces that may know this, a list of ids or "*" for all');
+      return engine.references.update(reference, by, spaces);
+    },
   };
 };
+
+/** Where the plugins have their own directories, within the data directory. */
+export const PLUGIN_DATA = "plugin-data";
 
 /** How often an event is delivered to a plugin that fails on it. */
 const MAX_TRIES = 5;
@@ -51,6 +59,9 @@ export interface PluginsOptions {
   automations: Automations;
   accounts: Accounts;
   authentication: Authentication;
+  http: PluginHttp;
+  /** The first of `publicUrls`. */
+  publicUrl: string | null;
   /** The configured agents, for plugins to add to. */
   agents: Record<string, AgentConfig>;
   /** Named in config.toml: package names, or paths relative to the data directory. */
@@ -166,10 +177,13 @@ export class Plugins {
     });
   }
 
-  remove(id: string, by: Actor): Promise<void> {
+  /** `data`: also what it has kept in its own directory, which stays otherwise. That can be said later, too, when the plugin is gone. */
+  remove(id: string, data: boolean, by: Actor): Promise<void> {
     return this.next(async () => {
       const { engine } = this.options;
       const folder = this.folderOf(id);
+      const own = NAME.test(id) ? this.dataOf(id) : null;
+      if (data && own && existsSync(own) && !folder && !this.plugins.some((p) => p.id === id)) return removeFolder(own);
       if (!folder) throw new CommandError("not_found", this.plugins.some((p) => p.id === id) ? `config.toml names the plugin "${id}"; take it out there` : `there is no plugin "${id}"`);
       await this.unload(id);
       // It is unloaded by now.
@@ -179,6 +193,8 @@ export class Plugins {
         engine.emit(null, null, by, "plugin.removed", { plugin: id });
       }), this.options.log);
       removeFolder(folder);
+      if (data) removeFolder(own!);
+      else if (readdirSync(own!).length === 0) removeFolder(own!); // it has kept nothing
     });
   }
 
@@ -240,6 +256,11 @@ export class Plugins {
     return row ? placeOf(row, this.options.dataDir) : null;
   }
 
+  /** What a plugin has of its own. It has nothing to do with the version that runs. */
+  private dataOf(id: string): string {
+    return join(this.options.dataDir, PLUGIN_DATA, id);
+  }
+
   private named(specifier: string): Loaded {
     return { ...namedPlugin(specifier, this.options.dataDir, this.options.config), running: false, note: null };
   }
@@ -287,9 +308,13 @@ export class Plugins {
     const loaded = ((await within(acting.run(plugin, () => import(address)), startTimeoutMs, "loading it")) as { default?: TjorchPlugin }).default;
     if (!loaded || typeof loaded.register !== "function" || !loaded.name) throw new Error("its module has no default export with a name and register()");
     if (loaded.apiVersion !== PLUGIN_API_VERSION) throw new Error(`it needs plugin API ${loaded.apiVersion}; this tjorch provides ${PLUGIN_API_VERSION}`);
+    if (!NAME.test(loaded.name)) throw new Error(`its name must be small letters, digits and hyphens, not "${loaded.name}"`);
     if (plugin.version !== null && loaded.name !== plugin.id) throw new Error(`its module is named "${loaded.name}", its manifest says "${plugin.id}"`);
     if (this.plugins.some((p) => p !== plugin && p.id === loaded.name)) throw new Error(`another plugin is named "${loaded.name}"`);
     const name = (plugin.id = loaded.name);
+    const own = this.dataOf(name);
+    mkdirSync(own, { recursive: true, mode: 0o700 });
+    chmodSync(own, 0o700);
 
     const undo: Array<() => void | Promise<void>> = [];
     let gone = false;
@@ -324,6 +349,8 @@ export class Plugins {
       onEvent: (handler) => (may("events"), void handlers.push(its(handler))),
       onStop: (handler) => (may(), void undo.push(its(handler))),
       config: this.options.config[name] ?? {},
+      dataDir: own,
+      publicUrl: this.options.publicUrl,
       log: (message) => log(`[${name}] ${message}`),
       once: (key, commands) => {
         may();
@@ -339,10 +366,34 @@ export class Plugins {
         });
       },
       checks: {
-        register: (check, provider) => (may("checks"), void undo.push(this.options.checks.register(`${name}:${check}`, { intervalSeconds: provider.intervalSeconds, poll: its((args) => provider.poll(args)) }))),
+        register: (check, provider) => (may("checks"), void undo.push(this.options.checks.register(`${name}:${check}`, {
+          intervalSeconds: provider.intervalSeconds,
+          spaces: typeof provider.spaces === "function" ? its(provider.spaces) : provider.spaces,
+          validate: provider.validate && its((args) => provider.validate!(args)),
+          poll: its((args) => provider.poll(args)),
+        }))),
         signal: (check, args, result) => (may("checks"), this.options.checks.signal(`${name}:${check}`, args, result)),
       },
-      automations: { event: (event, about) => (may("automations"), void this.options.automations.raise(`${name}:${event}`, about)) },
+      automations: {
+        event: (event, about) => (may("automations"), void this.options.automations.raise(`${name}:${event}`, about)),
+        listeners: () => (may("automations"), this.options.automations.listeners(name)),
+      },
+      references: {
+        list: (kind, { state, finished } = {}) => {
+          may();
+          const all: ReferenceGroup[] = [];
+          for (let cursor: string | undefined; ; ) {
+            const { items, next } = engine.references.groups({ kind, state, finished }, { cursor, limit: 200 });
+            all.push(...items);
+            if (next === null) return all;
+            cursor = next;
+          }
+        },
+      },
+      http: {
+        register: (answer) => (may("http"), void undo.push(this.options.http.register(name, its(answer)))),
+        webhook: (path, answer) => (may("http"), void undo.push(this.options.http.webhook(name, path, its(answer)))),
+      },
       accounts: { register: (choose) => (may("accounts"), void undo.push(this.options.accounts.register(its(choose)))) },
       agents: {
         register: (agentName, { adapter, command, args, terminalArgs, permissions, model, accounts, sharedSessions, env, login, loginCheck, listModels }) => {

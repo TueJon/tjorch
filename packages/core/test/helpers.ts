@@ -13,7 +13,7 @@ export function setup(options: EngineOptions = {}) {
   let t = Date.parse("2026-01-01T00:00:00Z");
   const clock = { advance: (ms: number) => (t += ms), now: () => new Date(t) };
   const engine = new Engine(openDb(":memory:"), { docks: directoryDocks(), defaultAgent: "fake", holdSeconds: 0, ...options, now: () => new Date((t += 1000)) });
-  engine.checkExists = (name) => name.startsWith("test:");
+  engine.checkProblem = ({ name }) => (name.startsWith("test:") ? null : `no plugin provides a check named "${name}"`);
   const root = mkdtempSync(join(tmpdir(), "tjorch-engine-"));
   engine.spaces.begin(root);
   /** A real directory per name, because directories must exist. */

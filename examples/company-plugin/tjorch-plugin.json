@@ -4,6 +4,6 @@
   "title": "Larkfield Bikes: releases, alerts, chat and login",
   "apiVersion": 2,
   "main": "index.ts",
-  "provides": ["events", "checks", "automations", "accounts", "agents", "login"],
-  "needs": { "settings": ["url", "token", "chat"] }
+  "provides": ["events", "checks", "automations", "accounts", "agents", "login", "http"],
+  "needs": { "settings": ["url", "token", "chat", "spaces"] }
 }

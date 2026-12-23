@@ -12,6 +12,7 @@ const STORED = {
   automation_runs: { event: "object" },
   accounts: { credits: "object", trouble: "object" },
   spaces: { docks: "array" },
+  refs: { details: "object" },
 } as const;
 const LISTS = ["docks", "writes", "options"];
 

@@ -14,7 +14,9 @@ What is there:
 - Agents: Claude Code, Codex, OpenCode, everything that speaks the Agent Client Protocol, and any other CLI. Several accounts for one agent.
 - Spaces with members, docks, instructions with their history, automations with schedules, events, webhooks and probes.
 - A command line, an HTTP API with a client for TypeScript, a small web UI, a terminal to take a session over.
-- People with passwords or a login of your own, and plugins.
+- People with passwords or a login of your own.
+- Plugins: checks, events, automations, agents, accounts, logins, pages and webhooks, each with a directory of its own. What one brings
+  in from outside names the spaces that may know it.
 - What goes wrong stays where it belongs: an account whose login, bill or quota is refused holds its tasks and needs one word
   from you (`tjorch release`), and a record that cannot be read stops no other task. While another program writes to the
   database, a request can simply be repeated, and nothing the server has to write itself is lost.

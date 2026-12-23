@@ -144,7 +144,8 @@ export class TjorchClient {
 
   plugins = () => this.get<PluginsResponse>("/plugins");
   addPlugin = (source: string) => this.post<PluginsResponse>("/plugins/add", { source });
-  removePlugin = (id: string) => this.post<PluginsResponse>("/plugins/remove", { id });
+  /** `data`: also what it has kept in its own directory. */
+  removePlugin = (id: string, data = false) => this.post<PluginsResponse>("/plugins/remove", { id, data });
   checkPlugins = (id?: string) => this.post<PluginsResponse>("/plugins/check", { id });
   inspectPlugin = (source: string) => this.post<InspectPluginResponse>("/plugins/inspect", { source });
 

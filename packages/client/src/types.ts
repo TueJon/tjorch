@@ -3,7 +3,7 @@
  * share these definitions; nothing here has behaviour.
  */
 
-import type { Ending } from "./requests.js";
+import type { Ending, ReferenceDetails } from "./requests.js";
 
 /**
  * Who did something. A `person` has been verified by the server's authentication; a `service` is a
@@ -26,7 +26,7 @@ export interface Identity {
 }
 
 /** The parts of the plugin contract a plugin can use, as its manifest names them. */
-export type PluginPart = "events" | "checks" | "automations" | "accounts" | "agents" | "login";
+export type PluginPart = "events" | "checks" | "automations" | "accounts" | "agents" | "login" | "http";
 
 /** `tjorch-plugin.json` in the folder of a plugin. */
 export interface PluginManifest {
@@ -425,10 +425,14 @@ export interface Reference {
   title: string | null;
   /** In the words of where it comes from: `open`, `merged`. */
   state: string | null;
+  /** What stands between it and its end; null if nobody has said. */
+  details: ReferenceDetails | null;
   updatedAt: string;
 }
 
 export interface ReferenceGroup {
+  /** What is known about it is known in this space. */
+  space: string;
   reference: Reference;
   tasks: Array<Pick<Task, "id" | "title" | "state">>;
 }

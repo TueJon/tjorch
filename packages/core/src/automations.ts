@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import type { Spaces } from "@tjorch/plugin-api";
 import { assertTimeZone, lastDue, parseCron } from "./cron.js";
 import { TJORCH } from "./actors.js";
 import { normalizeWrites } from "./checkouts.js";
@@ -9,6 +10,7 @@ import { inSpaces, page, type PageRequest } from "./lists.js";
 import { databaseFails } from "./mend.js";
 import { insist, untilStored } from "./patience.js";
 import { newMarker, supervise, type Supervised } from "./process.js";
+import { covers } from "./spaces.js";
 import { checkText, cut } from "./texts.js";
 import { rowToAutomation, rowToTask, type Row } from "./rows.js";
 import { CommandError, type Actor, type Automation, type AutomationEvent, type AutomationOutcome, type AutomationRun, type AutomationSummary, type Finding, type NewAutomation, type Page } from "./types.js";
@@ -220,9 +222,17 @@ export class Automations {
     return this.rowToRun(this.engine.one("select * from automation_runs where automation_id = ? and slot = ?", id, `event:${key}`)!, TJORCH);
   }
 
-  /** An event of a plugin, for every automation that listens to it. */
-  raise(name: string, event: AutomationEvent): AutomationRun[] {
-    return this.engine.all("select id from automations where event = ? and enabled = 1 order by id", name).map((r) => this.event(r.id as number, event));
+  /** An event of a plugin, for every automation that listens to it in one of the spaces the plugin names. */
+  raise(name: string, { spaces, ...event }: AutomationEvent & { spaces: Spaces }): AutomationRun[] {
+    if (spaces !== "*" && !Array.isArray(spaces)) throw new CommandError("invalid_input", `the event "${name}" does not say where it may start automations: give it \`spaces\`, a list of ids or "*" for all`);
+    const listening = this.engine.all("select id, space_id from automations where event = ? and enabled = 1 order by id", name);
+    return listening.filter((r) => covers(spaces, r.space_id as string)).map((r) => this.event(r.id as number, event));
+  }
+
+  /** Which events of a plugin automations listen to, and in which space. */
+  listeners(plugin: string): Array<{ name: string; space: string }> {
+    const rows = this.engine.all("select distinct substr(event, ?) name, space_id space from automations where enabled = 1 and substr(event, 1, ?) = ? order by 1, 2", plugin.length + 2, plugin.length + 1, `${plugin}:`);
+    return rows.map((r) => ({ name: r.name as string, space: r.space as string }));
   }
 
   /**

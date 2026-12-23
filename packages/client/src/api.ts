@@ -141,7 +141,7 @@ export interface InviteResponse {
 }
 
 /**
- * GET /plugins, POST /plugins/add { source }, POST /plugins/remove { id } and POST /plugins/check { id? },
+ * GET /plugins, POST /plugins/add { source }, POST /plugins/remove { id, data? } and POST /plugins/check { id? },
  * which tries again what is switched off. Only for operators. `source` is a folder on the server's machine
  * or a package installed in the data directory.
  */

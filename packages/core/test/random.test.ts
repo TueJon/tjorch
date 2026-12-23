@@ -137,6 +137,7 @@ class World {
     }
     this.checks = new Checks(engine, { intervalSeconds: 60 });
     this.checks.register("test:it", {
+      spaces: "*",
       poll: (args) =>
         new Promise((resolve, reject) =>
           this.open.push({

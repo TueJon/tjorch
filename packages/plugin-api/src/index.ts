@@ -7,7 +7,7 @@
  * Plugins import this package only — never tjorch's internals — which is what keeps the core free to
  * change; whatever else one needs lies in its folder.
  */
-import type { AccountState, AgentDefinition, AnswerInput, AnswerResult, AutomationEvent, Decision, DecisionInput, Identity, Message, NewTask, Reference, ReferenceInput, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
+import type { AccountState, AgentDefinition, AnswerInput, AnswerRef, AnswerResult, AutomationEvent, Decision, DecisionInput, Identity, Message, NewTask, Reference, ReferenceGroup, ReferenceInput, TakeBackResult, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
 
 export type * from "@tjorch/client";
 
@@ -20,6 +20,12 @@ export interface TjorchPlugin {
   apiVersion: 2;
   register(api: PluginApi): void | Promise<void>;
 }
+
+/**
+ * The ids of spaces, or all there are. Whatever a plugin brings in from outside names the spaces it is for, because only
+ * the plugin knows who may see it: the members of a space see it, and nobody else. Without this it is refused.
+ */
+export type Spaces = "*" | string[];
 
 export interface PluginApi {
   /**
@@ -70,10 +76,31 @@ export interface PluginApi {
   };
   automations: {
     /**
-     * Something happened that automations may be waiting for: starts every one that listens to
+     * Something happened that automations may be waiting for: starts every one in `spaces` that listens to
      * `<plugin>:<name>`, each once per `key`. The payload goes into the brief of the tasks, as data.
      */
-    event(name: string, event: AutomationEvent): void;
+    event(name: string, event: AutomationEvent & { spaces: Spaces }): void;
+    /** What automations that are switched on listen to, and in which space: nothing else has to be looked for outside. */
+    listeners(): Array<{ name: string; space: string }>;
+  };
+  references: {
+    /**
+     * The things of a kind that tasks are about, with these tasks, one entry for each space. Without `finished` only those with
+     * a task that is not; with it there are more every day, so name a `state` as well.
+     */
+    list(kind: string, filter?: { state?: string; finished?: boolean }): ReferenceGroup[];
+  };
+  http: {
+    /**
+     * Answers requests below `/plugins/<plugin>/` of people who are logged in; nobody else gets here. As with the API,
+     * only the server's own pages can make a browser send anything but a GET, so a GET changes nothing.
+     */
+    register(answer: (request: HttpRequest & { by: Identity }) => HttpAnswer | Promise<HttpAnswer>): void;
+    /**
+     * Answers POST requests of another service to `/plugins/<plugin>/<path>`. Anybody can send one: nobody is identified,
+     * and the handler has to verify it, for example by a signature of `body`.
+     */
+    webhook(path: string, answer: (request: HttpRequest) => HttpAnswer | Promise<HttpAnswer>): void;
   };
   agents: {
     /**
@@ -87,9 +114,39 @@ export interface PluginApi {
    * After that nothing here answers any more.
    */
   onStop(handler: () => void | Promise<void>): void;
+  /**
+   * A directory of this plugin's own, which only the server's user can read. It stays when the plugin is updated or removed,
+   * unless the operator says otherwise, and is not in the daily copies of the database.
+   */
+  dataDir: string;
+  /** The address people reach the server at, without a slash at the end: the first of `publicUrls` in `config.toml`, or null. */
+  publicUrl: string | null;
   /** This plugin's table from `config.toml` (`[plugin.<name>]`), or an empty object. */
   config: Record<string, unknown>;
   log(message: string): void;
+}
+
+/** A request for a plugin. */
+export interface HttpRequest {
+  method: string;
+  /** What comes after `/plugins/<plugin>`, such as `/` or `/settings`. */
+  path: string;
+  query: URLSearchParams;
+  /** Without `cookie` and `authorization`, which are for the server. */
+  headers: Record<string, string | string[] | undefined>;
+  /** As it was sent, at most 1 MB. */
+  body: Buffer;
+}
+
+export interface HttpAnswer {
+  /** Default 200. */
+  status?: number;
+  /**
+   * `content-type` is plain text unless this says otherwise. A page runs no scripts and is shown in no frame: it would act with
+   * the login of whoever looks at it. A `content-security-policy` here replaces that.
+   */
+  headers?: Record<string, string>;
+  body?: string | Uint8Array;
 }
 
 /**
@@ -156,14 +213,16 @@ export interface TaskCommands {
   close(id: number, reason: string, children?: "close" | "keep"): Task;
   /** Says which thing outside of tjorch a task is about, and what is known about that. */
   link(id: number, reference: ReferenceInput): Reference;
-  /** Says what has become of such a thing, for all tasks that are about it. Throws if there is none. */
-  updateReference(reference: ReferenceInput): Reference;
+  /** Says what has become of such a thing, for all tasks in `spaces` that are about it. Throws if there is none. */
+  updateReference(reference: ReferenceInput, spaces: Spaces): Reference;
 }
 
 /** What only a person can do: go on for a task that waits for one, and answer the questions addressed to them. */
 export interface PersonCommands extends TaskCommands {
   /** Answers one or many decisions; each item gets its own result. */
   answer(items: AnswerInput[], options?: { holdSeconds?: number }): AnswerResult[];
+  /** Takes answers of this person back that have not taken effect yet (`answer.effectiveAt`). */
+  takeBack(answers: AnswerRef[]): TakeBackResult[];
   /** Lifts what holds an account (event `account.held`): it works again, or there is more quota. */
   releaseAccount(account: string): void;
 }
@@ -198,9 +257,16 @@ export type Authenticate = (request: AuthRequest) => Promise<Identity | null> | 
 /**
  * A condition the server checks so that no agent has to: CI finished, a pull request merged, a
  * deploy went live. `poll` is called at an interval while at least one task waits on the check with
- * these arguments, and at once after `signal`.
+ * these arguments, and at once after `signal`. Tasks of several spaces share a poll.
  */
 export interface CheckProvider {
+  /** Whose tasks and questions may ask this, perhaps depending on what they ask. Nobody else can, and nobody else hears the answer. Waits for nothing. */
+  spaces: Spaces | ((args: Record<string, unknown>) => Spaces);
+  /**
+   * Throws if `args` can never be right: a field is missing, or nobody knows it. The agent is refused at once and reads
+   * the message, so say what is right. Waits for nothing.
+   */
+  validate?(args: Record<string, unknown>): void;
   /** `done: true` wakes the waiting tasks. `evidence` is stored and goes into their brief. Throwing counts as "not yet". */
   poll(args: Record<string, unknown>): Promise<{ done: boolean; evidence?: unknown }>;
   /** Seconds between polls. Default 30. */

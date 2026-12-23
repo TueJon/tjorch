@@ -84,6 +84,7 @@ What the fields mean, and what every route returns, stands in
 ```
 {
   id: name
+  data?: true or false
 }
 ```
 
@@ -295,6 +296,7 @@ What the fields mean, and what every route returns, stands in
   url?: text or null
   title?: text or null
   state?: name or null
+  details?: { checks?: "ok" or "failed" or "running"; review?: "waiting" or "approved" or "changes_requested"; draft?: true or false } or null
 }
 ```
 
@@ -316,6 +318,7 @@ What the fields mean, and what every route returns, stands in
   url?: text or null
   title?: text or null
   state?: name or null
+  details?: { checks?: "ok" or "failed" or "running"; review?: "waiting" or "approved" or "changes_requested"; draft?: true or false } or null
 }
 ```
 
@@ -510,7 +513,7 @@ What the fields mean, and what every route returns, stands in
 
 ```
 {
-  reference: { kind: name; id: name; url?: text or null; title?: text or null; state?: name or null }
+  reference: { kind: name; id: name; url?: text or null; title?: text or null; state?: name or null; details?: { checks?: "ok" or "failed" or "running"; review?: "waiting" or "approved" or "changes_requested"; draft?: true or false } or null }
 }
 ```
 

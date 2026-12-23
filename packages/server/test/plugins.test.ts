@@ -29,7 +29,7 @@ function plugin(id: string, body: string, manifest: object = {}, folder = join(t
   writeFileSync(join(folder, "index.mjs"), `export default { name: ${JSON.stringify(id)}, apiVersion: 2, async register(api) { ${body} } };`);
   return folder;
 }
-const CHECK = 'api.checks.register("ready", { poll: async () => ({ done: true }) });';
+const CHECK = 'api.checks.register("ready", { spaces: "*", poll: async () => ({ done: true }) });';
 const one = async (api: TjorchClient, id: string) => (await api.plugins()).plugins.find((p) => p.id === id);
 
 async function until(condition: () => boolean, what: string): Promise<void> {

@@ -97,7 +97,8 @@ If a stored value cannot be read, the server empties it when it starts, says so 
 `record.mended` has what stood there, and the task goes to a person.
 
 These copies lie on the same disk. For the case that you lose it, let your backup program take the data directory
-to another machine: `backups/`, `config.toml`, `attachments/`, `turns/` (the output of the agents) and `plugins/`.
+to another machine: `backups/`, `config.toml`, `attachments/`, `turns/` (the output of the agents), `plugins/` and `plugin-data/`,
+where plugins keep what they need for themselves. That is in none of the copies TJorch makes.
 Leave out `tjorch.db` itself, which cannot be copied while the server writes to it, and `worktrees/`, whose work is in the
 repositories once it is committed.
 

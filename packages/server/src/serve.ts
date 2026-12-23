@@ -15,7 +15,8 @@ import { Gate } from "./gate.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
 import { People } from "./people.js";
-import { Plugins } from "./plugins.js";
+import { PluginHttp } from "./plugin-http.js";
+import { PLUGIN_DATA, Plugins } from "./plugins.js";
 import { serveTerminals, Terminals } from "./terminal.js";
 
 export interface ServeOptions {
@@ -75,6 +76,7 @@ export interface ServeOptions {
   log?: (message: string) => void;
   defaultAgent?: string;
   pluginRetryMs?: number;
+  pluginAnswerMs?: number;
 }
 
 export interface Running {
@@ -118,11 +120,13 @@ function protect(dataDir: string, otherUsers: boolean): string[] {
   mkdirSync(join(dataDir, "turns"), { recursive: true });
   chmodSync(dataDir, otherUsers ? 0o711 : 0o700);
   chmodSync(join(dataDir, "turns"), 0o700);
+  mkdirSync(join(dataDir, PLUGIN_DATA), { recursive: true });
+  chmodSync(join(dataDir, PLUGIN_DATA), 0o700);
   const files = ["operator-token", "config.toml", "tjorch.db", "server.lock"].map((name) => join(dataDir, name));
   // SQLite creates what is missing by the umask, and gives the files beside a database its mode. So both databases are there, and closed to others, before they are opened.
   for (const database of files.slice(2)) closeSync(openSync(database, "a", 0o600));
   for (const file of files) if (existsSync(file)) chmodSync(file, 0o600);
-  return [...files, join(dataDir, "turns"), join(dataDir, "backups")];
+  return [...files, join(dataDir, "turns"), join(dataDir, "backups"), join(dataDir, PLUGIN_DATA)];
 }
 
 /**
@@ -182,7 +186,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const agents = { ...options.agents }; // plugins may add some
   const hub = new OutputHub();
   const checkouts = new Checkouts(engine, join(options.dataDir, "worktrees"));
-  const plugins = new Plugins({ engine, checks, automations, accounts, authentication, agents, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
+  const pluginHttp = new PluginHttp({ engine, authentication, allowed, log, answerTimeoutMs: options.pluginAnswerMs });
+  const plugins = new Plugins({ engine, checks, automations, accounts, authentication, http: pluginHttp, publicUrl: allowed.public, agents, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   let dispatcher!: Dispatcher;
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
 
@@ -202,6 +207,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     terminals,
     agentdock: AGENTDOCK_VERSION,
     plugins,
+    pluginHttp,
     dataDir: options.dataDir,
     authentication,
     allowed,

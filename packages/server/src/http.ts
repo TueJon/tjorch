@@ -58,7 +58,7 @@ interface Route {
 /** Somebody who is not known. A person without a name is a member of no space, so whatever forgets to ask shows them nothing. */
 const NOBODY: Actor = { kind: "person", id: "" };
 
-const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthorized: 401, forbidden: 403, not_found: 404, invalid_state: 409, conflict: 409, cursor_ahead: 409, unfinished_children: 409, busy: 503 };
+export const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthorized: 401, forbidden: 403, not_found: 404, invalid_state: 409, conflict: 409, cursor_ahead: 409, unfinished_children: 409, busy: 503 };
 
 /** Finds the route of a request, the caller and the body, and turns results and errors into responses. */
 export class Router {
@@ -90,7 +90,7 @@ export class Router {
       if (identity?.kind === "person") this.engine.spaces.own(identity.id); // everybody has a space of their own from the first login
       const turn = route.agent ? turnOf(req) : { id: 0, token: "" };
       if (route.agent) this.engine.authorizeTurn(turn.id, turn.token);
-      const text = write ? await readText(req, route.maxBody ?? 1_000_000) : "";
+      const text = write ? (await readBody(req, route.maxBody)).toString("utf8") : "";
       // Whoever sends slowly may have been signed out or removed in between.
       if (login && !this.authentication.people.has(login)) throw new CommandError("unauthorized", "you are signed out");
       const body = route.webhook ? {} : asJson(text);
@@ -142,7 +142,7 @@ function turnOf(req: IncomingMessage): Request["turn"] {
 }
 
 /** Reads on beyond `max`, but keeps nothing of that: a browser sends its next request over the same connection, after the rest. */
-const readText = (req: IncomingMessage, max: number): Promise<string> =>
+export const readBody = (req: IncomingMessage, max = 1_000_000): Promise<Buffer> =>
   new Promise((resolve, reject) => {
     let chunks: Buffer[] = [];
     let size = 0;
@@ -152,7 +152,7 @@ const readText = (req: IncomingMessage, max: number): Promise<string> =>
       chunks = [];
       reject(new CommandError("invalid_input", `the request body is larger than ${max / 1000} kB`));
     });
-    req.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.once("end", () => resolve(Buffer.concat(chunks)));
     req.once("error", reject);
   });
 

@@ -48,6 +48,7 @@ export default {
   apiVersion: 2,
   register(api) {
     api.checks.register("run", {
+      spaces: "*",
       intervalSeconds: 0.2,
       async poll(args) {
         appendFileSync(join(api.config.dir, "polls"), "x");

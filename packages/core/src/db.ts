@@ -589,6 +589,9 @@ export const MIGRATIONS: string[] = [
   alter table task_refs_of_spaces rename to task_refs;
   create index task_refs_ref on task_refs(ref, task_id);
   `,
+
+  // What stands between a thing outside and its end.
+  "alter table refs add column details text",
 ];
 
 /** Why this version cannot work with a database, null if it can. */

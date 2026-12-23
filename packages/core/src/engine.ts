@@ -15,7 +15,7 @@ import { inSpaces, Lists } from "./lists.js";
 import { lockedPaths, Locks } from "./locks.js";
 import { databaseFails, mend } from "./mend.js";
 import { newMarker } from "./process.js";
-import { finished, NEEDS_PERSON, Records } from "./records.js";
+import { finished, NEEDS_PERSON, Records, type OpenCheck } from "./records.js";
 import { References } from "./references.js";
 import { rowToTask } from "./rows.js";
 import { Settling } from "./settling.js";
@@ -127,8 +127,8 @@ export class Engine extends Records {
   /** How long the texts may be that people read about a task. */
   readonly texts: TextLimits;
   private readonly holdLimitSeconds: number;
-  /** Says whether a plugin provides a check; set by whoever owns the check registry. */
-  checkExists: (name: string) => boolean = () => false;
+  /** Why tasks of a space cannot ask a check, null if they can; set by whoever owns the check registry. */
+  checkProblem: (check: CheckRef, space: string) => string | null = ({ name }) => `no plugin provides a check named "${name}"`;
 
   constructor(db: DatabaseSync, private readonly options: EngineOptions = {}) {
     super(db, options.now);
@@ -1007,14 +1007,15 @@ export class Engine extends Records {
   /**
    * Stores what a check reported on the waits and questions the poll was started for, and wakes or
    * returns them when it is true. A wait that was closed while the check ran is left alone, and so is
-   * one that was opened meanwhile: the result may be about a state that wait never asked about.
+   * one that was opened meanwhile: the result may be about a state that wait never asked about. What
+   * was moved to another space meanwhile asks anew from there.
    */
-  recordCheck(asked: { check: CheckRef; waits: number[]; decisions?: number[] }, result: { done: boolean; evidence?: unknown; error?: string }): number {
+  recordCheck(asked: Pick<OpenCheck, "check" | "space" | "waits" | "decisions">, result: { done: boolean; evidence?: unknown; error?: string }): number {
     return this.tx(() => {
       let woken = 0;
       for (const id of asked.waits) {
         const wait = this.getWait(id);
-        if (wait.closedAt !== null) continue;
+        if (wait.closedAt !== null || this.getTask(wait.taskId).space !== asked.space) continue;
         const evidence: CheckEvidence = { at: this.stamp(), polls: (wait.evidence?.polls ?? 0) + 1, done: result.done, evidence: result.evidence ?? null, error: result.error ?? null };
         this.run("update waits set evidence = ? where id = ?", JSON.stringify(evidence), wait.id);
         if (!result.done) continue;
@@ -1022,7 +1023,8 @@ export class Engine extends Records {
         this.wake(wait, TJORCH, "check");
         woken++;
       }
-      if (result.done) for (const id of asked.decisions ?? []) this.decisions.unsnooze(id, TJORCH, `${asked.check.name} is true`);
+      const here = asked.decisions.filter((id) => this.getTask(this.getDecision(id).taskId).space === asked.space);
+      if (result.done) for (const id of here) this.decisions.unsnooze(id, TJORCH, `${asked.check.name} is true`);
       return woken;
     });
   }
@@ -1052,10 +1054,11 @@ export class Engine extends Records {
     return new Date(time).toISOString();
   }
 
-  /** A check somebody named, which has to exist. */
-  checkRef(check: { name: string; args?: Record<string, unknown> }): CheckRef {
-    if (blank(check.name) || !this.checkExists(check.name)) throw new CommandError("invalid_input", `no plugin provides a check named "${check.name}"`);
-    return { name: check.name, args: check.args ?? {} };
+  /** A check somebody in a space named, which has to exist, to understand its arguments and to be open to that space. */
+  checkRef({ name, args = {} }: { name: string; args?: Record<string, unknown> }, space: string): CheckRef {
+    const problem = this.checkProblem({ name, args }, space);
+    if (problem !== null) throw new CommandError("invalid_input", problem);
+    return { name, args };
   }
 
   // ---------------------------------------------------------------- internals
@@ -1077,7 +1080,7 @@ export class Engine extends Records {
         return { kind: "stuck", reason: d.reason };
       case "ask": {
         const decision = normalizeQuestion(d.decision ?? {}, this.texts);
-        if (decision.premise) this.checkRef(decision.premise);
+        if (decision.premise) this.checkRef(decision.premise, this.getTask(taskId).space);
         return { kind: "ask", decision: { ...decision, ...(decision.until ? { until: this.future(decision.until) } : {}) } };
       }
       case "wait": {
@@ -1098,7 +1101,7 @@ export class Engine extends Records {
           if (!this.unfinishedChildren(taskId).length) throw new CommandError("invalid_input", "this task has no unfinished child tasks to wait for");
           return { ...wait, forChildren: true };
         }
-        return d.check === undefined ? wait : { ...wait, check: this.checkRef(d.check) };
+        return d.check === undefined ? wait : { ...wait, check: this.checkRef(d.check, this.getTask(taskId).space) };
       }
       default:
         throw new CommandError("invalid_input", "unknown ending");

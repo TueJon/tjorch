@@ -1,7 +1,7 @@
 import { describeActor } from "@tjorch/core";
 import { childTask } from "./agent.js";
 
-import { AGENT_ONLY, CHILDREN_OPTIONS, client, endWithChildren, inTurn, needCount, needId, needText, out, readFile, readOptions, UsageError } from "./context.js";
+import { AGENT_ONLY, CHILDREN_OPTIONS, client, endWithChildren, inTurn, needCount, needId, needText, out, readFile, readOptions, standing, UsageError } from "./context.js";
 import { PLACE_NAMES, PLACE_OPTIONS, readPlace } from "./place.js";
 import { describeLock, describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
 
@@ -97,7 +97,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       if (decision) (out(""), printDecision(decision, task));
       for (const c of checkouts.filter((c) => c.branch)) out(`worktree:  ${c.path} on ${c.branch}${c.outdated ? ` (made without what is new at origin: ${c.outdated})` : ""}`);
       for (const l of locks) out(`keeps:     ${describeLock(l)}`);
-      for (const r of references) out(`about:     ${r.kind} ${r.id}${r.state ? ` (${r.state})` : ""}${r.title ? ` ${r.title}` : ""}${r.url ? `  ${r.url}` : ""}`);
+      for (const r of references) out(`about:     ${r.kind} ${r.id}${standing(r)}${r.title ? ` ${r.title}` : ""}${r.url ? `  ${r.url}` : ""}`);
       for (const a of attachments) out(`file:      ${a.id}  ${a.name} (${a.size} bytes)`);
       const queued = messages.items.filter((m) => m.state === "queued");
       if (queued.length) out(`\nmessages not yet delivered:\n${queued.map((m) => `  ${m.id}  ${m.text}`).join("\n")}`);
