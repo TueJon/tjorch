@@ -117,3 +117,25 @@ describe("while another program writes to the database", () => {
     expect(accepted.headers.get("set-cookie")).toMatch(/^tjorch_login/);
   });
 });
+
+describe("while the disk is full", () => {
+  it("a request is refused in the same way, and says why", async () => {
+    const { url, token, engine } = await start();
+    const create = () => fetch(`${url}${API_PREFIX}/tasks`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": "k" }, body: JSON.stringify({ goal: "g".repeat(200_000), writes: [] }) });
+    engine.db.exec("pragma max_page_count = 1"); // no smaller than what is there
+    const refused = await create();
+    expect([refused.status, await refused.json()]).toEqual([503, { code: "busy", error: "the disk with the database of tjorch is full, so nothing was changed; make room and try again" }]);
+    engine.db.exec("pragma max_page_count = 1000000");
+    expect((await create()).status).toBe(200);
+  });
+
+  it("the server can be stopped all the same", async () => {
+    const { api, engine, logs } = await start();
+    engine.emit = () => {
+      throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 });
+    };
+    await api.stop(0);
+    await server!.stopRequested;
+    expect(logs.join("\n")).toContain("the server stops, which could not be written down");
+  });
+});

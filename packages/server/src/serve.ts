@@ -5,11 +5,11 @@ import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, Agents, Automations, Checkouts, Checks, Dispatcher, Engine, Inquiries, OutputHub, forgetFiles, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type Docks } from "@tjorch/core";
+import { Accounts, Agents, Automations, Checkouts, Checks, Dispatcher, Engine, Inquiries, OutputHub, countOn, forgetFiles, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type Docks } from "@tjorch/core";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
-import { Backups } from "./backups.js";
+import { Backups, damagedDatabase } from "./backups.js";
 import { firstDock } from "./first-dock.js";
 import { Gate } from "./gate.js";
 import { AllowedHosts } from "./hosts.js";
@@ -97,9 +97,9 @@ export interface Running {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const VERSION = (JSON.parse(readFileSync(join(HERE, "../package.json"), "utf8")) as { version: string }).version;
-/** `pnpm build` writes the commit beside the compiled files. */
 const COMMIT = existsSync(join(HERE, "commit")) ? readFileSync(join(HERE, "commit"), "utf8").trim() : "";
-const BUILD = COMMIT ? `${VERSION}+${COMMIT}` : VERSION;
+/** The version and the commit this was built from, which `pnpm build` writes beside the compiled files. */
+export const BUILD = COMMIT ? `${VERSION}+${COMMIT}` : VERSION;
 
 /** Reads the operator token of a data directory, creating it on first use (file mode 600). */
 export function operatorToken(dataDir: string): string {
@@ -167,17 +167,20 @@ export async function serve(options: ServeOptions): Promise<Running> {
     db = openDb(join(options.dataDir, "tjorch.db"), backups.beforeMigration);
   } catch (err) {
     unlock();
-    throw err;
+    throw damagedDatabase(options.dataDir, err);
   }
-  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  const kept = { turns: join(options.dataDir, "turns"), attachments: join(options.dataDir, "attachments") };
+  const worktrees = join(options.dataDir, "worktrees");
+  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: kept.attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   try {
     const mended = engine.mend();
     if (mended) log(`${mended} stored values could not be read and are empty now; the events \`record.mended\` have them`);
+    await countOn(engine, { ...kept, tasks: worktrees });
     engine.spaces.begin(options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: engine.spaces.firstDock(), create: () => ownDocks!.ensure(join(options.dataDir, "dock")) })));
   } catch (err) {
     db.close();
     unlock();
-    throw err;
+    throw damagedDatabase(options.dataDir, err);
   }
   const token = operatorToken(options.dataDir);
   const login = options.login ?? "password";
@@ -189,7 +192,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const accounts = new Accounts(engine, options.accounts);
   const agents = { ...options.agents }; // plugins may add some
   const hub = new OutputHub();
-  const checkouts = new Checkouts(engine, join(options.dataDir, "worktrees"));
+  const checkouts = new Checkouts(engine, worktrees);
   const pluginHttp = new PluginHttp({ engine, authentication, allowed, log, answerTimeoutMs: options.pluginAnswerMs });
   const plugins = new Plugins({ engine, checks, automations, accounts, authentication, http: pluginHttp, publicUrl: allowed.public, agents, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   let dispatcher!: Dispatcher;
@@ -227,7 +230,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   });
   serveTerminals(api, { terminals, authentication, allowed });
   await new Promise<void>((resolve, reject) => {
-    api.once("error", reject);
+    api.once("error", (err: NodeJS.ErrnoException) => reject(err.code === "EADDRINUSE" ? new Error(`another program listens on ${host}:${options.port ?? 4580}; end it, or name another \`port\` in config.toml`) : err));
     api.listen(options.port ?? 4580, host, resolve);
   });
   const address = api.address();
@@ -261,7 +264,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
         engine.prune(options.keepEventsDays ?? null);
         const failed = (err: Error) => log(`not everything that is over could be removed: ${err.message}`);
         dispatcher.tidy().catch(failed);
-        if (options.keepFilesDays) forgetFiles(engine, { turns: join(options.dataDir, "turns"), attachments: join(options.dataDir, "attachments") }, options.keepFilesDays).catch(failed);
+        if (options.keepFilesDays) forgetFiles(engine, kept, options.keepFilesDays).catch(failed);
       }
       if (Date.now() - sweptAt > 60_000) (sweptAt = Date.now()), authentication.people.sweep();
       checks.poll();

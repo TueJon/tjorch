@@ -1,5 +1,5 @@
 // Running a server for months: what a watchdog sees, a full disk, a planned stop, and the way back after an update.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TjorchClient } from "@tjorch/client";
 import { copyDbAside, copyDbFile, MIGRATIONS, person } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
-import { serve, type Running, type ServeOptions } from "../src/index.js";
+import { checkSetup, serve, type Running, type ServeOptions } from "../src/index.js";
 
 /** Free space in GB, as the server sees it. */
 const disk = vi.hoisted(() => ({ free: 100 }));
@@ -53,7 +53,35 @@ describe("GET /health", () => {
     const { url, api } = await start();
     const { status, body } = await health(url);
     expect(status).toBe(200);
-    expect(body).toEqual({ ready: true, build: (await api.status()).build, tickAgeSeconds: 0 });
+    expect(body).toEqual({ ready: true, reason: null, build: (await api.status()).build, tickAgeSeconds: 0 });
+  });
+
+  it("says 503 and why while the disk has too little room for turns or takes nothing, and /alive says 200 all the same", async () => {
+    const { url, home, create, engine, api, logs } = await start({ minFreeGb: 2 });
+    const not = async (reason: string) => {
+      await until(async () => (await health(url)).status === 503, reason);
+      expect((await health(url)).body).toMatchObject({ ready: false, reason });
+      expect((await health(url)).body.reason).not.toContain(home);
+      const alive = await fetch(`${url}/alive`);
+      expect([alive.status, await alive.json()]).toMatchObject([200, { ready: false, reason }]);
+    };
+    disk.free = 1;
+    await not("the disk is nearly full, so no turn starts");
+    disk.free = 100;
+    await until(async () => (await health(url)).status === 200, "room");
+
+    mkdirSync(join(home, "write-test")); // whatever the reason is, the file that is tried cannot be written
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 11_000 });
+    await not("nothing can be written to the disk: EISDIR: illegal operation on a directory");
+    expect((await api.status()).blocked).toContain(`nothing can be written to ${home}`);
+    const task = create();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(engine.getTask(task).state).toBe("queued");
+    rmSync(join(home, "write-test"), { recursive: true });
+    await until(() => engine.getTask(task).state === "running", "the turn");
+    expect((await health(url)).status).toBe(200);
+    expect(readdirSync(home)).not.toContain("write-test");
+    expect(logs.filter((l) => l.includes("nothing can be written"))).toHaveLength(1);
   });
 
   it("says 503 once the tasks have not been looked through for a minute, and 200 when they are again", async () => {
@@ -201,6 +229,18 @@ describe("copies of the database", () => {
     expect(statSync(join(backups, today)).mtimeMs).toBe(1000); // a restart makes no second one
   });
 
+  it("begin when there is something to copy", async () => {
+    const { home, create, api } = await start({ keepBackups: 2 });
+    await new Promise((r) => setTimeout(r, 150));
+    expect((await api.status()).lastBackup).toBeNull();
+    const task = create();
+    await until(async () => (await api.status()).lastBackup, "the first copy");
+    const [name] = readdirSync(join(home, "backups")).filter((file) => file.endsWith(".db"));
+    const copy = new DatabaseSync(join(home, "backups", name!), { readOnly: true });
+    expect(copy.prepare("select id from tasks").all()).toEqual([{ id: task }]);
+    copy.close();
+  });
+
   it("do not fill the disk: a copy that has no room is reported", async () => {
     disk.free = 0.5;
     const { engine, home, logs } = await start({ keepBackups: 2, minFreeGb: 1 });
@@ -232,6 +272,73 @@ describe("copies of the database", () => {
     // The turn that ran while the copy was made was cut off, as after a crash.
     expect(again.engine.listTurns(kept).at(-1)).toMatchObject({ exit: "interrupted" });
     expect(statSync(join(home, "tjorch.db")).mode & 0o077).toBe(0);
+  });
+
+  it("do not give the number of a task or turn again whose files are still there", async () => {
+    const { engine, home, create } = await start();
+    writeFileSync(join(home, "go"), "");
+    const copy = join(folder(), "copy.db");
+    copyDbFile(join(home, "tjorch.db"), copy);
+    const lost = create();
+    await until(() => engine.listTurns(lost).at(-1)?.exit, "the turn");
+    const lostTurn = engine.listTurns(lost).at(-1)!.id;
+    writeFileSync(join(home, "turns", `${lostTurn}.jsonl`), "what the lost turn said\n");
+    mkdirSync(join(home, "worktrees", `task-${lost + 3}`), { recursive: true }); // of a task the copy does not know either
+    await server!.close();
+    copyFileSync(copy, join(home, "tjorch.db"));
+
+    const again = await start({ dataDir: home });
+    const next = again.create();
+    expect(next).toBe(lost + 4);
+    await until(() => again.engine.listTurns(next).at(-1)?.exit, "the turn");
+    expect(again.engine.listTurns(next).at(-1)!.id).toBeGreaterThan(lostTurn);
+    expect(readFileSync(join(home, "turns", `${lostTurn}.jsonl`), "utf8")).toBe("what the lost turn said\n");
+  });
+});
+
+describe("a database that is lost", () => {
+  const problems = async (dataDir: string) => (await checkSetup({ dataDir, agents: {} })).problems.filter((p) => p.about === "the database");
+  /** A data directory in which a turn has run. */
+  const used = async () => {
+    const { engine, home, create } = await start();
+    writeFileSync(join(home, "go"), "");
+    const task = create();
+    await until(() => engine.listTurns(task).at(-1)?.exit, "the turn");
+    await server!.close();
+    server = undefined;
+    return home;
+  };
+
+  it("is not replaced by an empty one while the output of turns is there: that would look as if there had never been anything", async () => {
+    const home = await used();
+    expect(await problems(home)).toEqual([]);
+    rmSync(join(home, "tjorch.db"));
+    const said = /^there is nothing in .*tjorch\.db, but turns have left their output in .*turns, so the database that knew them is lost\. Bring back a copy from .*backups/;
+    await expect(start({ dataDir: home })).rejects.toThrow(said);
+    await expect(start({ dataDir: home })).rejects.toThrow(said); // what the first try left behind changes nothing
+    expect(await problems(home)).toMatchObject([{ stops: true, problem: expect.stringMatching(said) }]);
+    renameSync(join(home, "turns"), join(home, "turns.before"));
+    expect(await problems(home)).toEqual([]);
+    expect((await start({ dataDir: home })).engine.listTasks()).toEqual([]);
+  });
+
+  it("is said to be damaged, and what to do", async () => {
+    const home = await used();
+    const file = join(home, "tjorch.db");
+    const whole = readFileSync(file);
+    for (const damaged of [Buffer.concat([Buffer.alloc(100, "x"), whole.subarray(100)]), Buffer.concat([whole.subarray(0, 4096 * 2), Buffer.alloc(whole.length - 4096 * 2, "x")])]) {
+      writeFileSync(file, damaged);
+      const said = /tjorch\.db is damaged \(.*\)\. Bring back a copy from .*backups, as docs\/operation\.md says/;
+      await expect(start({ dataDir: home })).rejects.toThrow(said);
+      expect(await problems(home)).toMatchObject([{ stops: true, problem: expect.stringMatching(said) }]);
+    }
+  });
+});
+
+describe("a port that is taken", () => {
+  it("is named, with what to do", async () => {
+    const { url } = await start();
+    await expect(start({ port: Number(new URL(url).port) })).rejects.toThrow(/^another program listens on 127\.0\.0\.1:\d+; end it, or name another `port` in config\.toml$/);
   });
 });
 

@@ -1,7 +1,7 @@
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TjorchError } from "@tjorch/client";
-import { operatorToken, serve, type Running } from "@tjorch/server";
+import { BUILD, operatorToken, serve, type Running } from "@tjorch/server";
 import { TURN_HELP, turnCommand } from "./agent.js";
 import { dataDir, loadConfig } from "./config.js";
 import { personCommand, pluginCommand } from "./admin.js";
@@ -22,6 +22,7 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch stop [--when-idle <minutes>]            stop the server; with --when-idle no turn starts any more, and the running
                                                  ones get that long to end. Those that are cut off go on at the next start
   tjorch backup <file>                           a copy of the database, also while the server runs
+  tjorch --version                               the version of this command; \`tjorch status\` says that of the running server
   tjorch open                                    print the link to the web UI
   tjorch status                                  agents, accounts, checks, plugins
   tjorch agents [<name>]                         which agents are installed, logged in and usable, and how to add others;
@@ -131,6 +132,7 @@ export async function main(argv: string[]): Promise<number> {
   try {
     // Starting the server and printing the link that carries the operator token are not for agents.
     if ((group === "serve" || group === "open" || (group && OPERATE.includes(group))) && inTurn()) throw new UsageError(`"tjorch ${group}" is for a person, not for use inside a turn`);
+    if (group === "--version") return out(`tjorch ${BUILD}`), 0;
     if (group === "serve") return await serveCommand();
     if (group === "open") return out(`${serverUrl()}/#token=${operatorToken(dataDir())}`), 0;
     if (group && OPERATE.includes(group)) return await operateCommand(group, argv.slice(1));
@@ -147,7 +149,7 @@ export async function main(argv: string[]): Promise<number> {
     process.stdout.write(HELP);
     return group === undefined || group === "help" || group === "--help" ? 0 : 2;
   } catch (err) {
-    if (err instanceof UsageError || err instanceof TjorchError || (err instanceof Error && "code" in err && String(err.code).startsWith("ERR_PARSE_ARGS"))) {
+    if (err instanceof UsageError || err instanceof TjorchError || (err instanceof Error && ("syscall" in err || ("code" in err && String(err.code).startsWith("ERR_PARSE_ARGS"))))) {
       const hint = err instanceof TjorchError && err.code === "unreachable" ? ". Is `tjorch serve` running?" : "";
       process.stderr.write(`tjorch: ${err.message}${hint}\n`);
       return 1;

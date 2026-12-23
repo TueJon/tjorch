@@ -800,11 +800,14 @@ export interface KnownAgent {
   /** Arguments with which the program exits with 0, and names something, if somebody is logged in. Absent if it cannot be asked. */
   loginCheck?: string[];
   listModels?: string[];
+  /** The oldest version tjorch can run: its help, printed for `args`, names `option`, and that of an older one does not. */
+  needs?: { version: string; args: string[]; option: string };
   /** The environment variable that selects another login; set it in `[accounts.<name>] env`. */
   homeVariable?: string;
   docs: string;
 }
-export type OfferedAgent = KnownAgent & { installed: boolean };
+/** `problem`: why the installed program cannot be used as it is. */
+export type OfferedAgent = KnownAgent & { installed: boolean; problem: string | null };
 
 /** A configured agent and whether it can work now. */
 export interface AgentState {

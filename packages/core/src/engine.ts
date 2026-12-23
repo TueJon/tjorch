@@ -781,7 +781,8 @@ export class Engine extends Records {
   }
 
   private storeFacts(turn: Turn, { nativeId, usage, contextTokens = usage?.contextTokens }: Pick<TurnOutcome, "nativeId" | "usage" | "contextTokens">): void {
-    if (nativeId && turn.sessionId !== null && this.getSession(turn.sessionId).nativeId !== nativeId) {
+    // It comes from what a program printed and goes into the arguments of the next one.
+    if (nativeId && !nativeId.startsWith("-") && turn.sessionId !== null && this.getSession(turn.sessionId).nativeId !== nativeId) {
       this.run("update sessions set native_id = ? where id = ?", nativeId, turn.sessionId);
       this.emit(turn.taskId, turn.id, TJORCH, "session.started", { sessionId: turn.sessionId, nativeId });
     }
@@ -1098,7 +1099,8 @@ export class Engine extends Records {
         need(d.reason, "reason");
         const targets = [d.forTask !== undefined, d.forChildren === true, d.check !== undefined].filter(Boolean).length;
         if (targets > 1 || (targets === 0 && d.until === undefined)) throw new CommandError("invalid_input", "wait needs exactly one of: until, forTask, forChildren, check");
-        const wait = { kind: "wait" as const, reason: d.reason, until: d.until === undefined ? this.hoursFromNow(this.options.waitHours ?? 24) : this.future(d.until) };
+        // A deadline nobody named is set when the wait begins. Here it would make the same command another ending each time.
+        const wait = { kind: "wait" as const, reason: d.reason, ...(d.until === undefined ? {} : { until: this.future(d.until) }) };
         if (d.forTask !== undefined) {
           if (d.forTask === taskId) throw new CommandError("invalid_input", "a task cannot wait for itself");
           const target = this.getTask(d.forTask);
@@ -1132,7 +1134,7 @@ export class Engine extends Records {
         return this.park(taskId, { kind: "person", cause: "stuck", reason: d.reason }, by);
       case "wait": {
         const kind = d.forTask !== undefined ? "task" : d.forChildren ? "children" : d.check ? "check" : "time";
-        return this.park(taskId, { kind, reason: d.reason, until: d.until, forTask: d.forTask, check: d.check && { name: d.check.name, args: d.check.args ?? {} } }, by);
+        return this.park(taskId, { kind, reason: d.reason, until: d.until ?? this.hoursFromNow(this.options.waitHours ?? 24), forTask: d.forTask, check: d.check && { name: d.check.name, args: d.check.args ?? {} } }, by);
       }
     }
   }

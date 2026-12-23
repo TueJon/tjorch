@@ -44,4 +44,4 @@ data directory of a server somebody uses. End only processes you have started.
 6. The core knows no company, no host and no chat app. That is what plugins are for.
 
 Also: every change of state is a command of the `Engine`, one transaction that leaves events. What is not understood is
-refused, not ignored. Published migrations are never edited. No secrets, names of customers or private paths in code, tests or docs.
+refused, not ignored. A migration is never edited once a release has it; what is wrong with it is put right by the next one. No secrets, names of customers or private paths in code, tests or docs.

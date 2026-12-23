@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -55,6 +55,12 @@ describe("runTurn", () => {
     expect(turn.exit).toBe("ok");
     expect(text).toContain("## Goal\nsay hello");
     expect(text).toMatch(new RegExp(`task=${task.id} turn=${turn.id} token=[\\w-]{32} args=0`));
+  });
+
+  it.runIf(existsSync("/proc/self/oom_score_adj"))("lets the kernel end the agent and all it starts before the server when memory runs out", async () => {
+    const { text } = await setup().run(sh("sleep 0.1; cat /proc/self/oom_score_adj; echo; (sh -c 'cat /proc/self/oom_score_adj')"));
+    const own = Number(readFileSync("/proc/self/oom_score_adj", "utf8"));
+    expect(text.trim().split(/\s+/).map(Number)).toEqual([Math.min(1000, own + 500), Math.min(1000, own + 500)]);
   });
 
   it("passes the brief as an argument only when the configuration asks for {prompt}", async () => {
@@ -343,6 +349,18 @@ describe("runTurn with an adapter", () => {
     expect(turn.usage).toEqual({ inputTokens: 10_000, cachedTokens: 9000, outputTokens: 50, contextTokens: 5020 });
     expect(entries.map((e) => e.type)).toEqual(["text", "tool", "tool", "usage"]);
     expect(engine.currentSession(task.id)!.contextTokens).toBe(5020);
+  });
+
+  it("does not write the tokens of every message of a talkative agent, but the last ones in any case", async () => {
+    const { start, engine, result } = setup();
+    let written = 0;
+    const note = engine.noteProgress.bind(engine);
+    engine.noteProgress = (...args) => (written++, note(...args));
+    const messages = Array.from({ length: 300 }, (_, i) => ({ type: "assistant", message: { id: `m${i}`, content: [{ type: "text", text: "x" }], usage: { input_tokens: 1, output_tokens: 1 } } }));
+    const { claim, running } = start(withScript(fakeClaude([{ type: "system", subtype: "init", session_id: "s" }, ...messages])));
+    await running.done;
+    expect(result(claim.turn.id).turn.usage).toMatchObject({ inputTokens: 300, outputTokens: 300 });
+    expect(written).toBeLessThan(10);
   });
 
   it("fails the turn with the reset time when the agent reports a spent quota", async () => {

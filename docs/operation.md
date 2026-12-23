@@ -20,14 +20,18 @@ What the service does not find on its `PATH` your agents do not find either. `tj
 
 ```sh
 curl -s http://127.0.0.1:4580/health
-{"ready":true,"build":"0.1.0+1a2b3c4","tickAgeSeconds":0}
+{"ready":true,"reason":null,"build":"0.1.0+1a2b3c4","tickAgeSeconds":0}
 ```
 
 This needs no login. The status is 200 when the server has looked through its tasks without an error in the last
-minute, and 503 otherwise, also while it is starting. `build` is the commit the running server was built from. Like
-everything else it is answered only under the server's own address and the `publicUrls`.
+minute and its disk has room for turns, and 503 otherwise, also while it is starting; `reason` says why. `build` is the
+commit the running server was built from. Like everything else it is answered only under the server's own address and the
+`publicUrls`.
 
-`ready` does not mean that turns start; for that see the next section.
+`/alive` gives the same answer, always with the status 200. That is the address for whatever restarts the server
+when it does not answer, such as the health check of a container: a restart makes no room on a disk.
+
+`ready` does not mean that turns start: somebody may have paused them, or an account may not work. For that see the next section.
 
 ## Why does nothing start?
 
@@ -37,6 +41,7 @@ everything else it is answered only under the server's own address and the `publ
 |---|---|---|
 | `PAUSED by …` | somebody has paused everything | `tjorch unpause` |
 | `NO TURN STARTS: only … GB are free` | the disk is nearly full ([below](#disk)) | by itself, when there is room |
+| `NO TURN STARTS: nothing can be written to …` | the disk is full, read-only or out of inodes | by itself, when it can be written again |
 | `NO TURN STARTS: the server stops …` | an operator has asked for a stop | with the stop |
 | `… used up until …` | the quota of an account is used up | by itself, or with `tjorch release <account>` after you have bought more |
 | `… NEEDS YOU since …` | an account does not work: its login or bill was refused, or its provider is down | one turn an hour tries it; `tjorch release <account>` once it works again |
@@ -70,8 +75,9 @@ tjorch stop --when-idle 30
 systemctl --user restart tjorch # starts it, in whatever state the stop has left the service
 ```
 
-`tjorch check` starts nothing, runs no plugin and changes nothing. A wrong setting would keep the server from
-starting; a broken plugin only switches itself off. In both cases it exits with 1.
+`tjorch check` starts nothing, runs no plugin and changes nothing. A wrong setting or a directory that cannot be written
+would keep the server from starting; a broken plugin only switches itself off. In both cases it exits with 1, and also when
+there is too little room on the disk for turns. An agent that is not installed is only mentioned if there is another one.
 
 After `tjorch stop --when-idle 30` no turn starts any more. The server stops when the running ones have ended, or
 after 30 minutes. Without `--when-idle` it stops at once, as with SIGTERM. A turn that is cut off goes on at the next
@@ -82,7 +88,7 @@ but asking again with another time replaces it.
 ## Copies of the database
 
 The server makes one a day and keeps the last seven (`keepBackups`), in `backups/` of the data directory, for example
-`backups/daily-2026-01-31.db`; the days are those of UTC. Before an update changes the schema of the database it makes
+`backups/daily-2026-01-31.db`; the days are those of UTC. The first one is made as soon as there is something to copy. Before an update changes the schema of the database it makes
 another one, `backups/before-schema-<number>.db`; without it the server does not start and changes nothing. The last
 two of these are kept.
 
@@ -112,10 +118,14 @@ cp backups/daily-2026-01-31.db tjorch.db
 tjorch serve
 ```
 
+If the database is gone or damaged, the server does not start and says so. It does not begin with an empty one either while there
+is output of turns in `turns/`.
+
 A `tjorch.db-wal` that stays behind belongs to the other database and would damage the restored one.
 
 What happened after the copy is gone from the server, but not from the world: commits, pushes and messages of the
-agents are still there. Turns that ran while the copy was made count as cut off by a crash; those tasks go on by
+agents are still there, and so are their output in `turns/` and their worktrees in `worktrees/`. New tasks and turns get
+numbers after those, so nothing is mixed up; `git worktree remove <path>` removes a worktree you do not need. Turns that ran while the copy was made count as cut off by a crash; those tasks go on by
 themselves, so pause first if you want to look at them (start, then `tjorch pause "restored"`). A client that has
 seen later events than the copy has is told so (`cursor_ahead`) and starts anew; the web UI and the CLI do that by themselves.
 
@@ -126,7 +136,8 @@ it cannot read the newer database.
 
 With less than `minFreeGb` (2 GB) free on the disk of the data directory no turn starts. Running ones go on, and
 turns start again by themselves when there is room. `tjorch status`, the web UI and the log say so, and plugins get
-the events `server.disk_low` and `server.disk_ok`. Only that one disk is looked at. If `/tmp` is small, give the agents
+the events `server.disk_low` and `server.disk_ok`. When the disk is really full, whatever is asked for is refused and has changed nothing (`busy`), and what has happened meanwhile is
+written down as soon as there is room; `tjorch stop` works all the same. Only that one disk is looked at. If `/tmp` is small, give the agents
 another one: `env = { TMPDIR = "/var/tmp" }` in `[agents.<name>]`.
 
 Nothing a task has left behind is deleted unless you say so in `config.toml`:
@@ -148,7 +159,7 @@ name into a directory of its own, here `~/.tjorch/limited/claude`:
 ```sh
 #!/bin/sh
 exec systemd-run --user --scope --quiet --collect --expand-environment=no \
-  -p MemoryMax=8G -p MemorySwapMax=1G -- /home/me/.local/bin/claude "$@"
+  -p MemoryMax=8G -p MemorySwapMax=1G -p OOMPolicy=continue -- /home/me/.local/bin/claude "$@"
 ```
 
 Make it executable, and let the agent find it first:
@@ -165,6 +176,23 @@ env = { PATH = "/home/me/.tjorch/limited:/home/me/.local/bin:/usr/local/bin:/usr
 - `--expand-environment=no` needs systemd 254. Without it systemd-run replaces `$…` in the arguments.
 - TJorch still finds and ends everything the turn has started, because a scope keeps the environment of the process.
 - When the kernel ends the agent itself, the turn counts as killed from outside and goes on once by itself. When it ends
-  only something the agent had started, such as a build, the agent sees that and can go on.
+  only something the agent had started, such as a build, the agent sees that and can go on. That is what
+  `OOMPolicy=continue` is for: without it systemd ends the agent as well.
 - It needs the systemd of the user: `XDG_RUNTIME_DIR` has to be set, as it is in a user service. For an agent with a `user`
   of its own, that user needs lingering and its own `XDG_RUNTIME_DIR` in `env`.
+
+## Uninstall
+
+```sh
+tjorch worktrees                         # what is there and nowhere else
+tjorch stop
+systemctl --user disable tjorch          # if it is a service
+rm ~/.config/systemd/user/tjorch.service
+systemctl --user daemon-reload
+rm ~/.local/bin/tjorch
+packages/agentdock/agentdock/bin/dock link tjorch --unlink   # in the directory you have cloned: only if TJorch made the first dock
+rm -r ~/.tjorch                          # tasks, output, copies of the database, worktrees, the first dock
+```
+
+Then delete the directory you have cloned. Your repositories keep the branches `tjorch/task-…`; `git worktree prune` makes
+git forget the worktrees that are gone. The logins of the agent CLIs were never touched.

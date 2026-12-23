@@ -11,7 +11,8 @@ import { asUser } from "./user.js";
 /** How long what was found out about an agent is taken for true. */
 const FRESH_MS = 60_000;
 
-type Found = { path: string | null; loggedIn: boolean | null };
+/** `tooOldFor`: what the program would have to be, if it is older than that. */
+type Found = { path: string | null; loggedIn: boolean | null; tooOldFor?: string };
 
 /**
  * What is known about the configured agents: whether the program is there and logged in. Found out by asking
@@ -43,7 +44,10 @@ export class Agents {
   async offered(): Promise<OfferedAgent[]> {
     const configured = Object.values(this.options.agents).map((a) => basename(a.command));
     const others = CATALOGUE.filter((known) => !configured.includes(known.config.command));
-    return Promise.all(others.map(async (known) => ({ ...known, installed: (await this.look(`offered ${known.name}`, known.config, known.name)).path !== null })));
+    return Promise.all(others.map(async (known) => {
+      const { path, tooOldFor } = await this.look(`offered ${known.name}`, known.config, known.name);
+      return { ...known, installed: path !== null, problem: tooOldFor ? tooOld(tooOldFor) : null };
+    }));
   }
 
   /** The models an agent can be told to use, as the program names them. */
@@ -60,13 +64,13 @@ export class Agents {
   private async state(name: string, config: AgentConfig): Promise<AgentState> {
     const known = knownAs(config);
     const found = await Promise.all(accountsOf(name, config).map(async (account) => ({ account, ...(await this.look(`${name} ${account}`, config, account)) })));
-    const path = found[0]!.path;
+    const { path, tooOldFor } = found[0]!;
     const accounts = found.map(({ account, loggedIn }) => {
       const login = this.loginOf(config, account);
       const refusal = this.options.accounts.refusal(account, this.options.running(account));
       return { name: account, loggedIn, login, problem: loggedIn === false ? `not logged in${login ? `; a person does that with: ${login}` : ""}` : refusal && describeRefusal(refusal) };
     });
-    const problem = path === null ? `not installed: there is no program "${config.command}"${config.user ? ` for the user ${config.user}` : ""}` : accounts.some((a) => a.problem === null) ? null : accounts.map((a) => (accounts.length > 1 ? `${a.name}: ${a.problem}` : a.problem)).join("; ");
+    const problem = path === null ? `not installed: there is no program "${config.command}"${config.user ? ` for the user ${config.user}` : ""}` : tooOldFor ? tooOld(tooOldFor) : accounts.some((a) => a.problem === null) ? null : accounts.map((a) => (accounts.length > 1 ? `${a.name}: ${a.problem}` : a.problem)).join("; ");
     return { name, title: known?.title ?? null, adapter: config.adapter ?? "generic", command: config.command, model: config.model ?? null, user: config.user ?? null, takeOver: opensTerminal(config), listsModels: !!(config.listModels ?? known?.listModels), path, accounts, usable: problem === null, problem };
   }
 
@@ -86,7 +90,13 @@ export class Agents {
       const { code, output } = await this.run(config, account, "/bin/sh", ["-c", 'command -v -- "$1"', "sh", config.command]);
       const path = code === 0 ? output.trim() : null;
       const check = config.loginCheck ?? knownAs(config)?.loginCheck;
-      if (path === null || !check) return { path, loggedIn: null };
+      if (path === null) return { path, loggedIn: null };
+      const needs = knownAs(config)?.needs;
+      if (needs) {
+        const help = await this.run(config, account, config.command, needs.args);
+        if (help.code !== null && !help.output.includes(needs.option)) return { path, loggedIn: null, tooOldFor: needs.version };
+      }
+      if (!check) return { path, loggedIn: null };
       const said = await this.run(config, account, config.command, check);
       // No answer is no answer: only a program that says so is not logged in.
       return { path, loggedIn: said.code === null ? null : said.code === 0 && !/^\s*(\[\s*\]|\{\s*\})\s*$/.test(said.output) };
@@ -108,6 +118,8 @@ export class Agents {
     });
   }
 }
+
+const tooOld = (version: string): string => `too old: tjorch needs ${version} or newer`;
 
 /** The entry of the catalogue an agent is configured like. */
 const knownAs = (config: AgentConfig): KnownAgent | undefined => CATALOGUE.find((known) => known.config.adapter === adapterOf(config)?.id && known.config.command === basename(config.command));

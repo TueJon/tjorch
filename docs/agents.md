@@ -37,6 +37,10 @@ loginCheck = ["login", "status"]    # exits with 0 if somebody is logged in
 listModels = ["models"]             # prints one model per line
 ```
 
+OpenCode has to be version 2, on npm `@opencode/cli`. The package `opencode-ai` is version 1, which does not know
+the options TJorch needs; `tjorch agents` says so. The free models of OpenCode need no login: they work although
+`tjorch agents` says that nobody is logged in.
+
 The catalogue itself is one list in `packages/core/src/catalogue.ts`.
 
 ## Several accounts
@@ -152,9 +156,12 @@ API keys work with every program that takes one: name the variable in `passEnv`,
 
 What was tried with OpenCode 2.6.7: one run with a free model, which wrote a file, ran a command and answered
 (the test data of the adapter come from it); one with an OpenCode Go model, which was refused because the
-subscription had ended, and reports that as an error for a person. Through TJorch, both `opencode run` and
-`opencode acp` were driven up to a model that does not exist, and refused it by name. Not tried: a whole turn
-through TJorch with a real model, resuming, and the terminal.
+subscription had ended, and reports that as an error for a person. Through TJorch, a task ran with a free model and
+without any login: the server was stopped in the middle, the next turn resumed the session and finished it. `opencode acp`
+was driven up to a model that does not exist, and refused it by name. Not tried: the terminal.
+
+What was tried without a login, with Claude Code 2.1.357, Codex 0.180.0 and Gemini CLI 0.74.1: `tjorch agents` says of the
+first two that nobody is logged in; Gemini CLI cannot be asked. The first turn of each holds its account.
 
 [The list of agents that speak the protocol](https://agentclientprotocol.com/get-started/agents) names some 60.
 The protocol leaves it to an agent whether it can load a session.

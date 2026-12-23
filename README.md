@@ -318,7 +318,7 @@ for await (const event of tjorch.followEvents(cursor)) console.log(event.kind);
 `@tjorch/client` is not on npm yet; it lies in `packages/client`. Lists come in pages. A stream that breaks off goes on
 where it was; if the server was restored from a copy meanwhile and knows less than the client has seen, it says
 `cursor_ahead`: load everything anew and follow from there. Every write carries a request key, so a request repeated
-after a lost connection has its effect once. While another program writes to the database, the server refuses with
+after a lost connection has its effect once. While another program writes to the database, or its disk is full, the server refuses with
 `busy` (503) and has changed nothing; the client asks again for some seconds. What a write takes is in [docs/api.md](docs/api.md), and a field that is not
 there is refused.
 

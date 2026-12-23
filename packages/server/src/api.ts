@@ -494,19 +494,31 @@ export function createApi(options: ApiOptions): Server {
     if (!options.allowed.host(req.headers.host)) return send(res, 403, { error: "host not allowed", code: "forbidden" });
     const url = URL.parse(req.url ?? "/", "http://local");
     if (!url) return send(res, 400, { error: "this is not an address", code: "invalid_input" });
-    if (req.method === "GET" && url.pathname === "/health") {
-      const { tickedAt } = options.dispatcher();
-      const tickAgeSeconds = tickedAt === null ? null : Math.round((Date.now() - tickedAt) / 1000);
-      const ready = tickAgeSeconds !== null && tickAgeSeconds < 60;
-      return send(res, ready ? 200 : 503, { ready, build: options.build, tickAgeSeconds } satisfies HealthResponse);
-    }
     if (options.pluginHttp.handle(req, res, url)) return;
+    if (req.method === "HEAD") {
+      // Like GET. Node.js leaves the body out by itself; a stream would never end.
+      req.method = "GET";
+      delete req.headers.accept;
+    }
+    if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/alive")) {
+      const health = healthOf(options);
+      return send(res, health.ready || url.pathname === "/alive" ? 200 : 503, health);
+    }
     if (req.method === "GET" && !url.pathname.startsWith(`${API_PREFIX}/`) && options.ui(req, res, url.pathname)) return;
     void router.handle(req, res, url);
   });
   // Above the idle timeout of common reverse proxies, so the proxy never reuses a connection the server just closed.
   server.keepAliveTimeout = 120_000;
   return server;
+}
+
+/** Whether turns can be started and their results be stored. Everybody may read it, so it names no path. */
+function healthOf({ dispatcher, gate, build }: ApiOptions): HealthResponse {
+  const { tickedAt } = dispatcher();
+  const tickAgeSeconds = tickedAt === null ? null : Math.round((Date.now() - tickedAt) / 1000);
+  const late = tickAgeSeconds === null ? "the server is starting" : tickAgeSeconds >= 60 ? `the tasks could not be looked through for ${tickAgeSeconds} seconds; the log says why` : null;
+  const reason = gate.trouble ?? late;
+  return { ready: reason === null, reason, build, tickAgeSeconds };
 }
 
 /** The file in a request, which has its content as base64. */

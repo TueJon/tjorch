@@ -99,6 +99,7 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
   let leaving: NodeJS.Timeout | undefined;
   const killGraceMs = ctx.killGraceMs ?? 10_000;
   let known = ""; // what the engine has been told about session and usage
+  let told = { nativeId: null as string | null, at: -Infinity };
 
   /** Passes on what the parser has learned. */
   const tell = () => {
@@ -107,10 +108,16 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
     if (facts.quotas.length || facts.credits) ctx.onAccount?.(facts);
     const { overBudget } = engine.noteProgress(turn.id, facts);
     known = JSON.stringify(facts);
+    told = { nativeId: facts.nativeId, at: performance.now() };
     if (overBudget) interrupt({ exit: "failed", why: overBudget, failure: { kind: "budget" } });
   };
-  /** While the agent works. If the database does not take it now, it is told again with the next line. */
-  const report = () => attempt(tell);
+  /**
+   * While the agent works. If the database does not take it now, it is told again with the next line. The tokens change
+   * with every message, and the whole server waits while they are written to the disk, so that happens once a second at most.
+   */
+  const report = () => {
+    if (parser.nativeId !== told.nativeId || performance.now() - told.at >= 1000) attempt(tell);
+  };
 
   const agent = supervise({
     ...launch,
