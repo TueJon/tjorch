@@ -37,9 +37,9 @@ loginCheck = ["login", "status"]    # exits with 0 if somebody is logged in
 listModels = ["models"]             # prints one model per line
 ```
 
-OpenCode has to be version 2, on npm `@opencode/cli`. The older package `opencode-ai` stays at version 1, which cannot run
-without its background service; `tjorch agents` says so. Its free models need no login: `tjorch agents` calls it "not
-logged in" all the same, and it works.
+OpenCode has to be version 2, on npm `@opencode/cli`. The package `opencode-ai` is version 1, which does not know
+the options TJorch needs; `tjorch agents` says so. The free models of OpenCode need no login: they work although
+`tjorch agents` says that nobody is logged in.
 
 The catalogue itself is one list in `packages/core/src/catalogue.ts`.
 
