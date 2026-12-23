@@ -1,16 +1,16 @@
 # Requirements
 
-Before tjorch there was a private server that let coding agents work for a small team. It was read
+Before TJorch there was a private server that let coding agents work for a small team. It was read
 through for everything it had learned the hard way: 167 requirements, each with the incident or the
 code behind it. This page says what became of every one of them.
 
 Each answer begins with one word:
 
-- **Yes**: tjorch does this, and the named test fails without it. Where no test is named, it says why
+- **Yes**: TJorch does this, and the named test fails without it. Where no test is named, it says why
   it cannot be otherwise.
 - **Differently**: the problem is real, the rule here is another one.
 - **Plugin**: not the core's business. It says which plugin would own it, and what the core gives it.
-- **No**: tjorch does not have what the requirement is about, or does not do it; with the reason.
+- **No**: TJorch does not have what the requirement is about, or does not do it; with the reason.
 
 Beyond the single cases, `random.test.ts` drives everything together through random steps, with crashes and
 refused writes, and looks after each one whether the promises still hold.

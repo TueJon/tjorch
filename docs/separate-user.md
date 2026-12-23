@@ -18,7 +18,7 @@ runs as `tjorch-agent`: its turns, the terminal when you take it over, its git w
 for what it has left running. All of it goes through `sudo`. The agent has the token of its own turn and
 nothing else.
 
-Before the first start tjorch looks, as that user, whether the operator token, the database, the
+Before the first start TJorch looks, as that user, whether the operator token, the database, the
 configuration and the output of the turns are out of reach. If one of them can be read, or the user turns
 out to be the server's own, nothing is started and the task says why.
 
@@ -45,7 +45,7 @@ Then, as `tjorch-agent`:
   example below `/srv/checkouts`, with that user's own credentials. The server has to be able to look into
   them (`umask 022`, the default), and keeps its hands off: it does not write there.
 - **Docks.** The agent starts in a dock, so that user has to be able to read the docks, agentdock's registry
-  and the copy of agentdock in tjorch's own directory, and Python has to be on its PATH. The registry lies
+  and the copy of agentdock in TJorch's own directory, and Python has to be on its PATH. The registry lies
   in the home directory of `jo` by default. If that is closed to others, start the server with
   `AGENTDOCK_REGISTRY=/srv/tjorch/docks.json` and register the docks there:
   `AGENTDOCK_REGISTRY=/srv/tjorch/docks.json dock link shop /srv/docks/shop --attach full`.
@@ -73,4 +73,4 @@ Try it: `tjorch task new "Run id and say what it prints" --agent claude --writes
 - Agents of one user can see each other, the environment with the turn token of a running one included.
   Give agents that must not trust each other different users.
 
-If you want no second user, run all of tjorch as one that owns nothing else, or in a container.
+If you want no second user, run all of TJorch as one that owns nothing else, or in a container.

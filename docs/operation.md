@@ -83,7 +83,7 @@ What happened after the copy is gone from the server, but not from the world: co
 agents are still there. Turns that ran while the copy was made count as cut off by a crash; those tasks go on by
 themselves, so pause first if you want to look at them (start, then `tjorch pause "restored"`).
 
-To go back to an older version of tjorch after an update, build that version and restore `before-schema-<number>.db`:
+To go back to an older version of TJorch after an update, build that version and restore `before-schema-<number>.db`:
 it cannot read the newer database.
 
 ## Disk
@@ -119,7 +119,7 @@ env = { PATH = "/home/me/.tjorch/limited:/home/me/.local/bin:/usr/local/bin:/usr
 
 - The name has to stay `claude` (or `codex`), because agentdock adds docks only to agents it knows by it.
 - `--expand-environment=no` needs systemd 254. Without it systemd-run replaces `$…` in the arguments.
-- tjorch still finds and ends everything the turn has started, because a scope keeps the environment of the process.
+- TJorch still finds and ends everything the turn has started, because a scope keeps the environment of the process.
 - When the kernel ends the agent itself, the turn counts as killed from outside and goes on once by itself. When it ends
   only something the agent had started, such as a build, the agent sees that and can go on.
 - It needs the systemd of the user: `XDG_RUNTIME_DIR` has to be set, as it is in a user service. For an agent with a `user`

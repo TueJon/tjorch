@@ -1,11 +1,11 @@
-# tjorch — design
+# TJorch — design
 
-tjorch runs coding agents on tasks. One server process, one SQLite file, any agent CLI.
+TJorch runs coding agents on tasks. One server process, one SQLite file, any agent CLI.
 
 ## Principles
 
 1. **Every turn ends with exactly one explicit ending.** Nothing else decides what happens next.
-2. **No guessing.** tjorch never infers progress from prose and never repeats work whose effects it cannot
+2. **No guessing.** TJorch never infers progress from prose and never repeats work whose effects it cannot
    know. A failure is recorded and handed to a person, except where it is provably not the task's fault.
 3. **Waiting costs no agent.** A waiting task hangs on a condition the server looks at. Every wait ends.
 4. **Only a person decides.** Neither an agent nor the server answers a question. What an agent may do without
@@ -28,7 +28,7 @@ tjorch runs coding agents on tasks. One server process, one SQLite file, any age
 | Message | a note to a task: queued, delivered to a turn, or cancelled |
 | Automation | what starts it, goal, probe, purpose, scope; its runs and findings |
 | Instructions | the text of the installation or of a space, every version |
-| Reference, attachment | what a task is about outside of tjorch; files it was given |
+| Reference, attachment | what a task is about outside of TJorch; files it was given |
 | Event | increasing id, task, turn, actor, kind, payload: the audit log and the feed of clients and plugins |
 | Person, login, invitation | who may use the server, and the browsers they are logged in with |
 | Plugin | which version an operator allowed, and the digest of its files |
@@ -150,8 +150,8 @@ delivered only when it ended cleanly.
 
 ### Instructions
 
-What tjorch itself tells an agent can be read in one place (`GET /instructions`): the protocol, which is part of
-tjorch, the text of the installation, which its operator writes, the text of the space, which its members
+What TJorch itself tells an agent can be read in one place (`GET /instructions`): the protocol, which is part of
+TJorch, the text of the installation, which its operator writes, the text of the space, which its members
 write, and the brief they make, with sizes in bytes. A text is saved on the revision it is based on, every
 version is kept, and going back saves an old one again. Agents cannot change them. A session that is resumed
 keeps what it was told when it began; a restart of the task gives it the new text. An empty installation adds
@@ -178,8 +178,8 @@ other docks included. Where that matters, give agents a user of their own
 
 agentdock is the only way a task gets its context. A pinned copy ships in `packages/agentdock`, unchanged, and
 agents are started through its `dock run`, turns and terminals alike. It is a Python program without
-dependencies, so tjorch needs `python3`, 3.9 or newer: without it the server does not start, says so, and has
-created nothing. The docks are those of the user the server runs as, so a `dock` installed beside tjorch sees
+dependencies, so TJorch needs `python3`, 3.9 or newer: without it the server does not start, says so, and has
+created nothing. The docks are those of the user the server runs as, so a `dock` installed beside TJorch sees
 the same ones. Which dock the first space begins in: the one `dock` in the configuration names, or the only one
 there is; with several the server asks for that setting, and with none it makes one in its data directory. The
 interface `Docks` in the core exists for tests and is no setting.
@@ -251,7 +251,7 @@ in a tenth of that. Totals kept beside the turns would be a second truth to keep
 
 An agent is configuration: an adapter, a program, arguments, a model, an account, and the OS `user` it runs as.
 It is started with the brief on stdin and a listed part of the server's environment. With a `user` that is not
-the server's, everything about it goes through `sudo`, and nothing starts before tjorch has seen that this
+the server's, everything about it goes through `sudo`, and nothing starts before TJorch has seen that this
 user cannot read its files ([docs/separate-user.md](docs/separate-user.md)).
 
 | | Claude Code | Codex | OpenCode | ACP | generic |
@@ -270,7 +270,7 @@ parser also writes, and says when the conversation is over. Then the runner clos
 stays. What such an agent asks permission for is refused unless its configuration says `permissions = "allow"`.
 
 A **catalogue** knows some agents: their configuration, how a person logs in, how to ask whether somebody has, how
-to list models. tjorch asks the program and never touches a login. Whether an agent is usable is said, not
+to list models. TJorch asks the program and never touches a login. Whether an agent is usable is said, not
 enforced: the program may know better a minute later ([docs/agents.md](docs/agents.md)).
 
 ## Take-over and terminal
@@ -303,7 +303,7 @@ stored together with how far the clock has been read. A run missed while the ser
 within `catchUpMinutes` and recorded as missed after that, so that nobody takes silence for "all is well". One
 that was cut off happens once more.
 
-A **probe** is a program that runs first and prints one JSON line per finding, `{key, title, body}`. tjorch
+A **probe** is a program that runs first and prints one JSON line per finding, `{key, title, body}`. TJorch
 keeps the memory: one task per key; nothing new while that task is at work and for `remindAfterHours` after
 it; over when a complete look no longer shows it. With `settleMinutes` a finding counts only once it has
 lasted, and is over only once it has been missing as long. One run creates at most ten tasks, first for what
@@ -364,7 +364,7 @@ examples/
   turn; `resume` wakes it now.
 - **A take-over withdraws an open question and wins over the ending of the turn it follows.** After the
   hand-back the agent chooses again, knowing the note.
-- **Trust questions of the agent CLIs are not answered by tjorch.** That would mean writing into their
+- **Trust questions of the agent CLIs are not answered by TJorch.** That would mean writing into their
   settings. They appear once, in the terminal, in front of a person.
 - **What is not understood is refused, not ignored.** An option a command does not take or a setting nobody
   knows was meant to say something.

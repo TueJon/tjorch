@@ -100,7 +100,7 @@ Inside a turn the agent uses the same CLI:
 | `tjorch turn fresh "<notes>"` | start me again with an empty context |
 
 You answer questions about many tasks and know none of them by heart. So a question, its background and what
-each option brings about are short and in plain words. tjorch refuses hashes, paths, long ids and commands
+each option brings about are short and in plain words. TJorch refuses hashes, paths, long ids and commands
 there and tells the agent to put them into `--details`, which you see when you ask for it. The same holds
 for the title of a task an agent creates and the first line of a result. `[texts]` in the configuration has
 the limits.
@@ -162,13 +162,13 @@ env = { CODEX_HOME = "/home/me/.codex-second" }
 
 [docs/agents.md](docs/agents.md#several-accounts) has the rest: shared sessions, prepaid credits, what is known of a quota.
 
-With the `claude`, `codex` and `opencode` adapters tjorch continues a session while it is warm and small
+With the `claude`, `codex` and `opencode` adapters TJorch continues a session while it is warm and small
 (under 30 minutes and 60,000 tokens of context by default) and starts fresh otherwise, shows the output as it
 happens, and records tokens and what is known of the quota. The adapter `acp` runs every agent that speaks the
 [Agent Client Protocol](https://agentclientprotocol.com). Any other CLI that can run shell commands works with
 the generic adapter.
 
-`tjorch agents` says which agents are installed, logged in and usable, and what to write for others. tjorch
+`tjorch agents` says which agents are installed, logged in and usable, and what to write for others. TJorch
 never logs in for you: subscriptions are used through the program their provider allows.
 [docs/agents.md](docs/agents.md) says which that is.
 
@@ -200,12 +200,12 @@ A dock outside of the list is refused, for people and agents alike, and nobody b
 its tasks, questions and automations. This is a rule of the server, not a file permission: agents that run as
 one OS user can read whatever that user can.
 
-Docks come from [agentdock](https://github.com/TueJon/agentdock), which ships with tjorch; see
+Docks come from [agentdock](https://github.com/TueJon/agentdock), which ships with TJorch; see
 [docs/agentdock.md](docs/agentdock.md).
 
 ## Instructions
 
-Besides the dock, tjorch tells every agent three things: how a turn ends, a text for the whole installation,
+Besides the dock, TJorch tells every agent three things: how a turn ends, a text for the whole installation,
 and a text of the space. What an agent may do without asking belongs there.
 
 ```sh
@@ -313,8 +313,8 @@ a request repeated after a lost connection has its effect once.
 
 ## Access
 
-tjorch listens on `127.0.0.1`. The CLI uses the operator token in `~/.tjorch/operator-token`; whoever has it is
-you. To reach tjorch from elsewhere, put a proxy, VPN or tunnel with HTTPS in front and name the address:
+TJorch listens on `127.0.0.1`. The CLI uses the operator token in `~/.tjorch/operator-token`; whoever has it is
+you. To reach TJorch from elsewhere, put a proxy, VPN or tunnel with HTTPS in front and name the address:
 `publicUrls = ["https://tjorch.example.com"]`.
 
 Other people, and you without the token, log in with a password. `tjorch person invite kim` prints a link with
