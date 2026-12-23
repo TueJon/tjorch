@@ -1,0 +1,36 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parse } from "smol-toml";
+import { describe, expect, it } from "vitest";
+import { loadConfig, readConfig } from "../src/config.js";
+
+describe("config.toml", () => {
+  it("is written on first use, and says the defaults that apply without it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tjorch-config-"));
+    const { agents, ...written } = loadConfig(dir);
+    const { agents: none, ...defaults } = readConfig({});
+    expect(written).toEqual(defaults);
+    expect(Object.keys(agents)).toEqual(["claude", "codex"]);
+    expect(loadConfig(dir)).toEqual({ agents, ...written }); // the file is there now
+    expect(readFileSync(join(dir, "config.toml"), "utf8")).toContain("maxParallel = 2");
+  });
+
+  it("stops the start when a setting is misspelt, malformed or names what does not exist", () => {
+    const refusal = (text: string) => {
+      try {
+        readConfig(parse(text));
+      } catch (err) {
+        return (err as Error).message;
+      }
+      return "accepted";
+    };
+    expect(refusal("maxParalel = 4")).toBe('config.toml: there is no setting "maxParalel"');
+    expect(refusal('maxParallel = "4"')).toBe("config.toml: maxParallel must be a number");
+    expect(refusal('plugins = "a.js"')).toBe("config.toml: plugins must be a list");
+    expect(refusal("holdSeconds = -1")).toBe("config.toml: holdSeconds must not be negative");
+    expect(refusal("[agents.x]\nadapter = 'claude'")).toBe("config.toml: agents.x.command is missing");
+    expect(refusal("defaultAgent = 'y'\n[agents.x]\ncommand = 'x'")).toBe('config.toml: defaultAgent is "y", but there is no [agents.y]');
+    expect(refusal("turnBudget = 0\n[agents.x]\ncommand = 'x'")).toBe("accepted");
+  });
+});

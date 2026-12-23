@@ -3,31 +3,36 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
 import type { AccountConfig, AgentConfig } from "@tjorch/core";
+import { UsageError } from "./context.js";
 
-export interface Config {
-  port: number;
-  host: string;
-  maxParallel: number;
-  accounts: Record<string, AccountConfig>;
-  turnBudget: number | null;
-  tokenBudget: number | null;
-  resumeWithinMinutes: number;
-  resumeBelowTokens: number;
-  person: string | undefined;
-  holdSeconds: number;
-  neverByRule: string[];
-  waitHours: number;
-  personWaitHours: number;
-  keepEventsDays: number | null;
-  directories: string[];
-  checkIntervalSeconds: number;
-  defaultAgent: string;
-  agents: Record<string, AgentConfig>;
-  passEnv: string[];
-  publicUrls: string[];
-  plugins: string[];
-  plugin: Record<string, Record<string, unknown>>;
-}
+/** Every setting with its default. A budget of 0 and `keepEventsDays = 0` mean "no limit". */
+const DEFAULTS = {
+  port: 4580,
+  host: "127.0.0.1",
+  person: undefined as string | undefined,
+  maxParallel: 2,
+  turnBudget: 50,
+  tokenBudget: 0,
+  resumeWithinMinutes: 30,
+  resumeBelowTokens: 60_000,
+  holdSeconds: 8,
+  neverByRule: [] as string[],
+  waitHours: 24,
+  personWaitHours: 168,
+  keepEventsDays: 0,
+  directories: [] as string[],
+  checkIntervalSeconds: 30,
+  passEnv: [] as string[],
+  publicUrls: [] as string[],
+  plugins: [] as string[],
+  plugin: {} as Record<string, Record<string, unknown>>,
+  accounts: {} as Record<string, AccountConfig>,
+  defaultAgent: "claude",
+  agents: {} as Record<string, AgentConfig>,
+};
+
+type Settings = typeof DEFAULTS;
+export type Config = Omit<Settings, "turnBudget" | "tokenBudget" | "keepEventsDays"> & Record<"turnBudget" | "tokenBudget" | "keepEventsDays", number | null>;
 
 const DEFAULT_CONFIG = `# tjorch configuration
 
@@ -85,34 +90,26 @@ export function loadConfig(dir = dataDir()): Config {
     mkdirSync(dir, { recursive: true });
     writeFileSync(file, DEFAULT_CONFIG);
   }
-  const raw = parse(readFileSync(file, "utf8")) as Partial<Config>;
-  const agents = raw.agents ?? {};
-  for (const [name, agent] of Object.entries(agents)) {
-    if (typeof agent.command !== "string" || !agent.command) throw new Error(`config.toml: agents.${name}.command is missing`);
+  return readConfig(parse(readFileSync(file, "utf8")));
+}
+
+const typeOf = (value: unknown) => (Array.isArray(value) ? "list" : typeof value === "object" ? "table" : typeof value);
+
+/** Checks what was written instead of guessing: a misspelt or malformed setting stops the start and says so. */
+export function readConfig(raw: Record<string, unknown>): Config {
+  for (const [key, value] of Object.entries(raw)) {
+    if (!(key in DEFAULTS)) throw new UsageError(`config.toml: there is no setting "${key}"`);
+    const wanted = typeOf(DEFAULTS[key as keyof Settings] ?? "");
+    if (typeOf(value) !== wanted) throw new UsageError(`config.toml: ${key} must be a ${wanted}`);
+    if (typeof value === "number" && !(value >= 0)) throw new UsageError(`config.toml: ${key} must not be negative`);
   }
-  const limit = (value: number | null | undefined, fallback: number | null) => (value === undefined ? fallback : value === 0 ? null : value);
-  return {
-    port: raw.port ?? 4580,
-    host: raw.host ?? "127.0.0.1",
-    maxParallel: raw.maxParallel ?? 2,
-    accounts: raw.accounts ?? {},
-    turnBudget: limit(raw.turnBudget, 50),
-    tokenBudget: limit(raw.tokenBudget, null),
-    resumeWithinMinutes: raw.resumeWithinMinutes ?? 30,
-    resumeBelowTokens: raw.resumeBelowTokens ?? 60_000,
-    person: raw.person,
-    holdSeconds: raw.holdSeconds ?? 8,
-    neverByRule: raw.neverByRule ?? [],
-    waitHours: raw.waitHours ?? 24,
-    personWaitHours: raw.personWaitHours ?? 168,
-    keepEventsDays: limit(raw.keepEventsDays, null),
-    directories: raw.directories ?? [],
-    checkIntervalSeconds: raw.checkIntervalSeconds ?? 30,
-    defaultAgent: raw.defaultAgent ?? Object.keys(agents)[0] ?? "claude",
-    agents,
-    passEnv: raw.passEnv ?? [],
-    publicUrls: raw.publicUrls ?? [],
-    plugins: raw.plugins ?? [],
-    plugin: raw.plugin ?? {},
-  };
+  const config: Settings = { ...DEFAULTS, ...raw };
+  const names = Object.keys(config.agents);
+  for (const name of names) {
+    const { command } = config.agents[name]!;
+    if (typeof command !== "string" || !command) throw new UsageError(`config.toml: agents.${name}.command is missing`);
+  }
+  if (raw.defaultAgent === undefined) config.defaultAgent = names[0] ?? config.defaultAgent;
+  else if (!names.includes(config.defaultAgent)) throw new UsageError(`config.toml: defaultAgent is "${config.defaultAgent}", but there is no [agents.${config.defaultAgent}]`);
+  return { ...config, turnBudget: config.turnBudget || null, tokenBudget: config.tokenBudget || null, keepEventsDays: config.keepEventsDays || null };
 }
