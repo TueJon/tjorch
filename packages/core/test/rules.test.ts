@@ -72,8 +72,8 @@ describe("a rule", () => {
     engine.rules.create({ ...RULE, for: { automation: a!.id } }, jo);
     const stateAfter = async (id: number) => {
       const run = await automations.run(id, jo);
-      turn(run.taskId!, merge());
-      return engine.getTask(run.taskId!).state;
+      turn(run.tasks[0]!.id, merge());
+      return engine.getTask(run.tasks[0]!.id).state;
     };
     expect(await stateAfter(a!.id)).toBe("queued");
     expect(await stateAfter(b!.id)).toBe("waiting");

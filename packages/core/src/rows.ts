@@ -183,11 +183,12 @@ export function rowToAutomation(r: Row): Automation {
     purpose: text(r.purpose),
     scope: text(r.scope),
     questionsPerMonth: num(r.questions_per_month),
+    remindAfterHours: r.remind_after_hours as number,
+    catchUpMinutes: r.catch_up_minutes as number,
     project: text(r.project),
     person: r.person as string,
     enabled: r.enabled === 1,
     error: json(r.error),
-    lastSlot: text(r.last_slot),
     revision: r.revision as number,
     createdAt: r.created_at as string,
   };

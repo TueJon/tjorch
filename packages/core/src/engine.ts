@@ -103,7 +103,7 @@ export class Engine extends Records {
 
   // ---------------------------------------------------------------- commands (person / client)
 
-  createTask(input: NewTask & { automationId?: number }, by: Actor): Task {
+  createTask(input: NewTask & { automationId?: number; runId?: number }, by: Actor): Task {
     if (blank(input.goal)) throw new CommandError("invalid_input", "goal must not be empty");
     if (blank(input.agent)) throw new CommandError("invalid_input", "agent must not be empty");
     return this.tx(() => {
@@ -120,11 +120,11 @@ export class Engine extends Records {
       }
       const id = Number(
         this.run(
-          `insert into tasks (title, goal, context, writes, agent, project, person, parent_id, automation_id, state, urgent,
+          `insert into tasks (title, goal, context, writes, agent, project, person, parent_id, automation_id, run_id, state, urgent,
              budget_turns, budget_tokens, created_by, created_at, updated_at, queued_at)
-           values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
           title, input.goal, JSON.stringify(context), JSON.stringify(writes), input.agent, input.project === undefined ? (parent?.project ?? null) : input.project?.trim() || null, person,
-          input.parentId ?? null, input.automationId ?? null, input.urgent ? 1 : 0, turns, tokens, `${by.kind}:${by.id}`, at, at, at,
+          input.parentId ?? null, input.automationId ?? null, input.runId ?? null, input.urgent ? 1 : 0, turns, tokens, `${by.kind}:${by.id}`, at, at, at,
         ).lastInsertRowid,
       );
       this.emit(id, null, by, "task.created", { parentId: input.parentId ?? null, urgent: !!input.urgent });

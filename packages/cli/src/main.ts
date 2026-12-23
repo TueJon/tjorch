@@ -55,13 +55,15 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch automation new "<goal>" --schedule "<cron>" [--timezone <zone>] [--agent <name>]
         [--context … --writes … as for a task] [--title <text>] [--project <name>] [--probe <program> --probe <argument> …] [--purpose <text>]
         [--scope "<what its tasks may do without asking>"] [--questions <per month>]
+        [--remind-after <hours>] [--catch-up <minutes>]
   tjorch automation update <id> [the same options, --goal <text>, --no-probe]
   tjorch automation list
   tjorch automation show <id>                    purpose, scope, questions asked, runs with outcome and cost
   tjorch automation enable|disable|run|remove <id>
 
-A probe runs before any agent: exit 0 = nothing to do, exit 10 = a finding (its output goes into
-the task's goal), anything else = a failed run.
+A probe runs before any agent and prints one JSON line per finding: {"key": "…", "title": "…", "body": "…"}.
+A new key gets a task. While that is at work, and for a week after it, the same key starts nothing.
+A key the probe stops reporting is forgotten. Exit codes other than 0 are failed runs.
 
 ${TURN_HELP}`;
 

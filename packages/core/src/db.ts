@@ -17,6 +17,7 @@ const MIGRATIONS: string[] = [
     person text not null,
     parent_id integer references tasks(id),
     automation_id integer references automations(id) on delete set null,
+    run_id integer references automation_runs(id) on delete set null,
     state text not null,
     urgent integer not null default 0,
     notes text,
@@ -37,7 +38,8 @@ const MIGRATIONS: string[] = [
   );
   create index tasks_state on tasks(state, id);
   create index tasks_parent on tasks(parent_id);
-  create index tasks_automation on tasks(automation_id);
+  create index tasks_automation on tasks(automation_id, id);
+  create index tasks_run on tasks(run_id) where run_id is not null;
 
   -- Checkouts tasks work in without a worktree of their own, from the first turn to the end of the task.
   create table locks (
@@ -216,11 +218,12 @@ const MIGRATIONS: string[] = [
     purpose text,
     scope text,
     questions_per_month integer,
+    remind_after_hours real not null,
+    catch_up_minutes real not null,
     project text,
     person text not null,
     enabled integer not null default 1,
     error text,
-    last_slot text,
     revision integer not null default 1,
     created_at text not null
   );
@@ -231,10 +234,30 @@ const MIGRATIONS: string[] = [
     slot text not null,
     at text not null,
     outcome text not null,
-    exit_code integer,
+    reported integer,
     output text,
-    task_id integer references tasks(id),
     unique (automation_id, slot)
+  );
+
+  -- What probes report, by key.
+  create table findings (
+    id integer primary key autoincrement,
+    automation_id integer not null references automations(id) on delete cascade,
+    key text not null,
+    title text not null,
+    body text not null,
+    settle_minutes real not null,
+    since text not null,
+    reported_at text not null,
+    missing_since text,
+    gone_at text,
+    task_id integer references tasks(id),
+    unique (automation_id, key)
+  );
+
+  create table meta (
+    key text primary key,
+    value
   );
 
   create table plugin_cursors (

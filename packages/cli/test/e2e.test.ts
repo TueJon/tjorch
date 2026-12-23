@@ -151,7 +151,7 @@ describe("tjorch end to end", () => {
     expect(await tjorch("automation", "new", "nightly check", "--schedule", "0 3 * * *", "--agent", "fake")).toContain("automation 1 created");
     expect(await tjorch("automation", "list")).toMatch(/1\s+on\s+0 3 \* \* \*\s+nightly check/);
     await expect(tjorch("automation", "new", "x", "--schedule", "soon", "--agent", "fake")).rejects.toThrow(/5 fields/);
-    expect(await tjorch("automation", "run", "1")).toContain("task 1 created (task)");
+    expect(await tjorch("automation", "run", "1")).toContain("created task 1 (task)");
     await until(() => state(1) === "done", "automation task done");
   });
 

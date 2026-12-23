@@ -314,7 +314,7 @@ export async function ruleCommand(command: string, args: string[]): Promise<numb
 }
 
 const describeRun = (r: AutomationRun) =>
-  `  ${r.at}  ${r.outcome.padEnd(8)}${r.taskId ? `  task ${r.taskId} (${r.task?.state}), ${r.cost.turns} turns, ${r.cost.tokens} tokens` : ""}${r.outcome === "error" || r.outcome === "skipped" ? `  ${r.output?.split("\n")[0] ?? ""}` : ""}`;
+  `  ${r.at}  ${r.outcome.padEnd(8)}${r.reported === null ? "" : `  ${r.reported} reported`}${r.tasks.map((t) => `  task ${t.id} (${t.state})`).join("")}${r.tasks.length ? `  ${r.cost.turns} turns, ${r.cost.tokens} tokens` : ""}${r.output ? `  ${r.output.split("\n")[0]}` : ""}`;
 
 export async function automationCommand(command: string, args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
@@ -333,6 +333,8 @@ export async function automationCommand(command: string, args: string[]): Promis
       purpose: { type: "string" },
       scope: { type: "string" },
       questions: { type: "string" },
+      "remind-after": { type: "string" },
+      "catch-up": { type: "string" },
     },
   });
   if (inTurn()) throw new UsageError("automations are managed by a person, not from inside a turn");
@@ -350,6 +352,8 @@ export async function automationCommand(command: string, args: string[]): Promis
     purpose: values.purpose,
     scope: values.scope,
     questionsPerMonth: values.questions === undefined ? undefined : Number(values.questions),
+    remindAfterHours: values["remind-after"] === undefined ? undefined : Number(values["remind-after"]),
+    catchUpMinutes: values["catch-up"] === undefined ? undefined : Number(values["catch-up"]),
   };
   switch (command) {
     case "new": {
@@ -376,7 +380,7 @@ export async function automationCommand(command: string, args: string[]): Promis
       return 0;
     }
     case "show": {
-      const { automation: a, runs, questionsThisMonth } = await api.automation(id());
+      const { automation: a, runs, findings, questionsThisMonth } = await api.automation(id());
       out(`automation ${a.id}: ${a.title}`);
       out(`schedule:  ${a.schedule}${a.timezone ? ` (${a.timezone})` : " (server time)"}, ${a.enabled ? "on" : "off"}`);
       out(`runs in:   ${describeContext(a.context)} with ${a.agent}, writes ${describeWrites(a.writes)}`);
@@ -386,6 +390,7 @@ export async function automationCommand(command: string, args: string[]): Promis
       out(`questions: ${questionsThisMonth} this month${a.questionsPerMonth === null ? "" : ` of ${a.questionsPerMonth}; beyond that they are grouped into one per day`}`);
       if (a.error) out(`BROKEN since ${a.error.since}: ${a.error.text}`);
       out(`\ngoal:\n${a.goal}`);
+      if (findings.length) out(`\nfindings:\n${findings.map((f) => `  ${f.state.padEnd(8)}${f.key}: ${f.title}${f.taskId ? `  (task ${f.taskId})` : ""}`).join("\n")}`);
       if (runs.length) out(`\nruns, newest first:\n${runs.map(describeRun).join("\n")}`);
       return 0;
     }
@@ -400,7 +405,8 @@ export async function automationCommand(command: string, args: string[]): Promis
       return 0;
     case "run": {
       const { run } = await api.runAutomation(id());
-      out(run.taskId ? `task ${run.taskId} created (${run.outcome})` : `${run.outcome}${run.output ? `: ${run.output}` : ": the probe found nothing, no task was created"}`);
+      out(run.tasks.length ? `created ${run.tasks.map((t) => `task ${t.id}`).join(", ")} (${run.outcome})` : `${run.outcome}: ${run.output ?? `${run.reported} findings reported, none needs a new task`}`);
+      if (run.tasks.length && run.output) out(run.output);
       return run.outcome === "error" ? 1 : 0;
     }
     default:

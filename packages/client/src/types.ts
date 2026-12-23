@@ -485,11 +485,32 @@ export type Entry = { seq: number; at: string } & (
 );
 
 /**
- * How one run of an automation went (or `running`): the probe found nothing (`quiet`), found something and a task
- * was created (`finding`), a task was created without a probe (`task`), the probe or the creation
- * of the task failed (`error`), or the run was left out because the last one is still at work (`skipped`).
+ * How one run of an automation went (or `running`): nothing needs a task (`quiet`), tasks were
+ * created for findings (`finding`) or without a probe (`task`), the probe or the creation of a task
+ * failed (`error`), the run was left out because an earlier one is still at work (`skipped`), or the
+ * server was not running at the time (`missed`).
  */
-export type AutomationOutcome = "running" | "quiet" | "finding" | "task" | "error" | "skipped";
+export type AutomationOutcome = "running" | "quiet" | "finding" | "task" | "error" | "skipped" | "missed";
+
+/** Something a probe reports, known by its key. */
+export interface Finding {
+  id: number;
+  automationId: number;
+  key: string;
+  title: string;
+  body: string;
+  /**
+   * `new`: no task yet. `open`: its task is at work. `handled`: its task is finished, and the probe
+   * still reports it. `gone`: the probe has stopped reporting it; the next report is a new finding.
+   */
+  state: "new" | "open" | "handled" | "gone";
+  /** Since when it has been reported without a break. */
+  since: string;
+  reportedAt: string;
+  taskId: number | null;
+  /** When it gets a task, or another one, if it is still reported then. */
+  startsAt: string | null;
+}
 
 /** A schedule that creates ordinary tasks, optionally only when a probe command finds something. */
 export interface Automation {
@@ -503,7 +524,7 @@ export interface Automation {
   agent: string;
   context: ContextRef;
   writes: Write[];
-  /** Program and arguments run first: exit 0 quiet, exit 10 finding, anything else an error. */
+  /** Program and arguments run first. Prints a JSON line `{key, title, body}` per finding; any exit code but 0 is an error. */
   probe: string[] | null;
   /** Why the automation exists. */
   purpose: string | null;
@@ -511,13 +532,16 @@ export interface Automation {
   scope: string | null;
   /** Questions a month it may put to a person one by one; beyond that they are grouped per day. */
   questionsPerMonth: number | null;
+  /** How long a finding whose task is finished stays quiet while the probe goes on reporting it. */
+  remindAfterHours: number;
+  /** A run the server slept through is made up for this long; later it is recorded as missed. */
+  catchUpMinutes: number;
   project: string | null;
   /** Whom its tasks work for. */
   person: string;
   enabled: boolean;
   /** Set after two failed runs in a row; cleared by the next good one. */
   error: { since: string; text: string } | null;
-  lastSlot: string | null;
   revision: number;
   createdAt: string;
 }
@@ -534,6 +558,10 @@ export interface NewAutomation {
   purpose?: string | null;
   scope?: string | null;
   questionsPerMonth?: number | null;
+  /** Default 168, a week. */
+  remindAfterHours?: number;
+  /** Default 60. */
+  catchUpMinutes?: number;
   project?: string | null;
   /** Default: whoever creates it. */
   person?: string;
@@ -546,12 +574,13 @@ export interface AutomationRun {
   slot: string;
   at: string;
   outcome: AutomationOutcome;
-  exitCode: number | null;
+  /** How many findings the probe reported, known ones included; null without a probe. */
+  reported: number | null;
+  /** What went wrong, or was left out. */
   output: string | null;
-  taskId: number | null;
-  /** State and result of the task the run created. */
-  task: { state: TaskState; result: string | null } | null;
-  /** Turns and tokens of that task and the tasks created from it. */
+  /** The tasks the run created. */
+  tasks: Array<Pick<Task, "id" | "title" | "state" | "result">>;
+  /** Turns and tokens of those tasks and the tasks created from them. */
   cost: { turns: number; tokens: number };
 }
 

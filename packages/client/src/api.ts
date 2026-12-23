@@ -20,6 +20,7 @@ import type {
   DecisionInput,
   EndTurn,
   Entry,
+  Finding,
   Message,
   NewAutomation,
   NewTask,
@@ -163,8 +164,10 @@ export interface AutomationListResponse {
 /** GET /automations/:id; POST /automations; POST /automations/:id/enable | disable | update */
 export interface AutomationDetail {
   automation: Automation;
-  /** Newest first. */
+  /** The latest, newest first. */
   runs: AutomationRun[];
+  /** What the probe reports, latest first. */
+  findings: Finding[];
   /** Questions asked this month by the automation's tasks. */
   questionsThisMonth: number;
 }

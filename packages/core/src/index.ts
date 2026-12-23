@@ -19,4 +19,5 @@ export { Checks, type CheckResult, type ChecksOptions } from "./checks.js";
 export type { Argv, CheckProvider, CommandRequest, ContextProvider } from "@tjorch/plugin-api";
 export { Dispatcher, type DispatcherOptions, type Limits } from "./dispatcher.js";
 export { gitCommitCheck } from "./git-check.js";
-export { parseCron, cronMatches } from "./cron.js";
+export { cronMatches, fieldsOf, parseCron } from "./cron.js";
+export { Findings, parseReports } from "./findings.js";

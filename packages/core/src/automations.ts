@@ -1,39 +1,39 @@
 import { execFile } from "node:child_process";
-import { assertTimeZone, cronMatches, parseCron } from "./cron.js";
+import { assertTimeZone, cronMatches, fieldsOf, parseCron } from "./cron.js";
 import { TJORCH } from "./actors.js";
 import { normalizePlace, type Engine } from "./engine.js";
-import { rowToAutomation, type Row } from "./rows.js";
-import { CommandError, type Actor, type Automation, type AutomationOutcome, type AutomationRun, type NewAutomation } from "./types.js";
+import { Findings, parseReports, type Report } from "./findings.js";
+import { rowToAutomation, rowToTask, type Row } from "./rows.js";
+import { CommandError, type Actor, type Automation, type AutomationOutcome, type AutomationRun, type Finding, type NewAutomation } from "./types.js";
 
 export interface AutomationsOptions {
   now?: () => Date;
   /** A probe that runs longer than this counts as failed. Default 300. */
   probeTimeoutSeconds?: number;
+  /** Tasks one run may create; further findings wait for the next run. Default 10. */
+  tasksPerRun?: number;
 }
 
-/** Exit code with which a probe says "I found something; start an agent". */
-const FINDING = 10;
 const MAX_OUTPUT = 16_000;
-
-interface ProbeResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-}
+/** How far back missed minutes are looked for after a time without the server. */
+const LOOK_BACK_MINUTES = 7 * 24 * 60;
 
 /**
  * Schedules that create ordinary tasks. An automation may name a probe: a program that runs first
- * and decides whether an agent is needed at all. Exit 0 means nothing to do, exit 10 means a
- * finding (what the probe printed becomes part of the task's goal), anything else is a failed run.
- * One failed run is only recorded; the second in a row marks the automation as broken.
+ * and decides whether an agent is needed at all. It prints one JSON line per finding, and each new
+ * finding gets a task of its own; see `Findings`. An exit code other than 0 is a failed run: one is
+ * only recorded, the second in a row marks the automation as broken.
  */
 export class Automations {
   private readonly now: () => Date;
   /** The run in progress, per automation. */
   private active = new Map<number, { slot: string; done: Promise<void> }>();
 
+  readonly findings: Findings;
+
   constructor(private readonly engine: Engine, private readonly options: AutomationsOptions = {}) {
     this.now = options.now ?? (() => new Date());
+    this.findings = new Findings(engine);
   }
 
   /** Automations are managed by people: a probe is a program that runs with the server's rights. */
@@ -50,9 +50,9 @@ export class Automations {
     return this.change(null, by, "created", () => {
       const a = this.validate(input);
       const res = this.engine.run(
-        `insert into automations (title, schedule, timezone, goal, agent, context, writes, probe, purpose, scope, questions_per_month, project, person, created_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        a.title, a.schedule, a.timezone, a.goal, a.agent, JSON.stringify(a.context), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.project, a.person || by.id, this.engine.stamp(),
+        `insert into automations (title, schedule, timezone, goal, agent, context, writes, probe, purpose, scope, questions_per_month, remind_after_hours, catch_up_minutes, project, person, created_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        a.title, a.schedule, a.timezone, a.goal, a.agent, JSON.stringify(a.context), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.remindAfterHours, a.catchUpMinutes, a.project, a.person || by.id, this.engine.stamp(),
       );
       return this.get(Number(res.lastInsertRowid));
     });
@@ -66,8 +66,8 @@ export class Automations {
       // Fields the patch does not name keep their value, the time zone included.
       const a = this.validate({ ...current, ...Object.fromEntries(Object.entries(patch).filter(([key, value]) => key !== "revision" && value !== undefined)) });
       this.engine.run(
-        "update automations set title = ?, schedule = ?, timezone = ?, goal = ?, agent = ?, context = ?, writes = ?, probe = ?, purpose = ?, scope = ?, questions_per_month = ?, project = ?, person = ?, revision = revision + 1 where id = ?",
-        a.title, a.schedule, a.timezone, a.goal, a.agent, JSON.stringify(a.context), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.project, a.person, id,
+        "update automations set title = ?, schedule = ?, timezone = ?, goal = ?, agent = ?, context = ?, writes = ?, probe = ?, purpose = ?, scope = ?, questions_per_month = ?, remind_after_hours = ?, catch_up_minutes = ?, project = ?, person = ?, revision = revision + 1 where id = ?",
+        a.title, a.schedule, a.timezone, a.goal, a.agent, JSON.stringify(a.context), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.remindAfterHours, a.catchUpMinutes, a.project, a.person, id,
       );
       return this.get(id);
     });
@@ -89,6 +89,7 @@ export class Automations {
       fail('probe must be a program and its arguments, e.g. ["./check.sh", "--quick"]');
     }
     if (input.questionsPerMonth != null && (!Number.isInteger(input.questionsPerMonth) || input.questionsPerMonth < 0)) fail("questionsPerMonth must be a whole number, 0 or more");
+    for (const name of ["remindAfterHours", "catchUpMinutes"] as const) if (input[name] !== undefined && !(input[name] >= 0)) fail(`${name} must be a number, 0 or more`);
     const text = (value: string | null | undefined) => value?.trim() || null;
     return {
       title: input.title?.trim() || input.goal.trim().split("\n")[0]!.slice(0, 80),
@@ -101,6 +102,8 @@ export class Automations {
       purpose: text(input.purpose),
       scope: text(input.scope),
       questionsPerMonth: input.questionsPerMonth ?? null,
+      remindAfterHours: input.remindAfterHours ?? 168,
+      catchUpMinutes: input.catchUpMinutes ?? 60,
       project: text(input.project),
       person: input.person?.trim() ?? "",
     };
@@ -132,28 +135,31 @@ export class Automations {
     });
   }
 
-  /** The automation with its run history (newest first) and the questions its tasks asked this month. */
-  detail(id: number, limit = 50): { automation: Automation; runs: AutomationRun[]; questionsThisMonth: number } {
+  /** The automation with its latest runs, its findings and the questions its tasks asked this month. */
+  detail(id: number): { automation: Automation; runs: AutomationRun[]; findings: Finding[]; questionsThisMonth: number } {
     const automation = this.get(id);
-    const runs = this.engine.all("select * from automation_runs where automation_id = ? order by id desc limit ?", id, limit).map((r) => this.rowToRun(r));
-    return { automation, runs, questionsThisMonth: this.engine.decisions.askedThisMonth(id) };
+    return { automation, runs: this.runs(id, 50), findings: this.findings.list(automation), questionsThisMonth: this.engine.decisions.askedThisMonth(id) };
+  }
+
+  /** The latest runs, newest first. */
+  runs(id: number, limit: number, before = Number.MAX_SAFE_INTEGER): AutomationRun[] {
+    return this.engine.all("select * from automation_runs where automation_id = ? and id < ? order by id desc limit ?", id, before, limit).map((r) => this.rowToRun(r));
   }
 
   private rowToRun(r: Row): AutomationRun {
-    const taskId = (r.task_id as number | null) ?? null;
-    const task = taskId === null ? null : this.engine.getTask(taskId);
+    const tasks = this.engine.all("select * from tasks where run_id = ? order by id", r.id as number).map(rowToTask);
+    // What the run cost: the tasks it created and everything created from those.
+    const cost = tasks.map((t) => this.engine.subtreeUsage(t.id)).reduce((sum, c) => ({ turns: sum.turns + c.turns, tokens: sum.tokens + c.tokens }), { turns: 0, tokens: 0 });
     return {
       id: r.id as number,
       automationId: r.automation_id as number,
       slot: r.slot as string,
       at: r.at as string,
       outcome: r.outcome as AutomationOutcome,
-      exitCode: (r.exit_code as number | null) ?? null,
+      reported: (r.reported as number | null) ?? null,
       output: (r.output as string | null) ?? null,
-      taskId,
-      task: task && { state: task.state, result: task.result },
-      // What the run cost: the task it created and everything created from that.
-      cost: taskId === null ? { turns: 0, tokens: 0 } : this.engine.subtreeUsage(taskId),
+      tasks: tasks.map(({ id, title, state, result }) => ({ id, title, state, result })),
+      cost,
     };
   }
 
@@ -171,22 +177,41 @@ export class Automations {
   }
 
   /**
-   * Starts a run for every enabled automation whose schedule matches the current minute. The minute
-   * is claimed before anything else happens, so it is served once, also across restarts. Minutes the
-   * server was not running are skipped. Returns at once; probes run in the background.
+   * Serves the schedules, each minute once, also across restarts: what the server has looked at is
+   * stored first. Minutes it was not running are looked at afterwards. Of the runs an automation has
+   * missed only the last one counts; it is made up for within `catchUpMinutes` and otherwise recorded
+   * as missed. Returns at once; probes run in the background.
    */
   runDue(): void {
-    const now = this.now();
-    const slot = now.toISOString().slice(0, 16);
-    for (const automation of this.list()) {
+    const minute = Math.floor(this.now().getTime() / 60_000);
+    const seen = (this.engine.one("select value from meta where key = 'schedule'")?.value as number | undefined) ?? minute - 1;
+    if (seen >= minute) return;
+    this.engine.run("insert into meta (key, value) values ('schedule', ?) on conflict (key) do update set value = excluded.value", minute);
+    const minutes = Array.from({ length: Math.min(minute - seen, LOOK_BACK_MINUTES) }, (_, i) => new Date((minute - i) * 60_000));
+    const inZone = new Map<string | null, ReturnType<typeof fieldsOf>[]>();
+    for (const a of this.list()) {
+      if (!a.enabled) continue;
       try {
-        if (!automation.enabled || automation.lastSlot === slot || !cronMatches(automation.schedule, now, automation.timezone)) continue;
-        this.engine.run("update automations set last_slot = ? where id = ?", slot, automation.id);
-        this.start(automation, slot, TJORCH).catch(() => {});
+        if (!inZone.has(a.timezone)) inZone.set(a.timezone, minutes.map((m) => fieldsOf(m, a.timezone)));
+        const schedule = parseCron(a.schedule);
+        const due = minutes.filter((m, i) => m.toISOString().slice(0, 16) > a.createdAt.slice(0, 16) && cronMatches(schedule, inZone.get(a.timezone)![i]!));
+        if (!due.length) continue;
+        const [last] = due as [Date];
+        const slot = last.toISOString().slice(0, 16);
+        if (minute * 60_000 - last.getTime() > a.catchUpMinutes * 60_000) this.missed(a, slot, due.length);
+        else this.start(a, slot, TJORCH).catch(() => {});
       } catch {
-        // One automation that cannot be read or claimed must not keep the others, or the dispatcher, from working.
+        // One automation that cannot be read or started must not keep the others, or the dispatcher, from working.
       }
     }
+  }
+
+  private missed(a: Automation, slot: string, count: number): void {
+    this.engine.tx(() => {
+      const output = count > 1 ? `the server was not running; ${count} runs were missed, this one last` : "the server was not running";
+      this.engine.run("insert or ignore into automation_runs (automation_id, slot, at, outcome, output) values (?, ?, ?, 'missed', ?)", a.id, slot, this.engine.stamp(), output);
+      this.engine.emit(null, null, TJORCH, "automation.missed", { automationId: a.id, slot, count });
+    });
   }
 
   /** Runs that a stopped server left unfinished did not happen. Called once before the first tick. */
@@ -215,48 +240,56 @@ export class Automations {
   }
 
   private async execute(a: Automation, runId: number, by: Actor): Promise<AutomationRun> {
-    // A run while the previous one's task is still at work would only pile up the same finding.
-    const last = this.engine.one("select task_id from automation_runs where automation_id = ? and task_id is not null order by id desc limit 1", a.id);
-    if (last && this.engine.getTask(last.task_id as number).finishedAt === null) return this.finish(a, runId, by, "skipped", { output: `task ${last.task_id} of the previous run is not done yet` });
-    let finding = "";
-    let probe: ProbeResult | null = null;
-    if (a.probe) {
-      probe = await this.probe(a);
-      if (probe.code === 0) return this.finish(a, runId, by, "quiet", { exitCode: 0 });
-      if (probe.code !== FINDING) return this.finish(a, runId, by, "error", { exitCode: probe.code, output: (probe.stderr.trim() || probe.stdout.trim() || "the probe printed nothing").slice(-MAX_OUTPUT) });
-      finding = probe.stdout.trim().slice(0, MAX_OUTPUT);
+    if (!a.probe) {
+      // Without a probe nothing tells one run's work from the next one's. A run while the last task is still at work would only pile up.
+      const last = this.engine.one("select id from tasks where automation_id = ? and run_id is not null and finished_at is null limit 1", a.id);
+      if (last) return this.finish(a, runId, by, "skipped", { output: `task ${last.id} of an earlier run is not finished yet` });
+      return this.finish(a, runId, by, "task", {});
     }
-    return this.finish(a, runId, by, probe ? "finding" : "task", { exitCode: probe?.code ?? null, output: finding || null, goal: finding ? `${a.goal}\n\n## Finding\nThe probe of this automation reported:\n${finding}` : a.goal });
+    const probe = await this.probe(a);
+    if (probe.error !== null) return this.finish(a, runId, by, "error", { output: probe.error.slice(-MAX_OUTPUT) });
+    let reports: Report[];
+    try {
+      reports = parseReports(probe.stdout);
+    } catch (err) {
+      return this.finish(a, runId, by, "error", { output: (err as Error).message });
+    }
+    return this.finish(a, runId, by, "quiet", { reports });
   }
 
   /** Runs the probe without a shell, in the context when that is a directory. Never rejects. */
-  private probe(a: Automation): Promise<ProbeResult> {
+  private probe(a: Automation): Promise<{ stdout: string; error: string | null }> {
     return new Promise((resolve) => {
       const [command, ...args] = a.probe!;
       execFile(command!, args, { cwd: a.context.provider === "directory" ? a.context.ref : undefined, timeout: (this.options.probeTimeoutSeconds ?? 300) * 1000, maxBuffer: 4_000_000 }, (err, stdout, stderr) => {
-        if (!err) return resolve({ code: 0, stdout, stderr });
-        const code = typeof err.code === "number" ? err.code : null;
-        resolve({ code, stdout, stderr: code === null ? `${stderr}\n${err.killed ? "the probe was stopped: it ran too long or printed too much" : err.message}` : stderr });
+        if (!err) return resolve({ stdout, error: null });
+        const said = stderr.trim() || stdout.trim() || "the probe printed nothing";
+        resolve({ stdout, error: typeof err.code === "number" ? `exit code ${err.code}: ${said}` : err.killed ? "the probe was stopped: it ran too long or printed too much" : err.message });
       });
     });
   }
 
-  /** Closes the run, creates its task if it has one, and keeps the automation's error state, in one transaction. */
-  private finish(a: Automation, runId: number, by: Actor, outcome: AutomationOutcome, r: { exitCode?: number | null; output?: string | null; goal?: string }): AutomationRun {
+  /** Closes the run, creates its tasks, and keeps the automation's error state, in one transaction. */
+  private finish(a: Automation, runId: number, by: Actor, outcome: AutomationOutcome, r: { output?: string; reports?: Report[] }): AutomationRun {
     const { engine } = this;
     return engine.tx(() => {
-      let taskId: number | null = null;
       let output = r.output ?? null;
-      if (r.goal !== undefined) {
-        try {
-          taskId = engine.createTask({ title: a.title, goal: r.goal, agent: a.agent, context: a.context, writes: a.writes, automationId: a.id, project: a.project, person: a.person }, by).id;
-        } catch (err) {
-          outcome = "error";
-          output = `the task could not be created: ${(err as Error).message}`;
+      const create = (title: string, goal: string) => engine.createTask({ title, goal, agent: a.agent, context: a.context, writes: a.writes, automationId: a.id, runId, project: a.project, person: a.person }, by).id;
+      try {
+        if (outcome === "task") create(a.title, a.goal);
+        if (r.reports) {
+          const due = this.findings.look(a, r.reports);
+          const now = due.slice(0, this.options.tasksPerRun ?? 10);
+          for (const finding of now) this.findings.handOver(finding, create(finding.title, `${a.goal}\n\n## Finding\n${finding.title}\n${finding.body}\n\nThe probe of this automation reports it under the key ${finding.key}, since ${finding.since}.`));
+          if (now.length) outcome = "finding";
+          if (due.length > now.length) output = `${due.length - now.length} more findings wait for the next run; one run creates at most ${now.length} tasks`;
         }
+      } catch (err) {
+        outcome = "error";
+        output = `the task could not be created: ${(err as Error).message}`;
       }
-      const previous = engine.one("select outcome from automation_runs where automation_id = ? and outcome not in ('skipped', 'running') order by id desc limit 1", a.id);
-      engine.run("update automation_runs set outcome = ?, exit_code = ?, output = ?, task_id = ? where id = ?", outcome, r.exitCode ?? null, output, taskId, runId);
+      const previous = engine.one("select outcome from automation_runs where automation_id = ? and outcome not in ('skipped', 'missed', 'running') order by id desc limit 1", a.id);
+      engine.run("update automation_runs set outcome = ?, reported = ?, output = ? where id = ?", outcome, r.reports?.length ?? null, output, runId);
       if (outcome === "error" && previous?.outcome === "error" && a.error === null) {
         // Once is a hiccup and stays in the history. Twice in a row is a broken automation, and a person hears of it.
         engine.run("update automations set error = ? where id = ?", JSON.stringify({ since: engine.stamp(), text: output ?? "" }), a.id);
@@ -264,7 +297,7 @@ export class Automations {
       } else if (outcome !== "error" && outcome !== "skipped" && a.error !== null) {
         engine.run("update automations set error = null where id = ?", a.id);
       }
-      engine.emit(taskId, null, by, "automation.run", { automationId: a.id, runId, outcome });
+      engine.emit(null, null, by, "automation.run", { automationId: a.id, runId, outcome });
       return this.getRun(runId);
     });
   }

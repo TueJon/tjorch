@@ -1,20 +1,22 @@
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Automations, cronMatches, Engine, openDb, parseCron, renderBrief, type EndTurn, type TaskEvent } from "../src/index.js";
+import { Automations, cronMatches, Engine, fieldsOf, openDb, parseCron, parseReports, renderBrief, type EndTurn, type TaskEvent } from "../src/index.js";
 import { jo } from "./helpers.js";
 
 describe("cron", () => {
   const at = (iso: string) => new Date(iso); // local time
+  const matches = (expression: string, date: Date, timeZone?: string) => cronMatches(parseCron(expression), fieldsOf(date, timeZone));
   it("matches minutes, hours, steps, lists and ranges", () => {
-    expect(cronMatches("0 8 * * *", at("2026-03-02T08:00:00"))).toBe(true);
-    expect(cronMatches("0 8 * * *", at("2026-03-02T08:01:00"))).toBe(false);
-    expect(cronMatches("*/15 * * * *", at("2026-03-02T10:45:00"))).toBe(true);
-    expect(cronMatches("*/15 * * * *", at("2026-03-02T10:50:00"))).toBe(false);
-    expect(cronMatches("30 9,17 * * 1-5", at("2026-03-02T17:30:00"))).toBe(true); // a Monday
-    expect(cronMatches("30 9,17 * * 1-5", at("2026-03-01T17:30:00"))).toBe(false); // a Sunday
-    expect(cronMatches("0 0 * * 7", at("2026-03-01T00:00:00"))).toBe(true); // 7 is Sunday too
+    expect(matches("0 8 * * *", at("2026-03-02T08:00:00"))).toBe(true);
+    expect(matches("0 8 * * *", at("2026-03-02T08:01:00"))).toBe(false);
+    expect(matches("*/15 * * * *", at("2026-03-02T10:45:00"))).toBe(true);
+    expect(matches("*/15 * * * *", at("2026-03-02T10:50:00"))).toBe(false);
+    expect(matches("30 9,17 * * 1-5", at("2026-03-02T17:30:00"))).toBe(true); // a Monday
+    expect(matches("30 9,17 * * 1-5", at("2026-03-01T17:30:00"))).toBe(false); // a Sunday
+    expect(matches("0 0 * * 7", at("2026-03-01T00:00:00"))).toBe(true); // 7 is Sunday too
   });
   it("explains what is wrong with a bad expression", () => {
     expect(() => parseCron("0 8 * *")).toThrow(/5 fields/);
@@ -23,18 +25,19 @@ describe("cron", () => {
   });
   it("reads a schedule in the time zone it names, through daylight saving", () => {
     // 08:00 in Vienna is 07:00 UTC in winter and 06:00 UTC in summer.
-    expect(cronMatches("0 8 * * *", new Date("2026-01-15T07:00:00Z"), "Europe/Vienna")).toBe(true);
-    expect(cronMatches("0 8 * * *", new Date("2026-07-15T06:00:00Z"), "Europe/Vienna")).toBe(true);
-    expect(cronMatches("0 8 * * *", new Date("2026-07-15T07:00:00Z"), "Europe/Vienna")).toBe(false);
-    expect(cronMatches("0 0 * * 1", new Date("2026-03-01T23:00:00Z"), "Europe/Vienna")).toBe(true); // already Monday there
+    expect(matches("0 8 * * *", new Date("2026-01-15T07:00:00Z"), "Europe/Vienna")).toBe(true);
+    expect(matches("0 8 * * *", new Date("2026-07-15T06:00:00Z"), "Europe/Vienna")).toBe(true);
+    expect(matches("0 8 * * *", new Date("2026-07-15T07:00:00Z"), "Europe/Vienna")).toBe(false);
+    expect(matches("0 0 * * 1", new Date("2026-03-01T23:00:00Z"), "Europe/Vienna")).toBe(true); // already Monday there
   });
 });
 
 function setup() {
-  let now = new Date("2026-03-02T08:00:05");
+  let now = new Date("2026-03-02T07:59:05");
   const dir = mkdtempSync(join(tmpdir(), "tjorch-auto-"));
   const engine = new Engine(openDb(":memory:"), { holdSeconds: 0, now: () => now });
-  const automations = new Automations(engine, { now: () => now, probeTimeoutSeconds: 5 });
+  const automations = new Automations(engine, { now: () => now, probeTimeoutSeconds: 5, tasksPerRun: 3 });
+  automations.runDue(); // the server has been running
   const events: TaskEvent[] = [];
   engine.onEvent((e) => events.push(e));
   /** A probe script with the given body. */
@@ -53,108 +56,244 @@ function setup() {
     return claim;
   };
   const due = async () => (automations.runDue(), await automations.idle());
-  return { engine, automations, dir, daily, probe, turn, due, events, setNow: (iso: string) => (now = new Date(iso)) };
+  /** Moves the clock on and serves what is due then. */
+  const after = async (minutes: number) => ((now = new Date(now.getTime() + minutes * 60_000)), await due());
+  return { engine, automations, dir, daily, probe, turn, due, after, events, setNow: (iso: string) => (now = new Date(iso)) };
 }
 
 describe("automations", () => {
   it("create one ordinary task per scheduled minute, however often they are checked, also after a restart", async () => {
-    const { engine, automations, daily, due, setNow } = setup();
+    const { engine, automations, daily, due, after, setNow } = setup();
     automations.create(daily, jo);
-    await due();
+    await after(1);
     await due();
     setNow("2026-03-02T08:00:50");
     await due();
-    expect(engine.listTasks()).toHaveLength(1);
     const restarted = new Automations(engine, { now: () => new Date("2026-03-02T08:00:55") });
     restarted.runDue();
     await restarted.idle();
-    expect(engine.listTasks()).toHaveLength(1);
-    expect(engine.listTasks()[0]).toMatchObject({ state: "queued", goal: daily.goal, createdBy: { kind: "tjorch" }, person: "jo", automationId: 1 });
-    setNow("2026-03-02T09:00:00");
-    await due();
+    expect(engine.listTasks()).toMatchObject([{ state: "queued", goal: daily.goal, createdBy: { kind: "tjorch" }, person: "jo", automationId: 1 }]);
+    await after(60);
     expect(engine.listTasks()).toHaveLength(1);
   });
 
   it("do nothing while disabled, can be run by hand, and name a run so that it happens once", async () => {
-    const { engine, automations, daily, due } = setup();
+    const { engine, automations, daily, after } = setup();
     const a = automations.create(daily, jo);
     automations.setEnabled(a.id, false, jo);
-    await due();
+    await after(1);
     expect(engine.listTasks()).toHaveLength(0);
     const run = await automations.run(a.id, jo, "manual:key-1");
-    expect(run).toMatchObject({ outcome: "task", slot: "manual:key-1", task: { state: "queued" } });
+    expect(run).toMatchObject({ outcome: "task", slot: "manual:key-1", tasks: [{ state: "queued" }] });
     expect(await automations.run(a.id, jo, "manual:key-1")).toEqual(run);
     expect(engine.listTasks()).toHaveLength(1);
     automations.remove(a.id, jo);
     expect(automations.list()).toHaveLength(0);
-    expect(engine.getTask(run.taskId!).automationId).toBeNull(); // the task outlives its automation
+    expect(engine.getTask(run.tasks[0]!.id).automationId).toBeNull(); // the task outlives its automation
   });
 
-  it("refuse a schedule, time zone, probe or workspace that cannot work", () => {
+  it("refuse what cannot work", () => {
     const { automations, daily } = setup();
-    expect(() => automations.create({ ...daily, schedule: "every day" }, jo)).toThrow(/5 fields/);
-    expect(() => automations.create({ ...daily, timezone: "Europe/Vienne" }, jo)).toThrow(/is not a time zone/);
-    expect(() => automations.create({ ...daily, probe: [] }, jo)).toThrow(/probe must be a program/);
-    expect(() => automations.create({ ...daily, probe: "check.sh" as never }, jo)).toThrow(/probe must be a program/);
-    expect(() => automations.create({ ...daily, context: { ref: "/does/not/exist" } }, jo)).toThrow(/not an existing directory/);
-    expect(() => automations.create({ ...daily, questionsPerMonth: -1 }, jo)).toThrow(/questionsPerMonth/);
+    const create = (extra: object) => () => automations.create({ ...daily, ...extra }, jo);
+    expect(create({ schedule: "every day" })).toThrow(/5 fields/);
+    expect(create({ timezone: "Europe/Vienne" })).toThrow(/is not a time zone/);
+    expect(create({ probe: [] })).toThrow(/probe must be a program/);
+    expect(create({ probe: "check.sh" })).toThrow(/probe must be a program/);
+    expect(create({ context: { ref: "/does/not/exist" } })).toThrow(/not an existing directory/);
+    expect(create({ questionsPerMonth: -1 })).toThrow(/questionsPerMonth/);
+    expect(create({ remindAfterHours: -1 })).toThrow(/remindAfterHours/);
   });
 
-  it("are edited on the revision the edit was based on, and keep what the edit does not name", () => {
-    const { automations, daily } = setup();
+  it("are changed by people only, on the revision the edit was based on, keep what it does not name, and leave an event", () => {
+    const { automations, daily, events } = setup();
+    expect(() => automations.create(daily, { kind: "service", id: "bot" })).toThrow(/only a person/);
     const a = automations.create({ ...daily, timezone: "Europe/Vienna", purpose: "catch a red build before the team starts", scope: "restart the build once", questionsPerMonth: 4 }, jo);
-    expect(a).toMatchObject({ revision: 1, purpose: "catch a red build before the team starts", scope: "restart the build once", questionsPerMonth: 4 });
+    expect(a).toMatchObject({ revision: 1, person: "jo", purpose: "catch a red build before the team starts", scope: "restart the build once", questionsPerMonth: 4, remindAfterHours: 168, catchUpMinutes: 60 });
     const edited = automations.update(a.id, { schedule: "30 7 * * *", revision: 1 }, jo);
     expect(edited).toMatchObject({ schedule: "30 7 * * *", timezone: "Europe/Vienna", revision: 2, questionsPerMonth: 4 });
     expect(() => automations.update(a.id, { schedule: "0 9 * * *", revision: 1 }, jo)).toThrow(/changed meanwhile/);
     expect(() => automations.update(a.id, { timezone: "Mars/Base", revision: 2 }, jo)).toThrow(/is not a time zone/);
     expect(automations.get(a.id).schedule).toBe("30 7 * * *");
+    expect(events.filter((e) => e.kind === "automation.changed").map((e) => [e.payload.change, e.actor.id])).toEqual([["created", "jo"], ["updated", "jo"]]);
   });
 });
 
-describe("probes", () => {
-  it("exit 0: quiet, no agent is started", async () => {
-    const { engine, automations, daily, probe, due } = setup();
-    const a = automations.create({ ...daily, probe: probe("ok.sh", "echo all green") }, jo);
+describe("schedules the server slept through", () => {
+  it("are made up for once within the catch-up time", async () => {
+    const { engine, automations, daily, setNow, due } = setup();
+    const a = automations.create({ ...daily, schedule: "*/10 * * * *", catchUpMinutes: 15 }, jo);
+    setNow("2026-03-02T09:04:00");
+    await due();
+    expect(engine.listTasks()).toHaveLength(1);
+    expect(automations.runs(a.id, 10)).toMatchObject([{ slot: new Date("2026-03-02T09:00:00").toISOString().slice(0, 16), outcome: "task" }]);
+  });
+
+  it("are recorded as missed when it is too late, so that nobody takes silence for all is well", async () => {
+    const { engine, automations, daily, setNow, due, events } = setup();
+    const a = automations.create(daily, jo);
+    setNow("2026-03-04T12:00:00");
     await due();
     expect(engine.listTasks()).toHaveLength(0);
-    expect(automations.detail(a.id).runs).toMatchObject([{ outcome: "quiet", exitCode: 0, taskId: null, cost: { turns: 0, tokens: 0 } }]);
+    expect(automations.runs(a.id, 10)).toMatchObject([{ slot: new Date("2026-03-04T08:00:00").toISOString().slice(0, 16), outcome: "missed", output: "the server was not running; 3 runs were missed, this one last" }]);
+    expect(events.filter((e) => e.kind === "automation.missed")).toHaveLength(1);
   });
 
-  it("exit 10: a finding; what the probe printed goes into the goal of the task", async () => {
-    const { engine, automations, daily, probe, due, dir } = setup();
-    const a = automations.create({ ...daily, probe: [...probe("find.sh", 'echo "build 4711 is red: test_login failed in $PWD"; echo "debug noise" >&2; exit 10'), "--quick"] }, jo);
+  it("from before the automation existed are nobody's", async () => {
+    const { engine, automations, daily, due, setNow } = setup();
+    setNow("2026-03-02T08:00:30");
+    automations.create(daily, jo);
     await due();
-    const [task] = engine.listTasks();
-    expect(task!.goal).toBe(`Check the nightly build\n\n## Finding\nThe probe of this automation reported:\nbuild 4711 is red: test_login failed in ${dir}`);
-    expect(automations.detail(a.id).runs[0]).toMatchObject({ outcome: "finding", exitCode: 10, taskId: task!.id });
+    expect(engine.listTasks()).toHaveLength(0);
+    expect(automations.runs(1, 10)).toEqual([]);
+  });
+});
+
+/** A setup whose probe prints whatever `report` was last given. */
+function probing(extra: object = {}) {
+  const s = setup();
+  const file = join(s.dir, "findings");
+  const report = (...findings: Array<string | object>) => writeFileSync(file, findings.map((f) => JSON.stringify(typeof f === "string" ? { key: f, title: `${f} failed`, body: `log of ${f}` } : f)).join("\n"));
+  report();
+  const a = s.automations.create({ ...s.daily, schedule: "0 * * * *", probe: s.probe("probe.sh", `cat ${file}`), ...extra }, jo);
+  /** Lets a number of hours pass with a look every hour, and says which tasks came of it. */
+  const hours = async (n: number) => {
+    const before = s.engine.listTasks().length;
+    for (let i = 0; i < n; i++) await s.after(60);
+    return s.engine.listTasks().slice(0, s.engine.listTasks().length - before).reverse();
+  };
+  const finding = (key: string) => s.automations.findings.list(a).find((f) => f.key === key)!;
+  return { ...s, a, report, hours, finding, done: (taskId: number) => s.turn(taskId, { kind: "done", result: "looked at it" }) };
+}
+
+describe("findings of a probe", () => {
+  it("none: quiet, no agent is started", async () => {
+    const { automations, hours, a } = probing();
+    expect(await hours(1)).toEqual([]);
+    expect(automations.runs(a.id, 10)).toMatchObject([{ outcome: "quiet", reported: 0, tasks: [], cost: { turns: 0, tokens: 0 } }]);
   });
 
-  it("anything else: recorded once, an error for a person after two in a row, cleared by a good run", async () => {
-    const { engine, automations, daily, probe, due, events, setNow, dir } = setup();
+  it("get one task per new key, with what the probe said; a known key starts nothing while its task is at work", async () => {
+    const { automations, report, hours, finding, a } = probing();
+    report("site-a", "site-b");
+    const [one, two] = await hours(1);
+    expect(one).toMatchObject({ title: "site-a failed", automationId: a.id });
+    expect(one!.goal).toContain("Check the nightly build\n\n## Finding\nsite-a failed\nlog of site-a\n\nThe probe of this automation reports it under the key site-a, since ");
+    expect(two!.title).toBe("site-b failed");
+    expect(await hours(5)).toEqual([]);
+    expect(finding("site-a")).toMatchObject({ state: "open", taskId: one!.id });
+    expect(automations.runs(a.id, 1)).toMatchObject([{ outcome: "quiet", reported: 2 }]);
+  });
+
+  it("are not silenced by the open task of another one", async () => {
+    const { engine, turn, report, hours } = probing();
+    report("site-a");
+    const [a] = await hours(1);
+    turn(a!.id, { kind: "ask", decision: { question: "Restart site-a?" } }); // waits for a person, for days
+    report("site-a", "site-b");
+    expect((await hours(1)).map((t) => t.title)).toEqual(["site-b failed"]);
+    expect(engine.getTask(a!.id).state).toBe("waiting");
+  });
+
+  it("come back after the configured time when their task is finished and the probe still reports them", async () => {
+    const { report, hours, done, finding } = probing({ remindAfterHours: 24 });
+    report("site-a");
+    const [first] = await hours(1);
+    done(first!.id);
+    expect(finding("site-a").state).toBe("handled");
+    expect(await hours(23)).toEqual([]);
+    expect(await hours(1)).toMatchObject([{ title: "site-a failed" }]);
+  });
+
+  it("are gone when the probe stops reporting them: a task at work is told, and the next report is a new finding", async () => {
+    const { engine, report, hours, done, finding } = probing();
+    report("site-a", "site-b");
+    const [a, b] = await hours(1);
+    done(a!.id);
+    report();
+    await hours(1);
+    expect([finding("site-a").state, finding("site-b").state]).toEqual(["gone", "gone"]);
+    expect(engine.listMessages(b!.id)).toMatchObject([{ from: { kind: "tjorch" }, text: expect.stringContaining('no longer reports "site-b failed" (site-b)') }]);
+    report("site-a", "site-b");
+    const again = await hours(1);
+    expect(again.map((t) => t.title)).toEqual(["site-a failed"]); // site-b still has its first task
+    expect(finding("site-b")).toMatchObject({ state: "open", taskId: b!.id });
+  });
+
+  it("that flicker count only once they have lasted, and are gone only once they have been missing as long", async () => {
+    const { report, hours, done, finding } = probing();
+    const stuck = { key: "deploy", title: "deploy is stuck", settleMinutes: 120 };
+    report(stuck);
+    expect(await hours(1)).toEqual([]);
+    report();
+    await hours(1); // it was only slow
+    report(stuck);
+    expect(await hours(1)).toEqual([]);
+    expect(finding("deploy").state).toBe("new");
+    const [task] = await hours(2);
+    expect(task!.title).toBe("deploy is stuck");
+    done(task!.id);
+    report();
+    await hours(1); // missing for one look
+    report(stuck);
+    expect(await hours(5)).toEqual([]);
+    expect(finding("deploy").state).toBe("handled"); // still the same finding, and already looked at
+  });
+
+  it("in a mass failure do not start a mass of agents: the rest waits for the next runs", async () => {
+    const { automations, report, hours, a } = probing();
+    report("1", "2", "3", "4", "5");
+    expect((await hours(1)).map((t) => t.title)).toEqual(["1 failed", "2 failed", "3 failed"]);
+    expect(automations.runs(a.id, 1)[0]!.output).toBe("2 more findings wait for the next run; one run creates at most 3 tasks");
+    expect((await hours(1)).map((t) => t.title)).toEqual(["4 failed", "5 failed"]);
+  });
+
+  it("keep their state when a look fails: only a complete one says that something is gone", async () => {
+    const { automations, report, hours, finding, a } = probing();
+    report("site-a");
+    await hours(1);
+    for (const broken of ["not json", '{"title":"no key"}', '{"key":"k"}', '{"key":"k","title":"t"}\n{"key":"k","title":"t"}', "[1]"]) {
+      writeFileSync(join(a.context.ref, "findings"), broken);
+      await hours(1);
+      expect(automations.runs(a.id, 1)[0]).toMatchObject({ outcome: "error", output: expect.stringMatching(/^line [12] of the probe's output is not a finding/) });
+    }
+    expect(finding("site-a").state).toBe("open");
+  });
+});
+
+describe("the example probe", () => {
+  const python = spawnSync("python3", ["--version"]).status === 0;
+  it.skipIf(!python)("says in a few lines what is wrong, and leaves the memory to tjorch", () => {
+    const sites = [{ name: "shop", latest: 7, live: 6, failed: true, error: "disk full" }, { name: "blog", latest: 3, live: 2 }, { name: "docs", latest: 5, live: 5 }];
+    const probe = join(import.meta.dirname, "../../../examples/sites-probe.py");
+    const { stdout } = spawnSync("python3", [probe, `data:application/json,${encodeURIComponent(JSON.stringify(sites))}`], { encoding: "utf8" });
+    expect(parseReports(stdout)).toEqual([
+      { key: "failed:shop:v7", title: "shop: deployment failed", body: "disk full", settleMinutes: 0 },
+      { key: "stuck:blog:v3", title: "blog is not on version 3", body: "live is 2", settleMinutes: 360 },
+    ]);
+  });
+});
+
+describe("failing probes", () => {
+  it("are recorded once, an error for a person after two in a row, cleared by a good run", async () => {
+    const { engine, automations, daily, probe, after, events, dir } = setup();
     const a = automations.create({ ...daily, schedule: "* * * * *", probe: probe("flaky.sh", `[ -e ${dir}/fixed ] && exit 0; echo "curl: (6) could not resolve host" >&2; exit 6`) }, jo);
-    await due();
+    await after(1);
     expect(automations.get(a.id).error).toBeNull();
-    expect(events.filter((e) => e.kind === "automation.error")).toHaveLength(0);
-    setNow("2026-03-02T08:01:05");
-    await due();
-    expect(automations.get(a.id).error).toMatchObject({ text: "curl: (6) could not resolve host" });
+    await after(1);
+    expect(automations.get(a.id).error).toMatchObject({ text: "exit code 6: curl: (6) could not resolve host" });
+    await after(1); // a third failure does not report again
     expect(events.filter((e) => e.kind === "automation.error")).toMatchObject([{ taskId: null, payload: { automationId: a.id } }]);
-    setNow("2026-03-02T08:02:05");
-    await due(); // a third failure does not report again
-    expect(events.filter((e) => e.kind === "automation.error")).toHaveLength(1);
     writeFileSync(join(dir, "fixed"), "");
-    setNow("2026-03-02T08:03:05");
-    await due();
+    await after(1);
     expect(automations.get(a.id).error).toBeNull();
-    expect(automations.detail(a.id).runs.map((r) => r.outcome)).toEqual(["quiet", "error", "error", "error"]);
+    expect(automations.runs(a.id, 10).map((r) => r.outcome)).toEqual(["quiet", "error", "error", "error"]);
     expect(engine.listTasks()).toHaveLength(0);
   });
 
-  it("a probe that cannot be started or runs too long is a failed run", async () => {
+  it("include those that cannot be started or run too long", async () => {
     const { automations, daily, probe } = setup();
     const missing = automations.create({ ...daily, probe: ["/nonexistent/probe"] }, jo);
-    expect(await automations.run(missing.id, jo)).toMatchObject({ outcome: "error", exitCode: null, output: expect.stringContaining("ENOENT") });
+    expect(await automations.run(missing.id, jo)).toMatchObject({ outcome: "error", output: expect.stringContaining("ENOENT") });
     const slow = new Automations(setup().engine, { probeTimeoutSeconds: 0.2 });
     const b = slow.create({ ...daily, probe: probe("slow.sh", "sleep 5") }, jo);
     expect(await slow.run(b.id, jo)).toMatchObject({ outcome: "error", output: expect.stringContaining("ran too long") });
@@ -164,13 +303,14 @@ describe("probes", () => {
 describe("overlapping runs", () => {
   it("never look at the same time: a slow probe does not report one finding twice", async () => {
     const { engine, automations, daily, probe, setNow } = setup();
-    const a = automations.create({ ...daily, schedule: "* * * * *", probe: probe("slow-find.sh", "sleep 0.2; echo red; exit 10") }, jo);
+    const a = automations.create({ ...daily, schedule: "* * * * *", probe: probe("slow-find.sh", `sleep 0.2; echo '{"key":"red","title":"red"}'`) }, jo);
+    setNow("2026-03-02T08:00:05");
     automations.runDue();
     setNow("2026-03-02T08:01:05");
     automations.runDue();
     await automations.idle();
     expect(engine.listTasks()).toHaveLength(1);
-    expect(automations.detail(a.id).runs).toMatchObject([{ outcome: "skipped", output: "the run before is still going on" }, { outcome: "finding" }]);
+    expect(automations.runs(a.id, 10)).toMatchObject([{ outcome: "skipped", output: "the run before is still going on" }, { outcome: "finding" }]);
   });
 
   it("asked for twice at once under one name happen once", async () => {
@@ -187,60 +327,56 @@ describe("overlapping runs", () => {
     const a = automations.create(daily, jo);
     engine.run("insert into automation_runs (automation_id, slot, at, outcome) values (?, 's', 'then', 'running')", a.id);
     automations.recover();
-    expect(automations.detail(a.id).runs[0]).toMatchObject({ outcome: "error", output: "the server stopped during this run" });
+    expect(automations.runs(a.id, 1)).toMatchObject([{ outcome: "error", output: "the server stopped during this run" }]);
+  });
+
+  it("without a probe wait for each other's tasks, which nothing tells apart", async () => {
+    const { engine, automations, daily, after, turn } = setup();
+    const a = automations.create({ ...daily, schedule: "* * * * *" }, jo);
+    await after(1);
+    await after(1);
+    expect(engine.listTasks()).toHaveLength(1);
+    expect(automations.runs(a.id, 1)).toMatchObject([{ outcome: "skipped", output: "task 1 of an earlier run is not finished yet" }]);
+    turn(1, { kind: "done", result: "build is green again" });
+    await after(1);
+    expect(engine.listTasks()).toHaveLength(2);
   });
 });
 
 describe("automation runs", () => {
-  it("are skipped while the task of the previous run is still at work", async () => {
-    const { engine, automations, daily, due, setNow, turn } = setup();
-    const a = automations.create({ ...daily, schedule: "* * * * *" }, jo);
-    await due();
-    setNow("2026-03-02T08:01:05");
-    await due();
-    expect(engine.listTasks()).toHaveLength(1);
-    expect(automations.detail(a.id).runs[0]).toMatchObject({ outcome: "skipped", output: "task 1 of the previous run is not done yet" });
-    turn(1, { kind: "done", result: "build is green again" });
-    setNow("2026-03-02T08:02:05");
-    await due();
-    expect(engine.listTasks()).toHaveLength(2);
-  });
-
   it("keep a history with outcome and cost, counting the tasks created from the run's task", async () => {
     const { engine, automations, daily, turn } = setup();
     const a = automations.create(daily, jo);
-    const run = await automations.run(a.id, jo);
-    const claim = engine.claim(run.taskId!, { adapter: "fake", cwd: daily.context.ref })!;
+    const [task] = (await automations.run(a.id, jo)).tasks;
+    const claim = engine.claim(task!.id, { adapter: "fake", cwd: daily.context.ref })!;
     const child = engine.createChildTask(claim.turn.id, claim.token, { goal: "bisect" });
     engine.endWith(claim.turn.id, claim.token, { notes: "n", kind: "wait", reason: "bisect", forChildren: true });
     engine.endTurn(claim.turn.id, { exit: "ok", usage: { inputTokens: 5000, cachedTokens: 4000, outputTokens: 200, contextTokens: 5200 } });
     turn(child.id, { kind: "done", result: "commit abc broke it" });
-    turn(run.taskId!, { kind: "done", result: "reverted abc" });
-    expect(automations.detail(a.id).runs).toMatchObject([{ outcome: "task", task: { state: "done", result: "reverted abc" }, cost: { turns: 3, tokens: 7200 } }]);
+    turn(task!.id, { kind: "done", result: "reverted abc" });
+    expect(automations.detail(a.id).runs).toMatchObject([{ outcome: "task", tasks: [{ state: "done", result: "reverted abc" }], cost: { turns: 3, tokens: 7200 } }]);
   });
 
-  it("do not stop the others, or the caller, when one automation's workspace is gone", async () => {
-    const { engine, automations, daily, due, setNow } = setup();
+  it("do not stop the others, or the caller, when one automation's directory is gone", async () => {
+    const { engine, automations, daily, after } = setup();
     const gone = mkdtempSync(join(tmpdir(), "tjorch-gone-"));
     const broken = automations.create({ ...daily, schedule: "* * * * *", context: { ref: gone } }, jo);
     automations.create({ ...daily, schedule: "* * * * *" }, jo);
     rmSync(gone, { recursive: true });
-    await due();
+    await after(1);
     expect(engine.listTasks().map((t) => t.automationId)).toEqual([2]);
-    expect(automations.detail(broken.id).runs[0]).toMatchObject({ outcome: "error", output: expect.stringContaining("the task could not be created") });
-    setNow("2026-03-02T08:01:05");
-    await due();
+    expect(automations.runs(broken.id, 1)).toMatchObject([{ outcome: "error", output: expect.stringContaining("the task could not be created") }]);
+    await after(1);
     expect(automations.get(broken.id).error).not.toBeNull();
   });
 
   it("tell their tasks, and the tasks created from them, what they may do without asking", async () => {
     const { engine, automations, daily } = setup();
-    const a = automations.create({ ...daily, scope: "Restart the build once. Read anything." }, jo);
-    const run = await automations.run(a.id, jo);
-    const claim = engine.claim(run.taskId!, { adapter: "fake", cwd: daily.context.ref })!;
+    const a = automations.create({ ...daily, scope: "Restart the build once. Read anything.", project: "shop" }, jo);
+    const [task] = (await automations.run(a.id, jo)).tasks;
+    const claim = engine.claim(task!.id, { adapter: "fake", cwd: daily.context.ref })!;
     expect(renderBrief(engine.briefData(claim.turn.id))).toContain("## What you may do without asking\nRestart the build once. Read anything.\nAsk before anything beyond that.");
-    const child = engine.createChildTask(claim.turn.id, claim.token, { goal: "part" });
-    expect(child.automationId).toBe(a.id);
+    expect(engine.createChildTask(claim.turn.id, claim.token, { goal: "part" })).toMatchObject({ automationId: a.id, project: "shop" });
   });
 });
 
@@ -252,7 +388,7 @@ describe("questions of an automation", () => {
     const a = automations.create({ ...daily, questionsPerMonth: 1 }, jo);
     // One run splits its work into four tasks, and each of them has a question.
     const run = await automations.run(a.id, jo);
-    const parent = engine.claim(run.taskId!, { adapter: "fake", cwd: daily.context.ref })!;
+    const parent = engine.claim(run.tasks[0]!.id, { adapter: "fake", cwd: daily.context.ref })!;
     const parts = [1, 2, 3, 4].map((n) => engine.createChildTask(parent.turn.id, parent.token, { goal: `part ${n}` }));
     engine.endWith(parent.turn.id, parent.token, { notes: "n", kind: "wait", reason: "the parts", forChildren: true });
     engine.endTurn(parent.turn.id, { exit: "ok" });
@@ -276,12 +412,12 @@ describe("questions of an automation", () => {
     const { engine, automations, daily, turn } = setup();
     const limited = automations.create({ ...daily, questionsPerMonth: 0 }, jo);
     const first = await automations.run(limited.id, jo, "manual:1");
-    engine.setUrgent(first.taskId!, true, jo);
-    turn(first.taskId!, ask("Production is down. Roll back?"));
-    expect(engine.activeDecision(first.taskId!)!.group).toBeNull();
+    engine.setUrgent(first.tasks[0]!.id, true, jo);
+    turn(first.tasks[0]!.id, ask("Production is down. Roll back?"));
+    expect(engine.activeDecision(first.tasks[0]!.id)!.group).toBeNull();
     const unlimited = automations.create(daily, jo);
     const second = await automations.run(unlimited.id, jo, "manual:1");
-    turn(second.taskId!, ask("Anything?"));
-    expect(engine.activeDecision(second.taskId!)!.group).toBeNull();
+    turn(second.tasks[0]!.id, ask("Anything?"));
+    expect(engine.activeDecision(second.tasks[0]!.id)!.group).toBeNull();
   });
 });

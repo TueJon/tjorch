@@ -41,15 +41,14 @@ export function assertTimeZone(timeZone: string): void {
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /** The calendar fields of a moment in a time zone, or in the server's local time. */
-function fieldsOf(at: Date, timeZone?: string | null): { minute: number; hour: number; day: number; month: number; weekday: number } {
+export function fieldsOf(at: Date, timeZone?: string | null): { minute: number; hour: number; day: number; month: number; weekday: number } {
   if (!timeZone) return { minute: at.getMinutes(), hour: at.getHours(), day: at.getDate(), month: at.getMonth() + 1, weekday: at.getDay() };
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", minute: "numeric", hour: "numeric", day: "numeric", month: "numeric", weekday: "short" }).formatToParts(at).map((p) => [p.type, p.value]));
   return { minute: Number(parts.minute), hour: Number(parts.hour), day: Number(parts.day), month: Number(parts.month), weekday: WEEKDAYS.indexOf(parts.weekday!) };
 }
 
-export function cronMatches(expression: string, at: Date, timeZone?: string | null): boolean {
-  const [minute, hour, day, month, weekday] = parseCron(expression);
-  const now = fieldsOf(at, timeZone);
+/** Whether a parsed expression matches the given calendar fields. */
+export function cronMatches([minute, hour, day, month, weekday]: ReturnType<typeof parseCron>, now: ReturnType<typeof fieldsOf>): boolean {
   const dayOk = day!.has(now.day);
   const weekdayOk = weekday!.has(now.weekday);
   // As in cron: when both day fields are restricted, either one may match.
