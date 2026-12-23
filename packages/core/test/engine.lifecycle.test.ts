@@ -49,9 +49,9 @@ describe("task lifecycle", () => {
     expect(engine.getTask(task.id).state).toBe("queued");
     const reminder = claim(task.id);
     expect(reminder.turn.reminder).toBe(true);
-    expect(renderBrief(engine.briefData(reminder.turn.id))).toContain("ended without a next action");
+    expect(renderBrief(engine.briefs.of(reminder.turn.id))).toContain("ended without a next action");
     // A login shell may have set its own PATH, so the command could not be found.
-    expect(renderBrief(engine.briefData(reminder.turn.id), [], { binDir: "/opt/tjorch/bin" })).toContain("run /opt/tjorch/bin/tjorch");
+    expect(renderBrief(engine.briefs.of(reminder.turn.id), [], { binDir: "/opt/tjorch/bin" })).toContain("run /opt/tjorch/bin/tjorch");
     engine.endTurn(reminder.turn.id, { exit: "ok" });
     expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: expect.stringContaining("ended twice") });
   });
@@ -94,7 +94,7 @@ describe("task lifecycle", () => {
     expect(() => engine.message(task.id, "more", jo)).toThrow(/reopen/);
     engine.reopen(task.id, "also do v2", jo);
     const c = claim(task.id);
-    expect(renderBrief(engine.briefData(c.turn.id))).toContain("also do v2");
+    expect(renderBrief(engine.briefs.of(c.turn.id))).toContain("also do v2");
   });
 
   it("stores the canonical path of what a task writes and refuses a missing directory", () => {
@@ -219,7 +219,7 @@ describe("notes for whoever continues", () => {
     engine.decisions.answer([{ decision: engine.activeDecision(task.id)!.id, revision: 1, text: "yes" }], jo);
     const next = claim(task.id);
     expect(next.turn.mode).toBe("fresh");
-    expect(renderBrief(engine.briefData(next.turn.id))).toContain("PR 12 is ready, only the merge is left");
+    expect(renderBrief(engine.briefs.of(next.turn.id))).toContain("PR 12 is ready, only the merge is left");
   });
 });
 
@@ -244,7 +244,7 @@ describe("checkpoint", () => {
     engine.checkpoint(c.turn.id, c.token, "migration written, not yet applied");
     engine.endTurn(c.turn.id, { exit: "failed", diagnostic: "exit code 1" });
     engine.resume(task.id, jo);
-    const brief = renderBrief(engine.briefData(claim(task.id).turn.id));
+    const brief = renderBrief(engine.briefs.of(claim(task.id).turn.id));
     expect(brief).toContain("migration written, not yet applied");
     expect(brief).toContain("Your previous turn failed: exit code 1");
   });
@@ -293,6 +293,14 @@ describe("a task with unfinished children", () => {
     other.engine.endTurn(other.c.turn.id, { exit: "stopped" });
     other.engine.close(other.parent.id, null, jo, "keep");
     expect(other.states()).toEqual(["closed", "running", "closed", "queued"]);
+  });
+
+  it("leaves nothing behind that its agent would still create while it is being stopped", () => {
+    const { engine, c, parent } = family();
+    engine.close(parent.id, null, jo, "close");
+    expect(() => engine.createChildTask(c.turn.id, c.token, { goal: "one more" })).toThrow(/is being closed/);
+    engine.endTurn(c.turn.id, { exit: "stopped" });
+    expect(engine.listTasks({}).filter((t) => t.state === "queued" || t.state === "waiting")).toEqual([]);
   });
 
   it("is rejected with the same answer to what becomes of them", () => {

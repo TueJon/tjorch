@@ -4,22 +4,25 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { actorText, agentOf, describeActor, TJORCH } from "./actors.js";
 import { Attachments } from "./attachments.js";
-import { outOfBudget, refillBudget, spentBudget } from "./budgets.js";
-import { normalizeWrites, overlap } from "./checkouts.js";
+import { Briefs } from "./briefs.js";
+import { outOfBudget, refillBudget, refillStoppedBudget, spentBudget, type Spent } from "./budgets.js";
+import { normalizeWrites, PerCheckout } from "./checkouts.js";
 import { Decisions, normalizeQuestion } from "./decisions.js";
 import { noDocks, type Docks } from "./docks.js";
 import { Holds } from "./holds.js";
 import { Instructions } from "./instructions.js";
 import { inSpaces, Lists } from "./lists.js";
+import { lockedPaths, Locks } from "./locks.js";
 import { databaseFails, mend } from "./mend.js";
 import { newMarker } from "./process.js";
 import { finished, NEEDS_PERSON, Records } from "./records.js";
 import { References } from "./references.js";
-import { rowToTask, rowToWait } from "./rows.js";
+import { rowToTask } from "./rows.js";
+import { Settling } from "./settling.js";
 import { Spaces } from "./spaces.js";
 import { blank, hash } from "./store.js";
 import { checkResult, checkText, cut, TEXT_LIMITS } from "./texts.js";
-import { CommandError, type Actor, type Attachment, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause } from "./types.js";
+import { CommandError, type Actor, type Attachment, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write } from "./types.js";
 
 export interface EngineOptions {
   /** The docks of this machine. */
@@ -74,31 +77,24 @@ export interface TurnOutcome {
   /** Size of the session's context, where the usage does not say it. */
   contextTokens?: number | null;
   nativeId?: string | null;
+  /** The agent was never started. */
+  unstarted?: boolean;
 }
 
-/** Everything a brief is rendered from. Stored state only. */
-export interface BriefData {
-  task: Pick<Task, "id" | "title" | "goal" | "notes" | "dock" | "docks">;
-  turn: Pick<Turn, "seq" | "mode" | "reminder">;
-  previous: Turn | null;
-  /** Waits that ended since the last brief, oldest first, with what became of the question asked. */
-  waits: Array<Wait & { outcome: ReturnType<Decisions["outcome"]> }>;
-  /** State of the tasks those waits were about. */
-  awaited: Task[];
-  messages: Message[];
-  /** Files the agent has not been told of: all of them for a fresh one, otherwise those of the new messages. */
-  files: Array<{ id: number; messageId: number | null; name: string; path: string }>;
-  /** True when the previous turn's ending was set aside because a message had arrived unseen. */
-  superseded: boolean;
-  /** What an automation's task may do without asking. */
-  scope: string | null;
-  space: Space;
-  /** What the installation and the space say to every agent, as far as they say something. */
-  instructions: string[];
-  texts: TextLimits;
-  /** The docks the task has besides the one it starts in. */
-  docks: DockInfo[];
-  now: string;
+/** A queued task with what decides whether it can start, read at once for all of them. */
+export interface Queued {
+  id: number;
+  agent: string;
+  model: string | null;
+  /** The checkouts it works in itself. */
+  paths: string[];
+  /** What was said last about why it does not start. */
+  blocked: string | null;
+  since: string;
+  /** The account of its session. */
+  session: string | null;
+  /** The next turn has to continue the session, warm or not: a person has handed it back, or its last turn was cut off. */
+  bound: boolean;
 }
 
 /** What happens to a running task as soon as its turn has ended, whatever the agent chose. */
@@ -123,6 +119,9 @@ export class Engine extends Records {
   readonly lists: Lists;
   /** Accounts on which no turn starts for now. */
   readonly holds: Holds;
+  readonly briefs: Briefs;
+  /** Ends the waits that are over. */
+  readonly settling: Settling;
   readonly operator: string;
   readonly holdSeconds: number;
   /** How long the texts may be that people read about a task. */
@@ -144,6 +143,8 @@ export class Engine extends Records {
     this.attachments = new Attachments(this, options.attachmentsDir ?? join(tmpdir(), "tjorch-attachments"));
     this.lists = new Lists(this);
     this.holds = new Holds(this);
+    this.briefs = new Briefs(this);
+    this.settling = new Settling(this, options.personWaitHours ?? 168);
     this.decisions = new Decisions(this, { holdSeconds: this.holdSeconds, holdLimitSeconds: this.holdLimitSeconds, personWaitHours: options.personWaitHours ?? 168 });
   }
 
@@ -250,7 +251,7 @@ export class Engine extends Records {
         if (owner !== taskId || messageId !== null) throw new CommandError("invalid_input", `attachment ${id} belongs to ${owner !== taskId ? `task ${owner}` : `message ${messageId}`}`);
         this.run("update attachments set message_id = ? where id = ?", message.id, id);
       }
-      this.settleMessages();
+      this.settling.messages();
       return this.getMessage(message.id);
     });
   }
@@ -290,13 +291,13 @@ export class Engine extends Records {
       if (wait.kind === "decision") throw new CommandError("invalid_state", "the task waits for a decision; answer it, or take the session over");
       if (wait.kind === "takeover") throw new CommandError("invalid_state", "the session is taken over; hand it back to continue");
       if (wait.kind === "person") this.requirePerson(by, "send a task on that waits for a person");
-      this.refillStoppedBudget(wait, by);
+      refillStoppedBudget(this, wait, by);
       const { replaces } = this.row("waits", wait.id);
       if (replaces !== null) {
         // The task had only been stopped, for the budget of the tasks created from it or because its person left. It waits on as before.
         this.closeWait(wait, "resumed");
         this.run("update waits set closed_at = null, closed_cause = null where id = ?", replaces as number);
-        this.settleWaits();
+        this.settling.waits();
       } else this.wake(wait, by, "resumed");
       return this.getTask(taskId);
     });
@@ -335,7 +336,7 @@ export class Engine extends Records {
         this.setIntent(taskId, { kind: "restart" });
         this.requestStop(taskId, by, "restart");
       } else if (wait) {
-        this.refillStoppedBudget(wait, by);
+        refillStoppedBudget(this, wait, by);
         this.decisions.withdraw(taskId, by, "the task was restarted");
         this.wake(wait, by, "restart");
       }
@@ -351,7 +352,7 @@ export class Engine extends Records {
   private waitsForFailure(wait: Wait): boolean {
     const turn = this.lastTurn(wait.taskId);
     if (wait.kind !== "person" || turn?.exit !== "failed") return false;
-    return this.one("select 1 from waits where task_id = ? and id < ? and created_at >= ?", wait.taskId, wait.id, turn.endedAt) === undefined;
+    return this.one("select 1 from waits where task_id = ? and id < ? and id > (select brief_wait from turns where id = ?)", wait.taskId, wait.id, turn.id) === undefined;
   }
 
   /** Gives the task to another agent or model, from its next turn on, which then starts with an empty context. */
@@ -375,17 +376,20 @@ export class Engine extends Records {
       const task = this.getTask(taskId);
       if (finished(task)) throw new CommandError("invalid_state", `task is already ${task.state}`);
       this.askAboutChildren(taskId, children);
-      // The parent first: it must not be woken by the end of what it waits for.
-      if (children === "close") return this.close(taskId, reason, by, "keep"), this.closeChildren(taskId, reason ?? `task ${taskId} was closed`, by), this.getTask(taskId);
-      const session = this.currentSession(taskId);
-      if (session?.terminal) throw new CommandError("invalid_state", "the session is open in a terminal; hand it back first");
-      const text = blank(reason) ? null : reason.trim();
-      if (task.state === "running") {
-        this.setIntent(taskId, { kind: "close", by, reason: text });
-        this.requestStop(taskId, by, "close");
-      } else this.finish(taskId, { state: "closed", cause: "closed", by, reason: text });
+      this.shut(task, reason, by);
+      if (children === "close") this.closeChildren(taskId, reason ?? `task ${taskId} was closed`, by);
+      this.settling.waits();
       return this.getTask(taskId);
     });
+  }
+
+  private shut(task: Task, reason: string | null, by: Actor): void {
+    if (this.currentSession(task.id)?.terminal) throw new CommandError("invalid_state", "the session is open in a terminal; hand it back first");
+    const text = blank(reason) ? null : reason.trim();
+    if (task.state === "running") {
+      this.setIntent(task.id, { kind: "close", by, reason: text });
+      this.requestStop(task.id, by, "close");
+    } else this.finish(task.id, { state: "closed", cause: "closed", by, reason: text });
   }
 
   /** Refuses to end a task without a result until somebody has said what becomes of the unfinished tasks created from it. */
@@ -398,7 +402,7 @@ export class Engine extends Records {
   }
 
   closeChildren(taskId: number, reason: string, by: Actor): void {
-    for (const child of this.unfinishedDescendants(taskId)) this.close(child.id, reason, by, "keep");
+    for (const child of this.unfinishedDescendants(taskId)) this.shut(child, reason, by);
   }
 
   /** Continues a finished task with new instructions. */
@@ -570,18 +574,21 @@ export class Engine extends Records {
   /**
    * Opens a turn on a queued task: decides between a fresh context and resuming the session, hands
    * the queued messages to the turn and takes the task out of the queue, all in one transaction.
-   * Returns null when the task is not queued any more, its budget is used up, or somebody else works
-   * in its checkouts. `sharedWith` names the accounts whose sessions this one can continue.
+   * Returns null when the task is not queued any more, its budget is used up, somebody else works in its checkouts, or
+   * somebody has changed it (moved it, given it to another agent) since the `revision` for which the start was
+   * prepared. `sharedWith` names the accounts whose sessions this one can continue.
    */
-  claim(taskId: number, start: { adapter: string; account: string; sharedWith?: string[]; model?: string | null; cwd: string; user?: string | null }): ClaimedTurn | null {
+  claim(taskId: number, start: { revision?: number; adapter: string; account: string; sharedWith?: string[]; model?: string | null; cwd: string; user?: string | null }): ClaimedTurn | null {
     return this.tx(() => {
       const task = this.getTask(taskId);
-      if (task.state !== "queued") return null;
-      if (!this.withinBudget(taskId) || !this.lockCheckouts(task)) return null;
+      if (task.state !== "queued" || task.revision !== (start.revision ?? task.revision)) return null;
+      const spent = spentBudget(this, taskId);
+      if (spent) return this.stopForBudget(taskId, spent), null;
+      if (!this.lockCheckouts(task)) return null;
       this.run("update locks set used = 1 where task_id = ?", taskId);
       const previous = this.lastTurn(taskId);
       // The reminder only asks for the missing ending. Whoever dealt with the task since then wants more than that.
-      const reminder = previous !== null && previous.exit === "ok" && previous.ending === null && !previous.reminder && !this.one("select 1 from waits where task_id = ? and created_at >= ?", taskId, previous.endedAt);
+      const reminder = previous !== null && previous.exit === "ok" && previous.ending === null && !previous.reminder && !this.one("select 1 from waits where task_id = ? and id > (select brief_wait from turns where id = ?)", taskId, previous.id);
       const at = this.stamp();
 
       let session = this.currentSession(taskId);
@@ -605,7 +612,8 @@ export class Engine extends Records {
       const token = randomBytes(24).toString("base64url");
       const marker = newMarker(start.user ?? null);
       const seq = (previous?.seq ?? 0) + 1;
-      const briefWait = (this.one("select coalesce(max(id), 0) m from waits where task_id = ?", taskId) as { m: number }).m;
+      // All that waits until now: the end of its own is in this brief, and what others wait for has begun before this turn.
+      const briefWait = this.one("select coalesce(max(id), 0) id from waits")!.id as number;
       const res = this.run(
         "insert into turns (task_id, seq, agent, model, account, session_id, mode, token_hash, marker, started_at, reminder, brief_wait) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         taskId, seq, task.agent, model, start.account, session.id, resume ? "resume" : "fresh", hash(token), marker, at, reminder ? 1 : 0, briefWait,
@@ -620,18 +628,16 @@ export class Engine extends Records {
     });
   }
 
-  /** Whether the next turn has to continue the session, warm or not: a person has handed it back, or its last turn was cut off. */
-  mustContinue(taskId: number): boolean {
-    return !!this.one("select 1 from sessions s join tasks t on t.id = s.task_id where t.id = ? and t.fresh_next = 0 and s.resume_next = 1 and s.id = (select max(id) from sessions where task_id = t.id)", taskId);
-  }
-
   /** Queued tasks in the order they should start: urgent ones first, then first in, first out. */
-  queue(): Task[] {
-    return this.all("select * from tasks where state = 'queued' order by urgent desc, queued_at, id").flatMap((row) => {
+  queue(): Queued[] {
+    return this.all(
+      `select t.id, t.agent, t.model, t.writes, t.blocked, t.queued_at, s.account, t.fresh_next = 0 and s.resume_next = 1 bound
+       from tasks t left join sessions s on s.id = (select max(id) from sessions where task_id = t.id) where t.state = 'queued' order by t.urgent desc, t.queued_at, t.id`,
+    ).flatMap((r) => {
       try {
-        return rowToTask(row);
+        return { id: r.id as number, agent: r.agent as string, model: r.model as string | null, paths: lockedPaths({ writes: JSON.parse(r.writes as string) as Write[] }), blocked: r.blocked as string | null, since: r.queued_at as string, session: r.account as string | null, bound: r.bound === 1 };
       } catch (err) {
-        return this.failed(row.id as number, err), [];
+        return this.failed(r.id as number, err), [];
       }
     });
   }
@@ -646,7 +652,7 @@ export class Engine extends Records {
 
   /** Says why a queued task does not start, or that nothing is in its way any more. */
   setBlocked(taskId: number, reason: string | null): void {
-    if (this.getTask(taskId).blocked === reason) return;
+    if (this.one("select blocked from tasks where id = ?", taskId)?.blocked === reason) return;
     this.tx(() => {
       this.run("update tasks set blocked = ? where id = ?", reason, taskId);
       this.emit(taskId, null, TJORCH, "task.blocked", { reason });
@@ -709,6 +715,7 @@ export class Engine extends Records {
   createChildTask(turnId: number, token: string, input: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "space" | "docks" | "writes" | "urgent">>): Task {
     return this.tx(() => {
       const parent = this.getTask(this.authorizeTurn(turnId, token).taskId);
+      if (this.intent(parent.id)?.kind === "close") throw new CommandError("invalid_state", "this task is being closed; nothing more is created from it");
       return this.createTask(
         {
           goal: input.goal ?? "",
@@ -793,14 +800,14 @@ export class Engine extends Records {
       this.emit(taskId, turnId, TJORCH, "turn.ended", { exit, diagnostic: outcome.diagnostic ?? null, failure, usage: this.getTurn(turnId).usage });
       // A turn that did not end cleanly may not have read its brief: its messages are delivered again.
       if (exit !== "ok") this.run("update messages set state = 'queued', turn_id = null, delivered_at = null where turn_id = ?", turnId);
-      this.afterTurn(turn, exit, failure, outcome.diagnostic ?? null, held);
-      this.settleWaits();
+      this.afterTurn(turn, exit, failure, outcome.diagnostic ?? null, held, !!outcome.unstarted);
+      this.settling.waits();
       return this.getTask(taskId);
     });
   }
 
   /** The one place that decides how a task goes on when a turn is over. The first case that fits applies. */
-  private afterTurn(turn: Turn, exit: TurnExit, failure: Failure | null, diagnostic: string | null, accountHeld: boolean): void {
+  private afterTurn(turn: Turn, exit: TurnExit, failure: Failure | null, diagnostic: string | null, accountHeld: boolean, unstarted: boolean): void {
     const { taskId, ending } = turn;
     const session = turn.sessionId === null ? null : this.getSession(turn.sessionId);
     const pending = this.intent(taskId);
@@ -828,6 +835,7 @@ export class Engine extends Records {
     }
     // One follow-up turn that only asks for the missing ending.
     if (exit === "ok" && !turn.reminder) return this.setState(taskId, "queued");
+    if (unstarted && failure?.kind === "restart") return this.setState(taskId, "queued"); // the server was stopped, and nobody has begun anything
     if (failure && accountHeld) {
       // Not the task's fault, and what a person has to do about it concerns the account. The next turn starts on another one, or on this one when it is free again.
       this.run("update turns set auto_resumed = 1 where id = ?", turn.id);
@@ -881,10 +889,10 @@ export class Engine extends Records {
   tick(): number {
     // Everything here is done record by record, each apart from the others: one that fails goes to a person.
     return this.tx(() => {
-      this.settleMessages();
+      this.settling.messages();
       this.decisions.applyDue();
       this.decisions.settleSnoozes();
-      return this.settleWaits();
+      return this.settling.waits();
     });
   }
 
@@ -935,51 +943,24 @@ export class Engine extends Records {
     return this.all("select marker from turns where ended_at is null union all select terminal_marker from sessions where terminal_marker is not null").map((r) => r.marker as string);
   }
 
-  /**
-   * What keeps a task from working in its checkouts now, or null. Tasks that work without a worktree
-   * lock their checkouts, and the locks stay until the task is finished, also while it waits: what it
-   * has not committed must not become the start of somebody else's work. Only a task that waits for
-   * others lets those in, or neither could go on; it comes first again once it has been woken, but
-   * never beside a turn that runs or is being prepared, or a person at the terminal of a session.
-   * `soon` says that only running turns are in the way, so that it is a matter of time.
-   */
-  inTheWay(task: Task): { reason: string; soon: boolean } | null {
-    const paths = lockedPaths(task);
-    if (this.one("select count(*) n from locks where task_id = ? and admitted = 1", task.id)!.n === paths.length) return null; // it is already in
-    const others = this.all(
-      `select l.id, l.path, l.task_id, l.since, l.admitted, l.admitted or exists (select 1 from waits w where w.task_id = l.task_id and w.closed_at is null and w.kind = 'takeover') busy
-       from locks l where l.task_id != ? order by l.id`,
-      task.id,
-    );
-    const obstacles = paths.flatMap((path) => {
-      const own = this.one("select id from locks where path = ? and task_id = ?", path, task.id)?.id as number | undefined;
-      return others.filter((o) => overlap(o.path as string, path) && (o.busy === 1 || ((own === undefined || (o.id as number) < own) && !this.waitsFor(o.task_id as number, task.id))));
-    });
-    if (!obstacles.length) return null;
-    return { reason: `task ${obstacles[0]!.task_id} is working in ${obstacles[0]!.path} since ${obstacles[0]!.since}`, soon: obstacles.every((o) => o.admitted === 1) };
-  }
-
   /** Who keeps which checkout since when, and who waits for it; of one task, or of some spaces. */
   locks({ task, spaces }: { task?: number; spaces?: string[] } = {}): Lock[] {
     const [seen, ...values] = inSpaces("t.space_id", spaces) || ["1"];
     const rows = this.all(`select l.path, l.since, t.id, t.title, t.state from locks l join tasks t on t.id = l.task_id where t.id = coalesce(?, t.id) and ${seen} order by l.id`, task ?? null, ...values);
-    const queue = rows.length ? this.queue() : [];
+    const want = new PerCheckout<{ id: number; place: number }>();
+    if (rows.length) this.queue().forEach(({ id, paths }, place) => paths.forEach((path) => want.add(path, { id, place })));
     return rows.map(({ path, since, id, title, state }) => ({
       path: path as string,
       task: { id: id as number, title: title as string, state: state as TaskState },
       since: since as string,
-      waiting: queue.filter((t) => t.id !== id && lockedPaths(t).some((other) => overlap(other, path as string))).map((t) => t.id),
+      waiting: [...new Set(want.near(path as string).sort((a, b) => a.place - b.place).map((t) => t.id))].filter((other) => other !== id),
     }));
-  }
-
-  isAdmitted(taskId: number): boolean {
-    return !!this.one("select 1 from locks where task_id = ? and admitted = 1", taskId);
   }
 
   /** Locks the checkouts of a task for its next turn, all or none. False, with the reason on the task, when another one is in the way. */
   lockCheckouts(task: Task): boolean {
     return this.tx(() => {
-      const obstacle = this.inTheWay(task);
+      const obstacle = new Locks(this).inTheWay(task.id, lockedPaths(task));
       if (obstacle) return this.setBlocked(task.id, obstacle.reason), false;
       for (const path of lockedPaths(task)) this.run("insert into locks (path, task_id, admitted, since) values (?, ?, 1, ?) on conflict (path, task_id) do update set admitted = 1", path, task.id, this.stamp());
       return true;
@@ -990,13 +971,6 @@ export class Engine extends Records {
   leaveCheckouts(taskId: number): void {
     this.run("delete from locks where task_id = ? and used = 0", taskId);
     this.run("update locks set admitted = 0 where task_id = ?", taskId);
-  }
-
-  /** False, with the reason where people see it, when the budget a task counts against is used up. */
-  withinBudget(taskId: number): boolean {
-    const spent = spentBudget(this, taskId);
-    if (spent) this.tx(() => this.stopForBudget(taskId, spent));
-    return !spent;
   }
 
   /** Who asked to take the task's session over when its running turn ends. */
@@ -1039,65 +1013,6 @@ export class Engine extends Records {
 
   setPluginCursor(plugin: string, eventId: number): void {
     this.run("insert into plugin_cursors (plugin, last_event_id) values (?, ?) on conflict (plugin) do update set last_event_id = excluded.last_event_id", plugin, eventId);
-  }
-
-  /** What the brief of a turn is rendered from. */
-  briefData(turnId: number): BriefData {
-    const turn = this.getTurn(turnId);
-    const task = this.getTask(turn.taskId);
-    const previousRow = this.one("select id, superseded from turns where task_id = ? and seq = ?", task.id, turn.seq - 1);
-    // Like messages, a wake reason counts as delivered only once a turn that got it ended cleanly.
-    const briefed = this.one("select coalesce(max(brief_wait), 0) m from turns where task_id = ? and seq < ? and exit = 'ok'", task.id, turn.seq)!.m as number;
-    const waits = this.all("select * from waits where task_id = ? and id > ? and closed_at is not null order by id", task.id, briefed).map(rowToWait);
-    const awaited = waits.flatMap((w) => (w.kind === "children" ? this.listTasks({ parentId: task.id }).reverse() : w.kind === "task" && w.forTask !== null ? [this.getTask(w.forTask)] : []));
-    const messages = this.listMessages(task.id).filter((m) => m.turnId === turnId);
-    const files = this.attachments.of(task.id).filter((a) => turn.mode === "fresh" || messages.some((m) => m.id === a.messageId));
-    return {
-      task,
-      turn,
-      files: this.filesOf(files),
-      previous: previousRow ? this.getTurn(previousRow.id as number) : null,
-      waits: waits.map((w) => ({ ...w, outcome: this.decisions.outcome(w) })),
-      awaited,
-      messages,
-      superseded: previousRow?.superseded === 1,
-      scope: this.scopeOf(task),
-      ...this.surroundings(this.spaces.get(task.space), task.docks),
-    };
-  }
-
-  private surroundings(space: Space, docks: string[]): Pick<BriefData, "space" | "instructions" | "texts" | "docks" | "now"> {
-    return { space, instructions: [null, space.id].map((id) => this.instructions.get(id).text).filter(Boolean), texts: this.texts, docks: docks.flatMap((id) => this.docks.find(id) ?? []), now: this.stamp() };
-  }
-
-  /** What an agent would be told that starts now with an empty context, on a task or on a new one of a space. */
-  briefPreview(of: { task: number } | { space: string }): BriefData {
-    const nothing = { previous: null, waits: [], awaited: [], messages: [], files: [], superseded: false, scope: null };
-    if ("space" in of) {
-      const space = this.spaces.get(of.space);
-      const docks = this.spaces.reach(space, undefined);
-      return { ...nothing, task: { id: 0, title: "<title>", goal: "<goal>", notes: null, dock: space.dock, docks }, turn: { seq: 1, mode: "fresh", reminder: false }, ...this.surroundings(space, docks) };
-    }
-    const task = this.getTask(of.task);
-    const last = this.one("select max(id) id, coalesce(max(seq), 0) seq from turns where task_id = ?", task.id)!;
-    return {
-      ...nothing,
-      task,
-      turn: { seq: (last.seq as number) + 1, mode: "fresh", reminder: false },
-      previous: last.id === null ? null : { ...this.getTurn(last.id as number), exit: "ok" }, // how it ends is not known yet
-      messages: this.listMessages(task.id).filter((m) => m.state === "queued"),
-      files: this.filesOf(this.attachments.of(task.id)),
-      scope: this.scopeOf(task),
-      ...this.surroundings(this.spaces.get(task.space), task.docks),
-    };
-  }
-
-  private filesOf(attachments: Attachment[]): BriefData["files"] {
-    return attachments.map((a) => ({ id: a.id, messageId: a.messageId, name: a.name, path: this.attachments.path(a) }));
-  }
-
-  private scopeOf({ automationId }: Task): string | null {
-    return automationId === null ? null : ((this.one("select scope from automations where id = ? and removed_at is null", automationId)?.scope as string | null | undefined) ?? null);
   }
 
   /** Forgets request keys after a month, and events after `keepEventsDays`. Called now and then. */
@@ -1197,7 +1112,7 @@ export class Engine extends Records {
     const until = w.until ?? this.hoursFromNow(this.options.personWaitHours ?? 168);
     const waitId = Number(
       this.run(
-        "insert into waits (task_id, kind, reason, until, for_task, check_name, check_args, decision_id, budget_of, replaces, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "insert into waits (task_id, kind, reason, until, for_task, check_name, check_args, decision_id, budget_of, replaces, created_at, after_message) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (select coalesce(max(id), 0) from messages))",
         taskId, w.kind, w.reason, until, w.forTask ?? null, w.check?.name ?? null, w.check ? JSON.stringify(w.check.args) : null, w.decisionId ?? null, w.budgetOf ?? null, w.replaces ?? null, this.stamp(),
       ).lastInsertRowid,
     );
@@ -1216,7 +1131,7 @@ export class Engine extends Records {
     this.emit(wait.taskId, null, by, "task.woken", { waitId: wait.id, cause });
   }
 
-  /** Ends a task for good, with a result or without one, and whatever it was still waiting for. */
+  /** Ends a task for good, with a result or without one, and whatever it was still waiting for. Who waits for it hears of it from `settling`, once for all that end together. */
   finish(taskId: number, end: { state: "done"; result: string } | { state: "closed"; cause: "closed" | "rejected"; by: Actor; reason: string | null }): void {
     const by = end.state === "done" ? agentOf(taskId) : end.by;
     const wait = this.activeWait(taskId);
@@ -1228,7 +1143,6 @@ export class Engine extends Records {
     this.run("update tasks set finished_at = ? where id = ?", this.stamp(), taskId);
     this.setState(taskId, end.state);
     this.emit(taskId, null, by, `task.${end.state}`, end.state === "done" ? {} : { cause: end.cause, reason: end.reason });
-    this.settleWaits();
   }
 
   private beginTakeover(taskId: number, session: Session, person: string): void {
@@ -1264,95 +1178,16 @@ export class Engine extends Records {
    * from it stay queued and start when the budget is refilled. What the owner was waiting for is
    * kept and goes on after the refill.
    */
-  private stopForBudget(taskId: number, spent: { of: number; text: string }): void {
-    const owner = this.getTask(spent.of);
-    const waiting = this.activeWait(owner.id);
-    if (owner.id === taskId || finished(owner)) return this.park(taskId, { kind: "person", reason: spent.text, budgetOf: spent.of }, TJORCH);
-    this.setBlocked(taskId, outOfBudget(owner.id));
-    if (!waiting || NEEDS_PERSON.includes(waiting.kind)) return; // it is found when the owner itself starts next, or already lies with a person
-    this.closeWait(waiting, "budget");
-    this.park(owner.id, { kind: "person", reason: spent.text, budgetOf: spent.of, replaces: waiting.id }, TJORCH);
-  }
-
-  private refillStoppedBudget(wait: Wait, by: Actor): void {
-    const { budget_of: owner } = this.row("waits", wait.id);
-    if (owner !== null && by.kind === "person") refillBudget(this, owner as number);
-  }
-
-  /**
-   * Messages of people whose hold is over end what the task waits for, except a question and a take-over; so do those
-   * of the task it waits for. What others say is read in the next turn; it is not the go-ahead that was waited for. Neither is what was said
-   * before the wait began: a message that a stopped or failed turn had got is queued again, and would start the task
-   * anew by itself.
-   */
-  private settleMessages(): void {
-    const due = this.all(
-      `select m.id message, w.id wait, w.task_id task from messages m join waits w on w.task_id = m.task_id and w.closed_at is null and w.kind not in ('decision', 'takeover')
-       where m.state = 'queued' and m.wake = 1 and m.effective_at <= ? and m.created_at >= w.created_at and (m.actor like 'person:%' or (w.kind = 'task' and m.actor = 'agent:' || w.for_task)) order by m.id`,
-      this.stamp(),
-    );
-    for (const row of due) {
-      this.about(row.task as number, () => {
-        const wait = this.getWait(row.wait as number);
-        if (wait.closedAt !== null) return;
-        const { from } = this.getMessage(row.message as number);
-        this.refillStoppedBudget(wait, from);
-        this.wake(wait, from, "message");
-      });
-    }
-  }
-
-  private settleWaits(): number {
-    let woken = 0;
-    const now = this.stamp();
-    for (const { id, task_id } of this.all("select id, task_id from waits where closed_at is null and (kind in ('task', 'children') or until <= ?) order by id", now)) {
-      this.about(task_id as number, () => {
-        const wait = this.getWait(id as number);
-        if (wait.closedAt !== null) return;
-        const end = this.endOfWait(wait, now);
-        if (!end) return;
-        if (end.cause === "deadline" && (wait.kind === "person" || wait.kind === "takeover")) {
-          // Only a person can go on here. They are reminded, and again after the same time.
-          this.run("update waits set until = ? where id = ?", this.hoursFromNow(this.options.personWaitHours ?? 168), wait.id);
-          return this.emit(wait.taskId, null, TJORCH, "wait.overdue", { waitId: wait.id, since: wait.createdAt, person: this.getTask(wait.taskId).person });
-        }
-        if (wait.kind === "decision") {
-          if (this.getDecision(wait.decisionId!).answer) return; // answered in time; it takes effect in a moment
-          this.decisions.withdraw(wait.taskId, TJORCH, "nobody answered in time");
-        }
-        this.wake(wait, TJORCH, end.cause, end.note);
-        woken++;
-      });
-    }
-    return woken;
-  }
-
-  /** Whether a wait is over, and why. */
-  private endOfWait(wait: Wait, now: string): { cause: WakeCause; note?: string } | null {
-    if (wait.kind === "task" || wait.kind === "children") {
-      const targets = wait.kind === "task" ? [this.getTask(wait.forTask!)] : this.all("select * from tasks where parent_id = ? order by id", wait.taskId).map(rowToTask);
-      const stuck = targets.flatMap((t) => this.stuckSince(t, wait) ?? []);
-      if (stuck.length) return { cause: "stuck", note: stuck.join("\n") };
-      if (targets.every(finished)) return { cause: "due" };
-    }
-    if (wait.until > now) return null;
-    return { cause: wait.kind === "time" ? "due" : "deadline" };
-  }
-
-  /**
-   * What keeps a task somebody waits for from finishing by itself, if that began after the wait did:
-   * it needs a person, or it ended without a result. A waiter that has been told and waits again is
-   * not told again about the same thing.
-   */
-  private stuckSince(target: Task, wait: Wait): string | null {
-    if (target.state === "closed") {
-      const { cause, reason } = target.closed!;
-      return target.finishedAt! >= wait.createdAt ? `task ${target.id} was ${cause === "rejected" ? "rejected" : "closed without a result"}${reason ? `: ${reason}` : ""}` : null;
-    }
-    const own = this.activeWait(target.id);
-    if (!own || own.id < wait.id || !NEEDS_PERSON.includes(own.kind)) return null;
-    if (own.kind === "decision" && this.getDecision(own.decisionId!).answer) return null;
-    return `task ${target.id} needs a person: ${own.reason}`;
+  stopForBudget(taskId: number, spent: Spent): void {
+    this.tx(() => {
+      const owner = this.getTask(spent.of);
+      const waiting = this.activeWait(owner.id);
+      if (owner.id === taskId || finished(owner)) return this.park(taskId, { kind: "person", reason: spent.text, budgetOf: spent.of }, TJORCH);
+      this.setBlocked(taskId, outOfBudget(owner.id));
+      if (!waiting || NEEDS_PERSON.includes(waiting.kind)) return; // it is found when the owner itself starts next, or already lies with a person
+      this.closeWait(waiting, "budget");
+      this.park(owner.id, { kind: "person", reason: spent.text, budgetOf: spent.of, replaces: waiting.id }, TJORCH);
+    });
   }
 
   private queueMessage(taskId: number, text: string, by: Actor, holdSeconds: number, wake = true): Message {
@@ -1376,18 +1211,21 @@ export class Engine extends Records {
     return wait?.kind === "children" ? this.unfinishedChildren(taskId).map((t) => t.id) : [];
   }
 
-  /** True when `taskId`, directly or through a chain of waits, is parked on `target`. */
-  waitsFor(taskId: number, target: number): boolean {
-    const seen = new Set<number>();
-    const stack = [taskId];
+  /** All tasks that `taskId`, directly or through a chain of waits, is parked on. */
+  awaitedBy(taskId: number): Set<number> {
+    const found = new Set<number>();
+    const stack = this.blockers(taskId);
     while (stack.length) {
       const current = stack.pop()!;
-      if (current === target) return true;
-      if (seen.has(current)) continue;
-      seen.add(current);
+      if (found.has(current)) continue;
+      found.add(current);
       stack.push(...this.blockers(current));
     }
-    return false;
+    return found;
+  }
+
+  private waitsFor(taskId: number, target: number): boolean {
+    return taskId === target || this.awaitedBy(taskId).has(target);
   }
 
   private wouldWaitInCircle(taskId: number, d: Ending): boolean {
@@ -1399,7 +1237,3 @@ export class Engine extends Records {
 
 /** What a refusal says about the unfinished tasks created from another one. */
 const unfinished = (tasks: Task[], from: string): string => `${tasks.length === 1 ? `a task created from ${from} is` : `${tasks.length} tasks created from ${from} are`} not finished (${tasks.slice(0, 5).map((t) => `${t.id} "${t.title}"`).join(", ")}${tasks.length > 5 ? ", …" : ""})`;
-
-/** The checkouts a task works in itself, which only one task may do at a time. */
-export const lockedPaths = (task: Pick<Task, "writes">): string[] => task.writes.filter((w) => !w.worktree).map((w) => w.directory);
-

@@ -20,7 +20,7 @@ function asked(questions: Array<[string, object?]>, options: Parameters<typeof s
     s.turn(task.id, ask(question, extra));
     return s.engine.activeDecision(task.id)!;
   });
-  return { ...s, decisions, state: (i: number) => s.engine.getTask(decisions[i]!.taskId).state, brief: (i: number) => renderBrief(s.engine.briefData(s.claim(decisions[i]!.taskId).turn.id)) };
+  return { ...s, decisions, state: (i: number) => s.engine.getTask(decisions[i]!.taskId).state, brief: (i: number) => renderBrief(s.engine.briefs.of(s.claim(decisions[i]!.taskId).turn.id)) };
 }
 
 describe("questions", () => {
@@ -69,6 +69,7 @@ describe("questions", () => {
 
   it("can be changed, or handed to somebody else, while they have no answer", () => {
     const { engine, decisions } = asked([["Merge now?"]]);
+    for (const until of ["tomorrow", "2020-01-01T00:00:00Z"]) expect(() => engine.decisions.revise(decisions[0]!.id, { until }, jo)).toThrow(/is not an ISO time|is in the past/);
     const revised = engine.decisions.revise(decisions[0]!.id, { title: "Merge after the freeze?", person: "kim" }, jo);
     expect(revised).toMatchObject({ title: "Merge after the freeze?", person: "kim", revision: 2, options: decisions[0]!.options });
     engine.decisions.answer([{ decision: revised.id, revision: 2, option: "1" }], kim);
@@ -272,7 +273,7 @@ describe("a rejection", () => {
     engine.decisions.answer([{ decision: id, revision: 1, reject: true, text: "not this year" }], jo);
     expect(engine.getTask(taskId)).toMatchObject({ state: "closed", result: null, closed: { cause: "rejected", by: jo, reason: "not this year" } });
     expect(engine.getTask(waiter.id).state).toBe("queued");
-    const brief = renderBrief(engine.briefData(claim(waiter.id).turn.id));
+    const brief = renderBrief(engine.briefs.of(claim(waiter.id).turn.id));
     expect(brief).toContain("What you waited for cannot finish by itself. You waited: version 2 is on");
     expect(brief).toContain(`- task ${taskId} was rejected: not this year`);
     expect(brief).not.toContain("What you waited for is done");

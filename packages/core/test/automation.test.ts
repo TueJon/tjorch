@@ -485,7 +485,7 @@ describe("automation runs", () => {
     const a = automations.create({ ...daily, scope: "Restart the build once. Read anything.", project: "shop" }, jo);
     const [task] = (await automations.run(a.id, jo)).tasks;
     const claim = engine.claim(task!.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
-    expect(renderBrief(engine.briefData(claim.turn.id))).toContain("## What you may do without asking\nRestart the build once. Read anything.\nAsk before anything beyond that.");
+    expect(renderBrief(engine.briefs.of(claim.turn.id))).toContain("## What you may do without asking\nRestart the build once. Read anything.\nAsk before anything beyond that.");
     expect(engine.createChildTask(claim.turn.id, claim.token, { goal: "part" })).toMatchObject({ automationId: a.id, project: "shop" });
   });
 });

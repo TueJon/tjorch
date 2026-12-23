@@ -233,7 +233,7 @@ describe("attachments", () => {
     await api.message(task.id, "see the picture", { attachments: [shot.id] });
     await expect(api.message(task.id, "again", { attachments: [shot.id] })).rejects.toThrow(/belongs to message 1/);
     const claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
-    const brief = renderBrief(engine.briefData(claim.turn.id));
+    const brief = renderBrief(engine.briefs.of(claim.turn.id));
     expect(brief).toContain(`## Files added to this task\n- ${join(home, "attachments", String(list.id), "Checkliste.pdf")}`);
     expect(brief).toMatch(new RegExp(`see the picture\\n  with the file ${join(home, "attachments", String(shot.id), "screen.png")}`));
     expect(await (await api.attachment(shot.id)).text()).toBe("what the screen shows");

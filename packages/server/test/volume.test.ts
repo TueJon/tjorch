@@ -98,7 +98,7 @@ describe("after a year", () => {
     const times = {
       tick: time(() => engine.tick()),
       start: time((id) => turns.set(id, engine.claim(id, { adapter: "generic", account: "a", cwd: "/" })!.turn.id)),
-      brief: time((id) => engine.briefData(turns.get(id)!)),
+      brief: time((id) => engine.briefs.of(turns.get(id)!)),
       questions: time(() => engine.decisions.askedThisMonth(1)),
     };
     if (process.env.TJORCH_SHOW_TIMES) console.log(times);

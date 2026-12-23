@@ -81,7 +81,7 @@ describe("spaces", () => {
     const { brief: shown } = await kim.instructions({ task: task.id });
     const claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" })!;
     const time = /It is .*/;
-    expect(renderBrief(engine.briefData(claim.turn.id), []).replace(time, "")).toBe(shown.text.replace(time, ""));
+    expect(renderBrief(engine.briefs.of(claim.turn.id), []).replace(time, "")).toBe(shown.text.replace(time, ""));
 
     await kim.saveInstructions("space", { space: "team", text: "Use nothing.", revision: 1 });
     expect((await kim.restoreInstructions("space", { space: "team", version: 1, revision: 2 })).instructions).toMatchObject({ text: "Use the staging server.", revision: 3 });

@@ -12,12 +12,12 @@ describe("between commands", () => {
     engine.decisions.answer([{ decision: engine.activeDecision(task.id)!.id, revision: 1, text: "do not publish" }], jo);
     const crashed = claim(task.id); // the server dies before the agent has read anything
     engine.endTurn(crashed.turn.id, { exit: "interrupted", failure: { kind: "restart", planned: false }, diagnostic: "the server stopped during the turn" });
-    const brief = renderBrief(engine.briefData(claim(task.id).turn.id));
+    const brief = renderBrief(engine.briefs.of(claim(task.id).turn.id));
     expect(brief).toContain("Answer: do not publish");
     expect(brief).toContain("Your previous turn was interrupted");
     // Once a turn ended cleanly with it, the answer is not repeated.
     const { turn: third } = (engine.endTurn(engine.activeTurn(task.id)!.id, { exit: "ok" }), claim(task.id));
-    expect(renderBrief(engine.briefData(third.id))).not.toContain("do not publish");
+    expect(renderBrief(engine.briefs.of(third.id))).not.toContain("do not publish");
   });
 
   it("keeps working in transactions after one could not be started", () => {
@@ -58,7 +58,7 @@ describe("between commands", () => {
     engine.message(task.id, "the password is in the vault", jo); // sent while the agent was about to give up
     engine.endWith(c.turn.id, c.token, { notes: "n", kind: "stuck", reason: "I need the password" });
     expect(engine.endTurn(c.turn.id, { exit: "ok" }).state).toBe("queued");
-    const brief = renderBrief(engine.briefData(claim(task.id).turn.id));
+    const brief = renderBrief(engine.briefs.of(claim(task.id).turn.id));
     expect(brief).toContain('You handed back ("I need the password"), but a message arrived');
     expect(brief).toContain("the password is in the vault");
   });
@@ -107,7 +107,7 @@ describe("between commands", () => {
     const second = claim(task.id);
     expect(second.turn.mode).toBe("fresh");
     expect(second.session.id).not.toBe(first.session.id);
-    expect(renderBrief(engine.briefData(second.turn.id))).toContain("the cause is the cache key");
+    expect(renderBrief(engine.briefs.of(second.turn.id))).toContain("the cause is the cache key");
   });
 
   it("refuses a request key that is used again for something else", () => {

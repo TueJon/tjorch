@@ -9,6 +9,9 @@ const UNFINISHED = "state not in ('done', 'closed')";
 /** Waits that only a person can end. */
 export const NEEDS_PERSON = ["decision", "person", "takeover"];
 
+/** SQL for what some turns have used. A turn whose account was refused has done nothing and is not counted. */
+export const USED = "coalesce(sum(coalesce(failure ->> '$.kind', '') != 'account'), 0) turns, coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0) tokens";
+
 export const finished = (task: Pick<Task, "state">): boolean => task.state === "done" || task.state === "closed";
 
 /** Reads the records. Nothing here changes anything. */
@@ -40,11 +43,6 @@ export class Records extends Store {
   /** The unfinished tasks created from a task, and from those, whatever has become of the ones between. */
   unfinishedDescendants(taskId: number): Task[] {
     return this.all(`with recursive below(id) as (select id from tasks where parent_id = ? union select t.id from tasks t join below b on t.parent_id = b.id) select * from tasks where id in (select id from below) and ${UNFINISHED} order by id`, taskId).map(rowToTask);
-  }
-
-  /** Since when a task has been in the queue. */
-  queuedSince(taskId: number): string {
-    return this.row("tasks", taskId).queued_at as string;
   }
 
   getTurn(id: number): Turn {
@@ -139,11 +137,11 @@ export class Records extends Store {
     return row ? rowToSession(row) : null;
   }
 
-  /** Turns and tokens used by a task and every task created from it. A turn whose account was refused has done nothing and is not counted. */
+  /** Turns and tokens used by a task and every task created from it. */
   subtreeUsage(taskId: number): { turns: number; tokens: number } {
     return this.one(
       `with recursive tree(id) as (select ? union all select t.id from tasks t join tree on t.parent_id = tree.id)
-       select coalesce(sum(coalesce(failure ->> '$.kind', '') != 'account'), 0) turns, coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0) tokens from turns where task_id in (select id from tree)`,
+       select ${USED} from turns where task_id in (select id from tree)`,
       taskId,
     ) as { turns: number; tokens: number };
   }

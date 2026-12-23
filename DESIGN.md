@@ -239,6 +239,16 @@ not start says why. One that cannot start goes to a person and blocks no other. 
 an hour and only running turns are in its way, its checkouts are kept for it, so that others do not take
 them in turns.
 
+**A look at the queue is one calculation** over all queued tasks: budgets, checkouts and accounts are read once, and
+the tasks are gone through in memory. 10,000 tasks that cannot start take some hundredths of a second. If a look takes
+long, the next one waits at least as long, so that half of the time stays for everything else.
+
+**A turn begins in one step.** Preparing it takes time: a dock is opened, `origin` fetched. Meanwhile the
+task may be moved, stopped or given to another agent, all may be paused, the account held, the server
+stopped. So everything that was known when the preparation began is checked again in the transaction that begins the
+turn, against the task's revision. If anything has changed, nothing has happened: the task is still in the queue, and
+the next look starts it from what holds then. That is never a failure and never a question to anybody.
+
 An **account** is a login at a provider: how many turns at once, the environment that selects it, and a
 `reserve` of its quota that agents leave to people. The adapters read how much is used of each window, five
 hours or a week, and a turn starts only if every window allows it.

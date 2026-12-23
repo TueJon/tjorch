@@ -309,6 +309,121 @@ describe("one writer per checkout", () => {
   });
 });
 
+describe("what happens while a start is being prepared", () => {
+  /** Starts are held up until `release`; `started` says for each agent what it was started with. */
+  function preparing() {
+    let release!: () => void;
+    let prepared = 0;
+    const gate = new Promise<void>((r) => (release = r));
+    const started: Array<{ dock: string; cwd: string }> = [];
+    const s = setup({}, {
+      open: async (directory) => (prepared++, await gate, { directory }),
+      command: async (cwd, { dock }) => (started.push({ dock, cwd }), { command: "sleep", args: ["30"], cwd, env: {} }),
+    });
+    return { ...s, started, release, begun: () => until(() => prepared > 0, "the preparation") };
+  }
+
+  it("a task that is moved starts where it is now, and leaves its old checkout to others", async () => {
+    const { engine, make, create, ws, started, release, begun } = preparing();
+    const [task, to] = [create("from"), spaceAt(engine, ws("to"))];
+    await make().start();
+    await begun();
+    engine.move(task.id, { space: to }, jo);
+    const other = create("from");
+    release();
+    await until(() => started.length === 2, "both starts");
+    expect(started.map((s) => s.cwd).sort()).toEqual([ws("from"), ws("to")]);
+    expect(engine.locks().map(({ path, task }) => [path, task.id]).sort()).toEqual([[ws("from"), other.id], [ws("to"), task.id]]);
+  });
+
+  it("a task that is given to another agent is started with that one, and its turn says so", async () => {
+    const { engine, make, create, started, release, begun } = preparing();
+    const task = create("x");
+    await make().start();
+    await begun();
+    engine.assign(task.id, { agent: "b" }, jo);
+    release();
+    await until(() => started.length === 1, "the start");
+    expect(engine.listTurns(task.id).map((t) => [t.agent, t.account])).toEqual([["b", "shared"]]);
+  });
+
+  it("a stop of the server, a pause or a held account is no failure of the task: it stays in the queue and starts later", async () => {
+    for (const what of ["stop", "pause", "account"] as const) {
+      const { engine, make, create, started, release, begun } = preparing();
+      const task = create("x");
+      const dispatcher = make();
+      await dispatcher.start();
+      await begun();
+      if (what === "pause") engine.pause("a look at the server", jo);
+      if (what === "account") engine.run("insert into accounts (account, held_until) values ('a', '2099-01-01T00:00:00.000Z')");
+      const stopped = what === "stop" ? dispatcher.stop() : null;
+      release();
+      await (stopped ?? until(() => dispatcher.activeTurns === 0, "the end of the preparation"));
+      expect([what, engine.getTask(task.id).state, engine.listTurns(task.id).length, engine.locks()]).toEqual([what, "queued", 0, []]);
+      if (what === "pause") engine.unpause(jo);
+      if (what === "account") engine.run("delete from accounts");
+      if (what === "stop") await make().start();
+      await until(() => started.length === 1, "the start");
+    }
+  });
+
+  it("a stop of the server in the last moment before the agent is started costs the task nothing either", async () => {
+    let answer!: () => void;
+    const { engine, make, create } = setup({}, { command: (cwd) => new Promise((r) => (answer = () => r({ command: "sleep", args: ["30"], cwd, env: {} }))) });
+    const task = create("x");
+    const dispatcher = make();
+    await dispatcher.start();
+    await until(() => answer !== undefined, "the command");
+    const stopped = dispatcher.stop();
+    answer();
+    await stopped;
+    expect(engine.getTask(task.id).state).toBe("queued");
+    expect(engine.lastTurn(task.id)).toMatchObject({ exit: "interrupted", diagnostic: "the server stopped before the agent was started" });
+  });
+});
+
+describe("a tick", () => {
+  it("asks the database the same few questions however many tasks are in the queue", () => {
+    const asked = (tasks: number) => {
+      const { engine, ws, make } = setup();
+      const space = spaceAt(engine, ws("dock"));
+      const holder = engine.createTask({ goal: "g", agent: "a", space, writes: [{ directory: ws("same") }] }, jo);
+      expect(engine.lockCheckouts(holder)).toBe(true);
+      engine.stop(holder.id, jo);
+      engine.run("insert into accounts (account, held_until) values ('a', '2099-01-01T00:00:00.000Z')");
+      for (let i = 0; i < tasks; i++) engine.createTask({ goal: "g", agent: "a", writes: i % 2 ? [] : [{ directory: ws("same") }], ...(i % 3 ? { space } : { parentId: holder.id }) }, jo);
+      const dispatcher = make({ tickMs: 1e6 });
+      dispatcher.tick();
+      expect(engine.queue().every((t) => t.blocked !== null)).toBe(true);
+      let n = 0;
+      for (const name of ["one", "all", "run"] as const) {
+        const real = engine[name].bind(engine) as (...args: unknown[]) => never;
+        Object.assign(engine, { [name]: (...args: unknown[]) => (n++, real(...args)) });
+      }
+      dispatcher.tick();
+      return n;
+    };
+    expect(asked(60)).toBe(asked(6));
+  });
+
+  it("leaves time for everything else while a plugin answers for a full queue", async () => {
+    const { engine, make, ws } = setup();
+    const space = spaceAt(engine, ws("dock"));
+    const accounts = new Accounts(engine);
+    let answers = 0;
+    accounts.register(async () => (await sleep(5 * Math.random()), answers++, answers % 2 ? { account: "a" } : null));
+    engine.run("insert into accounts (account, held_until) values ('a', '2099-01-01T00:00:00.000Z')");
+    engine.tx(() => { for (let i = 0; i < 500; i++) engine.createTask({ goal: "g", agent: "a", space, writes: [] }, jo); });
+    let [worst, last] = [0, performance.now()];
+    const timer = setInterval(() => (([worst, last] = [Math.max(worst, performance.now() - last), performance.now()])), 5);
+    await make({ accounts, tickMs: 1000 }).start();
+    await until(() => engine.queue().every((t) => t.blocked !== null), "an answer for every task", 20_000);
+    clearInterval(timer);
+    expect(answers).toBeLessThan(2000);
+    expect(worst).toBeLessThan(500); // it was 6 seconds
+  });
+});
+
 describe("a task that cannot start now", () => {
   it("keeps no checkout: whoever is refused an account leaves it to others", async () => {
     const { engine, make, order, create } = setup();
@@ -457,7 +572,7 @@ describe("worktrees", () => {
     const [checkout] = checkouts.of(one);
     expect(checkout).toMatchObject({ checkout: repo, path: join(root, "worktrees", `task-${one.id}`, "repo"), branch: `tjorch/task-${one.id}` });
     expect(engine.currentSession(one.id)!.cwd).toBe(join(checkout!.path, "api")); // the same place, in the worktree
-    expect(renderBrief(engine.briefData(engine.activeTurn(one.id)!.id), checkouts.of(one))).toContain(`- ${checkout!.path}, your own worktree of ${repo} on the branch tjorch/task-${one.id}`);
+    expect(renderBrief(engine.briefs.of(engine.activeTurn(one.id)!.id), checkouts.of(one))).toContain(`- ${checkout!.path}, your own worktree of ${repo} on the branch tjorch/task-${one.id}`);
     git("-C", checkout!.path, "commit", "-q", "--allow-empty", "-m", "the work");
     finish(one.id);
     await until(() => !existsSync(checkout!.path), "the release");
@@ -513,7 +628,7 @@ describe("worktrees", () => {
     git("clone", "-q", "--bare", repo, remote), git("remote", "add", "origin", remote), git("fetch", "-q", "origin");
     git("commit", "-q", "--allow-empty", "-m", "news"), git("push", "-q", remote, "main"), git("reset", "-q", "--hard", "HEAD~1");
     const subject = (task: Task) => git("log", "-1", "--format=%s", `tjorch/task-${task.id}`);
-    const brief = (task: Task, from = checkouts) => renderBrief(engine.briefData(engine.claim(task.id, { adapter: "a", account: "a", cwd: "/" })!.turn.id), from.of(task));
+    const brief = (task: Task, from = checkouts) => renderBrief(engine.briefs.of(engine.claim(task.id, { adapter: "a", account: "a", cwd: "/" })!.turn.id), from.of(task));
     const [one, two] = [create(), create()];
     await Promise.all([checkouts.prepare(one), checkouts.prepare(two)]);
     expect([subject(one), subject(two)]).toEqual(["news", "news"]);

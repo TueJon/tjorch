@@ -93,7 +93,7 @@ describe("brief", () => {
   it("gives a fresh agent goal, notes and instructions", () => {
     const { engine, create, claim } = setup();
     const c = claim(create("Fix the flaky login test").id);
-    const brief = renderBrief(engine.briefData(c.turn.id));
+    const brief = renderBrief(engine.briefs.of(c.turn.id));
     expect(brief).toContain("## Goal\nFix the flaky login test");
     expect(brief).toContain("Nothing has been done yet.");
     expect(brief).toContain(PROTOCOL);
@@ -108,7 +108,7 @@ describe("brief", () => {
     engine.message(task.id, "it is in the vault under staging/login", jo);
     const c = claim(task.id);
     expect(c.turn.mode).toBe("resume");
-    const brief = renderBrief(engine.briefData(c.turn.id));
+    const brief = renderBrief(engine.briefs.of(c.turn.id));
     expect(brief).toContain("## Why you are running\nSomebody replied; see the messages below.");
     expect(brief).toContain("it is in the vault under staging/login");
     expect(brief).not.toContain("## Goal");
@@ -122,7 +122,7 @@ describe("brief", () => {
     const task = create("Fix the flaky login test");
     turn(task.id, { kind: "fresh", notes: "root cause: clock skew in the fixture" });
     clock.advance(3_600_000);
-    const brief = renderBrief(engine.briefData(claim(task.id).turn.id));
+    const brief = renderBrief(engine.briefs.of(claim(task.id).turn.id));
     expect(brief).toContain("## Goal\nFix the flaky login test");
     expect(brief).toContain("root cause: clock skew in the fixture");
   });
@@ -259,7 +259,7 @@ describe("failures that are not the task's fault", () => {
     clock.advance(3 * 3_600_000); // long after the 30 minutes: a fresh agent would repeat unknown work
     const second = claim(task.id);
     expect(second.turn.mode).toBe("resume");
-    expect(renderBrief(engine.briefData(second.turn.id))).toContain("Your previous turn was interrupted: the server crashed during the turn");
+    expect(renderBrief(engine.briefs.of(second.turn.id))).toContain("Your previous turn was interrupted: the server crashed during the turn");
     // The second time in a row is a person's call.
     expect(engine.endTurn(second.turn.id, interrupted).state).toBe("waiting");
     expect(engine.activeWait(task.id)!.kind).toBe("person");
@@ -433,7 +433,7 @@ describe("take over and hand back", () => {
     const c = claim(task.id);
     expect(c.turn.mode).toBe("resume");
     expect(c.session.id).toBe(first.session.id);
-    expect(renderBrief(engine.briefData(c.turn.id))).toContain("handed it back with this note:\nI fixed the merge conflict by hand; run the tests again");
+    expect(renderBrief(engine.briefs.of(c.turn.id))).toContain("handed it back with this note:\nI fixed the merge conflict by hand; run the tests again");
   });
 
   it("survives a restart of the server: the task stays with the person, and the old terminal is forgotten", () => {
@@ -470,7 +470,7 @@ describe("take over and hand back", () => {
     engine.handBack(task.id, "rebased; now implement step 2", jo);
     const next = claim(task.id);
     expect(next.turn.reminder).toBe(false);
-    expect(renderBrief(engine.briefData(next.turn.id))).not.toContain("Do not redo the work");
+    expect(renderBrief(engine.briefs.of(next.turn.id))).not.toContain("Do not redo the work");
   });
 
   it("needs a session the agent CLI has named", () => {

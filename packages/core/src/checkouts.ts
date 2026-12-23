@@ -47,11 +47,31 @@ function checkoutOf(directory: string): { path: string; git: boolean } {
   }
 }
 
-/** Whether whoever writes in one of two checkouts may change the other. A repository within a repository is not part of it; a plain directory has all that lies in it. */
-export function overlap(a: string, b: string): boolean {
-  if (a === b) return true;
-  const [outer, inner] = a.length < b.length ? [a, b] : [b, a];
-  return inner.startsWith(outer.endsWith("/") ? outer : `${outer}/`) && !isCheckout(outer);
+/** Things that belong to checkouts, to be found by those that share files with one. */
+export class PerCheckout<T> {
+  private readonly at = new Map<string, T[]>();
+  private readonly below = new Map<string, T[]>();
+  private readonly plain = new Map<string, boolean>();
+
+  add(path: string, value: T): void {
+    const put = (map: Map<string, T[]>, key: string) => void (map.get(key)?.push(value) ?? map.set(key, [value]));
+    put(this.at, path);
+    for (let dir = path; dir !== dirname(dir); ) put(this.below, (dir = dirname(dir)));
+  }
+
+  /** What was added for a checkout or for one that whoever writes here may change. A repository within a repository is not part of it; a plain directory has all that lies in it. */
+  near(path: string): T[] {
+    const found = [...(this.at.get(path) ?? [])];
+    for (let dir = path; dir !== dirname(dir); ) if (this.at.has((dir = dirname(dir))) && this.isPlain(dir)) found.push(...this.at.get(dir)!);
+    if (this.below.has(path) && this.isPlain(path)) found.push(...this.below.get(path)!);
+    return found;
+  }
+
+  private isPlain(path: string): boolean {
+    let plain = this.plain.get(path);
+    if (plain === undefined) this.plain.set(path, (plain = !isCheckout(path)));
+    return plain;
+  }
 }
 
 /**

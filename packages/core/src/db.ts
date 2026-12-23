@@ -554,7 +554,8 @@ export const MIGRATIONS: string[] = [
     from tasks t, json_each(iif(json_valid(t.writes), t.writes, '[]')) w
     where w.value ->> 'worktree' = 1 and exists (select 1 from turns where task_id = t.id);
 
-  alter table waits add column after_message integer not null default 0; -- the last message of its task when it began
+  create index waits_open on waits(task_id, kind, id) where closed_at is null;
+  alter table waits add column after_message integer not null default 0; -- the last message there was when it began
   update waits set after_message = coalesce((select max(m.id) from messages m where m.task_id = waits.task_id and m.created_at < waits.created_at), 0) where closed_at is null;
   `,
 ];

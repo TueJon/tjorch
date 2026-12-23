@@ -251,8 +251,8 @@ export class Accounts {
   }
 
   /** What the plugin says, or leaves to `choose`. */
-  async ask(request: Omit<Parameters<ChooseAccount>[0], "accounts">, own: AccountRequest, running: (account: string) => number): Promise<ChosenAccount | Refusal> {
-    const choice = this.plugin ? await within(this.plugin({ ...request, accounts: this.list(running, request.candidates) }), 10_000, "the plugin that chooses accounts") : null;
+  async ask(request: Parameters<ChooseAccount>[0], own: AccountRequest, running: (account: string) => number): Promise<ChosenAccount | Refusal> {
+    const choice = this.plugin ? await within(this.plugin(request), 10_000, "the plugin that chooses accounts") : null;
     if (!choice) return this.choose(own, running);
     if ("refuse" in choice) return { reason: choice.refuse, until: choice.until ?? null };
     return { account: choice.account, env: { ...this.env(choice.account), ...choice.env } };
