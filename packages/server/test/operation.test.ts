@@ -1,5 +1,5 @@
 // Running a server for months: what a watchdog sees, a full disk, a planned stop, and the way back after an update.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -232,6 +232,27 @@ describe("copies of the database", () => {
     // The turn that ran while the copy was made was cut off, as after a crash.
     expect(again.engine.listTurns(kept).at(-1)).toMatchObject({ exit: "interrupted" });
     expect(statSync(join(home, "tjorch.db")).mode & 0o077).toBe(0);
+  });
+
+  it("do not give the number of a task or turn again whose files are still there", async () => {
+    const { engine, home, create } = await start();
+    writeFileSync(join(home, "go"), "");
+    const copy = join(folder(), "copy.db");
+    copyDbFile(join(home, "tjorch.db"), copy);
+    const lost = create();
+    await until(() => engine.listTurns(lost).at(-1)?.exit, "the turn");
+    const lostTurn = engine.listTurns(lost).at(-1)!.id;
+    writeFileSync(join(home, "turns", `${lostTurn}.jsonl`), "what the lost turn said\n");
+    mkdirSync(join(home, "worktrees", `task-${lost + 3}`), { recursive: true }); // of a task the copy does not know either
+    await server!.close();
+    copyFileSync(copy, join(home, "tjorch.db"));
+
+    const again = await start({ dataDir: home });
+    const next = again.create();
+    expect(next).toBe(lost + 4);
+    await until(() => again.engine.listTurns(next).at(-1)?.exit, "the turn");
+    expect(again.engine.listTurns(next).at(-1)!.id).toBeGreaterThan(lostTurn);
+    expect(readFileSync(join(home, "turns", `${lostTurn}.jsonl`), "utf8")).toBe("what the lost turn said\n");
   });
 });
 
