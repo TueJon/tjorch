@@ -20,6 +20,10 @@ export interface ProcessEnd {
 }
 
 export interface Supervised {
+  /** Writes a line to a program that was started with `talk`. */
+  send(line: string): void;
+  /** Tells such a program that nothing more will come. */
+  hangUp(): void;
   /** SIGTERM to the process group, and SIGKILL to everything after the grace period. */
   stop(): void;
   /** Resolves when the process and everything it started are gone and its output has been read. Never rejects. */
@@ -32,6 +36,8 @@ export interface ProcessOptions {
   cwd: string | null;
   env: Record<string, string>;
   stdin: string | null;
+  /** Keeps stdin open for `send`, until `hangUp`. */
+  talk?: boolean;
   /** Value of `TJORCH_RUN` in the process and all it starts. */
   marker: string;
   killGraceMs: number;
@@ -56,7 +62,7 @@ export function supervise(options: ProcessOptions): Supervised {
     child = spawn(command, args, { cwd, env, detached: true, stdio: [stdin === null ? "ignore" : "pipe", "pipe", "pipe"] });
   } catch (err) {
     // spawn can throw before a process exists, e.g. when the arguments are too long
-    return { stop() {}, ended: Promise.resolve({ code: null, signal: null, error: (err as Error).message }) };
+    return { send() {}, hangUp() {}, stop() {}, ended: Promise.resolve({ code: null, signal: null, error: (err as Error).message }) };
   }
   const readers = (["stdout", "stderr"] as const).map((name) => {
     let rest = "";
@@ -69,7 +75,7 @@ export function supervise(options: ProcessOptions): Supervised {
     return () => rest && options.onLine(rest, name);
   });
   child.stdin?.on("error", () => {}); // it closed stdin early or died; its exit code tells the story
-  child.on("spawn", () => stdin !== null && child.stdin!.end(stdin));
+  child.on("spawn", () => stdin !== null && !options.talk && child.stdin!.end(stdin));
 
   const signalGroup = (signal: NodeJS.Signals) => {
     try {
@@ -96,6 +102,8 @@ export function supervise(options: ProcessOptions): Supervised {
   });
   return {
     ended,
+    send: (line) => void (child.stdin!.writable && child.stdin!.write(line + "\n")),
+    hangUp: () => void child.stdin!.end(),
     stop() {
       if (force) return;
       if (user === null) signalGroup("SIGTERM");

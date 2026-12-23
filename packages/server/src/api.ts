@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { NewTask, SearchHit, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
-import { adapterOf, CommandError, pageLimit, readEntries, type Accounts, type AgentConfig, type Automations, type Checkouts, type Checks, type ContextProvider, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
+import { adapterOf, CommandError, opensTerminal, pageLimit, readEntries, type Accounts, type AgentConfig, type Automations, type Checkouts, type Checks, type ContextProvider, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
@@ -98,7 +98,7 @@ export function createApi(options: ApiOptions): Server {
     startedAt,
     activeTurns: options.dispatcher().activeTurns,
     pause: engine.getPause(),
-    agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", model: config.model ?? null, account: config.account ?? name, takeOver: !!adapterOf(config)?.terminal })),
+    agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", model: config.model ?? null, account: config.account ?? name, takeOver: opensTerminal(config) })),
     accounts: options.accounts.list((account) => options.dispatcher().running(account), Object.entries(options.agents).map(([name, config]) => config.account ?? name)),
     defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
     contexts: options.contexts().map((c) => c.id),

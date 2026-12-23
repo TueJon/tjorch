@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { adapterOf, claudeAdapter, codexAdapter, genericAdapter, type EntryBody, type OutputParser } from "../src/index.js";
+import { adapterOf, claudeAdapter, codexAdapter, genericAdapter, opencodeAdapter, type EntryBody, type OutputParser } from "../src/index.js";
 
 const feed = (parser: OutputParser, lines: object[]): EntryBody[] => lines.flatMap((line) => parser.line(JSON.stringify(line), "stdout"));
 
@@ -200,6 +200,56 @@ describe("codex adapter", () => {
     const parser = codexAdapter.parser({ resume: null, env: {} });
     feed(parser, [{ type: "error", message: "stream disconnected before completion" }, { type: "turn.completed", usage: { input_tokens: 5, output_tokens: 1 } }]);
     expect(parser.failure).toBeUndefined();
+  });
+});
+
+describe("opencode adapter", () => {
+  const config = { adapter: "opencode", command: "opencode", args: ["--auto"] };
+
+  it("runs on its own, never in the background service, with the brief on stdin, and resumes by session", () => {
+    expect(opencodeAdapter.headless(config, { brief: "BRIEF", resume: null, model: "acme/small" })).toEqual({ args: ["run", "--standalone", "--format", "json", "--model", "acme/small", "--auto"], stdin: "BRIEF" });
+    expect(opencodeAdapter.headless(config, { brief: "BRIEF", resume: "ses_1", model: null }).args).toEqual(["run", "--standalone", "--format", "json", "--auto", "--session", "ses_1"]);
+    expect(opencodeAdapter.terminal!({ command: "opencode", terminalArgs: ["--auto"] }, { nativeId: "ses_1", model: "acme/small" })).toEqual(["--standalone", "--auto", "--session", "ses_1"]);
+  });
+
+  // OpenCode 2.6.7, shortened.
+  const at = { timestamp: 1798042594909, sessionID: "ses_d5c4" };
+  const step = (input: number, output: number, reasoning: number, read: number) => ({ ...at, type: "step_finish", part: { type: "step-finish", reason: "stop", cost: 0, tokens: { input, output, reasoning, cache: { read, write: 0 } } } });
+  const used = (tool: string, state: object) => ({ ...at, type: "tool_use", part: { type: "tool", tool, state } });
+
+  it("parses the output of a real session: retries, files, commands with their exit code, text, tokens", () => {
+    const parser = opencodeAdapter.parser({ resume: null, env: {} });
+    const entries = feed(parser, [
+      { ...at, type: "step_start", part: { type: "step-start" } },
+      { ...at, type: "retry", attempt: 2, error: { type: "provider.transport", message: "Can't reach opencode.ai." } },
+      used("write", { status: "completed", input: { content: "hello\n", path: "note.txt" }, output: "Created file successfully: note.txt", metadata: { metadata: { truncated: false } } }),
+      step(7906, 55, 38, 2304),
+      used("shell", { status: "completed", input: { command: "cat missing.txt" }, output: "cat: missing.txt: No such file or directory\n", metadata: { metadata: { exit: 1 } } }),
+      { ...at, type: "text", part: { type: "text", text: "done" } },
+      step(8095, 2, 1, 2304),
+    ]);
+    expect(parser.nativeId).toBe("ses_d5c4");
+    expect(entries.filter((e) => e.type !== "usage")).toEqual([
+      { type: "text", text: "trying again: Can't reach opencode.ai.", stream: "stderr" },
+      { type: "patch", files: [{ path: "note.txt", change: "write" }] },
+      { type: "tool", name: "shell", input: { command: "cat missing.txt" }, output: "cat: missing.txt: No such file or directory\n", ok: false },
+      { type: "text", text: "done" },
+    ]);
+    // Input, cached and reasoning tokens are reported apart; the turn is the sum of its requests, the context the last one.
+    expect(parser.usage).toEqual({ inputTokens: 20_609, cachedTokens: 4608, outputTokens: 96, contextTokens: 10_402 });
+    expect(parser.failure).toBeUndefined();
+  });
+
+  it("tells a spent quota and trouble that passes from what a person has to see to", () => {
+    const failure = (error: object, ...then: object[]) => {
+      const parser = opencodeAdapter.parser({ resume: null, env: {} });
+      const entries = feed(parser, [{ ...at, type: "error", error }, ...then]);
+      return [parser.failure, entries[0]];
+    };
+    expect(failure({ type: "provider.go-access", message: "Your OpenCode Go subscription has ended.", status: 403 })).toEqual([undefined, { type: "error", text: "Your OpenCode Go subscription has ended." }]);
+    for (const type of ["provider.quota", "provider.go-limit", "provider.free-limit", "provider.chatgpt-limit"]) expect(failure({ type, status: 429 })[0]).toEqual({ kind: "quota", resetAt: null });
+    for (const error of [{ type: "provider.transport" }, { type: "provider.rate-limit", status: 429 }, { type: "provider.unknown", status: 503 }]) expect(failure(error)[0]).toEqual({ kind: "transient" });
+    expect(failure({ type: "provider.transport" }, step(1, 1, 0, 0))[0]).toBeUndefined(); // it went on
   });
 });
 
