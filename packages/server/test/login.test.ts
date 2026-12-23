@@ -78,7 +78,8 @@ describe("people with a password", () => {
     const browser = new Browser(url);
     const token = secretOf(link);
     expect(await browser.post("/login/invitation", { token })).toMatchObject({ person: "kim", name: "Kim", you: null });
-    expect(await browser.post("/login/invitation", { token, password: "short" })).toMatchObject({ status: 400, error: "a password needs at least 10 characters" });
+    expect(await browser.post("/login/invitation", { token, password: "short" })).toMatchObject({ status: 400, error: "a password needs at least 12 characters" });
+    for (const password of ["password2026", "123456789012", "aaaaaaaaaaaaaaa", "Kim123456789", "qwertyuiop12"]) expect(await browser.post("/login/invitation", { token, password }), password).toMatchObject({ status: 400, error: expect.stringContaining("among the first") });
     expect(await browser.post("/login/invitation", { token, password: PASSWORD })).toMatchObject({ you: { kind: "person", id: "kim", name: "Kim" } });
     expect(await browser.you()).toEqual({ kind: "person", id: "kim", name: "Kim" });
     expect(await browser.post("/login/invitation", { token, password: PASSWORD })).toMatchObject({ status: 404 });
@@ -305,6 +306,18 @@ describe("a login", () => {
     expect((engine.one("select seen_at from logins")!.seen_at as string) > new Date(Date.now() - 60_000).toISOString()).toBe(true);
     seen(31);
     expect(await kim.you()).toBeNull();
+  });
+
+  it("ends after 90 days however much it is used", async () => {
+    const { url, operator } = await start();
+    const kim = await joined(url, operator, "kim");
+    const { engine } = server!;
+    const now = engine.now.bind(engine);
+    const at = async (days: number) => {
+      Object.assign(engine, { now: () => new Date(now().getTime() + days * 86_400_000) });
+      return (await kim.you()) !== null;
+    };
+    expect([await at(29), await at(58), await at(87), await at(91)]).toEqual([true, true, true, false]);
   });
 
   it("cannot be used by a page of another site", async () => {

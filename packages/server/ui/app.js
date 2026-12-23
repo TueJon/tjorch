@@ -407,7 +407,7 @@ async function loginView() {
   const password = (placeholder, autocomplete) => h("input", { type: "password", placeholder, autocomplete, required: true });
   if (invitation) {
     const invited = await api("POST", "/login/invitation", { token: invitation });
-    const [first, second] = [password("Password, at least 10 characters", "new-password"), password("The same again", "new-password")];
+    const [first, second] = [password("Password, at least 12 characters", "new-password"), password("The same again", "new-password")];
     return form(`Welcome, ${invited.name ?? invited.person}`, [h("input", { type: "hidden", autocomplete: "username", value: invited.person }), first, second], "Set password", async () => {
       if (first.value !== second.value) throw new Error("The two passwords are not the same.");
       await api("POST", "/login/invitation", { token: invitation, password: first.value });

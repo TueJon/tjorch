@@ -6,8 +6,12 @@ import { sameSecret } from "./identity.js";
 
 /** A login that is not used for so long ends. */
 const LOGIN_DAYS = 30;
+/** And every login ends after so long, or a stolen one could be kept alive for ever. */
+const LONGEST_LOGIN_DAYS = 90;
 const INVITATION_DAYS = 7;
-const SHORTEST_PASSWORD = 10;
+const SHORTEST_PASSWORD = 12;
+/** What is tried first. Without it, enough of a password has to be left. */
+const OBVIOUS = /passwor[dt]|tjorch|qwert\w*|abcdef\w*|0?1234\d*/g;
 const DAY = 86_400_000;
 const WRONG = "the name or the password is wrong";
 
@@ -88,8 +92,8 @@ export class People {
   }
 
   async accept(token: string, password: unknown, name: unknown): Promise<string> {
-    this.invited(token);
-    const stored = await this.turn("known", () => hashPassword(this.goodPassword(password)));
+    const person = this.invited(token);
+    const stored = await this.turn("known", () => hashPassword(this.goodPassword(password, person.id)));
     return this.engine.tx(() => {
       const { id } = this.invited(token); // still, after the time that took
       this.engine.run("delete from invitations where person = ?", id);
@@ -149,7 +153,7 @@ export class People {
 
   async changePassword(id: string, old: string, password: unknown, login: string): Promise<void> {
     const before = await this.verify(id, old, login);
-    const stored = await this.turn("known", () => hashPassword(this.goodPassword(password)));
+    const stored = await this.turn("known", () => hashPassword(this.goodPassword(password, id)));
     this.engine.tx(() => {
       if (!this.engine.one("update people set password = ? where id = ? and password = ? returning id", stored, id, before)) throw new CommandError("unauthorized", WRONG);
       this.endAll(id);
@@ -181,7 +185,7 @@ export class People {
   /** A new login. Returns the token for the cookie; only its hash is stored. */
   begin(id: string, { endsAt = null, session = null, keep }: { endsAt?: string | null; session?: string | null; keep?: unknown } = {}): string {
     const token = newToken();
-    this.engine.run("insert into logins (token, person, source, session, keep, seen_at, ends_at) values (?, ?, ?, ?, ?, ?, ?)", hashed(token), id, this.active, session, keep === undefined ? null : JSON.stringify(keep), this.engine.stamp(), endsAt);
+    this.engine.run("insert into logins (token, person, source, session, keep, seen_at, ends_at) values (?, ?, ?, ?, ?, ?, ?)", hashed(token), id, this.active, session, keep === undefined ? null : JSON.stringify(keep), this.engine.stamp(), endsAt ?? this.after(LONGEST_LOGIN_DAYS));
     return token;
   }
 
@@ -232,8 +236,9 @@ export class People {
     return new Date(this.engine.now().getTime() + days * DAY).toISOString();
   }
 
-  private goodPassword(password: unknown): string {
+  private goodPassword(password: unknown, id: string): string {
     if (typeof password !== "string" || password.length < SHORTEST_PASSWORD || password.length > 1000) throw new CommandError("invalid_input", `a password needs at least ${SHORTEST_PASSWORD} characters`);
+    if (new Set(password.toLowerCase().replaceAll(id.toLowerCase(), "").replace(OBVIOUS, "")).size < 5) throw new CommandError("invalid_input", "this password is among the first anybody would try; take a few words that have nothing to do with each other");
     return password;
   }
 
