@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,6 +8,7 @@ import { MIGRATIONS, whyUnreadable } from "@tjorch/core";
 import { agentdock } from "@tjorch/agentdock";
 import { damagedDatabase, lostDatabase } from "./backups.js";
 import { firstDock } from "./first-dock.js";
+import { freeGb, unwritable } from "./gate.js";
 import { onPath } from "./manifest.js";
 import { addedPlugin, namedPlugin, type Described } from "./plugins.js";
 import type { ServeOptions } from "./serve.js";
@@ -23,11 +24,16 @@ export interface SetupProblem {
  * What is wrong with an installation, as far as that can be told without starting it. Runs no plugin, needs no
  * server and changes nothing; one may be running. `notes` are no problems, but good to know before a start.
  */
-export async function checkSetup(options: Pick<ServeOptions, "dataDir" | "agents" | "dock" | "login" | "plugins" | "plugin">): Promise<{ problems: SetupProblem[]; notes: string[] }> {
-  const { dataDir, agents, login = "password", plugins = [], plugin: settings = {} } = options;
+export async function checkSetup(options: Pick<ServeOptions, "dataDir" | "agents" | "defaultAgent" | "minFreeGb" | "dock" | "login" | "plugins" | "plugin">): Promise<{ problems: SetupProblem[]; notes: string[] }> {
+  const { dataDir, agents, defaultAgent, minFreeGb = 0, login = "password", plugins = [], plugin: settings = {} } = options;
   const problems: SetupProblem[] = [];
   const notes: string[] = [];
   const add = (about: string, stops: boolean, problem: string) => void problems.push({ about, problem, stops });
+
+  const disk = cannotWrite(dataDir);
+  if (disk) add("the data directory", true, `nothing can be written to ${dataDir}: ${disk}`);
+  const free = freeGb(nearest(dataDir));
+  if (free < minFreeGb) add("the disk", false, `only ${free.toFixed(1)} GB are free where ${dataDir} is; no turn starts with less than ${minFreeGb} GB (minFreeGb in config.toml)`);
 
   const { unreadable, schema, dock, added } = readDatabase(dataDir);
   if (unreadable) add("the database", true, unreadable);
@@ -38,9 +44,14 @@ export async function checkSetup(options: Pick<ServeOptions, "dataDir" | "agents
   await stops("agentdock", () => docks.check());
   await stops("the first dock", () => firstDock(docks, { named: options.dock, before: dock, create: async () => "" }));
 
-  for (const [name, { command, user }] of Object.entries(agents)) {
-    // Another user has a PATH of their own; whether they can run it is found out when a turn starts.
-    if (!user && !(command.includes("/") ? existsSync(command) : onPath(command))) add(`agent ${name}`, false, `there is no program "${command}"${command.includes("/") ? "" : " on the PATH of this shell"}`);
+  // Another user has a PATH of their own; whether they can run it is found out when a turn starts.
+  const absent = Object.entries(agents).filter(([, { command, user }]) => !user && !(command.includes("/") ? existsSync(command) : onPath(command)));
+  const others = Object.keys(agents).filter((name) => !absent.some(([gone]) => gone === name));
+  for (const [name, { command }] of absent) {
+    const problem = `there is no program "${command}"${command.includes("/") ? "" : " on the PATH of this shell"}`;
+    // Nobody needs every agent the first configuration names.
+    if (!others.length) add(`agent ${name}`, false, problem);
+    else notes.push(`agent ${name}: ${problem}${name === defaultAgent ? `. Tasks that name no agent would get it; \`defaultAgent = "${others[0]}"\` in config.toml changes that` : ""}`);
   }
 
   const found: Described[] = [...plugins.map((specifier) => namedPlugin(specifier, dataDir, settings)), ...(await Promise.all(added.map((row) => addedPlugin(row, dataDir, settings))))];
@@ -53,6 +64,20 @@ export async function checkSetup(options: Pick<ServeOptions, "dataDir" | "agents
   }
   if (loginMissing) add("the login", false, `config.toml names "${login}", and no plugin of that name can run; nobody but the operator could log in`);
   return { problems, notes };
+}
+
+/** The directory itself, or the next one above it that is there. */
+const nearest = (dir: string): string => (existsSync(dir) ? dir : nearest(dirname(dir)));
+
+/** Why the server could not keep anything in its directory, or could not make it. */
+function cannotWrite(dataDir: string): string | null {
+  if (existsSync(dataDir)) return unwritable(dataDir);
+  try {
+    accessSync(nearest(dataDir), constants.W_OK | constants.X_OK);
+    return null;
+  } catch (err) {
+    return (err as Error).message.split(", ")[0]!;
+  }
 }
 
 /** What the start will find in the database, read without changing it. */

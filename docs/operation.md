@@ -75,8 +75,9 @@ tjorch stop --when-idle 30
 systemctl --user restart tjorch # starts it, in whatever state the stop has left the service
 ```
 
-`tjorch check` starts nothing, runs no plugin and changes nothing. A wrong setting would keep the server from
-starting; a broken plugin only switches itself off. In both cases it exits with 1.
+`tjorch check` starts nothing, runs no plugin and changes nothing. A wrong setting or a directory that cannot be written
+would keep the server from starting; a broken plugin only switches itself off. In both cases it exits with 1, and also when
+there is too little room on the disk for turns. An agent that is not installed is only mentioned if there is another one.
 
 After `tjorch stop --when-idle 30` no turn starts any more. The server stops when the running ones have ended, or
 after 30 minutes. Without `--when-idle` it stops at once, as with SIGTERM. A turn that is cut off goes on at the next

@@ -97,9 +97,9 @@ export interface Running {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const VERSION = (JSON.parse(readFileSync(join(HERE, "../package.json"), "utf8")) as { version: string }).version;
-/** `pnpm build` writes the commit beside the compiled files. */
 const COMMIT = existsSync(join(HERE, "commit")) ? readFileSync(join(HERE, "commit"), "utf8").trim() : "";
-const BUILD = COMMIT ? `${VERSION}+${COMMIT}` : VERSION;
+/** The version and the commit this was built from, which `pnpm build` writes beside the compiled files. */
+export const BUILD = COMMIT ? `${VERSION}+${COMMIT}` : VERSION;
 
 /** Reads the operator token of a data directory, creating it on first use (file mode 600). */
 export function operatorToken(dataDir: string): string {
