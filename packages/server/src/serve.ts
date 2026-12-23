@@ -154,6 +154,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   providers.push(...plugins.providers);
   pluginNames.push(...plugins.names);
   dispatcher.start();
+  terminals.ready();
 
   return {
     url,

@@ -4,7 +4,7 @@ import { TjorchError } from "@tjorch/client";
 import { operatorToken, serve, type Running } from "@tjorch/server";
 import { TURN_HELP, turnCommand } from "./agent.js";
 import { dataDir, loadConfig } from "./config.js";
-import { out, serverUrl, UsageError } from "./context.js";
+import { inTurn, out, serverUrl, UsageError } from "./context.js";
 import { automationCommand, decisionCommand, overviewCommand, taskCommand } from "./human.js";
 import { sessionCommand } from "./session.js";
 
@@ -53,6 +53,8 @@ ${TURN_HELP}`;
 export async function main(argv: string[]): Promise<number> {
   try {
     const [group, command, ...rest] = argv;
+    // Starting the server and printing the link that carries the operator token are not for agents.
+    if ((group === "serve" || group === "open") && inTurn()) throw new UsageError(`"tjorch ${group}" is for a person, not for use inside a turn`);
     if (group === "serve") return await serveCommand();
     if (group === "open") return out(`${serverUrl()}/#token=${operatorToken(dataDir())}`), 0;
     if (group === "task" && command) return await taskCommand(command, rest);
@@ -93,7 +95,7 @@ async function serveCommand(): Promise<number> {
   running = await serve({ dataDir: dir, binDir, ...config });
   if (stopRequested) return await running.close(), 0;
   out(
-    `tjorch is running at ${running.url}\n  data: ${dir}\n  agents: ${Object.keys(config.agents).join(", ") || "(none configured)"}\n  plugins: ${running.plugins.names.join(", ") || "(none)"}\n  web UI: ${running.url}/#token=${running.operatorToken}`,
+    `tjorch is running at ${running.url}\n  data: ${dir}\n  agents: ${Object.keys(config.agents).join(", ") || "(none configured)"}\n  plugins: ${running.plugins.names.join(", ") || "(none)"}\n  web UI: run \`tjorch open\` for the link`,
   );
   await done;
   return 0;

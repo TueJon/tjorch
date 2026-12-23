@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { TjorchClient, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
 import { readEntries } from "@tjorch/core";
-import { serve, type Running } from "../src/index.js";
+import { EventEmitter } from "node:events";
+import WS from "ws";
+import { serve, Terminals, type Running } from "../src/index.js";
 
 let server: Running | undefined;
 let sockets: WebSocket[] = [];
@@ -36,7 +38,11 @@ case " $* " in
     while [ ! -e go ]; do sleep 0.02; done ;;
   *)
     echo "interactive $* in $PWD turn-token=\${TJORCH_TOKEN:-none} task=$TJORCH_TASK"
-    while read -r line; do [ "$line" = exit ] && exit 0; echo "you said: $line"; done ;;
+    while read -r line; do
+      [ "$line" = exit ] && exit 0
+      [ "$line" = helper ] && { (trap '' HUP TERM; exec sleep 300) & echo "helper=$!"; continue; }
+      echo "you said: $line"
+    done ;;
 esac
 `;
 
@@ -175,5 +181,123 @@ describe("terminal of a taken-over session", () => {
     expect(said).toContain(`--resume sess-${task.id}`);
     expect(said).toContain("handed it back with this note: Rebased by hand. Run the tests, then finish.");
     go();
+  });
+
+  it("does not let a repeated hand-back end the terminal of a later take-over", async () => {
+    const { engine, api, task, session, connect, takeOver } = await start();
+    await takeOver();
+    await connect();
+    const first = await api.handBack(session.id, "first hand-back", { requestKey: "hb-1" });
+    // The answer got lost on the way. Meanwhile the agent ran on, and the person took over again.
+    await until(() => engine.activeTurn(task.id) !== null, "the next turn");
+    await takeOver();
+    const terminal = await connect();
+    await until(() => terminal.screen().includes("interactive"), "the new terminal");
+    expect(await api.handBack(session.id, "first hand-back", { requestKey: "hb-1" })).toEqual(first);
+    await expect(api.handBack(session.id, "another note", { requestKey: "hb-1" })).rejects.toMatchObject({ status: 409, code: "conflict" });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(engine.currentSession(task.id)!.terminal).toBe(true);
+    expect(engine.activeWait(task.id)!.kind).toBe("takeover");
+    expect(terminal.closed()).toBeNull();
+  });
+
+  it("ends everything the CLI started, also a helper that ignores the hang-up", async () => {
+    const { api, session, connect, takeOver } = await start();
+    await takeOver();
+    const terminal = await connect();
+    await until(() => terminal.screen().includes("interactive"), "the CLI");
+    terminal.type("helper");
+    await until(() => /helper=\d+/.test(terminal.screen()), "the helper");
+    const helper = Number(/helper=(\d+)/.exec(terminal.screen())![1]);
+    await api.handBack(session.id, "done");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(() => process.kill(helper, 0)).toThrow();
+  });
+
+  it("refuses a browser page of another origin", async () => {
+    const { server, session, takeOver } = await start();
+    await takeOver();
+    const { url, protocols } = new TjorchClient({ url: server.url, token: server.operatorToken }).terminal(session.id);
+    const outcome = (origin: string) =>
+      new Promise<string>((resolve) => {
+        const socket = new WS(url, protocols, { origin });
+        socket.on("open", () => (socket.close(), resolve("open")));
+        socket.on("error", (err) => resolve(err.message));
+      });
+    expect(await outcome("https://evil.example")).toContain("403");
+    expect(await outcome(server.url)).toBe("open");
+  });
+});
+
+/** A WebSocket as far as the terminals need one. */
+function fakeSocket() {
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    sent: [] as Array<Record<string, unknown>>,
+    closedWith: null as number | null,
+    send(text: string) {
+      socket.sent.push(JSON.parse(text));
+    },
+    close(code = 1000) {
+      if (socket.readyState !== 1) return;
+      socket.readyState = 3;
+      socket.closedWith = code;
+      socket.emit("close");
+    },
+  });
+  return socket;
+}
+
+describe("terminal lifecycle", () => {
+  /** Terminals on a running server's engine, with a command that takes a while to prepare. */
+  async function slow() {
+    const s = await start();
+    await s.takeOver();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const terminals = new Terminals({ engine: s.engine, killGraceMs: 100, command: async () => (await gate, { command: "sh", args: ["-c", "echo ready; cat"], cwd: s.workspace, env: {} }) });
+    return { ...s, terminals, release };
+  }
+  const attach = (terminals: Terminals, sessionId: number) => {
+    const socket = fakeSocket();
+    return { socket, attached: terminals.attach(sessionId, socket as never) };
+  };
+
+  it("does not start before the server has cleaned up after its predecessor", async () => {
+    const { terminals, session, release } = await slow();
+    release();
+    const { socket, attached } = attach(terminals, session.id);
+    await attached;
+    expect(socket.closedWith).toBe(4503);
+    expect(terminals.running(session.id)).toBe(false);
+  });
+
+  it("gives control to a client that is still there when the one that started the terminal has left", async () => {
+    const { terminals, session, release } = await slow();
+    terminals.ready();
+    const gone = attach(terminals, session.id);
+    gone.socket.close(); // the phone went to the background while the CLI was starting
+    release();
+    await gone.attached;
+    const here = attach(terminals, session.id);
+    await here.attached;
+    expect(here.socket.sent[0]).toMatchObject({ type: "hello", controller: true, running: true });
+    await terminals.closeAll();
+  });
+
+  it("starts nothing after shutdown has begun, and waits for a start that was under way", async () => {
+    const { terminals, engine, task, session, release } = await slow();
+    terminals.ready();
+    const pending = attach(terminals, session.id);
+    const closing = terminals.closeAll();
+    release();
+    await closing;
+    await pending.attached;
+    expect(terminals.running(session.id)).toBe(false);
+    expect(engine.currentSession(task.id)!.terminal).toBe(false);
+    const late = attach(terminals, session.id);
+    await late.attached;
+    expect(late.socket.closedWith).toBe(4503);
   });
 });

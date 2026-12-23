@@ -295,6 +295,18 @@ describe("take over and hand back", () => {
     expect(engine.queue()).toEqual([]);
   });
 
+  it("keeps the first pending take-over: a second person is told who asked", () => {
+    const { engine, create, claim } = setup();
+    const task = create();
+    const c = claim(task.id);
+    engine.takeOver(task.id, "after_turn", "jo");
+    expect(() => engine.takeOver(task.id, "now", "kim")).toThrow(/jo has already asked to take this session over/);
+    engine.takeOver(task.id, "now", "jo"); // the same person may make it urgent
+    expect(engine.getTurn(c.turn.id).stopRequested).toBe(true);
+    engine.endTurn(c.turn.id, { exit: "stopped" });
+    expect(engine.currentSession(task.id)!.owner).toBe("person:jo");
+  });
+
   it("takes over now: the running turn is asked to stop", () => {
     const { engine, create, claim } = setup();
     const task = create();

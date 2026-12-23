@@ -302,6 +302,8 @@ export class Engine {
       const wait = this.activeWait(taskId);
       if (wait?.kind === "takeover") throw new CommandError("invalid_state", `the session is already taken over (${session.owner})`);
       if (task.state === "running") {
+        const pending = (this.one("select takeover from tasks where id = ?", taskId) as { takeover: string | null }).takeover;
+        if (pending !== null && pending !== actor) throw new CommandError("invalid_state", `${pending} has already asked to take this session over`);
         this.run("update tasks set takeover = ? where id = ?", actor, taskId);
         const turnId = this.activeTurn(taskId)?.id ?? null;
         if (when === "now") {
@@ -339,15 +341,23 @@ export class Engine {
    * asked for; the same key with another request is a mistake of the caller and is refused.
    */
   once<T>(actor: string, requestKey: string, request: string, command: () => T): T {
-    const fingerprint = hash(request);
     return this.tx(() => {
-      const seen = this.one("select result, fingerprint from receipts where actor = ? and request_id = ?", actor, requestKey) as { result: string; fingerprint: string } | undefined;
-      if (seen && seen.fingerprint !== fingerprint) throw new CommandError("conflict", `request key "${requestKey}" was already used for another request`);
-      if (seen) return JSON.parse(seen.result) as T;
+      const seen = this.receipt<T>(actor, requestKey, request);
+      if (seen) return seen.result;
       const result = command();
-      this.run("insert into receipts (actor, request_id, fingerprint, result, at) values (?, ?, ?, ?, ?)", actor, requestKey, fingerprint, JSON.stringify(result ?? null), this.stamp());
+      this.run("insert into receipts (actor, request_id, fingerprint, result, at) values (?, ?, ?, ?, ?)", actor, requestKey, hash(request), JSON.stringify(result ?? null), this.stamp());
       return result;
     });
+  }
+
+  /**
+   * What an earlier request with this key returned, or null if there was none. For writes that
+   * have effects outside the database: they look here first, so a repeat causes none of them again.
+   */
+  receipt<T>(actor: string, requestKey: string, request: string): { result: T } | null {
+    const seen = this.one("select result, fingerprint from receipts where actor = ? and request_id = ?", actor, requestKey) as { result: string; fingerprint: string } | undefined;
+    if (seen && seen.fingerprint !== hash(request)) throw new CommandError("conflict", `request key "${requestKey}" was already used for another request`);
+    return seen ? { result: JSON.parse(seen.result) as T } : null;
   }
 
   // ---------------------------------------------------------------- commands (dispatcher / runner)

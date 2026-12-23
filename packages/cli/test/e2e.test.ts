@@ -24,7 +24,7 @@ case "$brief" in
   *"Answer: blue"*) tjorch turn done "painted it blue" ;;
   *"ASK"*) tjorch turn ask "Which colour?" --recommend red --option blue ;;
   *"children work"*) tjorch turn done "both children finished" ;;
-  *"SNOOP"*) tjorch task list; echo "list exit: $?"; tjorch task stop 1; echo "stop exit: $?"; tjorch turn done "tried" ;;
+  *"SNOOP"*) tjorch task list; echo "list exit: $?"; tjorch task stop 1; echo "stop exit: $?"; tjorch open; echo "open exit: $?"; tjorch turn done "tried" ;;
   *"PARENT"*)
     tjorch task new "CHILD one"
     tjorch task new "CHILD two"
@@ -174,6 +174,8 @@ describe("tjorch end to end", () => {
     expect(log).toContain('"task list" is for a person');
     expect(log).toContain("list exit: 1");
     expect(log).toContain("stop exit: 1");
+    expect(log).toContain("open exit: 1"); // the link with the operator token is not for agents
+    expect(log).not.toContain(server.operatorToken);
     expect(server.engine.listTurns(1)[0]!.stopRequested).toBe(false);
     const res = await fetch(server.url + "/api/v1/turn/tasks", { method: "POST", headers: { "idempotency-key": "k" }, body: JSON.stringify({ turn: 1, token: "guess", task: { goal: "x" } }) });
     expect(res.status).toBe(403);

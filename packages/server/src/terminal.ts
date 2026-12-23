@@ -37,8 +37,18 @@ interface Terminal {
 export class Terminals {
   private terminals = new Map<number, Terminal>();
   private starting = new Map<number, Promise<Terminal>>();
+  /** Terminals start only between `ready` and `closeAll`. */
+  private accepting = false;
 
   constructor(private readonly options: TerminalsOptions) {}
+
+  /**
+   * Allows terminals to start. Called once the server has ended the processes a predecessor left
+   * behind; a terminal started before that could be mistaken for one of them.
+   */
+  ready(): void {
+    this.accepting = true;
+  }
 
   /** Connects a client to the terminal of a session, starting the CLI if it is not running. */
   async attach(sessionId: number, socket: WebSocket): Promise<void> {
@@ -64,11 +74,14 @@ export class Terminals {
         // not a message of this protocol
       }
     });
+    if (!this.accepting) return socket.close(4503, "the server is starting or stopping; try again in a moment");
     try {
       terminal = await this.open(sessionId);
     } catch (err) {
       return socket.close(4409, (err instanceof Error ? err.message : String(err)).slice(0, 120));
     }
+    // The client may have gone while the CLI was starting. The terminal runs on; the next client gets it.
+    if (socket.readyState !== socket.OPEN) return;
     const t = terminal;
     t.clients.add(socket);
     if (!t.controller) t.controller = socket;
@@ -105,6 +118,8 @@ export class Terminals {
       throw new CommandError("invalid_state", "take the session over before opening its terminal");
     }
     const argv = await this.options.command(session.taskId);
+    // Preparing the command took time; the server may be stopping, or the session handed back, by now.
+    if (!this.accepting || engine.activeWait(session.taskId)?.kind !== "takeover") throw new CommandError("invalid_state", "the session is no longer taken over");
     const env = { ...process.env, ...argv.env } as Record<string, string>;
     // A person at the terminal is not a turn: no turn token, in whatever environment the server was started.
     delete env.TJORCH_TURN;
@@ -124,6 +139,12 @@ export class Terminals {
     });
     terminal.exited = new Promise((resolve) =>
       child.onExit(({ exitCode }) => {
+        // The CLI is gone; whatever it started and left behind in its process group goes with it.
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          // nothing left
+        }
         terminal.process = null;
         engine.setTerminal(sessionId, null);
         broadcast({ type: "exit", code: exitCode });
@@ -160,6 +181,8 @@ export class Terminals {
 
   /** Ends every terminal; for shutdown. The sessions stay taken over. */
   async closeAll(): Promise<void> {
+    this.accepting = false;
+    await Promise.allSettled(this.starting.values());
     await Promise.all([...this.terminals.keys()].map((id) => this.end(id)));
   }
 
@@ -180,6 +203,9 @@ export function serveTerminals(server: Server, options: { terminals: Terminals; 
     const refuse = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
     const match = new RegExp(`^${API_PREFIX}/sessions/(\\d+)/terminal$`).exec(new URL(req.url ?? "/", "http://local").pathname);
     if (!options.allowedHosts.includes(req.headers.host ?? "")) return refuse("403 Forbidden");
+    // A browser names the page that opens the socket. Only the server's own UI may; clients that are no browser send no Origin.
+    const origin = req.headers.origin;
+    if (origin !== undefined && !options.allowedHosts.includes(URL.parse(origin)?.host ?? "")) return refuse("403 Forbidden");
     if (!match) return refuse("404 Not Found");
     const offered = String(req.headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim());
     const token = offered.find((p) => p.startsWith("token."))?.slice(6) ?? (req.headers.authorization ?? "").replace(/^Bearer /, "");

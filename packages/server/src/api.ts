@@ -38,6 +38,9 @@ interface Context {
   query: URLSearchParams;
   body: any;
   actor: string;
+  /** The request key and what identifies the request, for writes. */
+  key: string;
+  request: string;
   req: IncomingMessage;
   res: ServerResponse;
 }
@@ -48,8 +51,12 @@ interface Route {
   keys: string[];
   /** Called by a running agent with its turn token instead of by an operator. */
   agent: boolean;
-  /** Work that cannot be part of the write's transaction, done before it. */
-  prepare?: (ctx: Context) => Promise<void>;
+  /**
+   * A write with effects outside the database (ending a terminal, running a probe). It cannot be one
+   * transaction with its receipt, so its handler is asynchronous and sees to it itself that a repeated
+   * request has no second effect.
+   */
+  external: boolean;
   handler: (ctx: Context) => unknown;
 }
 
@@ -65,10 +72,10 @@ export function createApi(options: ApiOptions): Server {
   const { engine, automations } = options;
   const startedAt = new Date().toISOString();
   const routes: Route[] = [];
-  const route = (method: string, path: string, handler: Route["handler"], extra: Partial<Pick<Route, "agent" | "prepare">> = {}) => {
+  const route = (method: string, path: string, handler: Route["handler"], extra: Partial<Pick<Route, "agent" | "external">> = {}) => {
     const keys: string[] = [];
     const pattern = new RegExp("^" + API_PREFIX + path.replace(/:(\w+)/g, (_, k) => (keys.push(k), k === "command" ? "([a-z]+)" : "(\\d+)")) + "$");
-    routes.push({ method, pattern, keys, handler, agent: false, ...extra });
+    routes.push({ method, pattern, keys, handler, agent: false, external: false, ...extra });
   };
   const id = (ctx: Context, key = "id") => Number(ctx.params[key]);
 
@@ -161,17 +168,19 @@ export function createApi(options: ApiOptions): Server {
   route(
     "POST",
     "/sessions/:id/handback",
-    (ctx) => {
+    async (ctx) => {
+      // A repeat of a hand-back that already happened must not touch the terminal of a later take-over.
+      const seen = engine.receipt<TaskDetail>(ctx.actor, ctx.key, ctx.request);
+      if (seen) return seen.result;
       const task = sessionTask(id(ctx));
-      engine.handBack(task.id, String(ctx.body.note ?? ""), ctx.actor);
-      return detail(task.id);
-    },
-    {
+      const note = String(ctx.body.note ?? "");
+      if (engine.activeWait(task.id)?.kind !== "takeover") throw new CommandError("invalid_state", "this task's session is not taken over");
+      if (!note.trim()) throw new CommandError("invalid_input", "hand back with a note that says what you did and what comes next");
       // Never two writers on one session: the terminal is gone before the agent may continue.
-      prepare: async (ctx) => {
-        if (String(ctx.body.note ?? "").trim()) await options.terminals.end(id(ctx));
-      },
+      await options.terminals.end(id(ctx));
+      return engine.once(ctx.actor, ctx.key, ctx.request, () => (engine.handBack(task.id, note, ctx.actor), detail(task.id)));
     },
+    { external: true },
   );
 
   route("GET", "/workspaces", async ({ actor }) => {
@@ -186,11 +195,9 @@ export function createApi(options: ApiOptions): Server {
     return automations.detail(automations.create(body).id);
   });
   route("GET", "/automations/:id", (ctx) => automations.detail(id(ctx)));
-  // A run may start a probe, which takes time and cannot be part of a transaction. The request key
-  // names the run instead: asking again with the same key returns the run that exists.
-  route("POST", "/automations/:id/run", () => undefined, {
-    prepare: async (ctx) => send(ctx.res, 200, { run: await automations.run(id(ctx), ctx.actor, `manual:${String(ctx.req.headers["idempotency-key"])}`) }),
-  });
+  // A run may start a probe, which takes time. The request key names the run: asking again with the
+  // same key returns the run that exists.
+  route("POST", "/automations/:id/run", async (ctx) => ({ run: await automations.run(id(ctx), ctx.actor, `manual:${ctx.key}`) }), { external: true });
   route("POST", "/automations/:id/:command", (ctx) => {
     switch (ctx.params.command) {
       case "enable":
@@ -283,18 +290,12 @@ export function createApi(options: ApiOptions): Server {
       const body = write ? await readJson(req) : {};
       // An agent acts as its turn; its token is checked by the command itself.
       const actor = match.r.agent ? `turn:${Number(body.turn)}` : String(req.headers["x-tjorch-actor"] ?? "local");
-      const ctx: Context = { params, query: url.searchParams, body, actor, req, res };
-      if (!write) {
-        const result = await match.r.handler(ctx);
-        return result === undefined ? undefined : send(res, 200, result);
-      }
       const key = req.headers["idempotency-key"];
-      if (typeof key !== "string" || !key.trim()) throw new CommandError("invalid_input", "every write needs an Idempotency-Key header");
-      await match.r.prepare?.(ctx);
-      if (res.headersSent) return;
-      // The write and its receipt are one transaction: a repeat returns the first answer and changes nothing.
-      const result = await engine.once(actor, key, `${req.method} ${url.pathname} ${JSON.stringify(body)}`, () => match.r.handler(ctx));
-      send(res, 200, result);
+      if (write && (typeof key !== "string" || !key.trim())) throw new CommandError("invalid_input", "every write needs an Idempotency-Key header");
+      const ctx: Context = { params, query: url.searchParams, body, actor, req, res, key: String(key ?? ""), request: `${req.method} ${url.pathname} ${JSON.stringify(body)}` };
+      // A write and its receipt are one transaction: a repeat returns the first answer and changes nothing.
+      const result = write && !match.r.external ? engine.once(actor, ctx.key, ctx.request, () => match.r.handler(ctx)) : await match.r.handler(ctx);
+      if (result !== undefined) send(res, 200, result);
     } catch (err) {
       if (err instanceof CommandError) {
         const status = { not_found: 404, invalid_state: 409, invalid_input: 400, forbidden: 403, conflict: 409 }[err.code];
