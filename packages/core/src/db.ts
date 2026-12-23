@@ -552,8 +552,10 @@ export const MIGRATIONS: string[] = [
       'tjorch/task-' || t.id, lower(hex(randomblob(8))),
       (select iif(instr(marker, '@'), substr(marker, instr(marker, '@') + 1), null) from turns where task_id = t.id order by seq desc limit 1), 'there'
     from tasks t, json_each(iif(json_valid(t.writes), t.writes, '[]')) w
-    where w.value ->> 'worktree' = 1 and exists (select 1 from turns where task_id = t.id);
+    where iif(w.type = 'object', w.value ->> 'worktree', 0) = 1 and exists (select 1 from turns where task_id = t.id);
 
+  alter table automation_runs add column marker text; -- of the probe that is running, or of one that may still be
+  create index automation_runs_marker on automation_runs(automation_id) where marker is not null;
   create index waits_open on waits(task_id, kind, id) where closed_at is null;
   alter table waits add column after_message integer not null default 0; -- the last message there was when it began
   update waits set after_message = coalesce((select max(m.id) from messages m where m.task_id = waits.task_id and m.created_at < waits.created_at), 0) where closed_at is null;
@@ -577,16 +579,40 @@ export function openDb(path: string, beforeMigration?: (db: DatabaseSync, schema
     throw new Error(`${path} was written by another version of tjorch, which this one does not read; start with a new data directory`);
   }
   if (found > 0 && found < MIGRATIONS.length) beforeMigration?.(db, MIGRATIONS.length);
-  for (let v = found; v < MIGRATIONS.length; v++) {
+  if (found < MIGRATIONS.length) {
     db.exec("begin immediate");
     try {
-      db.exec(MIGRATIONS[v]!);
-      db.exec(`pragma application_id = ${APPLICATION_ID}; pragma user_version = ${v + 1}`);
+      const putBack = found === 1 ? takeOutUnreadable(db) : () => {};
+      for (const migration of MIGRATIONS.slice(found)) db.exec(migration);
+      putBack();
+      db.exec(`pragma application_id = ${APPLICATION_ID}; pragma user_version = ${MIGRATIONS.length}`);
       db.exec("commit");
     } catch (err) {
       db.exec("rollback");
       throw err;
     }
   }
+  // At the start there is time to wait for another program that writes. Later everything stands still meanwhile, and whatever was refused is tried again.
+  db.exec("pragma busy_timeout = 250");
   return db;
+}
+
+/** What the migrations read as JSON in a database of schema 1: the type, what stands in for a value that is none, and the column its text belongs in afterwards. */
+const READ_AS_JSON = [
+  ["tasks", "context", "object", "{}", "docks"],
+  ["automations", "context", "object", "{}", "docks"],
+  ["decisions", "options", "array", "[]", "options"],
+  ["decisions", "answer", "object", null, "answer"],
+  ["turns", "ending", "object", null, "ending"],
+] as const;
+
+/** One value that cannot be read must not keep the server from starting for ever. It is put back as it was, where `mend` finds it and hands its task to a person. */
+function takeOutUnreadable(db: DatabaseSync): () => void {
+  db.exec("update decisions set risk = json_object('level', 'unknown', 'text', risk) where risk is not null and not json_valid(risk)"); // becomes part of a text
+  const taken = READ_AS_JSON.flatMap(([table, column, type, instead, to]) => {
+    const rows = db.prepare(`select id, ${column} was from ${table} where ${column} is not null and case when json_valid(${column}) then json_type(${column}) != '${type}' else 1 end`).all() as Array<{ id: number; was: string }>;
+    for (const { id } of rows) db.prepare(`update ${table} set ${column} = ? where id = ?`).run(instead, id);
+    return rows.map(({ id, was }) => () => db.prepare(`update ${table} set ${to} = ? where id = ?`).run(was, id));
+  });
+  return () => taken.forEach((put) => put());
 }

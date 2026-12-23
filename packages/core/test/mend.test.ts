@@ -31,6 +31,30 @@ describe("a record that cannot be read", () => {
     expect(engine.mend()).toBe(0);
   });
 
+  it("goes to a person once with everything that was lost, however many of its values were broken", () => {
+    const { engine, create, turn } = setup();
+    const task = create();
+    turn(task.id, { kind: "wait", reason: "r", check: { name: "test:x" } });
+    engine.run("update tasks set writes = '{oops', docks = 'x' where id = ?", task.id);
+    engine.run("update waits set check_args = '{', evidence = '['");
+    expect(engine.mend()).toBe(4);
+    const { reason } = engine.activeWait(task.id)!;
+    for (const what of ["tasks.docks was x", "tasks.writes was {oops", "waits.check_args was {", "waits.evidence was ["]) expect(reason).toContain(what);
+    expect(engine.events().filter((e) => e.kind === "task.waiting" && (e.payload as { kind?: string }).kind === "person").length).toBeLessThanOrEqual(1);
+  });
+
+  it("keeps everything paused if it was the pause, says so, and anybody may lift it", () => {
+    const { engine } = setup();
+    for (const value of ["{oops", "[]", '{"reason":"r"}']) {
+      engine.run("insert into meta (key, value) values ('pause', ?)", value);
+      expect(engine.mend()).toBe(1);
+      expect(engine.getPause()).toMatchObject({ by: { kind: "tjorch" }, reason: expect.stringContaining(value) });
+      expect(engine.mend()).toBe(0);
+      engine.unpause(jo);
+      expect(engine.getPause()).toBeNull();
+    }
+  });
+
   it("switches an automation off, which could do anything without what is missing", () => {
     const { engine } = setup();
     const automations = new Automations(engine);

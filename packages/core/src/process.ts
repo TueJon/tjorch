@@ -46,6 +46,8 @@ export interface ProcessOptions {
   /** For tests. */
   endProcesses?: typeof endMarked;
   onLine(line: string, stream: "stdout" | "stderr"): void;
+  /** Asked after each piece of output. Nothing more is read until the promise it returns resolves, and a program that goes on printing has to wait. */
+  full?(): Promise<void> | null;
 }
 
 /** A line longer than this is handed over in pieces, so no output can fill the memory. */
@@ -65,14 +67,30 @@ export function supervise(options: ProcessOptions): Supervised {
     return { send() {}, hangUp() {}, stop() {}, ended: Promise.resolve({ code: null, signal: null, error: (err as Error).message }) };
   }
   const readers = (["stdout", "stderr"] as const).map((name) => {
-    let rest = "";
-    child[name]!.setEncoding("utf8").on("data", (chunk: string) => {
-      const lines = (rest + chunk).split("\n");
-      rest = lines.pop()!;
-      if (rest.length > MAX_LINE) lines.push(rest), (rest = "");
-      for (const line of lines) options.onLine(line, name);
+    const stream = child[name]!.setEncoding("utf8");
+    // The beginning of a line that has not ended yet, in the pieces it came in: a long one is put together only once.
+    let begun: string[] = [];
+    let length = 0;
+    const flush = () => {
+      const line = begun.join("");
+      (begun = []), (length = 0);
+      if (line) options.onLine(line, name);
+    };
+    stream.on("data", (chunk: string) => {
+      const lines = chunk.split("\n");
+      const rest = lines.pop()!;
+      if (lines.length) {
+        begun.push(lines[0]!);
+        lines[0] = begun.join("");
+        (begun = []), (length = 0);
+        for (const line of lines) options.onLine(line, name);
+      }
+      if (rest) begun.push(rest), (length += rest.length);
+      if (length > MAX_LINE) flush();
+      const full = options.full?.();
+      if (full) stream.pause(), void full.then(() => stream.resume());
     });
-    return () => rest && options.onLine(rest, name);
+    return flush;
   });
   child.stdin?.on("error", () => {}); // it closed stdin early or died; its exit code tells the story
   child.on("spawn", () => stdin !== null && !options.talk && child.stdin!.end(stdin));

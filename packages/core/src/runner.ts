@@ -27,6 +27,8 @@ export interface RunContext {
   onAccount?: (said: AccountReading) => void;
   /** Grace period between SIGTERM and SIGKILL. Default 10 seconds. */
   killGraceMs?: number;
+  /** How much of the turn's output is kept. */
+  maxOutputBytes?: number;
   /** For tests. */
   endProcesses?: typeof endMarked;
   log?: (message: string) => void;
@@ -50,6 +52,28 @@ export interface RunningTurn {
 const MINUTE = 60_000;
 
 /**
+ * Milliseconds in which an agent could have done something. The clock of the machine can be set, and it goes on while the
+ * machine sleeps or the server is stopped; the agent sleeps as well then. So this one counts only from one look
+ * to the next, and no more than `most` for each.
+ */
+class AwakeClock {
+  private counted = 0;
+  private seen = performance.now();
+
+  constructor(private readonly most: number) {}
+
+  now(): number {
+    return this.counted + Math.min(performance.now() - this.seen, this.most);
+  }
+
+  look(): number {
+    this.counted = this.now();
+    this.seen = performance.now();
+    return this.counted;
+  }
+}
+
+/**
  * Runs one turn: starts the agent, turns its output into entries, watches silence, time and budget,
  * and settles the turn in the engine exactly once when the agent and all it started are gone. No
  * line an agent prints, and no moment in which the database does not answer, ends more than that.
@@ -58,10 +82,15 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
   const { turn, marker } = claim;
   const { parser, limits } = launch;
   const log = ctx.log ?? (() => {});
-  const recorder = new Recorder(turn.id, ctx.outputFile, ctx.hub);
-  const startedAt = Date.now();
+  const recorder = new Recorder(turn.id, ctx.outputFile, ctx.hub, ctx.maxOutputBytes);
+  const warnAfter = (limits.silenceWarnMinutes ?? 15) * MINUTE;
+  const stopAfter = (limits.silenceStopMinutes ?? 30) * MINUTE;
+  const timeout = (limits.timeoutMinutes ?? 24 * 60) * MINUTE;
+  const every = Math.min(10_000, warnAfter / 4, stopAfter / 4, timeout / 4);
+  const clock = new AwakeClock(3 * every);
   /** When it last did something. Trying the provider again and again is not that. */
-  let lastSign = startedAt;
+  let lastSign = clock.now();
+  let lastSignAt = new Date();
   let errorsSince = 0;
   let lastLine = "";
   let lastError = "";
@@ -95,6 +124,7 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
       attempt(() => engine.setBlocked(claim.task.id, `the agent has ended, but not all it started: ${why}`));
       log(`turn ${turn.id} cannot be settled yet: ${why}`);
     },
+    full: () => recorder.full(),
     onLine(line, stream) {
       if (line.trim()) lastLine = line.trim();
       let sign = !(parser.logsApart && stream === "stderr");
@@ -111,7 +141,7 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
         recorder.write({ type: "text", text: line.slice(0, 2000), stream: "stderr" });
         log(`turn ${turn.id}: a line of the agent could not be read: ${(err as Error).message}`);
       }
-      if (sign) (lastSign = Date.now()), (errorsSince = 0);
+      if (sign) (lastSign = clock.now()), (lastSignAt = new Date()), (errorsSince = 0);
       report();
       if (parser.over && !leaving) {
         // It has nothing left to say. One that does not leave by itself is shown out; its work is done.
@@ -128,20 +158,18 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
     agent.stop();
   };
 
-  const warnAfter = (limits.silenceWarnMinutes ?? 15) * MINUTE;
-  const stopAfter = (limits.silenceStopMinutes ?? 30) * MINUTE;
-  const timeout = (limits.timeoutMinutes ?? 24 * 60) * MINUTE;
   const watch = setInterval(
     () => {
-      const silent = Date.now() - lastSign;
-      if (Date.now() - startedAt >= timeout) interrupt({ exit: "failed", why: `timed out after ${timeout / MINUTE} minutes`, failure: { kind: "timeout" } });
+      const ran = clock.look();
+      const silent = ran - lastSign;
+      if (ran >= timeout) interrupt({ exit: "failed", why: `timed out after ${timeout / MINUTE} minutes`, failure: { kind: "timeout" } });
       else if (silent >= stopAfter && errorsSince > 1) interrupt({ exit: "failed", ...because(`nothing but errors for ${stopAfter / MINUTE} minutes`, lastError), failure: { kind: "transient" } });
       else if (silent >= stopAfter) interrupt({ exit: "failed", why: `the agent printed nothing for ${stopAfter / MINUTE} minutes`, failure: { kind: "silence" } });
-      if (silent >= warnAfter !== warned) attempt(() => engine.noteSilence(turn.id, new Date(lastSign).toISOString(), (warned = silent >= warnAfter)));
+      if (silent >= warnAfter !== warned) attempt(() => engine.noteSilence(turn.id, lastSignAt.toISOString(), (warned = silent >= warnAfter)));
       attempt(() => parser.refresh?.());
       report();
     },
-    Math.min(10_000, warnAfter / 4, stopAfter / 4, timeout / 4),
+    every,
   );
   const attempt = (what: () => void) => {
     try {

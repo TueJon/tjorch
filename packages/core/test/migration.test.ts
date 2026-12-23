@@ -64,3 +64,29 @@ it("a database of the first version goes through every migration with all that i
   for (const gone of ["rule", "group_key", "action text", "context text", "questions_per_month"]) expect(schema).not.toContain(gone);
   expect(db.prepare("pragma foreign_key_check").all()).toEqual([]);
 });
+
+it("values of the first version that cannot be read do not keep the server from starting; a person hears of each", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tjorch-migration-"));
+  const path = join(dir, "tjorch.db");
+  const old = new DatabaseSync(path);
+  old.exec(MIGRATIONS[0]!);
+  old.exec("pragma application_id = 1953132402; pragma user_version = 1");
+  const at = "2026-01-01T00:00:00.000Z";
+  const task = { goal: "g", context: { provider: "dir", ref: "/x" }, writes: [], agent: "a", person: "jo", created_by: "person:jo", created_at: at, updated_at: at };
+  insert(old, "tasks", { ...task, title: "One", state: "waiting", context: "{one" });
+  insert(old, "tasks", { ...task, title: "Two", state: "waiting" });
+  insert(old, "tasks", { ...task, title: "Three", state: "waiting", writes: "[3" });
+  insert(old, "turns", { task_id: 2, seq: 1, agent: "a", account: "a", token_hash: "h", marker: "m", started_at: at, ending: "{ending" });
+  insert(old, "decisions", { task_id: 2, person: "jo", question: "Now?", options: "[two", until: "2099-01-01T00:00:00.000Z", asked_at: at, risk: "it may break", answer: "yes" });
+  for (const id of [1, 2, 3]) insert(old, "waits", id === 2 ? { task_id: 2, kind: "decision", reason: "Now?", until: "2099-01-01T00:00:00.000Z", decision_id: 1, created_at: at } : { task_id: id, kind: "time", reason: "later", until: "2099-01-01T00:00:00.000Z", created_at: at });
+  old.close();
+
+  const engine = new Engine(openDb(path), { operator: "jo", docks: directoryDocks({ first: dir }) });
+  expect(engine.mend()).toBe(5);
+  engine.spaces.begin(dir);
+  expect(engine.listTasks().map((t) => t.id).sort()).toEqual([1, 2, 3]);
+  expect(engine.activeWait(1)).toMatchObject({ kind: "person", reason: expect.stringContaining("tasks.docks was {one") });
+  expect(engine.activeWait(3)).toMatchObject({ kind: "person", reason: expect.stringContaining("tasks.writes was [3") });
+  expect(engine.events().filter((e) => e.kind === "record.mended").map((e) => e.payload.was).sort()).toEqual(["[3", "[two", "yes", "{ending", "{one"]);
+  expect(engine.getDecision(1).details).toContain("it may break");
+});

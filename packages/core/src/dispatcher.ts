@@ -395,6 +395,14 @@ export class Dispatcher {
     return this.answer(this.engine.docks.command(cwd, { ...start, dock: task.dock, docks: task.docks }), "agentdock (command)");
   }
 
+  /** What the agent of this name runs with, and as whom, for whatever else runs in its place. Refuses a user of whom it is not certain that he is kept from the server's secrets. */
+  async environmentOf(agent: string): Promise<EnvironmentOptions> {
+    const config = this.options.agents[agent];
+    if (!config) throw new Error(`no agent named "${agent}" is configured`);
+    await this.homeOf(config.user ?? null);
+    return this.environment(config.user ?? null);
+  }
+
   private environment(user: string | null): EnvironmentOptions {
     return { passEnv: this.options.passEnv, binDirs: [this.options.binDir, this.engine.docks.binDir].filter((dir) => dir !== undefined), user };
   }

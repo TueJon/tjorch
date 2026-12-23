@@ -181,7 +181,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const authentication = new Authentication(new People(engine, login, log), login, { token, person: engine.operator }, allowed, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
   checks.register("git:commit", gitCommitCheck);
-  const automations = new Automations(engine);
+  const automations = new Automations(engine, { environmentOf: (agent) => dispatcher.environmentOf(agent) });
   const accounts = new Accounts(engine, options.accounts);
   const agents = { ...options.agents }; // plugins may add some
   const hub = new OutputHub();
@@ -291,8 +291,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
       await backups.close();
       await Promise.all([dispatcher.stop(), inquiries.close()]);
       await terminals.closeAll();
-      // Probes, checks and plugins get a moment to finish; a hanging one must not keep the server from stopping.
-      await within(Promise.all([automations.idle(), checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));
+      // Probes are ended like agents; checks and plugins get a moment to finish. A hanging one must not keep the server from stopping.
+      await within(Promise.all([automations.stop(), checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));
       await plugins.close();
       process.off("uncaughtException", uncaught);
       api.closeAllConnections();

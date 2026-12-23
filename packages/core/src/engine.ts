@@ -574,7 +574,7 @@ export class Engine extends Records {
     this.tx(() => {
       const current = this.getPause();
       if (!current) return;
-      if ((current.by.kind !== by.kind || current.by.id !== by.id) && of !== current.by.id) throw new CommandError("forbidden", `${describeActor(current.by)} paused everything (${current.reason}); name them to lift it all the same`);
+      if (current.by.kind !== "tjorch" && (current.by.kind !== by.kind || current.by.id !== by.id) && of !== current.by.id) throw new CommandError("forbidden", `${describeActor(current.by)} paused everything (${current.reason}); name them to lift it all the same`);
       this.run("delete from meta where key = 'pause'");
       this.emit(null, null, by, "server.unpaused", {});
     });
@@ -880,7 +880,10 @@ export class Engine extends Records {
     // Rows are read first and closed one by one, so a crash in the middle repeats safely.
     const open = this.all("select id, marker from turns where ended_at is null").filter((r) => gone.includes(r.marker as string)) as Array<{ id: number }>;
     for (const { id } of open) this.endTurn(id, { exit: "interrupted", failure: { kind: "restart", planned: false }, diagnostic: "the server crashed during the turn" });
-    for (const marker of gone) this.run("update sessions set terminal_marker = null where terminal_marker = ?", marker);
+    for (const marker of gone) {
+      this.run("update sessions set terminal_marker = null where terminal_marker = ?", marker);
+      this.run("update automation_runs set marker = null where marker = ?", marker);
+    }
     return open.length;
   }
 
@@ -949,9 +952,9 @@ export class Engine extends Records {
     this.run("update sessions set terminal_marker = ?, last_used_at = ? where id = ?", marker, this.stamp(), sessionId);
   }
 
-  /** Markers of open turns and terminals. At startup their processes are leftovers to end before `recover`. */
+  /** Markers of open turns, terminals and probes. At startup their processes are leftovers to end before `recover`. */
   leftoverMarkers(): string[] {
-    return this.all("select marker from turns where ended_at is null union all select terminal_marker from sessions where terminal_marker is not null").map((r) => r.marker as string);
+    return this.all("select marker from turns where ended_at is null union all select terminal_marker from sessions where terminal_marker is not null union all select marker from automation_runs where marker is not null").map((r) => r.marker as string);
   }
 
   /** Who keeps which checkout since when, and who waits for it; of one task, or of some spaces. */

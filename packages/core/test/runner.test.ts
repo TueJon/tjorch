@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -224,6 +224,49 @@ describe("runTurn", () => {
     expect(engine.getTurn(claim.turn.id)).toMatchObject({ exit: "failed", failure: { kind: "silence" }, diagnostic: "the agent printed nothing for 0.01 minutes" });
     expect(kinds.filter((k) => k.startsWith("turn."))).toEqual(["turn.started", "turn.silent", "turn.ended"]);
     expect(engine.activeWait(claim.task.id)!.kind).toBe("person");
+  });
+
+  it("does not count the time in which the machine slept or its clock was set, neither as silence nor as running time", async () => {
+    const { start, engine } = setup();
+    const { claim, running } = start(sh("sleep 1.2", { silenceWarnMinutes: 0.02, timeoutMinutes: 60 }));
+    const real = Date.now;
+    const [performanceNow, started] = [performance.now.bind(performance), Date.now()];
+    // The lid is closed for two hours after 0.3 seconds. Some systems count that in the steady clock as well.
+    const slept = () => (real() - started > 300 ? 2 * 3_600_000 : 0);
+    Date.now = () => real() + slept();
+    performance.now = () => performanceNow() + slept();
+    try {
+      await running.done;
+    } finally {
+      Date.now = real;
+      performance.now = performanceNow;
+    }
+    expect(engine.getTurn(claim.turn.id).exit).toBe("ok");
+  });
+
+  it("keeps the beginning and the end of an output without limit, says so in between, and lets the agent wait instead of filling the memory", async () => {
+    const { run, dir } = setup({ maxOutputBytes: 100_000 });
+    let most = 0;
+    const timer = setInterval(() => (most = Math.max(most, process.memoryUsage().rss)), 5);
+    const before = process.memoryUsage().rss;
+    const { turn, entries } = await run(sh("cat > /dev/null; i=0; while [ $i -lt 40000 ]; do i=$((i+1)); echo line $i; done; echo why it ended; exit 1"));
+    clearInterval(timer);
+    expect(turn).toMatchObject({ exit: "failed", diagnostic: expect.stringContaining("why it ended") });
+    expect(statSync(join(dir, "turns", `${turn.id}.jsonl`)).size).toBeLessThan(150_000);
+    expect(entries[0]).toMatchObject({ text: "line 1" });
+    expect(entries.at(-1)).toMatchObject({ text: "why it ended" });
+    const marks = entries.filter((e) => e.type === "error").map((e) => e.type === "error" && e.text);
+    expect(marks).toEqual([expect.stringMatching(/^The output is larger than/), expect.stringMatching(/^3\d{4} entries were left out here\.$/)]);
+    expect(entries.map((e) => e.seq)).toEqual([...entries.map((e) => e.seq)].sort((a, b) => a - b));
+    expect(new Set(entries.map((e) => e.seq)).size).toBe(entries.length);
+    expect(most - before).toBeLessThan(200_000_000);
+  });
+
+  it("puts a line of many megabytes together without going through it again and again", async () => {
+    const { run } = setup();
+    const { turn, entries } = await run(sh("cat > /dev/null; head -c 12000000 /dev/zero | tr '\\0' x; echo; echo after"));
+    expect(turn.exit).toBe("ok");
+    expect(entries.map((e) => e.type === "text" && e.text.slice(0, 5))).toEqual(["xxxxx", "after"]);
   });
 
   it("ends a turn that prints nothing but retries, as trouble of the provider that passes", async () => {

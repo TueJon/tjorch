@@ -1,5 +1,6 @@
 import { TJORCH } from "./actors.js";
 import type { Engine } from "./engine.js";
+import type { Pause } from "./types.js";
 
 /** Everything the server needs that is stored as JSON, and what it has to be. Lists may not be missing; the rest may. */
 const STORED = {
@@ -22,7 +23,9 @@ const LISTS = ["docks", "writes", "options"];
  */
 export function mend(engine: Engine): number {
   return engine.tx(() => {
-    let found = 0;
+    let found = mendPause(engine);
+    // First everything is emptied, then the tasks are looked at: whoever reads one of them reads all that belongs to it.
+    const reasons = new Map<number, string[]>();
     for (const [table, columns] of Object.entries(STORED)) {
       const bad = (column: string, type: string) => `(${column} is not null and case when json_valid(${column}) then json_type(${column}) != '${type}' else 1 end)`;
       const tests = Object.entries(columns).map(([column, type]) => [column, bad(column, type)] as const);
@@ -35,16 +38,31 @@ export function mend(engine: Engine): number {
           const was = String(row[column]);
           engine.run(`update ${table} set ${column} = ? where ${key} = ?`, LISTS.includes(column) ? "[]" : null, id);
           engine.emit(taskId, null, TJORCH, "record.mended", { table, id, column, was });
-          const reason = `its record could not be read: ${table}.${column} was ${was.slice(0, 200)}. That is empty now; decide whether it can go on without`;
-          if (taskId !== null) engine.setAside(taskId, reason);
+          const what = `${table}.${column} was ${was.slice(0, 200)}`;
+          if (taskId !== null) reasons.set(taskId, [...(reasons.get(taskId) ?? []), what]);
           if (table !== "automations" || column === "error") continue;
-          engine.run("update automations set enabled = 0, error = ? where id = ?", JSON.stringify({ since: engine.stamp(), text: reason }), id);
-          engine.emit(null, null, TJORCH, "automation.error", { automationId: id, space: row.space_id, title: row.title, text: reason });
+          const text = unreadable([what]);
+          engine.run("update automations set enabled = 0, error = ? where id = ?", JSON.stringify({ since: engine.stamp(), text }), id);
+          engine.emit(null, null, TJORCH, "automation.error", { automationId: id, space: row.space_id, title: row.title, text });
         }
       }
     }
+    for (const [taskId, what] of reasons) engine.setAside(taskId, unreadable(what));
     return found;
   });
+}
+
+const unreadable = (what: string[]): string => `its record could not be read: ${what.join("; ")}. That is empty now; decide whether it can go on without`;
+
+/** Somebody has paused everything, and nobody can read any more who or why. It stays paused, for they had a reason, but says so and can be lifted by anyone. */
+function mendPause(engine: Engine): number {
+  const row = engine.one("select value from meta where key = 'pause' and case when json_valid(value) then json_type(value, '$.reason') is not 'text' or json_type(value, '$.by.id') is not 'text' or json_type(value, '$.by.kind') is not 'text' else 1 end");
+  if (!row) return 0;
+  const was = String(row.value);
+  const pause: Pause = { reason: `everything was paused, but by whom and why cannot be read any more (${was.slice(0, 200)}); lift it with \`tjorch unpause\``, by: TJORCH, at: engine.stamp() };
+  engine.run("update meta set value = ? where key = 'pause'", JSON.stringify(pause));
+  engine.emit(null, null, TJORCH, "record.mended", { table: "meta", id: "pause", column: "value", was });
+  return 1;
 }
 
 /** The database itself does not work now: it is locked, full, or cannot be read or written. No record is to blame, and it passes. */

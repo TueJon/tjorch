@@ -30,12 +30,12 @@ that every test named here exists.
 | 5 | An agent that dies before reading its stdin does not crash the server | **Yes** `runner › dies without reading its stdin` |
 | 6 | A spawn that throws is a failed turn, not an exception | **Yes** `runner › turns a spawn that throws` |
 | 7 | A turn is settled once, whatever the process reports | **Yes** `lifecycle › settles a turn once` |
-| 8 | Kept output is limited, but all output counts as a sign of life | **Yes**: an entry keeps 8,000 characters of a tool's output `adapters › parses text, tools, patches` `runner › does not end a turn that keeps printing` |
+| 8 | Kept output is limited, but all output counts as a sign of life | **Yes**: an entry keeps 8,000 characters of a tool's output `adapters › parses text, tools, patches`, a turn 32 MB and its end `runner › keeps the beginning and the end of an output without limit` `runner › does not end a turn that keeps printing` |
 | 9 | Killed from outside is not the same as stopped or timed out | **Yes** `runner › tells a kill from outside from a stop and a timeout` |
 | 10 | Silence alone does not stop a turn | **Differently**: see 74, which replaced this |
 | 11 | No secrets of the operator in the agent's environment | **Yes**, by a list of what may pass `robust › get only the environment they are meant to get`. Agents with a `user` of their own cannot read the operator token either `user › cannot read the token, the database or the configuration` |
 | 12 | A turn's token works only while the turn runs, and only for its own task | **Yes** `lifecycle › only from the running turn with its token` `api › lets a turn token work on its own task and do nothing else` |
-| 74 | Silence warns after 15 minutes and ends the turn after 30 | **Yes** `runner › ends a turn that prints nothing for too long, and says so before` |
+| 74 | Silence warns after 15 minutes and ends the turn after 30 | **Yes** `runner › ends a turn that prints nothing for too long, and says so before`; the time a machine sleeps does not count `runner › does not count the time in which the machine slept` |
 | 75 | A stop that comes after the agent has finished does not fail the turn | **Differently**: whoever asked for the stop gets it, and what the agent had chosen is kept and named `lifecycle › even if the agent exits cleanly first` |
 | 76 | An adapter can end a turn at once on a line that means there is no hope | **No**: an adapter reports such a line as the cause when the CLI ends, which the CLIs do by themselves `adapters › reads a rejected rate limit` |
 | 77 | stdin is closed unless the brief goes through it | **Yes** `runner › only when the configuration asks for {prompt}` |
