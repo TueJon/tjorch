@@ -56,7 +56,7 @@ describe("GET /health", () => {
     const { url, api } = await start();
     const { status, body } = await health(url);
     expect(status).toBe(200);
-    expect(body).toEqual({ ready: true, reason: null, build: (await api.status()).build, tickAgeSeconds: 0 });
+    expect(body).toEqual({ ready: true, reason: null, build: (await api.status()).build, tickAgeSeconds: 0, memory: { usedMb: expect.any(Number), limitMb: expect.toSatisfy((limit) => limit === null || limit > 0) } });
   });
 
   it("says 503 and why while the disk has too little room for turns or takes nothing, and /alive says 200 all the same", async () => {

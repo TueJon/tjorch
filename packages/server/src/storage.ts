@@ -125,7 +125,7 @@ export class Storage {
   /** It reads the whole database and looks at every file, so a process of its own does that, and not every time somebody asks. */
   private measure(): Promise<Measured> {
     if (this.measured && Math.abs(Date.now() - this.measured.at) < MEASURED_MS) return this.measured.result;
-    const run = promisify(execFile)(process.execPath, ["--no-warnings", fileURLToPath(new URL("./measure-process.js", import.meta.url)), this.options.dataDir], { signal: this.stopping.signal, maxBuffer: 1e8 });
+    const run = promisify(execFile)(process.execPath, ["--no-warnings", fileURLToPath(new URL("../dist/measure-process.js", import.meta.url)), this.options.dataDir], { signal: this.stopping.signal, maxBuffer: 1e8 });
     const result = run.then(({ stdout }) => JSON.parse(stdout) as Measured);
     this.measured = { at: Date.now(), result };
     result.catch(() => (this.measured = null));

@@ -61,7 +61,7 @@ function endedFor(dataDir: string): { at: string; limitMb: number | null; heapMb
   try {
     const { header, javascriptHeap } = JSON.parse(report);
     // Anything else that was fatal is in the log.
-    return header.trigger === "OOMError" ? { at: header.dumpEventTime, limitMb: null, heapMb: Math.round(javascriptHeap.memoryLimit / MB) } : null;
+    return header.trigger === "OOMError" ? { at: new Date(Number(header.dumpEventTimeStamp)).toISOString(), limitMb: null, heapMb: Math.round(javascriptHeap.memoryLimit / MB) } : null;
   } catch {
     return null; // cut off
   }
