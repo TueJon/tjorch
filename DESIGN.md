@@ -311,7 +311,8 @@ in a tenth of that. Totals kept beside the turns would be a second truth to keep
 ## Running it
 
 - **Health.** `GET /health` needs no login and says whether the tasks were looked through without an error in the last
-  minute. That is what stops when something is wrong, while everything else goes on answering.
+  minute, and whether the disk has room for turns and takes what is written. That is what stops when something is wrong,
+  while everything else goes on answering. Whether it answers at all is another question, for whoever would restart it: `GET /alive`.
 - **A nearly full disk** lets no turn start, and running ones go on: SQLite survives a full disk, the work of an agent
   often does not.
 - **Stop.** `tjorch stop --when-idle` lets no turn start and gives the running ones time. It is kept in memory only,
@@ -320,7 +321,8 @@ in a tenth of that. Totals kept beside the turns would be a second truth to keep
   of its own, and always before the schema changes; if that copy cannot be made, nothing is changed.
 - **What tasks leave behind**, output, attachments and events, is kept unless the configuration says for how long. The
   records of tasks, questions and results always stay.
-- **Memory** is limited by the operating system: a service file for all, a systemd scope around an agent for one turn.
+- **Memory** is limited by the operating system: a service file for all, a systemd scope around an agent for one turn. When it
+  runs out, the kernel ends something an agent has started before the server, which looks after all the others.
 
 [docs/operation.md](docs/operation.md) has the commands.
 

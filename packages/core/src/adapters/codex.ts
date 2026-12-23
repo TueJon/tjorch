@@ -34,6 +34,8 @@ export const codexAdapter: AgentAdapter = {
 // `exec --json` gives an error as a sentence only. These are the CLI's own fixed sentences.
 const QUOTA = /hit your usage limit/i;
 const REFUSED = /refresh token|401 unauthorized|402 payment required/i;
+/** Without a login it prints no event at all, only this on stderr. */
+const LOGGED_OUT = /^Error: Not logged in/;
 const TRANSIENT = /stream disconnected|at capacity|high demand|exceeded retry limit|error sending request|unexpected status 5\d\d/i;
 
 class CodexParser implements OutputParser {
@@ -75,6 +77,7 @@ class CodexParser implements OutputParser {
 
   line(text: string, stream: "stdout" | "stderr"): EntryBody[] {
     const event = stream === "stdout" ? jsonLine(text) : null;
+    if (!event && LOGGED_OUT.test(text)) return (this.failure = { kind: "account" }), [{ type: "error", text }];
     if (!event) return plain(text, stream);
     switch (event.type) {
       case "thread.started":

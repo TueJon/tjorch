@@ -86,15 +86,36 @@ describe("tjorch check", () => {
     const { code, text } = await tjorch("check"); // beside the running server
     expect(code).toBe(1);
     expect(text.split("\n")).toEqual([
-      'agent a: there is no program "no-such-agent" on the PATH of this shell (the server starts without it)',
-      expect.stringMatching(/^plugin \.\/broken\.mjs: its module cannot be read: SyntaxError: .* \(the server starts without it\)$/),
-      expect.stringMatching(/^plugin \.\/broken\.ts: its module cannot be read: .+ \(the server starts without it\)$/),
-      `plugin ./gone.mjs: there is no folder ${join(home, "gone.mjs")} (the server starts without it)`,
-      "plugin probe: its files are not the ones you allowed; add it again (the server starts without it)",
-      'the login: config.toml names "sso", and no plugin of that name can run; nobody but the operator could log in (the server starts without it)',
+      'agent a: there is no program "no-such-agent" on the PATH of this shell (the server starts all the same)',
+      expect.stringMatching(/^plugin \.\/broken\.mjs: its module cannot be read: SyntaxError: .* \(the server starts all the same\)$/),
+      expect.stringMatching(/^plugin \.\/broken\.ts: its module cannot be read: .+ \(the server starts all the same\)$/),
+      `plugin ./gone.mjs: there is no folder ${join(home, "gone.mjs")} (the server starts all the same)`,
+      "plugin probe: its files are not the ones you allowed; add it again (the server starts all the same)",
+      'the login: config.toml names "sso", and no plugin of that name can run; nobody but the operator could log in (the server starts all the same)',
       "the server would start, but not everything would work",
     ]);
   }, 30_000);
+});
+
+describe("tjorch check, before there is a server", () => {
+  it("only mentions an agent that is not there if there is another one, and says what the default one means", async () => {
+    const { tjorch } = installation('[agents.a]\ncommand = "no-such-agent"\n[agents.b]\ncommand = "sh"');
+    expect(await tjorch("check")).toEqual({ code: 0, text: 'agent a: there is no program "no-such-agent" on the PATH of this shell. Tasks that name no agent would get it; `defaultAgent = "b"` in config.toml changes that\nnothing is wrong' });
+  });
+
+  it("notices a directory in which nothing can be written, and a disk without room for turns", async () => {
+    const { home, tjorch } = installation('[agents.a]\ncommand = "sh"');
+    mkdirSync(join(home, "write-test")); // stands for a full or read-only disk
+    expect(await tjorch("check")).toEqual({ code: 1, text: `the data directory: nothing can be written to ${home}: EISDIR: illegal operation on a directory\nthe server would not start` });
+    const small = installation('minFreeGb = 1000000000\n[agents.a]\ncommand = "sh"');
+    expect(await small.tjorch("check")).toEqual({ code: 1, text: expect.stringMatching(/^the disk: only [\d.]+ GB are free where .* is; no turn starts with less than 1000000000 GB \(minFreeGb in config\.toml\) \(the server starts all the same\)\nthe server would start, but not everything would work$/) });
+  });
+});
+
+describe("tjorch --version", () => {
+  it("says what this command was built from", async () => {
+    expect(await installation("").tjorch("--version")).toEqual({ code: 0, text: expect.stringMatching(/^tjorch \d+\.\d+\.\d+(\+[0-9a-f]{7,}(-dirty)?)?$/) });
+  });
 });
 
 describe("tjorch backup", () => {

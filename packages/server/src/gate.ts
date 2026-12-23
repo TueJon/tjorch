@@ -1,7 +1,9 @@
-import { statfsSync } from "node:fs";
+import { rmSync, statfsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { TJORCH, type Actor, type Engine } from "@tjorch/core";
 
 const GB = 1e9;
+const TRY_EVERY_MS = 10_000;
 
 export interface GateOptions {
   engine: Engine;
@@ -19,12 +21,31 @@ export const freeGb = (directory: string): number => {
   return (bavail * bsize) / GB;
 };
 
+/** Why nothing can be written to a directory, or null. Free space does not tell: a volume may be read-only, or have no inodes or quota left. */
+export function unwritable(directory: string): string | null {
+  const file = join(directory, "write-test");
+  try {
+    writeFileSync(file, Buffer.alloc(65_536));
+    rmSync(file);
+    return null;
+  } catch (err) {
+    try {
+      rmSync(file, { force: true });
+    } catch {
+      // what kept it from being written keeps it from being removed
+    }
+    return (err as Error).message.split(", ")[0]!; // without the path
+  }
+}
+
 /**
- * What lets no turn start, whatever the tasks are: a disk that is nearly full, or a stop that waits for the
- * running turns. Those go on in both cases. Unlike a pause, which a person sets and lifts, it ends by itself.
+ * What lets no turn start, whatever the tasks are: a disk that is nearly full or takes nothing any more, or
+ * a stop that waits for the running turns. Those go on in every case. Unlike a pause, which a person sets and lifts, it ends by itself.
  */
 export class Gate {
   private free: number | null = null;
+  private refused: string | null = null;
+  private triedAt = 0;
   private stopBy: number | null = null;
   private timer: NodeJS.Timeout | undefined;
   private stop!: () => void;
@@ -36,7 +57,16 @@ export class Gate {
   /** Why no turn starts, or null if they may. */
   get reason(): string | null {
     const stop = this.stopBy === null ? null : `the server stops as soon as the running turns have ended, at ${new Date(this.stopBy).toISOString()} at the latest`;
-    return [stop, this.lowDisk].filter((reason) => reason !== null).join("; ") || null;
+    return [stop, this.noWriting ?? this.lowDisk].filter((reason) => reason !== null).join("; ") || null;
+  }
+
+  /** What is wrong with the disk, for anybody who asks: without its place and size. */
+  get trouble(): string | null {
+    return this.refused ? `nothing can be written to the disk: ${this.refused}` : this.free !== null ? "the disk is nearly full, so no turn starts" : null;
+  }
+
+  private get noWriting(): string | null {
+    return this.refused && `nothing can be written to ${this.options.dataDir}: ${this.refused}; turns start again when that is possible`;
   }
 
   private get lowDisk(): string | null {
@@ -46,6 +76,14 @@ export class Gate {
   /** Looks at the disk; called with every tick. */
   look(): void {
     const { engine, dataDir, minFreeGb, log } = this.options;
+    if (this.refused || Math.abs(Date.now() - this.triedAt) >= TRY_EVERY_MS) {
+      const before = this.refused;
+      this.triedAt = Date.now();
+      this.refused = unwritable(dataDir);
+      if (this.refused && !before) log(`no turn starts: ${this.noWriting}`);
+      if (before && !this.refused) log(`${dataDir} can be written again; turns start`);
+    }
+    if (this.refused) return; // an event about the room on the disk could not be stored either
     const free = freeGb(dataDir);
     // A little more than the limit is needed to go on, or it would change with every file.
     const low = free < minFreeGb * (this.free === null ? 1 : 1.1);
@@ -58,14 +96,18 @@ export class Gate {
 
   /** Lets no turn start any more, and stops the server when the last one has ended, or after `minutes` all the same. Asked again, the new time counts. */
   stopWhenIdle(minutes: number, by: Actor): void {
-    const { engine, running } = this.options;
+    const { engine, running, log } = this.options;
     this.stopBy = Date.now() + minutes * 60_000;
-    engine.tx(() => engine.emit(null, null, by, "server.stopping", { until: new Date(this.stopBy!).toISOString() }));
     this.timer ??= setInterval(() => {
       if (running() > 0 && Date.now() < this.stopBy!) return;
       this.close();
       this.stop();
     }, 200);
+    try {
+      engine.tx(() => engine.emit(null, null, by, "server.stopping", { until: new Date(this.stopBy!).toISOString() }));
+    } catch (err) {
+      log(`the server stops, which could not be written down: ${(err as Error).message}`); // a full disk is a good reason to stop
+    }
   }
 
   close(): void {

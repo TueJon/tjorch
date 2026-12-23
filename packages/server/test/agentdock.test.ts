@@ -7,13 +7,13 @@ import { TjorchClient } from "@tjorch/client";
 import type { DockRequest } from "@tjorch/core";
 import { AGENTDOCK_VERSION, agentdock } from "@tjorch/agentdock";
 import { serve, type Running } from "../src/index.js";
+import { restoreEnvironment } from "./environment.js";
 
-const saved = { ...process.env };
 let server: Running | undefined;
 afterEach(async () => {
   await server?.close();
   server = undefined;
-  process.env = { ...saved };
+  restoreEnvironment();
 });
 
 /** Two docks beside each other, one of them in a path with a space, and an agent called `claude` that says how it was started. */

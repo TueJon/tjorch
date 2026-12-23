@@ -22,3 +22,24 @@ export async function forgetFiles(engine: Engine, dirs: { turns: string; attachm
   }
   return removed;
 }
+
+/**
+ * A database that was brought back from a copy does not know the last tasks and turns, but their files are still there.
+ * If their numbers were given out again, a new turn would write into the output of another one, and a new task would
+ * find its worktree taken. So counting goes on after the highest number that has left something behind. `tasks` is the
+ * directory of the worktrees.
+ */
+export async function countOn(engine: Engine, dirs: { tasks: string; turns: string; attachments: string }): Promise<void> {
+  const highest = new Map<string, number>();
+  for (const [table, dir] of Object.entries(dirs)) {
+    const numbers = (await readdir(dir).catch(() => [])).map((name) => Number(/^(?:task-)?(\d+)(?:\.jsonl)?$/.exec(name)?.[1] ?? 0));
+    highest.set(table, numbers.reduce((most, n) => Math.max(most, n), 0));
+  }
+  engine.tx(() => {
+    for (const [table, number] of highest) {
+      if (number <= Number(engine.one("select max(seq) seq from sqlite_sequence where name = ?", table)?.seq ?? 0)) continue;
+      engine.run("delete from sqlite_sequence where name = ?", table);
+      engine.run("insert into sqlite_sequence (name, seq) values (?, ?)", table, number);
+    }
+  });
+}

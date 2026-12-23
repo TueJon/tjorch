@@ -8,11 +8,19 @@ import { CommandError, type Actor, type TaskEvent } from "./types.js";
 export const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
 export const blank = (text: string | undefined | null): text is undefined | null | "" => !text?.trim();
 
-/** What a database says that another program has locked, in words. Whatever was refused has changed nothing. */
+/** Why a database does not answer now, in words, by the number of SQLite's error. Whatever was refused has changed nothing, and can be asked for again. */
+const NOT_NOW: Record<number, string> = {
+  5: "another program is writing to the database of tjorch, so nothing was changed; try again in a moment",
+  6: "another program is writing to the database of tjorch, so nothing was changed; try again in a moment",
+  8: "the database of tjorch cannot be written, so nothing was changed; its disk or its files are read-only",
+  10: "the disk with the database of tjorch reports an error, so nothing was changed",
+  13: "the disk with the database of tjorch is full, so nothing was changed; make room and try again",
+};
+
 function inWords(err: unknown): unknown {
   const { code, errcode } = (err ?? {}) as { code?: unknown; errcode?: number };
-  const isLocked = code === "ERR_SQLITE_ERROR" && [5, 6].includes((errcode ?? 0) & 0xff);
-  return isLocked ? new CommandError("busy", "another program is writing to the database of tjorch, so nothing was changed; try again in a moment") : err;
+  const words = code === "ERR_SQLITE_ERROR" ? NOT_NOW[(errcode ?? 0) & 0xff] : undefined;
+  return words ? new CommandError("busy", words) : err;
 }
 
 /**

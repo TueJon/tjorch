@@ -3,7 +3,7 @@ import type { Duplex } from "node:stream";
 import pty, { type IPty } from "node-pty";
 import { WebSocketServer, type WebSocket } from "ws";
 import { API_PREFIX, type Identity, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
-import { asUser, CommandError, MARKER, endMarked, insist, insistEnded, newMarker, signalMarked, untilStored, type Argv, type Engine } from "@tjorch/core";
+import { asUser, expendable, CommandError, MARKER, endMarked, insist, insistEnded, newMarker, signalMarked, untilStored, type Argv, type Engine } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import type { Authentication } from "./identity.js";
 import { socketStream, type Stream } from "./stream.js";
@@ -153,6 +153,7 @@ export class Terminals {
     try {
       const program = asUser(argv.user ?? null, { ...argv, env: { ...argv.env, [MARKER]: marker } });
       child = pty.spawn(program.command, program.args, { name: "xterm-256color", cwd: program.cwd, env: program.env, cols: terminal.cols, rows: terminal.rows });
+      expendable(child.pid);
     } catch (err) {
       await untilStored(`that session ${sessionId} has no terminal could not be stored`, () => engine.setTerminal(sessionId, null), this.options.log);
       throw err;

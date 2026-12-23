@@ -47,7 +47,7 @@ async function check(): Promise<number> {
   const { problems, notes } = await checkSetup({ dataDir: dir, ...(there ? readConfigFile(file) : readConfig({})) });
   if (!there) notes.unshift(`there is no ${file} yet; the first start writes one`);
   for (const note of notes) out(note);
-  for (const { about, problem, stops } of problems) out(`${about}: ${problem}${stops ? "" : " (the server starts without it)"}`);
+  for (const { about, problem, stops } of problems) out(`${about}: ${problem}${stops ? "" : " (the server starts all the same)"}`);
   out(problems.some((p) => p.stops) ? "the server would not start" : problems.length ? "the server would start, but not everything would work" : "nothing is wrong");
   return problems.length ? 1 : 0;
 }

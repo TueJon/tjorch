@@ -33,6 +33,7 @@ export const CATALOGUE: KnownAgent[] = [
     login: "opencode auth login",
     loginCheck: ["auth", "list", "--standalone", "--format", "json"],
     listModels: ["models", "--standalone"],
+    needs: { version: "OpenCode 2 (on npm: @opencode/cli)", args: ["run", "--help"], option: "--standalone" },
     homeVariable: "XDG_DATA_HOME",
     docs: "https://opencode.ai/docs/providers",
   },

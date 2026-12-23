@@ -24,7 +24,7 @@ export { MARKER, endMarked, insistEnded, newMarker, signalMarked, supervise, typ
 export { insist, untilStored, within } from "./patience.js";
 export { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 export { OutputHub, Recorder, turnOutputFile } from "./output.js";
-export { forgetFiles } from "./cleanup.js";
+export { countOn, forgetFiles } from "./cleanup.js";
 export { Checkouts, canonicalDirectory, startDirectory } from "./checkouts.js";
 export { Checks, type CheckResult, type ChecksOptions } from "./checks.js";
 export type { Argv, CheckProvider } from "@tjorch/plugin-api";
@@ -34,6 +34,6 @@ export { Dispatcher, type DispatcherOptions } from "./dispatcher.js";
 export { Agents } from "./agents.js";
 export { CATALOGUE } from "./catalogue.js";
 export { gitCommitCheck } from "./git-check.js";
-export { asUser, checkUser, type Program } from "./user.js";
+export { asUser, checkUser, expendable, type Program } from "./user.js";
 export { cronMatches, fieldsOf, isDue, lastDue, nextDue, parseCron } from "./cron.js";
 export { Findings, parseReports } from "./findings.js";

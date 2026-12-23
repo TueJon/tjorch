@@ -31,6 +31,9 @@ Everything goes through agentdock's own command:
 - `--with` attaches docks, with their MCP servers. agentdock can do that for `claude` and `codex`; for other
   agents the brief says where the attached docks lie.
 - A dock another space attaches needs `attach` set to `read` or `full` (`dock link <id> <path> --attach full`).
+- Codex uses the hooks and settings in a dock's `.codex/` only once that directory is trusted. In a turn it says so in the
+  output (`Untrusted project-local configuration is disabled`, seen with 0.180.0) and goes on without them. Open the dock
+  once with Codex, as the user the agent runs as, and confirm.
 - The checkouts a task writes are TJorch's business and are named by their full path.
 - `AGENTDOCK_REGISTRY` is passed on to every agent. For other variables of agentdock, such as
   `AGENTDOCK_STATE_DIR`, add `passEnv = ["AGENTDOCK_*"]` to `config.toml`.

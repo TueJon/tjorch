@@ -7,14 +7,14 @@ import { agentdock } from "@tjorch/agentdock";
 import { person, type EndTurn, type Task } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
+import { restoreEnvironment } from "./environment.js";
 
 const jo = person("jo");
-const saved = { ...process.env };
 let server: Running | undefined;
 afterEach(async () => {
   await server?.close();
   server = undefined;
-  process.env = { ...saved };
+  restoreEnvironment();
 });
 const git = (dir: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, encoding: "utf8", stdio: "pipe" }).trim();
 

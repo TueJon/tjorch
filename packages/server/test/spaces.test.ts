@@ -29,9 +29,10 @@ async function start(options: Partial<ServeOptions> = {}) {
 async function followed(address: string) {
   const heard = { text: "", ended: false };
   const res = await fetch(address, { headers: { "x-login": "kim", accept: "text/event-stream" } });
+  const ended = () => (heard.ended = true); // the server may also cut the connection off
   void (async () => {
     for await (const chunk of res.body!) heard.text += Buffer.from(chunk).toString();
-  })().finally(() => (heard.ended = true));
+  })().then(ended, ended);
   return heard;
 }
 
