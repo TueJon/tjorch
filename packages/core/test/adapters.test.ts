@@ -237,7 +237,7 @@ describe("opencode adapter", () => {
     ]);
     expect(parser.nativeId).toBe("ses_d5c4");
     expect(entries.filter((e) => e.type !== "usage")).toEqual([
-      { type: "text", text: "trying again: Can't reach opencode.ai.", stream: "stderr" },
+      { type: "error", text: "trying again: Can't reach opencode.ai." },
       { type: "patch", files: [{ path: "note.txt", change: "write" }] },
       { type: "tool", name: "shell", input: { command: "cat missing.txt" }, output: "cat: missing.txt: No such file or directory\n", ok: false },
       { type: "text", text: "done" },

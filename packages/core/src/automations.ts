@@ -375,7 +375,10 @@ export class Automations {
       if (event) return this.finish(a, runId, by, "task", { event });
       // Without a probe nothing tells one run's work from the next one's. A run while the last task is still at work would only pile up.
       const last = this.engine.one("select id from tasks where automation_id = ? and run_id is not null and finished_at is null limit 1", a.id);
-      if (last) return this.finish(a, runId, by, "skipped", { output: `task ${last.id} of an earlier run is not finished yet` });
+      if (last) {
+        const wait = this.engine.activeWait(last.id as number);
+        return this.finish(a, runId, by, "skipped", { output: `task ${last.id} of an earlier run is not finished yet${wait ? `; it waits for ${wait.sentence}` : ""}` });
+      }
       return this.finish(a, runId, by, "task", {});
     }
     const probe = await this.probe(a, event);
@@ -387,6 +390,12 @@ export class Automations {
       return this.finish(a, runId, by, "error", { output: (err as Error).message });
     }
     return this.finish(a, runId, by, "quiet", { reports, event });
+  }
+
+  /** How many of its latest runs were left out, one after the other. */
+  private leftOut(id: number): number {
+    const last = this.engine.all("select outcome from automation_runs where automation_id = ? and outcome not in ('running', 'due') order by id desc limit 3", id);
+    return last.findIndex((r) => r.outcome !== "skipped") === -1 ? last.length : 0;
   }
 
   /** Runs the probe without a shell, in the entry dock, with the payload of an event in `TJORCH_EVENT`. Never rejects. */
@@ -424,10 +433,16 @@ export class Automations {
       }
       const previous = engine.one("select outcome from automation_runs where automation_id = ? and outcome not in ('skipped', 'missed', 'running', 'due') order by id desc limit 1", a.id);
       engine.run("update automation_runs set outcome = ?, reported = ?, output = ? where id = ?", outcome, r.reports?.length ?? null, output, runId);
+      const fail = (text: string) => {
+        engine.run("update automations set error = ? where id = ?", JSON.stringify({ since: engine.stamp(), text }), a.id);
+        engine.emit(null, null, TJORCH, "automation.error", { automationId: a.id, space: a.space, title: a.title, text });
+      };
       if (outcome === "error" && previous?.outcome === "error" && a.error === null) {
         // Once is a hiccup and stays in the history. Twice in a row is a broken automation, and a person hears of it.
-        engine.run("update automations set error = ? where id = ?", JSON.stringify({ since: engine.stamp(), text: output ?? "" }), a.id);
-        engine.emit(null, null, TJORCH, "automation.error", { automationId: a.id, space: a.space, title: a.title, text: output ?? "" });
+        fail(output ?? "");
+      } else if (outcome === "skipped" && a.error === null && this.leftOut(a.id) >= 3) {
+        // It may be right each time, and still nobody has looked for days because of one forgotten question.
+        fail(`left out three times in a row: ${output}`);
       } else if (outcome !== "error" && outcome !== "skipped" && a.error !== null) {
         engine.run("update automations set error = null where id = ?", a.id);
       }

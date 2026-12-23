@@ -410,9 +410,26 @@ describe("overlapping runs", () => {
     await after(1);
     expect(engine.listTasks()).toHaveLength(1);
     expect(automations.runs(a.id, { limit: 1 }).items).toMatchObject([{ outcome: "skipped", output: "task 1 of an earlier run is not finished yet" }]);
+    expect(automations.get(a.id).error).toBeNull();
     turn(1, { kind: "done", result: "build is green again" });
     await after(1);
     expect(engine.listTasks()).toHaveLength(2);
+  });
+
+  it("left out three times in a row are reported once, with what they wait for", async () => {
+    const { engine, automations, daily, after, turn, events } = setup();
+    const a = automations.create({ ...daily, schedule: "* * * * *" }, jo);
+    await after(1);
+    turn(1, { kind: "ask", decision: { title: "Which build?", background: "Why now." } });
+    const reported = () => events.filter((e) => e.kind === "automation.error").length;
+    await after(1), await after(1);
+    expect(reported()).toBe(0);
+    await after(1), await after(1);
+    expect(reported()).toBe(1);
+    expect(automations.get(a.id).error!.text).toMatch(/^left out three times in a row: task 1 of an earlier run is not finished yet; it waits for .*Which build\?/);
+    engine.close(1, null, jo);
+    await after(1);
+    expect(automations.get(a.id).error).toBeNull();
   });
 });
 

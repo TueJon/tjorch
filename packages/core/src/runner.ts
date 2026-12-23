@@ -58,7 +58,9 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
   const log = ctx.log ?? (() => {});
   const recorder = new Recorder(turn.id, ctx.outputFile, ctx.hub);
   const startedAt = Date.now();
-  let lastOutput = startedAt;
+  /** When it last did something. Trying the provider again and again is not that. */
+  let lastSign = startedAt;
+  let errorsSince = 0;
   let lastLine = "";
   let lastError = "";
   let warned = false;
@@ -92,17 +94,20 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
       log(`turn ${turn.id} cannot be settled yet: ${why}`);
     },
     onLine(line, stream) {
-      lastOutput = Date.now();
       if (line.trim()) lastLine = line.trim();
+      let sign = !(parser.logsApart && stream === "stderr");
       try {
-        for (const entry of parser.line(line, stream)) {
-          if (entry.type === "error") lastError = entry.text;
+        const entries = parser.line(line, stream);
+        for (const entry of entries) {
+          if (entry.type === "error") (errorsSince++, (lastError = entry.text));
           recorder.write(entry);
         }
+        if (entries.length && entries.every((e) => e.type === "error")) sign = false;
       } catch (err) {
         recorder.write({ type: "text", text: line.slice(0, 2000), stream: "stderr" });
         log(`turn ${turn.id}: a line of the agent could not be read: ${(err as Error).message}`);
       }
+      if (sign) (lastSign = Date.now()), (errorsSince = 0);
       report();
       if (parser.over && !leaving) {
         // It has nothing left to say. One that does not leave by itself is shown out; its work is done.
@@ -124,10 +129,11 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
   const timeout = (limits.timeoutMinutes ?? 24 * 60) * MINUTE;
   const watch = setInterval(
     () => {
-      const silent = Date.now() - lastOutput;
+      const silent = Date.now() - lastSign;
       if (Date.now() - startedAt >= timeout) interrupt({ exit: "failed", why: `timed out after ${timeout / MINUTE} minutes`, failure: { kind: "timeout" } });
+      else if (silent >= stopAfter && errorsSince > 1) interrupt({ exit: "failed", why: `nothing but errors for ${stopAfter / MINUTE} minutes: ${lastError.slice(0, 300)}`, failure: { kind: "transient" } });
       else if (silent >= stopAfter) interrupt({ exit: "failed", why: `the agent printed nothing for ${stopAfter / MINUTE} minutes`, failure: { kind: "silence" } });
-      if (silent >= warnAfter !== warned) attempt(() => engine.noteSilence(turn.id, new Date(lastOutput).toISOString(), (warned = silent >= warnAfter)));
+      if (silent >= warnAfter !== warned) attempt(() => engine.noteSilence(turn.id, new Date(lastSign).toISOString(), (warned = silent >= warnAfter)));
       attempt(() => parser.refresh?.());
       report();
     },

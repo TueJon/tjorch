@@ -20,6 +20,7 @@ const AUTH_REQUIRED = -32000;
 const NOT_FOUND = -32601;
 
 class Conversation implements OutputParser {
+  readonly logsApart = true;
   nativeId: string | null = null;
   /**
    * Never known. The `usage` some agents add to their answer is, by the protocol's own account of it, the tokens of

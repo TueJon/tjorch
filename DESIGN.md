@@ -67,6 +67,7 @@ process has exited cleanly. A `done` or `stuck` is set aside when a message arri
 | passing trouble at the provider | continues after 1, 5 and 15 minutes |
 | killed from outside, or the server crashed | continues at once; one time |
 | the server was stopped on purpose | continues at the next start, however often |
+| nothing but errors for 30 minutes | as passing trouble at the provider |
 | error exit, 30 minutes of silence, 24 hours of running time, stopped by a person | a person, with the reason and what the agent had chosen |
 
 The limits count since the last clean turn. To continue by itself a task needs a session the CLI can resume,
@@ -304,7 +305,8 @@ none is left out.
 On a schedule each minute is served once, also across restarts and when clocks change: which runs are due is
 stored together with how far the clock has been read. A run missed while the server was down is made up for
 within `catchUpMinutes` and recorded as missed after that, so that nobody takes silence for "all is well". One
-that was cut off happens once more.
+that was cut off happens once more. Without a probe a run is left out while the task of the one before is unfinished;
+three left out in a row are reported like a failure, with what that task waits for.
 
 A **probe** is a program that runs first and prints one JSON line per finding, `{key, title, body}`. tjorch
 keeps the memory: one task per key; nothing new while that task is at work and for `remindAfterHours` after

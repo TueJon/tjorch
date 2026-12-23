@@ -37,6 +37,7 @@ const REFUSED = /refresh token|401 unauthorized|402 payment required/i;
 const TRANSIENT = /stream disconnected|at capacity|high demand|exceeded retry limit|error sending request|unexpected status 5\d\d/i;
 
 class CodexParser implements OutputParser {
+  readonly logsApart = true;
   nativeId: string | null = null;
   quotas: Quota[] = [];
   credits: Credits | null = null;

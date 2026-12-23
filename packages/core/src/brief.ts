@@ -19,7 +19,7 @@ Your reader knows nothing about this task and has many others. Write questions, 
 
 Whoever continues may start without your memory: \`ask\`, \`wait\` and \`stuck\` need \`--notes "<what is done, what is left>"\`, or \`tjorch turn checkpoint "<notes>"\` before, which does not end the turn. Save one before long steps.
 
-\`tjorch task new "<goal>" --title "<what it is about>"\` creates a child task. Being blocked by a task or a check is a wait, not a question. Times: ISO 8601 or \`+30m\`.`;
+\`tjorch task new "<goal>" --title "<what it is about>"\` creates a child task. Being blocked by a task or a check is a wait, not a question. Everything you start ends with your turn: what must go on belongs into a service, then wait for it with a check. Times: ISO 8601 or \`+30m\`.`;
 
 const RESUMED = "## How to end this turn\nAs before: exactly one `tjorch turn` command (`tjorch turn --help` lists them), then stop.";
 

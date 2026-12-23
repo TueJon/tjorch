@@ -26,6 +26,7 @@ const QUOTA = /^provider\.(quota|[a-z-]+-limit)$/;
 const TRANSIENT = /^provider\.(rate-limit|transport|timeout|internal)$/;
 
 class OpencodeParser implements OutputParser {
+  readonly logsApart = true;
   nativeId: string | null = null;
   usage: Usage | null = null;
   failure: Failure | undefined;
@@ -43,7 +44,7 @@ class OpencodeParser implements OutputParser {
         this.failure = undefined;
         return this.step(event.part?.tokens, event.sessionID === this.nativeId);
       case "retry":
-        return [{ type: "text", text: `trying again: ${event.error?.message ?? "the provider did not answer"}`, stream: "stderr" }];
+        return [{ type: "error", text: `trying again: ${event.error?.message ?? "the provider did not answer"}` }];
       case "error": {
         const { type = "", status = 0, message } = event.error ?? {};
         if (TRANSIENT.test(type) || status >= 500) this.failure = { kind: "transient" };

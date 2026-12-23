@@ -27,6 +27,7 @@ export const claudeAdapter: AgentAdapter = {
 };
 
 class ClaudeParser implements OutputParser {
+  readonly logsApart = true;
   nativeId: string | null = null;
   quotas: Quota[] = [];
   failure: Failure | undefined;
@@ -60,6 +61,8 @@ class ClaudeParser implements OutputParser {
       }
       case "user":
         return this.content(msg.message?.content);
+      case "system":
+        return msg.subtype === "api_retry" ? [{ type: "error", text: `trying again: ${msg.error ?? "the provider did not answer"}${msg.error_status ? ` (HTTP ${msg.error_status})` : ""}` }] : [];
       case "rate_limit_event":
         this.rateLimit(msg.rate_limit_info);
         return [];
