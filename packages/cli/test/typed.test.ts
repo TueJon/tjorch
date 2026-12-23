@@ -1,10 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { person } from "@tjorch/core";
 import { serve, type Running } from "@tjorch/server";
 import { directoryDocks } from "../../core/test/docks.js";
@@ -88,5 +88,44 @@ describe("what is typed", () => {
     expect(await inTurn("ask", "Merge?", "--notes", "n")).toContain('expected --background "<what this is about and why it comes now>"');
     expect(await ask("--check", "git:commit")).toContain("`turn ask` takes no --check");
     expect(server.engine.getTurn(turn.id).ending).toBeNull();
+  });
+
+  it("is never dropped in silence by the commands of one word either, and a wrong value is named", async () => {
+    server.engine.createTask({ goal: "g", agent: "a", writes: [] }, person("jo"));
+    for (const [typed, said] of [
+      ["status extra --bogus", "Unknown option '--bogus'"],
+      ["status extra", 'do not know what to do with "extra"'],
+      ["locks --follow", "`tjorch locks` takes no --follow"],
+      ["pause for a while", 'do not know what to do with "a"'],
+      ["events --after abc", '--after needs a whole number, not "abc"'],
+      ["events --follow --after 1.5", '--after needs a whole number, not "1.5"'],
+      ["events --task x", "expected a task id"],
+      ["events --after 999", "the last event is "],
+      ["task list --state finished", 'there is no state "finished"; there are queued, running, waiting, done, closed'],
+      [`task attach 1 ${home}`, `"${home}" is not a file; only files can be attached`],
+      ["task attach 1 nothing.txt", 'there is no file "nothing.txt"'],
+    ] as const) expect([typed, await tjorch(...typed.split(" "))]).toEqual([typed, expect.stringContaining(said)]);
+    expect(await tjorch("status")).not.toContain("PAUSED");
+    expect(await tjorch("search", "g", "h", "--finished")).toBe("nothing found\n");
+  });
+});
+
+describe("tjorch events --follow", () => {
+  it("shows only the task that was asked for, and goes on from now when the server knows less than it has seen", async () => {
+    const { engine } = server;
+    const [one, two] = ["one", "two"].map((goal) => engine.createTask({ goal, agent: "a", writes: [] }, person("jo")));
+    const child = spawn(bin, ["events", "--follow", "--task", String(two!.id), "--after", "99999"], { env: { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TURN: "" } });
+    try {
+      let text = "";
+      for (const from of [child.stdout, child.stderr]) from.on("data", (data: Buffer) => (text += data));
+      await vi.waitUntil(() => text.includes("from here on"), { timeout: 5000 });
+      await vi.waitUntil(() => {
+        for (const task of [one!, two!]) engine.message(task.id, `for ${task.goal}`, person("jo"));
+        return text.includes("for two");
+      }, { timeout: 5000 });
+      expect(text).not.toContain("for one");
+    } finally {
+      child.kill();
+    }
   });
 });

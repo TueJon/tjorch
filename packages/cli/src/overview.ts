@@ -1,16 +1,25 @@
-import { parseArgs } from "node:util";
-import type { Actor } from "@tjorch/client";
+import { TjorchError, type TaskEvent } from "@tjorch/client";
 import { stringify } from "smol-toml";
 import { describeActor } from "@tjorch/core";
 import { describeLock } from "./print.js";
 import { quotasCommand, usageCommand } from "./usage.js";
-import { AGENT_ONLY, client, inTurn, needText, out, UsageError } from "./context.js";
+import { AGENT_ONLY, client, inTurn, needCount, needId, needText, out, readOptions, UsageError } from "./context.js";
 
 export const OVERVIEW = ["agents", "waits", "locks", "worktrees", "docks", "status", "usage", "quotas", "events", "release", "pause", "unpause", "search", "references"];
 
 /** Commands of one word: what is going on, all in all. */
 export async function overviewCommand(command: string, args: string[]): Promise<number> {
   if (inTurn()) throw new UsageError(`${AGENT_ONLY}; "${command}" is for a person`);
+  if (command === "usage") return usageCommand(args);
+  if (command === "quotas") return quotasCommand(args);
+  const { values, positionals } = readOptions(
+    "tjorch",
+    command,
+    args,
+    { finished: { type: "boolean" }, follow: { type: "boolean" }, after: { type: "string" }, task: { type: "string" } },
+    { waits: [0], locks: [0], worktrees: [0], docks: [0], status: [0], references: [0], agents: [1], pause: [1], unpause: [1], release: [1], search: [Infinity, "finished"], events: [0, "follow", "after", "task"] },
+  );
+  const [first] = positionals;
   const api = client();
   switch (command) {
     case "waits": {
@@ -51,13 +60,9 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       out(`plugins:   ${s.plugins.join(", ") || "(none)"}`);
       return 0;
     }
-    case "usage":
-      return usageCommand(args);
-    case "quotas":
-      return quotasCommand(args);
     case "agents": {
-      if (args[0]) {
-        const { models } = await api.agentModels(args[0]);
+      if (first) {
+        const { models } = await api.agentModels(first);
         for (const model of models) out(model);
         return 0;
       }
@@ -69,8 +74,7 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       return 0;
     }
     case "search": {
-      const finished = args.includes("--finished");
-      const { items } = await api.search(needText(args.filter((arg) => arg !== "--finished").join(" "), "what to search for"), { finished });
+      const { items } = await api.search(needText(positionals.join(" "), "what to search for"), { finished: values.finished });
       if (!items.length) out("nothing found");
       for (const hit of items) out(`${hit.kind} ${hit.id}${hit.state ? ` (${hit.state})` : ""}: ${hit.title}\n    ${hit.excerpt.replaceAll("\n", " ")}`);
       return 0;
@@ -82,27 +86,41 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       return 0;
     }
     case "pause":
-      await api.pause(needText(args[0], "the reason"));
+      await api.pause(needText(first, "the reason"));
       out("paused: running turns go on, no new one starts until `tjorch unpause`");
       return 0;
     case "release": {
-      const { account } = await api.releaseAccount(needText(args[0], "the name of an account"));
+      const { account } = await api.releaseAccount(needText(first, "the name of an account"));
       out(`turns start on the account ${account.name} again`);
       return 0;
     }
     case "unpause":
-      await api.unpause(args[0]);
+      await api.unpause(first);
       out("turns start again");
       return 0;
     case "events": {
-      const { values } = parseArgs({ args, options: { follow: { type: "boolean" }, after: { type: "string" }, task: { type: "string" } } });
-      const print = (e: { id: number; at: string; taskId: number | null; kind: string; actor: Actor; payload: unknown }) => out(`${e.id}  ${e.at}  ${e.taskId === null ? "-" : "task " + e.taskId}  ${e.kind}  ${describeActor(e.actor)}  ${JSON.stringify(e.payload)}`);
-      const after = values.after === undefined ? undefined : Number(values.after);
-      if (values.follow) for await (const event of api.followEvents(after)) print(event);
-      else for (const event of (await api.events({ after, task: values.task ? Number(values.task) : undefined })).events) print(event);
+      const after = needCount(values.after, "after");
+      const task = values.task === undefined ? undefined : needId(values.task);
+      if (values.follow) return followEvents(after, task);
+      for (const event of (await api.events({ after, task })).events) print(event);
       return 0;
     }
     default:
       return 2;
+  }
+}
+
+const print = (e: TaskEvent) => out(`${e.id}  ${e.at}  ${e.taskId === null ? "-" : "task " + e.taskId}  ${e.kind}  ${describeActor(e.actor)}  ${JSON.stringify(e.payload)}`);
+
+/** Prints events until it is interrupted, also across a restart of the server. */
+async function followEvents(after: number | undefined, task: number | undefined): Promise<never> {
+  for (;;) {
+    try {
+      for await (const event of client().followEvents(after)) if (task === undefined || event.taskId === task) print(event);
+    } catch (err) {
+      if (!(err instanceof TjorchError && err.code === "cursor_ahead")) throw err;
+      process.stderr.write(`${err.message}\nfrom here on: what happens now\n`);
+      after = undefined;
+    }
   }
 }

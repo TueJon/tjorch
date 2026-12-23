@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
@@ -127,7 +127,7 @@ export function readArgs(pairs: string[] = []): Record<string, unknown> {
 
 /** A file as attachments are sent. */
 export function readFile(path: string): NewAttachment {
-  if (!existsSync(path)) throw new UsageError(`there is no file "${path}"`);
+  if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new UsageError(existsSync(path) ? `"${path}" is not a file; only files can be attached` : `there is no file "${path}"`);
   const types: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown", ".json": "application/json" };
   return { name: basename(path), mediaType: types[extname(path).toLowerCase()], data: readFileSync(path).toString("base64") };
 }
