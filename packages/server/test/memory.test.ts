@@ -1,5 +1,6 @@
 // The memory of the server: how it is counted, when operators are warned, and what they are told after an end for lack of it.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,5 +131,21 @@ describe("operators", () => {
       quiet.begin();
       expect([quiet.warnings, existsSync(join(other.dir, "ended.json"))]).toEqual([[], false]);
     }
+  });
+
+  it("are told so by a script that starts the server in a container: it passes on how the server ended and what stops it, and says nothing about any other end", async () => {
+    const script = join(import.meta.dirname, "../../../contrib/ended-for-memory");
+    const TJORCH_HOME = folder();
+    const env = { ...process.env, TJORCH_HOME };
+    const ended = (command: string) => spawnSync(script, ["sh", "-c", command], { env }).status;
+    // Killed, but not for lack of memory: 128 and the number of the signal.
+    expect([ended("exit 0"), ended("exit 3"), ended("kill -9 $$")]).toEqual([0, 3, 137]);
+    const run = spawn(script, ["sh", "-c", "trap 'sleep 0.2; exit 5' TERM; echo ready; while :; do sleep 0.05; done"], { env, stdio: ["ignore", "pipe", "ignore"] });
+    await once(run.stdout, "data");
+    run.kill("SIGTERM");
+    expect(await once(run, "exit")).toEqual([5, null]);
+    // As systemd calls it.
+    expect(spawnSync(script, { env: { ...env, EXIT_STATUS: "KILL" } }).status).toBe(0);
+    expect(existsSync(join(TJORCH_HOME, "ended-for-memory"))).toBe(false);
   });
 });
