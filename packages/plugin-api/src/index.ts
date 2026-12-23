@@ -140,6 +140,14 @@ export interface TaskCommands {
   /** Changes an open decision, e.g. when what it was about has moved on. */
   reviseDecision(id: number, patch: Partial<DecisionInput> & { person?: string }): Decision;
   resume(id: number): Task;
+  /** Gives the task to another agent or model, from its next turn on, which then starts with an empty context and the saved notes. */
+  assign(id: number, to: { agent?: string; model?: string | null }): Task;
+  /**
+   * Lets the task begin anew with an empty context and the saved notes. A plugin may do so by itself for a task whose
+   * last turn failed (event `turn.ended` with the exit `failed`), so that it can go on with another agent; for any
+   * other that waits for a person only in the name of one.
+   */
+  restart(id: number): Task;
   stop(id: number): Task;
   reopen(id: number, instructions: string): Task;
   setUrgent(id: number, urgent: boolean): Task;

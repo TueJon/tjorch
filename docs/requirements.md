@@ -74,7 +74,7 @@ that every test named here exists.
 | 95 | A turn's token ends with the turn, whichever way it ends | **Yes** `lifecycle › only from the running turn with its token` |
 | 96 | A session that cannot be resumed is tried once more with an empty context | **No**: the failure goes to a person, who can restart the task in one step `accounts › begins again with an empty context and the notes` |
 | 97 | A session never continues under another agent, account or model | **Yes**, except on accounts that share their sessions, if the configuration says so `accounts › only on the account and with the model it began with` `several-accounts › if they share them` `sessions › with another adapter` |
-| 98 | Changing the provider after a failure starts one turn, not two | **No**: there is no automatic change of provider; see 41 |
+| 98 | Changing the provider after a failure starts one turn, not two | **Yes**, where a plugin does it: `assign` and `restart` lead to one turn; see 41 `plugins › can give a task whose turn failed to another agent` |
 | 99 | A deployment knows how many turns it would interrupt | **Differently**: it need not wait. A planned stop hands every turn on to the next server `sessions › two deployments in one long turn are nobody's fault`. The status names the running turns |
 | 100 | A task that does not start says why | **Yes** `accounts › the task says what it waits for` `dispatcher › runs what does not get in each other's way` |
 
@@ -108,7 +108,7 @@ that every test named here exists.
 | 38 | A budget is refilled only by something the task cannot do itself | **Yes** `sessions › is refilled only by a person` |
 | 39 | Looking again and again by ending turns is not waiting | **Yes**: the server looks `checks › polls once per condition and interval, without starting an agent` |
 | 40 | No retry against a spent quota | **Yes** `sessions › the account is held until it starts anew` `several-accounts › used up let the task wait` `accounts › the short one starting anew does not open the long one`; the same for an account whose login or bill is refused `several-accounts › costs one turn, not one per task` |
-| 41 | A failure moves work to another provider only when it is proven to be the provider's | **Yes** between the accounts of an agent `several-accounts › follow each other when a quota is used up`; the core never changes the agent by itself. A plugin can choose otherwise `accounts › names the account and its environment` |
+| 41 | A failure moves work to another provider only when it is proven to be the provider's | **Yes** between the accounts of an agent `several-accounts › follow each other when a quota is used up`; the core never changes the agent by itself. A plugin can choose the account, and give a task whose turn failed to another agent `accounts › names the account and its environment` `plugins › can give a task whose turn failed to another agent` |
 | 42 | Alternating kinds of failure do not reset each other's count | **Yes**: each kind counts since the last clean turn `sessions › may resume alone again after a clean turn` |
 | 43 | A recovery step happens now or not at all | **Differently**: a retry is a wait with a stored time that everybody sees `sessions › after 1, 5 and 15 minutes` |
 | 44 | A restart does not reset the time of a retry | **Yes**: the time is stored with the wait, or with the account `several-accounts › over a restart` |

@@ -32,6 +32,10 @@ function plugin(id: string, body: string, manifest: object = {}, folder = join(t
 const CHECK = 'api.checks.register("ready", { poll: async () => ({ done: true }) });';
 const one = async (api: TjorchClient, id: string) => (await api.plugins()).plugins.find((p) => p.id === id);
 
+async function until(condition: () => boolean, what: string): Promise<void> {
+  for (const end = Date.now() + 10_000; !condition(); await new Promise((r) => setTimeout(r, 15))) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+}
+
 describe("a plugin", () => {
   it("runs once the operator has added it, also after a restart, from a copy that is the server's own", async () => {
     const { api, dataDir, engine } = await start();
@@ -128,6 +132,30 @@ describe("a plugin", () => {
 });
 
 describe("a broken plugin", () => {
+  it("can give a task whose turn failed to another agent, and one that waits for a person to nobody", async () => {
+    const root = temp("fallback");
+    const agent = (name: string, script: string) => (writeFileSync(join(root, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 }), { command: join(root, name) });
+    const { api, engine } = await start({ agents: { first: agent("first", "echo 'model not found' >&2; exit 1"), second: agent("second", "exit 0") }, defaultAgent: "first" });
+    const refused = join(root, "refused");
+    await api.addPlugin(plugin("fallback", `
+      const { appendFileSync } = await import("node:fs");
+      api.onEvent(({ kind, taskId, payload }) => {
+        if (kind === "turn.ended" && payload.exit === "failed") {
+          try { api.tasks.assign(taskId, { agent: "third" }); } catch (err) { appendFileSync(${JSON.stringify(refused)}, err.message + "\\n"); }
+          api.tasks.assign(taskId, { agent: "second" });
+          api.tasks.restart(taskId);
+        }
+        if (kind === "task.waiting" && payload.reason.includes("without choosing")) {
+          try { api.tasks.restart(taskId); } catch (err) { appendFileSync(${JSON.stringify(refused)}, err.message + "\\n"); }
+        }
+      });`, { provides: ["events"] }));
+    const { task } = await api.createTask({ goal: "look", writes: [] });
+    await until(() => engine.getTask(task.id).state === "waiting" && engine.listTurns(task.id).length === 3, "the second agent to end without an ending, twice");
+    await server!.plugins.idle();
+    expect(engine.listTurns(task.id).map((t) => [t.agent, t.exit])).toEqual([["first", "failed"], ["second", "ok"], ["second", "ok"]]);
+    expect(readFileSync(refused, "utf8")).toMatch(/^no agent named "third"; configured: first, second\nonly a person can restart a task that waits for a person/);
+  });
+
   it("is switched off with the reason, and the server and the others run", async () => {
     const dataDir = temp("data");
     writeFileSync(join(dataDir, "nonsense.mjs"), "export default {");

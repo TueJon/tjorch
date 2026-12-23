@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AccountResponse, Actor, Automation, InstructionsResponse, NewTask, PluginsResponse, SearchHit, Space, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
-import { accountsOf, adapterOf, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, readEntries, renderBrief, usageReport, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
+import { accountsOf, checkAgent, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, readEntries, renderBrief, usageReport, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
@@ -94,13 +94,6 @@ export function createApi(options: ApiOptions): Server {
     if (engine.currentSession(session.taskId)?.id !== session.id) throw new CommandError("invalid_state", `session ${sessionId} is no longer the current session of task ${session.taskId}`);
     return engine.getTask(session.taskId);
   };
-  /** Refuses an agent nobody configured, and a model for an agent that cannot be told one. */
-  const checkAgent = (agent: string, model?: string | null) => {
-    const config = options.agents[agent];
-    if (!config) throw new CommandError("invalid_input", `no agent named "${agent}"; configured: ${Object.keys(options.agents).join(", ") || "none"}`);
-    if (model && !adapterOf(config)?.models) throw new CommandError("invalid_input", `the agent "${agent}" cannot be told which model to use`);
-  };
-
   // ---- the server
   const running = (account: string) => options.dispatcher().running(account);
   /** The configured agents and those of plugins, each with the accounts it runs on. */
@@ -143,7 +136,7 @@ export function createApi(options: ApiOptions): Server {
   route("GET", "/search", (r) => lists.search({ text: text(r, "q") ?? "", kind: text(r, "kind") as SearchHit["kind"], person: person(r), spaces: seen(r), finished: r.query.get("finished") === "true" }, paging(r)));
 
   // ---- spaces and docks
-  const checkSpaceAgent = (space: Space) => (space.agent !== null && checkAgent(space.agent, space.model), { space });
+  const checkSpaceAgent = (space: Space) => (space.agent !== null && checkAgent(options.agents, space.agent, space.model), { space });
   route("GET", "/spaces", ({ by }) => ({ spaces: spaces.list(by) }));
   route("POST", "/spaces", ({ body, by }) => checkSpaceAgent(spaces.create(body, by)));
   route("GET", "/spaces/:name", (r) => ({ space: spaces.seenBy(r.by, r.params.name!) }));
@@ -198,7 +191,7 @@ export function createApi(options: ApiOptions): Server {
     // Only what a caller may say; which run of an automation a task belongs to is not among it.
     const { goal, agent, model, space, docks, writes, title, parentId, urgent, budget, project, person } = body as NewTask;
     const task = engine.createTask({ goal, agent, model, space, docks, writes, title, parentId, urgent, budget, project, person }, by);
-    checkAgent(task.agent, task.model); // which one it is follows from the space; a refusal takes the task back
+    checkAgent(options.agents, task.agent, task.model); // which one it is follows from the space; a refusal takes the task back
     return answer(task.id);
   });
   route("GET", "/tasks/:id", (r) => detail(id(r)));
@@ -237,8 +230,8 @@ export function createApi(options: ApiOptions): Server {
       reopen: () => engine.reopen(id(r), String(body.instructions ?? ""), by),
       urgent: () => engine.setUrgent(id(r), body.urgent !== false, by),
       assign: () => {
-        checkAgent(body.agent ?? engine.getTask(id(r)).agent, body.model);
-        engine.assign(id(r), { agent: body.agent, model: body.model }, by);
+        const task = engine.assign(id(r), { agent: body.agent, model: body.model }, by);
+        checkAgent(options.agents, task.agent, task.model); // a refusal takes it back
       },
     };
     if (!Object.hasOwn(commands, r.params.command!)) throw new CommandError("not_found", `unknown task command "${r.params.command}"`);
@@ -314,7 +307,7 @@ export function createApi(options: ApiOptions): Server {
   const withSecret = (automation: Automation) => ({ ...automations.detail(automation.id), ...(automation.webhook ? { secret: automations.secretOf(automation.id)! } : {}) });
   /** What an automation names has to be here. A refusal takes the change back. */
   const checked = (automation: Automation) => {
-    checkAgent(automation.agent);
+    checkAgent(options.agents, automation.agent);
     const plugin = automation.event?.split(":")[0];
     if (plugin !== undefined && !options.plugins.names.includes(plugin)) throw new CommandError("invalid_input", `there is no plugin "${plugin}" here that could send the event "${automation.event}"; there are: ${options.plugins.names.join(", ") || "none"}`);
     return automation;
@@ -429,7 +422,7 @@ export function createApi(options: ApiOptions): Server {
   turn("tasks", (r) => {
     const { goal, title, agent, model, space, docks, writes, urgent } = (r.body.task ?? {}) as NewTask;
     const parent = engine.getTask(own(r).taskId).agent;
-    if (agent || model) checkAgent(agent ?? parent, model);
+    if (agent || model) checkAgent(options.agents, agent ?? parent, model);
     // Or an agent that is kept from the server's files would ask one that is not to read them.
     const { user } = options.agents[parent] ?? {};
     if (user && options.agents[agent ?? parent]!.user !== user) throw new CommandError("forbidden", `this agent runs as the user "${user}"; its child tasks need an agent that does so too`);

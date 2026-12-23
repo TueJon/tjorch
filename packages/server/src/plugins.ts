@@ -2,18 +2,24 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { adapterOf, CommandError, person, service, TJORCH, within, type Accounts, type AgentConfig, type Automations, type Checks, type Engine } from "@tjorch/core";
-import { PLUGIN_API_VERSION, type Actor, type OfferedPlugin, type PersonCommands, type PluginApi, type PluginManifest, type PluginPart, type PluginState, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
+import { adapterOf, checkAgent, CommandError, person, service, TJORCH, within, type Accounts, type AgentConfig, type Automations, type Checks, type Engine } from "@tjorch/core";
+import { PLUGIN_API_VERSION, type Actor, type OfferedPlugin, type PersonCommands, type PluginApi, type PluginManifest, type PluginPart, type PluginState, type Task, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
 import type { Authentication } from "./identity.js";
 import { copyFolder, digestOf, foldersIn, MANIFEST, missing, readManifest, removeFolder } from "./manifest.js";
 
 /** The task commands a plugin gets, all done in the name of `by`. */
-const commands = (engine: Engine, by: Actor): PersonCommands => {
+const commands = (engine: Engine, agents: Record<string, AgentConfig>, by: Actor): PersonCommands => {
   // Whoever acts for a person sees what that person sees.
   const task = (id: number) => (engine.spaces.require(by, "tasks", id), id);
   const decision = (id: number) => (engine.spaces.require(by, "decisions", id), id);
+  /** Takes a change back that gives a task to an agent nobody configured. */
+  const known = (change: () => Task) => engine.tx(() => {
+    const changed = change();
+    checkAgent(agents, changed.agent, changed.model);
+    return changed;
+  });
   return {
-    create: (input) => engine.createTask(input, by),
+    create: (input) => known(() => engine.createTask(input, by)),
     get: (id) => engine.getTask(task(id)),
     list: (filter) => engine.listTasks(filter).filter((t) => engine.spaces.sees(by, t.space)),
     wait: (id) => engine.activeWait(task(id)),
@@ -23,6 +29,8 @@ const commands = (engine: Engine, by: Actor): PersonCommands => {
     releaseAccount: (account) => engine.holds.release(account, by),
     reviseDecision: (id, patch) => engine.decisions.revise(decision(id), patch, by),
     resume: (id) => engine.resume(task(id), by),
+    assign: (id, to) => known(() => engine.assign(task(id), to, by)),
+    restart: (id) => engine.restart(task(id), by),
     stop: (id) => engine.stop(task(id), by),
     reopen: (id, instructions) => engine.reopen(task(id), instructions, by),
     setUrgent: (id, urgent) => engine.setUrgent(task(id), urgent, by),
@@ -347,8 +355,8 @@ export class Plugins {
           undo.push(() => void delete agents[agentName]);
         },
       },
-      tasks: guarded(commands(engine, self)),
-      as: (id) => guarded(commands(engine, person(id))),
+      tasks: guarded(commands(engine, this.options.agents, self)),
+      as: (id) => guarded(commands(engine, this.options.agents, person(id))),
       identity: { register: (authenticate) => asLogin(() => authentication.register(authenticate)) },
       login: { register: (login) => asLogin(() => authentication.setProvider(login)) },
     };

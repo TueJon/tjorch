@@ -331,7 +331,8 @@ readable.
   verified. The server answers only to its own address and the configured `publicUrls`, and takes writes only from
   pages of these.
 - **Plugins** get every event in order from a cursor of their own, at least once; `once(key, …)` makes an
-  effect happen once. An event a plugin cannot handle is set aside after five tries and reported. They provide
+  effect happen once. A plugin may give a task to another agent, and restart one whose turn failed: a fallback is a
+  plugin of a few lines, not a rule of the core. An event a plugin cannot handle is set aside after five tries and reported. They provide
   checks, events for automations, agents, a login and the choice of accounts.
 - **A plugin is a folder with a manifest** and runs inside the server. So it runs only after an operator added it,
   from a copy whose digest is compared at every start; a dock can only offer one. Whatever goes wrong with it

@@ -325,7 +325,7 @@ export class Engine extends Records {
       if (finished(task)) throw new CommandError("invalid_state", `task is ${task.state}; reopen it`);
       const wait = this.activeWait(taskId);
       if (wait?.kind === "takeover") throw new CommandError("invalid_state", "the session is taken over; hand it back first");
-      if (wait && NEEDS_PERSON.includes(wait.kind)) this.requirePerson(by, "restart a task that waits for a person");
+      if (wait && NEEDS_PERSON.includes(wait.kind) && !this.waitsForFailure(wait)) this.requirePerson(by, "restart a task that waits for a person");
       this.run("update tasks set fresh_next = 1 where id = ?", taskId);
       if (task.state === "running") {
         if (this.intent(taskId)) throw new CommandError("invalid_state", "the task is already being taken over or closed");
@@ -339,6 +339,16 @@ export class Engine extends Records {
       this.emit(taskId, null, by, "task.restarted", {});
       return this.getTask(taskId);
     });
+  }
+
+  /**
+   * Whether a task waits for a person only because its turn failed. Nobody has decided or said anything there, so
+   * a program may try it once more, with another agent for instance. Its budgets still end that.
+   */
+  private waitsForFailure(wait: Wait): boolean {
+    const turn = this.lastTurn(wait.taskId);
+    if (wait.kind !== "person" || turn?.exit !== "failed") return false;
+    return this.one("select 1 from waits where task_id = ? and id < ? and created_at >= ?", wait.taskId, wait.id, turn.endedAt) === undefined;
   }
 
   /** Gives the task to another agent or model, from its next turn on, which then starts with an empty context. */
