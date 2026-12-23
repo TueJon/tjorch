@@ -12,6 +12,9 @@ Each answer begins with one word:
 - **Plugin**: not the core's business. It says which plugin would own it, and what the core gives it.
 - **No**: tjorch does not have what the requirement is about, or does not do it; with the reason.
 
+Beyond the single cases, `random.test.ts` drives everything together through random steps, with crashes and
+refused writes, and looks after each one whether the promises still hold.
+
 Tests are written as `file › title`. The files are `packages/*/test/<file>.test.ts`, without a leading
 `engine.`; a title may be shortened. `requirements.test.ts` checks that all 167 numbers are here and
 that every test named here exists.
@@ -30,7 +33,7 @@ that every test named here exists.
 | 8 | Kept output is limited, but all output counts as a sign of life | **Yes**: an entry keeps 8,000 characters of a tool's output `adapters › parses text, tools, patches` `runner › does not end a turn that keeps printing` |
 | 9 | Killed from outside is not the same as stopped or timed out | **Yes** `runner › tells a kill from outside from a stop and a timeout` |
 | 10 | Silence alone does not stop a turn | **Differently**: see 74, which replaced this |
-| 11 | No secrets of the operator in the agent's environment | **Yes**, by a list of what may pass `robust › get only the environment they are meant to get`. The operator token is a file the same OS user can read; the README says so |
+| 11 | No secrets of the operator in the agent's environment | **Yes**, by a list of what may pass `robust › get only the environment they are meant to get`. Agents with a `user` of their own cannot read the operator token either `user › cannot read the token, the database or the configuration` |
 | 12 | A turn's token works only while the turn runs, and only for its own task | **Yes** `lifecycle › only from the running turn with its token` `api › lets a turn token work on its own task and do nothing else` |
 | 74 | Silence warns after 15 minutes and ends the turn after 30 | **Yes** `runner › ends a turn that prints nothing for too long, and says so before` |
 | 75 | A stop that comes after the agent has finished does not fail the turn | **Differently**: whoever asked for the stop gets it, and what the agent had chosen is kept and named `lifecycle › even if the agent exits cleanly first` |
@@ -41,7 +44,7 @@ that every test named here exists.
 | 80 | Nothing sized by a text goes into the arguments, for any adapter | **Yes** `runner › never in the arguments`; the `{prompt}` of the generic adapter is an exception the configuration has to choose |
 | 81 | Success needs exit 0 and an explicit completion | **Yes**: the ending the agent chooses `lifecycle › gives one reminder turn` `lifecycle › hands a failed turn to a person` |
 | 82 | Tokens include cached ones; no report is "unknown", never 0 | **Yes** `sessions › as unknown, not as zero` `adapters › does not guess the usage` |
-| 83 | A restarted server finds and ends what the last one left running | **Yes**, by a marker stored before the start `runner › leaves a marker` `dispatcher › ends agents left by a crashed server` |
+| 83 | A restarted server finds and ends what the last one left running | **Yes**, by a marker stored before the start `runner › leaves a marker` `dispatcher › ends agents left by a crashed server`. If that is not certain, the turn stays open `dispatcher › is no reason to start beside an agent that may still be there` |
 | 84 | Codex runs on its standard service tier unless somebody chose otherwise | **No**: the arguments of an agent are configuration |
 | 85 | A resumed session may silently be a new one | **Yes**: the id the CLI reports counts `sessions › is the one that is continued and taken over from then on` |
 
@@ -61,7 +64,7 @@ that every test named here exists.
 | 22 | A failed write of a budget is not a free turn | **Yes**: the budget is computed from the stored turns, there is nothing to write `sessions › when its turns are used up` |
 | 86 | A stop during the start takes effect | **Yes** `dispatcher › whose turn was stopped while its command was being prepared` |
 | 87 | A turn number is never used twice | **Yes**: a unique index on task and number |
-| 88 | A full or refused account does not hold up others | **Yes** `accounts › other accounts go on` |
+| 88 | A full or refused account does not hold up others | **Yes** `accounts › other accounts go on` `dispatcher › whoever is refused an account leaves it to others` |
 | 89 | Work that goes on comes before new work | **Differently**: urgent first, then whoever has waited longest `sessions › starts urgent tasks first` |
 | 90 | All waiting messages reach the agent in one turn, in order | **Yes** `waits › have an id and a delivery state` |
 | 91 | Two messages keep the order they were accepted in | **Yes**: they are numbered in the transaction that accepts them |
@@ -104,7 +107,7 @@ that every test named here exists.
 | 37 | No task can keep itself busy without end | **Yes** `sessions › hands a task to a person when its turns are used up` |
 | 38 | A budget is refilled only by something the task cannot do itself | **Yes** `sessions › is refilled only by a person` |
 | 39 | Looking again and again by ending turns is not waiting | **Yes**: the server looks `checks › polls once per condition and interval, without starting an agent` |
-| 40 | No retry against a spent quota | **Yes** `sessions › wait for the quota to reset` `accounts › learn a spent quota from one turn` |
+| 40 | No retry against a spent quota | **Yes** `sessions › wait for the quota to reset` `accounts › the short one starting anew does not open the long one` |
 | 41 | A failure moves work to another provider only when it is proven to be the provider's | **Plugin**: one that chooses accounts; the core never changes the agent by itself `accounts › names the account and its environment` |
 | 42 | Alternating kinds of failure do not reset each other's count | **Yes**: each kind counts since the last clean turn `sessions › may resume alone again after a clean turn` |
 | 43 | A recovery step happens now or not at all | **Differently**: a retry is a wait with a stored time that everybody sees `sessions › after 1, 5 and 15 minutes` |
@@ -131,7 +134,7 @@ that every test named here exists.
 | 134 | A check wait is refused when it is already true or can never become true | **Differently**: a check nobody provides is refused; one that is already true wakes the task at the first look `checks › only on a check some plugin provides` |
 | 135 | Waiting for a check may take long and costs no budget | **Yes** `waits › keeps the task waiting and stores the evidence` |
 | 136 | A wait for a person ends by itself after a week, once | **Differently**: a question goes back to the agent `decisions › go back to the agent when nobody has answered in time`; where only a person can go on, the person is reminded `waits › the person is reminded, again and again` |
-| 137 | Only a person sends a task on that waits for a person | **Yes** `api › lets a turn token work on its own task and do nothing else` |
+| 137 | Only a person sends a task on that waits for a person | **Yes** `decisions › is a person also where a task waits for one without a question` |
 | 138 | Ending a wait and queueing the task is one write | **Yes** `waits › leaves a wait alone that was closed while the check ran` |
 | 139 | Only a person, not a timer, refills what a task may use | **Yes** `sessions › is refilled by a person's reply and by reopening, too` |
 
@@ -154,7 +157,7 @@ that every test named here exists.
 | 119 | A person whose answer came second is told | **Yes**: `already_answered` comes with the answer that counts `api › answers many decisions in one call with a result per item` |
 | 120 | Finishing a task withdraws its open question | **Yes** `lifecycle › ends a task without a result, whatever it was doing` |
 | 121 | Withdrawing a question starts nothing | **Yes** `sessions › withdraws its open decision` |
-| 122 | An agent cannot answer its own question | **Yes** `api › lets a turn token work on its own task and do nothing else` |
+| 122 | An agent cannot answer its own question | **Yes** `decisions › not another one and not a program` `api › lets a turn token work on its own task and do nothing else` |
 | 123 | A question can name the condition under which it is valid | **Yes**: checked when the answer takes effect; a check that fails is not a broken condition `decisions › sends nothing: the question comes back as changed` `decisions › that cannot be checked is tried again` |
 | 124 | A question's age counts from when it was asked | **Yes**: the time it was asked is stored with it and never changes |
 | 125 | A refusal tells the agent what to do instead; a plugin can refuse a question | **Yes** for the first `lifecycle › are required before a turn may end in anything but done`. **No** for the second: what may be asked belongs into the agent's instructions, and a rule can answer |
@@ -191,13 +194,13 @@ that every test named here exists.
 
 | # | Requirement | Answer |
 |---|---|---|
-| 58 | A scheduled minute starts at most once, also across restarts | **Yes** `automation › create one ordinary task per scheduled minute` |
+| 58 | A scheduled minute starts at most once, also across restarts | **Yes** `automation › create one ordinary task per scheduled minute` `automation › are not lost to a clock that is set back, nor served twice` |
 | 59 | No run while the previous one is at work | **Yes** `automation › without a probe wait for each other's tasks`; a probe is not held up by an open task, only by its own `automation › are not silenced by the open task of another one` |
 | 60 | A time zone is checked, and survives every edit | **Yes** `automation › through daylight saving` `automation › keep what it does not name` |
 | 61 | Nothing from a webhook gets into a prompt | **Plugin**: one that receives webhooks. The core has none, and shows an agent the evidence of a check as data |
 | 62 | An edit names the revision it was based on | **Yes** `automation › on the revision the edit was based on` |
 | 147 | A run that is too late is skipped, and recorded | **Yes** `automation › are recorded as missed when it is too late` |
-| 148 | Runs that were missed are caught up for once | **Yes** `automation › are made up for once within the catch-up time` |
+| 148 | Runs that were missed are caught up for once | **Yes** `automation › are made up for once within the catch-up time` `automation › are all recorded before the time counts as served` |
 | 149 | "Run now" works on a disabled automation | **Yes** `automation › do nothing while disabled, can be run by hand` |
 | 150 | A run that did not happen is in the history | **Yes** `automation › are recorded as missed when it is too late` |
 | 151 | An automation is not deleted while a run is at work | **Differently**: it can be removed at any time; its tasks go on without it |

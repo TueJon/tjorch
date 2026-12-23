@@ -70,9 +70,11 @@ The limits count since the last clean turn. To continue by itself a task needs a
 because a fresh agent would repeat work it knows nothing about. An ending of a turn that did not end cleanly
 does not take effect; the next brief names it.
 
-Each process gets a random marker in its environment, stored before the start. A starting server ends every
-process that still carries one, whatever became of its parents, and only then recovers the open turns. The
-API answers before that; turns and terminals start after it.
+Each process gets a random marker in its environment, stored before the start. A turn is settled only when no
+process carries its marker any more, whatever became of the parents. A starting server first ends what the
+last one left and recovers the turns of which nothing is left. If the processes cannot be listed or do not
+die, those turns stay open and their checkouts locked, with the reason on the task, and the server keeps
+trying; other tasks go on. What clears its own environment and leaves its process group escapes this.
 
 ## Waits
 
@@ -113,7 +115,14 @@ a question that has changed.
 - **Put off.** The person can snooze a question until a time, a task or a check, with a reason.
 - **No answer in time.** The question goes back to the agent, and nothing has been decided.
 
-A plain message never answers a question.
+- **Only the addressee decides.** Nobody else can answer, put off or change a question, not even another
+  person. The addressee, or the operator when they are away, hands it over; that is recorded. A program that
+  passes an answer on acts as the person it has verified.
+- **One answer at a time.** Taking an answer back begins a new revision. What a second window sends late, an
+  answer or a take-back, is about the old one and changes nothing.
+
+A plain message never answers a question. Where a task waits for a person without a question, a message or
+`resume` of a person ends that; what programs write is read in the next turn.
 
 ### Rules
 
@@ -122,6 +131,12 @@ answers such a question in its own name when class, all targets and all conditio
 does not fit. It can be limited to an automation, a project or a task, to a date and a number of uses, and it
 answers only questions to the person who gave it. Every use is counted and listed. The facts are the agent's
 word: what has to be certain belongs into the premise, which the server checks itself.
+
+A rule is asked twice: when the question comes, and when the answer takes effect, because the check of a
+premise can take a while. If it was revoked, changed or has run out in between, the person is asked and the
+use is given back. A rule made from an answer needs one that has taken effect. It allows what was asked and no
+more: the same targets (an asterisk written by the agent is an asterisk), facts and premise. The person sees
+all of it before it applies, and widens it if they want to.
 
 ## Sessions and the brief
 
@@ -139,7 +154,9 @@ delivered only when it ended cleanly.
 A **context** says where the agent gets its instructions and tools from; many tasks can share one. **Writes**
 name the git checkouts a task changes. Only these are locked: from the first turn until the task is finished,
 also while it waits, so that nobody builds on work that is not committed. A task that waits for others lets
-those in and comes first again afterwards. With `worktree` a task gets a git worktree on the branch
+those in and comes first again afterwards, but never beside a turn that runs or is being prepared, or a
+person at the terminal of a session. Who starts gets a checkout before anything is prepared and gives it back
+if nothing comes of it. With `worktree` a task gets a git worktree on the branch
 `tjorch/task-<id>` instead, starting from its parent's branch, the default branch or a named base; a worktree
 with uncommitted work is never removed.
 
@@ -159,11 +176,14 @@ interface ContextProvider {
 
 ## What starts, and when
 
-Urgent tasks first, then whoever has waited longest, within `maxParallel` and the limits of the account. A task
-that could be next and does not start says why. One that cannot start goes to a person and blocks no other.
+Urgent tasks first, then whoever has waited longest, within `maxParallel` and the limits of the account. Budget,
+checkouts and account are looked at before a task takes a place. A task that could be next and does not start
+says why. One that cannot start goes to a person and blocks no other. Once a task has waited for an hour and only
+running turns are in its way, its checkouts are kept for it, so that others do not take them in turns.
 
 An **account** is a login at a provider: how many turns at once, the environment that selects it, and a
-`reserve` of its quota that agents leave to people. The adapters read how much is used. A plugin can choose
+`reserve` of its quota that agents leave to people. The adapters read how much is used of each window, five
+hours or a week, and a turn starts only if every window allows it. A plugin can choose
 the account for each turn, or refuse with a reason and a time.
 
 A **budget** in turns and tokens covers a task and all tasks created from it. When it is spent, also in the
@@ -172,8 +192,10 @@ person refills it. A result that is already there is never refused.
 
 ## Agents and adapters
 
-An agent is configuration: an adapter, a program, arguments, a model, an account. It is started without a
-shell, with the brief on stdin and a listed part of the server's environment.
+An agent is configuration: an adapter, a program, arguments, a model, an account, and the OS `user` it runs as.
+It is started with the brief on stdin and a listed part of the server's environment. With a `user` that is not
+the server's, everything about it goes through `sudo`, and nothing starts before tjorch has seen that this
+user cannot read its files ([docs/separate-user.md](docs/separate-user.md)).
 
 | | Claude Code | Codex | generic |
 |---|---|---|---|
@@ -198,13 +220,15 @@ continue, so a session never has two writers.
 ## Automations
 
 A schedule (five-field cron, in a time zone) that creates ordinary tasks. Each minute is served once, also
-across restarts. A run missed while the server was down is made up for within `catchUpMinutes` and recorded as
-missed after that, so that nobody takes silence for "all is well".
+across restarts and when clocks change: which runs are due is stored together with how far the clock has been
+read. A run missed while the server was down is made up for within `catchUpMinutes` and recorded as missed
+after that, so that nobody takes silence for "all is well". One that was cut off happens once more.
 
 A **probe** is a program that runs first and prints one JSON line per finding, `{key, title, body}`. tjorch
 keeps the memory: one task per key; nothing new while that task is at work and for `remindAfterHours` after
 it; over when a complete look no longer shows it. With `settleMinutes` a finding counts only once it has
-lasted, and is over only once it has been missing as long. One run creates at most ten tasks. Exit codes other
+lasted, and is over only once it has been missing as long. One run creates at most ten tasks, first for what
+has needed one the longest. Exit codes other
 than 0 are failed runs, reported after two in a row.
 
 An automation states its purpose, what its tasks may do without asking (this goes into their brief), and how
@@ -213,7 +237,8 @@ hidden.
 
 ## API, people, plugins
 
-- **API v1** (`/api/v1`, described in `@tjorch/client`). Lists come in pages with a cursor. Writes carry an
+- **API v1** (`/api/v1`, described in `@tjorch/client`). Lists come in pages with a cursor; they and the search
+  leave out what is finished or somebody else's unless asked. Writes carry an
   `Idempotency-Key`: the same key returns the first answer, and is refused for another request. Events and
   output are lists or streams that go on where they broke off.
 - **Who is asking** is found out, never read from what the caller claims: the operator token, or a login in
@@ -223,8 +248,8 @@ hidden.
   effect happen once. An event a plugin cannot handle is set aside after five tries and reported. They provide
   checks, contexts, authentication and the choice of accounts.
 
-What an agent may not do is enforced by tokens at the API. It is not enforced against the agent's OS user, who
-is the same one as the server's and can read its files: see the README.
+What an agent may not do is enforced by tokens at the API. An agent that runs as the server's own user can read
+the operator token and get around that; one with a `user` of its own cannot.
 
 ## Packages
 
@@ -248,6 +273,8 @@ packages/
   hand-back the agent chooses again, knowing the note.
 - **Trust questions of the agent CLIs are not answered by tjorch.** That would mean writing into their
   settings. They appear once, in the terminal, in front of a person.
+- **What is not understood is refused, not ignored.** An option a command does not take, a condition given twice,
+  a field no rule has: with permissions, what is dropped in silence allows more than was meant.
 - **A wrong setting stops the start.** A server that runs with a guessed setting is worse than one that says
   what is wrong with it.
 - **References have no meaning.** That a pull request was merged is something a plugin knows; the core only

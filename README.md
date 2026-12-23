@@ -11,10 +11,11 @@ task comes to you with the reason. tjorch never guesses what an agent meant.
 > reasoning, [docs/requirements.md](docs/requirements.md) what is tested and why.
 
 **Know this before you start it:** the default configuration runs agents with all permission checks of
-their CLI off, because nobody is there to confirm anything. An agent can do whatever your user can,
-including reading the operator token of tjorch itself. The limits tjorch sets (what an agent may do
-without asking, that only a person answers) are instructions and bookkeeping, not a security boundary. If
-you need one, run tjorch as an OS user of its own or in a container, or change `args` in the configuration.
+their CLI off, because nobody is there to confirm anything. Such an agent can do whatever your user can,
+including reading the operator token of tjorch itself, and with it answer its own questions. What keeps it
+from that is a user of its own on the machine: one line per agent, checked before every first start, see
+[docs/separate-user.md](docs/separate-user.md). Without it, the limits tjorch sets are instructions and
+bookkeeping, not a security boundary.
 
 ## Quick start
 
@@ -150,14 +151,15 @@ What you keep saying yes to can become a rule. An agent names what it wants to d
 acme/web --fact tests=green`), and a rule you gave answers in your name:
 
 ```sh
-tjorch rule new --from 12                                    # exactly what you have just allowed
+tjorch rule new --from 12                                    # what you have allowed; shows all of it first
 tjorch rule new --class merge --target "acme/*" --if tests=green --if "lines<=200" --project web --uses 20
 tjorch rule show 3                                           # every use, with its question
 tjorch rule revoke 3
 ```
 
 Anything a rule does not clearly cover comes to you, with the reason. The facts are the agent's word; what
-must not be taken on trust goes into a `--premise`, a check the server makes itself. `neverByRule` in the
+must not be taken on trust goes into a `--premise`, a check the server makes itself. A rule is asked again at
+the moment its answer takes effect, so revoking it also stops what is just under way. `neverByRule` in the
 configuration names what no rule may allow.
 
 ## Automations
@@ -242,7 +244,8 @@ tjorch listens on `127.0.0.1` and has no login of its own. The CLI and the web U
 `~/.tjorch/operator-token`; whoever has it is you. To reach tjorch from elsewhere, put your login, VPN or
 tunnel in front and name the address: `publicUrls = ["https://tjorch.example.com"]`. If that login says who
 somebody is, a plugin can verify it (`api.identity.register`). Then several people work with one server:
-questions go to the person a task works for, and only who took over a session can type in it.
+questions go to the person a task works for, who alone can answer them or hand them on, and only who took
+over a session can type in it. Programs answer nothing.
 
 ## Data
 
