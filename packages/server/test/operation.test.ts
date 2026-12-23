@@ -1,5 +1,5 @@
 // Running a server for months: what a watchdog sees, a full disk, a planned stop, and the way back after an update.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TjorchClient } from "@tjorch/client";
 import { copyDbAside, copyDbFile, MIGRATIONS, person } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
-import { serve, type Running, type ServeOptions } from "../src/index.js";
+import { checkSetup, serve, type Running, type ServeOptions } from "../src/index.js";
 
 /** Free space in GB, as the server sees it. */
 const disk = vi.hoisted(() => ({ free: 100 }));
@@ -253,6 +253,52 @@ describe("copies of the database", () => {
     await until(() => again.engine.listTurns(next).at(-1)?.exit, "the turn");
     expect(again.engine.listTurns(next).at(-1)!.id).toBeGreaterThan(lostTurn);
     expect(readFileSync(join(home, "turns", `${lostTurn}.jsonl`), "utf8")).toBe("what the lost turn said\n");
+  });
+});
+
+describe("a database that is lost", () => {
+  const problems = async (dataDir: string) => (await checkSetup({ dataDir, agents: {} })).problems.filter((p) => p.about === "the database");
+  /** A data directory in which a turn has run. */
+  const used = async () => {
+    const { engine, home, create } = await start();
+    writeFileSync(join(home, "go"), "");
+    const task = create();
+    await until(() => engine.listTurns(task).at(-1)?.exit, "the turn");
+    await server!.close();
+    server = undefined;
+    return home;
+  };
+
+  it("is not replaced by an empty one while the output of turns is there: that would look as if there had never been anything", async () => {
+    const home = await used();
+    expect(await problems(home)).toEqual([]);
+    rmSync(join(home, "tjorch.db"));
+    const said = /^there is nothing in .*tjorch\.db, but turns have left their output in .*turns, so the database that knew them is lost\. Bring back a copy from .*backups/;
+    await expect(start({ dataDir: home })).rejects.toThrow(said);
+    await expect(start({ dataDir: home })).rejects.toThrow(said); // what the first try left behind changes nothing
+    expect(await problems(home)).toMatchObject([{ stops: true, problem: expect.stringMatching(said) }]);
+    renameSync(join(home, "turns"), join(home, "turns.before"));
+    expect(await problems(home)).toEqual([]);
+    expect((await start({ dataDir: home })).engine.listTasks()).toEqual([]);
+  });
+
+  it("is said to be damaged, and what to do", async () => {
+    const home = await used();
+    const file = join(home, "tjorch.db");
+    const whole = readFileSync(file);
+    for (const damaged of [Buffer.concat([Buffer.alloc(100, "x"), whole.subarray(100)]), Buffer.concat([whole.subarray(0, 4096 * 2), Buffer.alloc(whole.length - 4096 * 2, "x")])]) {
+      writeFileSync(file, damaged);
+      const said = /tjorch\.db is damaged \(.*\)\. Bring back a copy from .*backups, as docs\/operation\.md says/;
+      await expect(start({ dataDir: home })).rejects.toThrow(said);
+      expect(await problems(home)).toMatchObject([{ stops: true, problem: expect.stringMatching(said) }]);
+    }
+  });
+});
+
+describe("a port that is taken", () => {
+  it("is named, with what to do", async () => {
+    const { url } = await start();
+    await expect(start({ port: Number(new URL(url).port) })).rejects.toThrow(/^another program listens on 127\.0\.0\.1:\d+; end it, or name another `port` in config\.toml$/);
   });
 });
 

@@ -9,7 +9,7 @@ import { Accounts, Agents, Automations, Checkouts, Checks, Dispatcher, Engine, I
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
-import { Backups } from "./backups.js";
+import { Backups, damagedDatabase } from "./backups.js";
 import { firstDock } from "./first-dock.js";
 import { Gate } from "./gate.js";
 import { AllowedHosts } from "./hosts.js";
@@ -163,7 +163,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     db = openDb(join(options.dataDir, "tjorch.db"), backups.beforeMigration);
   } catch (err) {
     unlock();
-    throw err;
+    throw damagedDatabase(options.dataDir, err);
   }
   const kept = { turns: join(options.dataDir, "turns"), attachments: join(options.dataDir, "attachments") };
   const worktrees = join(options.dataDir, "worktrees");
@@ -176,7 +176,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   } catch (err) {
     db.close();
     unlock();
-    throw err;
+    throw damagedDatabase(options.dataDir, err);
   }
   const token = operatorToken(options.dataDir);
   const login = options.login ?? "password";
@@ -224,7 +224,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   });
   serveTerminals(api, { terminals, authentication, allowed });
   await new Promise<void>((resolve, reject) => {
-    api.once("error", reject);
+    api.once("error", (err: NodeJS.ErrnoException) => reject(err.code === "EADDRINUSE" ? new Error(`another program listens on ${host}:${options.port ?? 4580}; end it, or name another \`port\` in config.toml`) : err));
     api.listen(options.port ?? 4580, host, resolve);
   });
   const address = api.address();

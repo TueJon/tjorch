@@ -605,8 +605,8 @@ export function whyUnreadable(db: DatabaseSync): string | null {
   return null;
 }
 
-/** Opens (and migrates) a tjorch database. Use ":memory:" in tests. `beforeMigration` gets one that is about to change, and the number of its new schema; what it throws keeps it as it is. */
-export function openDb(path: string, beforeMigration?: (db: DatabaseSync, schema: number) => void): DatabaseSync {
+/** Opens (and migrates) a tjorch database. Use ":memory:" in tests. `beforeMigration` gets one that is about to change, with the numbers of its new schema and of the one it has, 0 for an empty one; what it throws keeps it as it is. */
+export function openDb(path: string, beforeMigration?: (db: DatabaseSync, schema: number, found: number) => void): DatabaseSync {
   const db = new DatabaseSync(path, { timeout: 5000 });
   const problem = whyUnreadable(db);
   if (problem) {
@@ -616,8 +616,8 @@ export function openDb(path: string, beforeMigration?: (db: DatabaseSync, schema
   // Foreign keys are a per-connection setting in SQLite; without this line they are not enforced.
   db.exec("pragma journal_mode = WAL; pragma foreign_keys = ON");
   const found = Number(db.prepare("pragma user_version").get()!.user_version);
-  if (found > 0 && found < MIGRATIONS.length) beforeMigration?.(db, MIGRATIONS.length);
   if (found < MIGRATIONS.length) {
+    beforeMigration?.(db, MIGRATIONS.length, found);
     db.exec("begin immediate");
     try {
       const putBack = found === 1 ? takeOutUnreadable(db) : () => {};

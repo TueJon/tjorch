@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { copyDb, copyDbAside, TJORCH, type Engine } from "@tjorch/core";
@@ -19,6 +19,26 @@ export interface BackupsOptions {
   log: (message: string) => void;
 }
 
+const RESTORE = 'as docs/operation.md says under "Restore"';
+
+/**
+ * Why a data directory cannot begin with an empty database, or null if it can. If turns have left their output, the
+ * database that knew them is gone or damaged. An empty one in its place would look like peace, and its daily copies
+ * would replace the good ones one after the other.
+ */
+export function lostDatabase(dataDir: string): string | null {
+  const turns = join(dataDir, "turns");
+  if (!existsSync(turns) || !readdirSync(turns).length) return null;
+  return `there is nothing in ${join(dataDir, "tjorch.db")}, but turns have left their output in ${turns}, so the database that knew them is lost. Bring back a copy from ${join(dataDir, "backups")}, ${RESTORE}. Or, to begin anew, move ${turns} away`;
+}
+
+/** The same error, or what to do if it says that the database is damaged. */
+export function damagedDatabase(dataDir: string, err: unknown): Error {
+  const { errcode = 0, message } = err as Error & { errcode?: number };
+  if (![11, 26].includes(errcode & 0xff)) return err as Error;
+  return new Error(`${join(dataDir, "tjorch.db")} is damaged (${message}). Bring back a copy from ${join(dataDir, "backups")}, ${RESTORE}`);
+}
+
 /** Copies of the database in `<dataDir>/backups`: one a day while the server runs, and one before its schema changes. */
 export class Backups {
   private readonly directory: string;
@@ -35,7 +55,12 @@ export class Backups {
   }
 
   /** For `openDb`: a schema only changes in one direction, so without this copy there is no way back to the version before. */
-  beforeMigration = (db: DatabaseSync, schema: number): void => {
+  beforeMigration = (db: DatabaseSync, schema: number, found: number): void => {
+    if (found === 0) {
+      const lost = lostDatabase(this.options.dataDir);
+      if (lost) throw new Error(lost);
+      return;
+    }
     const file = join(this.directory, `${BEFORE}${schema}.db`);
     try {
       copyDb(db, file);

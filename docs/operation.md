@@ -111,6 +111,9 @@ cp backups/daily-2026-01-31.db tjorch.db
 tjorch serve
 ```
 
+If the database is gone or damaged, the server does not start and says so. It does not begin with an empty one either while there
+is output of turns in `turns/`.
+
 A `tjorch.db-wal` that stays behind belongs to the other database and would damage the restored one.
 
 What happened after the copy is gone from the server, but not from the world: commits, pushes and messages of the

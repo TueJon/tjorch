@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { MIGRATIONS, whyUnreadable } from "@tjorch/core";
 import { agentdock } from "@tjorch/agentdock";
+import { damagedDatabase, lostDatabase } from "./backups.js";
 import { firstDock } from "./first-dock.js";
 import { onPath } from "./manifest.js";
 import { addedPlugin, namedPlugin, type Described } from "./plugins.js";
@@ -28,7 +29,7 @@ export async function checkSetup(options: Pick<ServeOptions, "dataDir" | "agents
   const notes: string[] = [];
   const add = (about: string, stops: boolean, problem: string) => void problems.push({ about, problem, stops });
 
-  const { unreadable, schema, dock, added } = readDatabase(join(dataDir, "tjorch.db"));
+  const { unreadable, schema, dock, added } = readDatabase(dataDir);
   if (unreadable) add("the database", true, unreadable);
   else if (schema > 0 && schema < MIGRATIONS.length) notes.push(`the next start changes the schema of the database from ${schema} to ${MIGRATIONS.length}, after making a copy of it in ${join(dataDir, "backups")}`);
 
@@ -55,11 +56,12 @@ export async function checkSetup(options: Pick<ServeOptions, "dataDir" | "agents
 }
 
 /** What the start will find in the database, read without changing it. */
-function readDatabase(path: string): { unreadable: string | null; schema: number; dock?: string; added: Array<Record<string, unknown>> } {
-  if (!existsSync(path)) return { unreadable: null, schema: 0, added: [] };
+function readDatabase(dataDir: string): { unreadable: string | null; schema: number; dock?: string; added: Array<Record<string, unknown>> } {
+  const path = join(dataDir, "tjorch.db");
+  if (!existsSync(path)) return { unreadable: lostDatabase(dataDir), schema: 0, added: [] };
   const db = new DatabaseSync(path, { readOnly: true, timeout: 5000 });
   try {
-    const unreadable = whyUnreadable(db);
+    const unreadable = whyUnreadable(db) ?? (db.prepare("pragma user_version").get()!.user_version === 0 ? lostDatabase(dataDir) : null);
     if (unreadable) return { unreadable, schema: 0, added: [] };
     const has = (table: string) => db.prepare("select 1 from sqlite_master where name = ?").get(table) !== undefined;
     return {
@@ -68,6 +70,8 @@ function readDatabase(path: string): { unreadable: string | null; schema: number
       dock: has("meta") ? (db.prepare("select value from meta where key = 'dock'").get()?.value as string | undefined) : undefined,
       added: has("plugins") ? db.prepare("select * from plugins order by allowed_at").all() : [],
     };
+  } catch (err) {
+    return { unreadable: damagedDatabase(dataDir, err).message, schema: 0, added: [] };
   } finally {
     db.close();
   }
