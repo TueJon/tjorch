@@ -1,6 +1,6 @@
 // A browser for the tests of the web UI, driven by what Chromium understands itself; no package is needed for it.
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { WebSocket } from "ws";
@@ -22,8 +22,7 @@ export interface Browser {
 }
 
 export async function browse(): Promise<Browser> {
-  const profile = mkdtempSync(join(tmpdir(), "tjorch-browser-"));
-  const child: ChildProcess = spawn(chromium!, ["--headless", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  const child: ChildProcess = spawn(chromium!, ["--headless", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${mkdtempSync(join(tmpdir(), "tjorch-browser-"))}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   const endpoint = await new Promise<string>((resolve, reject) => {
     let said = "";
     child.stderr!.on("data", (data: Buffer) => {
@@ -75,7 +74,6 @@ export async function browse(): Promise<Browser> {
       const gone = new Promise((resolve) => child.once("exit", resolve));
       child.kill();
       await gone;
-      rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
     },
   };
 }

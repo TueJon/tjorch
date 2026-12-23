@@ -16,6 +16,8 @@ pnpm test         # half a minute; needs no agent CLI, no login and no network
 pnpm load-test    # a busy server over the database of a year; if you touched what runs all the time
 ```
 
+What the tests write lies in one directory `tjorch-test-…` in `$TMPDIR` or `/tmp`, up to half a gigabyte, and is removed at the end;
+`TJORCH_TEST_KEEP=1` keeps it.
 The tests of the web UI use a Chromium on the PATH, or the one `TJORCH_TEST_BROWSER` names, and are left out without one.
 One file: `pnpm vitest run packages/core/test/dispatcher.test.ts`. Run your own server beside another one with a
 `TJORCH_HOME` and a `port` of its own.
