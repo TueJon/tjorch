@@ -1,9 +1,10 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { Disposition, RiskLevel } from "@tjorch/client";
+import type { EndTurn, RiskLevel } from "@tjorch/client";
 import { client, inTurn, needId, needText, out, parseTime, UsageError } from "./context.js";
 
-export const TURN_HELP = `Inside a turn. End it with exactly one of these; the first one counts:
+export const TURN_HELP = `Inside a turn. End it with exactly one of these; the first one counts. All but \`done\` also need
+--notes "<what is done, what is left>", unless you saved a checkpoint in this turn:
   tjorch turn done "<result>"                  the goal is reached
   tjorch turn ask "<question>" [--recommend "<option>" --option "<other>" …]
         [--done "<what you did>"] [--effect "<what the answer starts>"]
@@ -13,8 +14,8 @@ export const TURN_HELP = `Inside a turn. End it with exactly one of these; the f
   tjorch turn wait "<reason>" --check <name> [--arg key=value …] --until <time>
                                                the server checks the condition and wakes you with the evidence
   tjorch turn wait "<reason>" --until <time> | --for-task <id> [--until <time>] | --for-children [--until <time>]
-  tjorch turn handback "<reason>"              you cannot continue; a person takes the next move
-  tjorch turn next "<notes>"                   a new start with an empty context; the notes are all that is kept
+  tjorch turn stuck "<reason>"              you cannot continue; a person takes the next move
+  tjorch turn fresh "<notes>"                   a new start with an empty context; the notes are all that is kept
 
 While you work:
   tjorch turn checkpoint "<state and next steps>"   saves your notes; does not end the turn
@@ -53,6 +54,7 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       "for-task": { type: "string" },
       "for-children": { type: "boolean" },
       check: { type: "string" },
+      notes: { type: "string" },
       arg: { type: "string", multiple: true },
     },
   });
@@ -65,13 +67,13 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
     out("checkpoint saved. The turn goes on.");
     return 0;
   }
-  let disposition: Disposition;
+  let ending: EndTurn;
   switch (command) {
-    case "next":
-      disposition = { kind: "next", handover: text };
+    case "fresh":
+      ending = { kind: "fresh", notes: text };
       break;
     case "ask":
-      disposition = {
+      ending = {
         kind: "ask",
         decision: {
           question: text,
@@ -85,7 +87,7 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       };
       break;
     case "wait":
-      disposition = {
+      ending = {
         kind: "wait",
         reason: text,
         until: values.until ? parseTime(values.until) : undefined,
@@ -94,17 +96,17 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
         check: values.check ? { name: values.check, args: checkArgs(values.arg ?? []) } : undefined,
       };
       break;
-    case "handback":
-      disposition = { kind: "handback", reason: text };
+    case "stuck":
+      ending = { kind: "stuck", reason: text };
       break;
     case "done":
-      disposition = { kind: "done", result: text };
+      ending = { kind: "done", result: text };
       break;
     default:
       process.stderr.write(`tjorch: unknown command "turn ${command}"\n${TURN_HELP}`);
       return 2;
   }
-  await turn.end(disposition);
+  await turn.end({ ...(values.notes ? { notes: values.notes } : {}), ...ending });
   out(`recorded: ${command}. End your turn now.`);
   return 0;
 }

@@ -19,8 +19,8 @@ describe("checks", () => {
     const { engine, checks, create, claim, later } = harness();
     checks.register("ci:run", { poll: async () => ({ done: false }) });
     const c = claim(create().id);
-    expect(() => engine.setDisposition(c.turn.id, c.token, { kind: "wait", reason: "r", check: { name: "ci:other" }, until: later(60_000) })).toThrow(/no plugin provides a check named "ci:other"/);
-    engine.setDisposition(c.turn.id, c.token, { kind: "wait", reason: "r", check: { name: "ci:run" }, until: later(60_000) });
+    expect(() => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "r", check: { name: "ci:other" }, until: later(60_000) })).toThrow(/no plugin provides a check named "ci:other"/);
+    engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "r", check: { name: "ci:run" }, until: later(60_000) });
     expect(() => checks.register("ci:run", { poll: async () => ({ done: true }) })).toThrow(/already provided/);
     expect(checks.names()).toEqual(["ci:run"]);
   });

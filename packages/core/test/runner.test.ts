@@ -63,7 +63,7 @@ describe("runTurn", () => {
     const { turn, entries } = await run(sh("echo boom >&2; exit 3"));
     expect(turn).toMatchObject({ exit: "failed", diagnostic: "exit code 3 — boom", failure: { kind: "error" } });
     expect(entries).toMatchObject([{ seq: 1, type: "text", text: "boom", stream: "stderr" }]);
-    expect(engine.activeWait(task.id)!.kind).toBe("human");
+    expect(engine.activeWait(task.id)!.kind).toBe("person");
   });
 
   it("turns a program that cannot be started into a failed turn", async () => {

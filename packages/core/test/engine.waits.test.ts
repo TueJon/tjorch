@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { renderBrief, type Disposition } from "../src/index.js";
+import { renderBrief, type EndTurn } from "../src/index.js";
 import { setup } from "./helpers.js";
 
-const ask = (question = "Merge now?", extra: object = {}): Disposition => ({
+const ask = (question = "Merge now?", extra: object = {}): EndTurn => ({
   kind: "ask",
   decision: { question, options: [{ label: "Merge", recommended: true }, { label: "Wait for review" }], ...extra },
 });
@@ -30,7 +30,7 @@ describe("decisions", () => {
   it("refuses options without exactly one recommended, a single option and a risk without text", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    const set = (decision: object) => () => engine.setDisposition(c.turn.id, c.token, { kind: "ask", decision } as Disposition);
+    const set = (decision: object) => () => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "ask", decision } as EndTurn);
     expect(set({ question: "q", options: [{ label: "a" }, { label: "b" }] })).toThrow(/exactly one option as recommended/);
     expect(set({ question: "q", options: [{ label: "a", recommended: true }, { label: "b", recommended: true }] })).toThrow(/exactly one/);
     expect(set({ question: "q", options: [{ label: "a", recommended: true }] })).toThrow(/at least two/);
@@ -122,7 +122,7 @@ describe("waits the server checks", () => {
   it("refuses a wait in the past, without a target, or with two", () => {
     const { engine, create, claim, later } = setup();
     const c = claim(create().id);
-    const set = (d: object) => () => engine.setDisposition(c.turn.id, c.token, { kind: "wait", reason: "r", ...d } as Disposition);
+    const set = (d: object) => () => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "r", ...d } as EndTurn);
     expect(set({ until: "2020-01-01T00:00:00Z" })).toThrow(/in the past/);
     expect(set({})).toThrow(/exactly one of/);
     expect(set({ forTask: 1, forChildren: true })).toThrow(/exactly one of/);
@@ -140,7 +140,7 @@ describe("waits the server checks", () => {
     const c = claim(parent.id);
     const one = engine.createChildTask(c.turn.id, c.token, { goal: "one" });
     const two = engine.createChildTask(c.turn.id, c.token, { goal: "two" });
-    engine.setDisposition(c.turn.id, c.token, { kind: "wait", reason: "both parts", forChildren: true });
+    engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "both parts", forChildren: true });
     engine.endTurn(c.turn.id, { exit: "ok" });
     turn(one.id, { kind: "done", result: "one ok" });
     expect(engine.getTask(parent.id).state).toBe("waiting");
@@ -157,7 +157,7 @@ describe("waits the server checks", () => {
     const b = create("b", { workspace: "b" });
     turn(a.id, { kind: "wait", reason: "needs b", forTask: b.id });
     const c = claim(b.id);
-    expect(() => engine.setDisposition(c.turn.id, c.token, { kind: "wait", reason: "needs a", forTask: a.id })).toThrow(/itself waiting for this task/);
+    expect(() => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "needs a", forTask: a.id })).toThrow(/itself waiting for this task/);
   });
 
   it("says in one sentence what each wait hangs on, since when, and which tasks hang on it", () => {
@@ -237,7 +237,7 @@ describe("messages", () => {
     const first = claim(task.id);
     expect(engine.getMessage(message.id)).toMatchObject({ state: "delivered", turnId: first.turn.id });
     expect(renderBrief(engine.briefData(first.turn.id))).toContain("use the staging database");
-    engine.setDisposition(first.turn.id, first.token, { kind: "next", handover: "h" });
+    engine.endWith(first.turn.id, first.token, { kind: "fresh", notes: "h" });
     engine.endTurn(first.turn.id, { exit: "ok" });
     expect(renderBrief(engine.briefData(claim(task.id).turn.id))).not.toContain("use the staging database");
   });
@@ -260,13 +260,13 @@ describe("messages", () => {
     const task = create();
     const c = claim(task.id);
     engine.message(task.id, "wait, also update the changelog", "jo"); // arrives while the turn runs
-    engine.setDisposition(c.turn.id, c.token, { kind: "done", result: "feature shipped" });
+    engine.endWith(c.turn.id, c.token, { kind: "done", result: "feature shipped" });
     expect(engine.endTurn(c.turn.id, { exit: "ok" }).state).toBe("queued");
     const next = claim(task.id);
     const brief = renderBrief(engine.briefData(next.turn.id));
     expect(brief).toContain('You reported done ("feature shipped"), but a message arrived');
     expect(brief).toContain("wait, also update the changelog");
-    engine.setDisposition(next.turn.id, next.token, { kind: "done", result: "with changelog" });
+    engine.endWith(next.turn.id, next.token, { kind: "done", result: "with changelog" });
     expect(engine.endTurn(next.turn.id, { exit: "ok" })).toMatchObject({ state: "done", result: "with changelog" });
   });
 
@@ -284,7 +284,7 @@ describe("messages", () => {
     const { engine, create, turn, later } = setup();
     const handed = create("handed", { workspace: "a" });
     const timed = create("timed", { workspace: "b" });
-    turn(handed.id, { kind: "handback", reason: "need credentials" });
+    turn(handed.id, { kind: "stuck", reason: "need credentials" });
     turn(timed.id, { kind: "wait", reason: "later", until: later(60_000) });
     engine.message(handed.id, "they are in the vault");
     engine.message(timed.id, "fyi");

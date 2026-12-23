@@ -5,7 +5,7 @@ import { operatorToken, serve, type Running } from "@tjorch/server";
 import { TURN_HELP, turnCommand } from "./agent.js";
 import { dataDir, loadConfig } from "./config.js";
 import { inTurn, out, serverUrl, UsageError } from "./context.js";
-import { automationCommand, decisionCommand, overviewCommand, taskCommand } from "./human.js";
+import { automationCommand, decisionCommand, overviewCommand, taskCommand } from "./person.js";
 import { sessionCommand } from "./session.js";
 
 const HELP = `tjorch — run coding agents on tasks

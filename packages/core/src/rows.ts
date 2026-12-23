@@ -1,5 +1,5 @@
 // Maps SQLite rows to the records in @tjorch/client. The only place that knows column names of results.
-import type { Answer, Automation, CheckEvidence, Decision, Disposition, Failure, Message, Session, Task, TaskEvent, Turn, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
+import type { Answer, Automation, CheckEvidence, Decision, Ending, Failure, Message, Session, Task, TaskEvent, Turn, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
 import { describeWait } from "./waits.js";
 
 export type Row = Record<string, unknown>;
@@ -22,7 +22,7 @@ export function rowToTask(r: Row): Task {
     automationId: num(r.automation_id),
     state: r.state as Task["state"],
     urgent: r.urgent === 1,
-    handover: text(r.handover),
+    notes: text(r.notes),
     result: text(r.result),
     budget: { turns: num(r.budget_turns), tokens: num(r.budget_tokens) },
     createdBy: r.created_by as string,
@@ -44,7 +44,7 @@ export function rowToTurn(r: Row): Turn {
     endedAt: text(r.ended_at),
     exit: (r.exit as TurnExit | null) ?? null,
     failure: json<Failure>(r.failure),
-    disposition: json<Disposition>(r.disposition),
+    ending: json<Ending>(r.ending),
     diagnostic: text(r.diagnostic),
     reminder: r.reminder === 1,
     stopRequested: r.stop_requested === 1,

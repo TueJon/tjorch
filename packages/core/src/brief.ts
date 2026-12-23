@@ -10,14 +10,12 @@ Finish with exactly one \`tjorch turn\` command, then stop. The first one counts
 - \`tjorch turn done "<result>"\`: the goal is reached.
 - \`tjorch turn ask "<question>" --recommend "<option>" --option "<other option>" [--done "<what you did>"] [--effect "<what the answer starts>"] [--risk low|medium|high --risk-text "<what could go wrong>"]\`: a person must decide. Ask one question that can be answered without reading anything else. Without options the answer is free text.
 - \`tjorch turn wait "<reason>" --check <name> [--arg key=value] --until <time>\`: the server checks the condition and wakes you with the evidence. Also \`--until <time>\` alone, \`--for-task <id>\` or \`--for-children\`. Never poll by ending and starting turns.
-- \`tjorch turn handback "<reason>"\`: you cannot continue; a person takes the next move.
-- \`tjorch turn next "<notes>"\`: only when you need a new start with an empty context.
+- \`tjorch turn stuck "<reason>"\`: you cannot continue; a person takes the next move.
+- \`tjorch turn fresh "<notes>"\`: only when you need a new start with an empty context.
 
-While you work:
-- \`tjorch turn checkpoint "<state and next steps>"\` saves your notes and does not end the turn. Save one before long steps: a later turn may start without your memory.
-- \`tjorch task new "<goal>"\` creates a child task.
+Whoever continues may start without your memory. So \`ask\`, \`wait\` and \`stuck\` need \`--notes "<what is done, what is left>"\`, unless you saved them in this turn with \`tjorch turn checkpoint "<notes>"\`, which does not end it. Save a checkpoint before long steps.
 
-Being blocked by another task or a check is a wait, never a question. Times are ISO 8601 or relative, such as \`+30m\`.`;
+\`tjorch task new "<goal>"\` creates a child task. Being blocked by another task or a check is a wait, never a question. Times are ISO 8601 or relative, such as \`+30m\`.`;
 
 const RESUMED = "## How to end this turn\nAs before: exactly one `tjorch turn` command (`tjorch turn --help` lists them), then stop.";
 
@@ -40,7 +38,7 @@ export function renderBrief(data: BriefData): string {
 
   parts.push("", "## State");
   if (!fresh) parts.push("You continue your own session; your notes are as you left them.");
-  else if (task.handover) parts.push(previous ? "You start with an empty context. Notes saved by the turn before:" : "Notes:", task.handover);
+  else if (task.notes) parts.push(previous ? "You start with an empty context. Notes saved by the turn before:" : "Notes:", task.notes);
   else parts.push(previous ? "You start with an empty context and no notes were saved. Look at the workspace before you continue." : "Nothing has been done yet.");
 
   parts.push("", fresh ? PROTOCOL : RESUMED);
@@ -53,11 +51,11 @@ function reasons(data: BriefData): string[] {
   if (previous && previous.exit !== "ok") {
     const how = previous.exit === "failed" ? "failed" : `was ${previous.exit}`;
     lines.push(`Your previous turn ${how}${previous.diagnostic ? `: ${previous.diagnostic}` : ""}. Check what it left behind before you continue.`);
-    if (previous.disposition) lines.push(`It had chosen "${previous.disposition.kind}", which did not take effect. Choose again when you are done.`);
+    if (previous.ending) lines.push(`It had chosen "${previous.ending.kind}", which did not take effect. Choose again when you are done.`);
   }
   if (turn.reminder) lines.push("Your previous turn ended without a next action. Do not redo the work. Choose the next action now.");
-  const chosen = data.superseded ? previous?.disposition : null;
-  if (chosen?.kind === "done" || chosen?.kind === "handback") {
+  const chosen = data.superseded ? previous?.ending : null;
+  if (chosen?.kind === "done" || chosen?.kind === "stuck") {
     const what = chosen.kind === "done" ? `reported done ("${chosen.result}")` : `handed back ("${chosen.reason}")`;
     lines.push(`You ${what}, but a message arrived that you had not seen. Deal with it, then end the turn again.`);
   }
@@ -99,5 +97,5 @@ function wakeReason(wait: Wait, awaited: Task[]): string[] {
 
 /** One line for lists: how a turn ended. */
 export function describeTurn(turn: Turn): string {
-  return `${turn.exit ?? "running"}${turn.disposition ? ` → ${turn.disposition.kind}` : ""}${turn.diagnostic ? ` (${turn.diagnostic})` : ""}`;
+  return `${turn.exit ?? "running"}${turn.ending ? ` → ${turn.ending.kind}` : ""}${turn.diagnostic ? ` (${turn.diagnostic})` : ""}`;
 }

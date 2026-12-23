@@ -10,10 +10,10 @@ export type TaskState = "queued" | "running" | "waiting" | "done";
  * Why a task is waiting and what ends the wait.
  * - `decision`: a person answers the question.
  * - `time`, `task`, `children`, `check`: a condition the server checks by itself.
- * - `human`: a person owns the next move (hand-back, failure, used-up budget).
+ * - `person`: a person owns the next move (hand-back, failure, used-up budget).
  * - `takeover`: a person holds the agent's session in a terminal until they hand it back.
  */
-export type WaitKind = "decision" | "time" | "task" | "children" | "check" | "human" | "takeover";
+export type WaitKind = "decision" | "time" | "task" | "children" | "check" | "person" | "takeover";
 
 /** How the agent process of a turn ended. Independent of what the agent decided. */
 export type TurnExit = "ok" | "failed" | "stopped" | "interrupted";
@@ -96,12 +96,18 @@ export interface CheckRef {
   args: Record<string, unknown>;
 }
 
-/** The explicit next action an agent chooses to end its turn. */
-export type Disposition =
-  | { kind: "next"; handover: string }
+/**
+ * The explicit next action an agent chooses to end its turn. `notes` are for whoever continues: the
+ * next turn often starts without this one's memory. Every ending but `done` needs them, either here
+ * or from a checkpoint of the same turn.
+ */
+export type EndTurn = { notes?: string } & Ending;
+
+export type Ending =
+  | { kind: "fresh" }
   | { kind: "ask"; decision: DecisionInput }
   | { kind: "wait"; reason: string; until?: string; forTask?: number; forChildren?: boolean; check?: { name: string; args?: Record<string, unknown> } }
-  | { kind: "handback"; reason: string }
+  | { kind: "stuck"; reason: string }
   | { kind: "done"; result: string };
 
 export interface Task {
@@ -120,8 +126,8 @@ export interface Task {
   state: TaskState;
   /** Urgent tasks start before all others. */
   urgent: boolean;
-  /** The agent's own notes for whoever continues: saved by `checkpoint` and `next`. */
-  handover: string | null;
+  /** The agent's own notes for whoever continues, saved by a checkpoint or with the end of a turn. */
+  notes: string | null;
   result: string | null;
   /** Limits for this task and every task created from it; null means no limit. */
   budget: { turns: number | null; tokens: number | null };
@@ -154,9 +160,9 @@ export interface Turn {
   endedAt: string | null;
   exit: TurnExit | null;
   failure: Failure | null;
-  disposition: Disposition | null;
+  ending: Ending | null;
   diagnostic: string | null;
-  /** True when this turn exists only because the previous one ended without a disposition. */
+  /** True when this turn exists only because the previous one ended without a ending. */
   reminder: boolean;
   stopRequested: boolean;
   /** True when this failed turn was resumed without a person. */

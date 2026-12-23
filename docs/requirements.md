@@ -90,7 +90,7 @@ Test files, all under `packages/`:
 | 9 | Killed by a signal differs from operator stop and timeout | run › tells a kill from outside from a stop and a timeout |
 | 10 | Silence does not stop a turn | Holds by construction: the runner has no silence rule, only the configured timeout (run › timeout) |
 | 11 | No operator secrets in the agent's environment; identity replaced | run › passes … the turn identity in the environment (a stale `TJORCH_TOKEN` is replaced); e2e › gives an agent no operator rights. The operator token file is readable by the same OS user; README says so |
-| 12 | Turn token valid only while the turn runs, for a fixed list of commands | life › accepts a disposition only from the running turn; api › lets a turn token do three things |
+| 12 | Turn token valid only while the turn runs, for a fixed list of commands | life › accepts a ending only from the running turn; api › lets a turn token do three things |
 
 ### Start, settle, concurrency
 | # | Requirement | Covered by, or why it does not apply |
@@ -99,7 +99,7 @@ Test files, all under `packages/`:
 | 14 | A task leaves the queue before the spawn | The claim sets `running` before the process starts; a crash in between is recovered (sess › recover open turns at startup) |
 | 15 | Slots counted from live turns; release also when settlement throws | disp › runs one turn per workspace … frees the slot; limits parallel turns |
 | 16 | Pause switch | n/a: there is no pause. Stopping the server ends turns as interrupted, and they continue at the next start |
-| 17 | A process exit is not a disposition | life › hands a failed turn to a person; gives one reminder turn |
+| 17 | A process exit is not a ending | life › hands a failed turn to a person; gives one reminder turn |
 | 18 | Dead process's turn closed before slower writes | Holds by construction: closing the turn and the task change are one transaction |
 | 19 | Consuming messages and opening the turn are one transaction | waits › have an id and a delivery state; api › accepts a message once |
 | 20 | A task that cannot start does not block the queue | disp › parks a task that cannot start and goes on |
@@ -118,7 +118,7 @@ Test files, all under `packages/`:
 | 29 | Recovery is idempotent | sess › recover open turns at startup (second call does nothing) |
 | 30 | A task with an open decision is never resumed by recovery | Holds by construction: a decision exists only after its turn has ended |
 | 31 | On shutdown the continuation is stored before the turn is closed | One transaction; disp › ends turns as interrupted on shutdown |
-| 32 | An agent may have recorded a disposition before it was killed | The disposition does not take effect; the next brief names it (life › hands a failed turn to a person; brief text) |
+| 32 | An agent may have recorded a ending before it was killed | The ending does not take effect; the next brief names it (life › hands a failed turn to a person; brief text) |
 | 33 | An interrupted turn without a resumable session goes to the person | sess › go to a person without a session that can be resumed |
 | 34 | Repeated restart kills stop automatic resume | Stricter here: once per clean turn (sess › resume by themselves once) |
 | 35 | Shutdown waits at most 5 s for plugins | `serve().close`. Not tested |
@@ -186,7 +186,7 @@ metadata (153 to 158, 161 to 165, and those naming features tjorch does not have
 | 78 | Scratch and temp directory per turn | n/a: not built |
 | 79 | A throwing callback never affects the turn | life › rolls a failed command back … reports events only after commit (listener errors are swallowed) |
 | 80 | Nothing sized by task text in argv | run › passes the brief on stdin, never in the arguments |
-| 81 | Success is exit 0, a completion marker and no error event | The disposition is the marker: life › gives one reminder turn; run › fails the turn … spent quota |
+| 81 | Success is exit 0, a completion marker and no error event | The ending is the marker: life › gives one reminder turn; run › fails the turn … spent quota |
 | 82 | Input includes cache reads and writes; no report is unknown, never 0 | adapt › parses text, tools, patches, errors and usage; sess › records a turn without a usage report as unknown |
 | 83 | Process id and start time stored | run › records the agent's process |
 | 85 | A resume may silently have become a fresh session | The native id the CLI reports is stored each turn (`noteSession`). Not tested |
@@ -197,7 +197,7 @@ metadata (153 to 158, 161 to 165, and those naming features tjorch does not have
 | 90 | All queued messages reach the agent in one turn, in order | waits › have an id and a delivery state; can be cancelled before delivery |
 | 92 | Starting a turn consumes its messages in the same transaction | waits › have an id and a delivery state |
 | 93 | A queued message never starts a turn while a decision is open | waits › is never answered by a plain message or a resume |
-| 95 | The turn token ends with the turn | life › accepts a disposition only from the running turn |
+| 95 | The turn token ends with the turn | life › accepts a ending only from the running turn |
 | 96 | A stale session is retried once as a fresh turn | n/a: a failed resume goes to a person, like any error |
 | 97 | No resume under another agent | sess › never resumes without a native id or with another adapter. A changed model is not tracked |
 | 100 | A queued task that does not start shows the reason | Partly: a task that cannot start says why (disp › parks a task that cannot start); one that waits for a free slot does not |
@@ -227,7 +227,7 @@ metadata (153 to 158, 161 to 165, and those naming features tjorch does not have
 | 136, 137 | Wait for a person ends only by a person | sess › lets nothing but a hand-back continue the agent; waits › wake a task that waits for a person |
 | 138 | Ending a wait and queueing the task is one write | Holds by construction (`wake`); betw › applies a check result only to the waits the poll was started for |
 | 139 | What refills a budget | sess › is refilled only by a person sending the stopped task back to work |
-| 140 | Repeating `done` changes nothing | life › keeps the first disposition: repeating is fine |
+| 140 | Repeating `done` changes nothing | life › keeps the first ending: repeating is fine |
 | 143 | A task created by an agent is a child of its own task | life › makes a child of the calling turn's task |
 | 144 | Scope of the turn token | api › lets a turn token do three things and nothing else; e2e › gives an agent no operator rights |
 | 147, 148 | Slot windows and catching up | Simpler rule: a slot is the current minute; minutes the server was down are skipped (auto) |

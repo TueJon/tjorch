@@ -5,7 +5,7 @@ tjorch runs coding agents on tasks. One server process, one SQLite file, any age
 ## Principles
 
 1. **Task-based, simple agent runs.** A task has a goal. An agent runs a turn on it. Every turn
-   ends with exactly one explicit *disposition*. Nothing else decides what happens next.
+   ends with exactly one explicit *ending*. Nothing else decides what happens next.
 2. **No guessing.** The core never infers progress from prose and never retries work whose side
    effects it cannot know. A failure is recorded and handed to a person, with three exceptions
    that are provably not the task's fault (see "When a turn does not end cleanly").
@@ -21,8 +21,8 @@ tjorch runs coding agents on tasks. One server process, one SQLite file, any age
 
 | Record | What it holds |
 |---|---|
-| Task | goal, workspace (provider and name), agent, parent, state, urgent, the agent's notes (`handover`), result, budget in turns and tokens |
-| Turn | one run of the agent: sequence number, session, fresh or resumed, exit, failure, disposition, usage, process id and start time |
+| Task | goal, workspace (provider and name), agent, parent, state, urgent, the agent's notes (`notes`), result, budget in turns and tokens |
+| Turn | one run of the agent: sequence number, session, fresh or resumed, exit, failure, ending, usage, process id and start time |
 | Wait | why a task waits: kind, reason, deadline, the check or task it hangs on, the last evidence, the decision and its answer. At most one open per task |
 | Message | a note from a person: id, state (queued, delivered, cancelled), the turn that got it |
 | Session | the agent CLI's own conversation: adapter, native id, directory, owner (agent or person), last use, context size |
@@ -43,13 +43,17 @@ The agent ends its turn by running the `tjorch` CLI. Its environment carries `TJ
 | `tjorch turn done "<result>"` | finished | done |
 | `tjorch turn ask "<question>" …` | a person decides | waiting (decision) |
 | `tjorch turn wait "<reason>" --check … \| --until … \| --for-task … \| --for-children` | the server checks a condition | waiting |
-| `tjorch turn handback "<reason>"` | a person owns the next move | waiting (human) |
-| `tjorch turn next "<notes>"` | a new start with an empty context | queued |
+| `tjorch turn stuck "<reason>"` | a person owns the next move | waiting (human) |
+| `tjorch turn fresh "<notes>"` | a new start with an empty context | queued |
 
 `tjorch turn checkpoint "<notes>"` is not an ending. It saves the agent's notes and the turn goes
 on. An agent that only wants to say "I am continuing" has no reason to end its turn.
 
-The first disposition of a turn stands: repeating it is harmless, changing it is refused. It takes
+`ask`, `wait` and `stuck` are refused unless this turn has saved its notes, with a checkpoint or
+with `--notes` in the same command. The next turn often starts an hour later without this one's
+memory; what is not written down then is lost.
+
+The first ending of a turn stands: repeating it is harmless, changing it is refused. It takes
 effect when the agent process has exited cleanly. A `done` or `handback` is set aside when a message
 arrived during the turn that the agent never saw: the task gets another turn with the message.
 
@@ -57,8 +61,8 @@ arrived during the turn that the agent never saw: the task gets another turn wit
 
 | What happened | Result |
 |---|---|
-| clean exit, no disposition, first time | one reminder turn that only asks for the next action |
-| clean exit, no disposition, again | waiting (human) |
+| clean exit, no ending, first time | one reminder turn that only asks for the next action |
+| clean exit, no ending, again | waiting (human) |
 | quota used up, and the agent CLI named the reset time | waits until then, continues by itself |
 | the server stopped or crashed during the turn | continues by itself |
 | the agent was killed from outside (a signal tjorch did not send) | continues by itself |
@@ -66,7 +70,7 @@ arrived during the turn that the agent never saw: the task gets another turn wit
 
 "Continues by itself" happens once: a second such failure before a clean turn goes to a person. It
 needs a session the agent CLI can resume, because a fresh agent would repeat work it knows nothing
-about; the continued turn always resumes that session. A disposition recorded by a turn that did
+about; the continued turn always resumes that session. A ending recorded by a turn that did
 not end cleanly does not take effect; the next brief names it and asks the agent to choose again.
 
 Agent processes and terminals left behind by a crashed server are found by process id and start
@@ -259,7 +263,7 @@ packages/
    decision is still open: before more is spent. A `done` that arrives over budget is accepted.
 5. **A message wakes only a task that waits for a person.** A task waiting on a check keeps
    waiting; the message is in its next brief, and `resume` delivers it now.
-6. **A take-over wins over the disposition of the turn it interrupts or follows.** The disposition
+6. **A take-over wins over the ending of the turn it interrupts or follows.** The ending
    stays on the turn; after the hand-back the agent chooses again.
 7. **A check that is true is reported as true**, also when the result arrives after the deadline
    but before the deadline was acted on.

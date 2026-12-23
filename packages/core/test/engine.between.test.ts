@@ -56,7 +56,7 @@ describe("between commands", () => {
     const task = create();
     const c = claim(task.id);
     engine.message(task.id, "the password is in the vault", "jo"); // sent while the agent was about to give up
-    engine.setDisposition(c.turn.id, c.token, { kind: "handback", reason: "I need the password" });
+    engine.endWith(c.turn.id, c.token, { notes: "n", kind: "stuck", reason: "I need the password" });
     expect(engine.endTurn(c.turn.id, { exit: "ok" }).state).toBe("queued");
     const brief = renderBrief(engine.briefData(claim(task.id).turn.id));
     expect(brief).toContain('You handed back ("I need the password"), but a message arrived');
@@ -66,13 +66,13 @@ describe("between commands", () => {
   it("puts a task back to waiting when the message that woke it is cancelled", () => {
     const { engine, create, turn } = setup();
     const task = create();
-    turn(task.id, { kind: "handback", reason: "need input" });
+    turn(task.id, { kind: "stuck", reason: "need input" });
     const waitId = engine.activeWait(task.id)!.id;
     const message = engine.message(task.id, "wrong chat, sorry");
     expect(engine.getTask(task.id).state).toBe("queued");
     engine.cancelMessage(message.id);
     expect(engine.getTask(task.id).state).toBe("waiting");
-    expect(engine.activeWait(task.id)).toMatchObject({ id: waitId, kind: "human", closedAt: null });
+    expect(engine.activeWait(task.id)).toMatchObject({ id: waitId, kind: "person", closedAt: null });
     // With a second message still queued the task stays in the queue.
     const [a] = [engine.message(task.id, "one"), engine.message(task.id, "two")];
     engine.cancelMessage(a!.id);
@@ -82,9 +82,9 @@ describe("between commands", () => {
   it("does not bring an old wait back when a later message is cancelled after the task has moved on", () => {
     const { engine, create, turn, again } = setup();
     const task = create();
-    turn(task.id, { kind: "handback", reason: "need input" });
+    turn(task.id, { kind: "stuck", reason: "need input" });
     engine.message(task.id, "here it is"); // wakes the task
-    turn(task.id, { kind: "next", handover: "got it, more to do" }); // the task has moved on
+    turn(task.id, { kind: "fresh", notes: "got it, more to do" }); // the task has moved on
     const later = engine.message(task.id, "one more thing");
     engine.cancelMessage(later.id);
     expect(engine.getTask(task.id).state).toBe("queued");
@@ -107,7 +107,7 @@ describe("between commands", () => {
   it("starts with an empty context after `next`, however recent and small the session is", () => {
     const { engine, create, turn, claim } = setup();
     const task = create();
-    const first = turn(task.id, { kind: "next", handover: "the session went in circles; the cause is the cache key" }, { exit: "ok", usage: { inputTokens: 900, cachedTokens: 0, outputTokens: 10, contextTokens: 900 } });
+    const first = turn(task.id, { kind: "fresh", notes: "the session went in circles; the cause is the cache key" }, { exit: "ok", usage: { inputTokens: 900, cachedTokens: 0, outputTokens: 10, contextTokens: 900 } });
     const second = claim(task.id);
     expect(second.turn.mode).toBe("fresh");
     expect(second.session.id).not.toBe(first.session.id);

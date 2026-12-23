@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, openDb, type ClaimedTurn, type Disposition, type EngineOptions, type NewTask, type TurnOutcome } from "../src/index.js";
+import { Engine, openDb, type ClaimedTurn, type EndTurn, type EngineOptions, type NewTask, type TurnOutcome } from "../src/index.js";
 
 /** An engine on an in-memory database with a clock that moves one second per reading. */
 export function setup(options: EngineOptions = {}) {
@@ -20,16 +20,16 @@ export function setup(options: EngineOptions = {}) {
     if (native !== null && claimed.turn.mode === "fresh") engine.noteSession(claimed.turn.id, `${native}-${claimed.session.id}`);
     return claimed;
   };
-  /** Runs one whole turn that ends cleanly with `disposition`. */
-  const turn = (taskId: number, disposition: Disposition | null, outcome: TurnOutcome = { exit: "ok" }) => {
+  /** Runs one whole turn that ends cleanly with `ending`. */
+  const turn = (taskId: number, ending: EndTurn | null, outcome: TurnOutcome = { exit: "ok" }) => {
     const claimed = claim(taskId);
-    if (disposition) engine.setDisposition(claimed.turn.id, claimed.token, disposition);
+    if (ending) engine.endWith(claimed.turn.id, claimed.token, { notes: "notes", ...ending });
     engine.endTurn(claimed.turn.id, outcome);
     return claimed;
   };
   /** One clean turn after which the task is queued again and may continue its session: a hand-back a person waves through. */
   const again = (taskId: number, outcome: TurnOutcome = { exit: "ok" }) => {
-    const claimed = turn(taskId, { kind: "handback", reason: "check with a person" }, outcome);
+    const claimed = turn(taskId, { kind: "stuck", reason: "check with a person" }, outcome);
     engine.resume(taskId, "jo");
     return claimed;
   };

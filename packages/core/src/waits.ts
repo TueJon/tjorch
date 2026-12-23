@@ -55,7 +55,7 @@ export function describeWait(wait: Omit<Wait, "sentence">): string {
       const seen = wait.evidence ? ` (checked ${wait.evidence.polls} times, last ${wait.evidence.at}${wait.evidence.error ? `: ${wait.evidence.error}` : ""})` : " (not checked yet)";
       return `the check ${wait.check!.name}${Object.keys(wait.check!.args).length ? ` (${args(wait.check!)})` : ""}${deadline}${seen}`;
     }
-    case "human":
+    case "person":
       return `a person: ${wait.reason}`;
     case "takeover":
       return `${wait.reason}, until the session is handed back`;

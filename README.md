@@ -54,8 +54,8 @@ Inside a turn the agent uses the same CLI to say what happens next:
 | `tjorch turn ask "<question>" --recommend "<option>" --option "<other>"` | I need a decision |
 | `tjorch turn wait "<reason>" --check <name> --arg key=value --until +2h` | wake me when the condition is true |
 | `tjorch turn wait "<reason>" --until <time>` \| `--for-task <id>` \| `--for-children` | park until then |
-| `tjorch turn handback "<reason>"` | I cannot continue; you decide |
-| `tjorch turn next "<notes>"` | start me again with an empty context |
+| `tjorch turn stuck "<reason>"` | I cannot continue; you decide |
+| `tjorch turn fresh "<notes>"` | start me again with an empty context |
 
 `tjorch turn checkpoint "<notes>"` saves the agent's notes without ending the turn.
 

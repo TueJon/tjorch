@@ -37,7 +37,7 @@ async function start(options: Partial<ServeOptions> = {}) {
   const ask = async (taskId: number, question: string) => {
     await until(() => server!.engine.activeTurn(taskId) !== null, "the turn");
     const turn = server!.engine.activeTurn(taskId)!;
-    server!.engine.db.prepare("update turns set disposition = ? where id = ?").run(JSON.stringify({ kind: "ask", decision: { question, done: null, effect: null, risk: null, options: [{ id: "1", label: "yes", recommended: true }, { id: "2", label: "no", recommended: false }], rule: null, group: null, revision: 1 } }), turn.id);
+    server!.engine.db.prepare("update turns set ending = ? where id = ?").run(JSON.stringify({ kind: "ask", decision: { question, done: null, effect: null, risk: null, options: [{ id: "1", label: "yes", recommended: true }, { id: "2", label: "no", recommended: false }], rule: null, group: null, revision: 1 } }), turn.id);
   };
   return { server: server!, api, raw, go, create, ask, workspace, home };
 }
@@ -60,7 +60,7 @@ describe("API v1", () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ code: "invalid_input", error: "every write needs an Idempotency-Key header" });
     expect((await raw("DELETE", "/messages/1")).status).toBe(400);
-    expect((await raw("POST", "/turn/checkpoint", { body: { turn: 1, token: "x", handover: "h" } })).status).toBe(400);
+    expect((await raw("POST", "/turn/checkpoint", { body: { turn: 1, token: "x", notes: "h" } })).status).toBe(400);
   });
 
   it("applies a repeated request once and answers it the same way; the same key for another request is a conflict", async () => {

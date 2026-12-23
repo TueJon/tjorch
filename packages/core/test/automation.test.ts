@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Automations, cronMatches, Engine, openDb, parseCron, renderBrief, type Disposition, type TaskEvent } from "../src/index.js";
+import { Automations, cronMatches, Engine, openDb, parseCron, renderBrief, type EndTurn, type TaskEvent } from "../src/index.js";
 
 describe("cron", () => {
   const at = (iso: string) => new Date(iso); // local time
@@ -44,10 +44,10 @@ function setup() {
     return [file];
   };
   const daily = { schedule: "0 8 * * *", goal: "Check the nightly build", agent: "fake", workspace: dir };
-  /** Lets the task run one turn that ends with `disposition`. */
-  const turn = (taskId: number, disposition: Disposition) => {
+  /** Lets the task run one turn that ends with `ending`. */
+  const turn = (taskId: number, ending: EndTurn) => {
     const claim = engine.claim(taskId, { adapter: "fake", cwd: dir })!;
-    engine.setDisposition(claim.turn.id, claim.token, disposition);
+    engine.endWith(claim.turn.id, claim.token, { notes: "n", ...ending });
     engine.endTurn(claim.turn.id, { exit: "ok", usage: { inputTokens: 900, cachedTokens: 0, outputTokens: 100, contextTokens: 1000 } });
     return claim;
   };
@@ -181,7 +181,7 @@ describe("automation runs", () => {
     const run = await automations.run(a.id);
     const claim = engine.claim(run.taskId!, { adapter: "fake", cwd: daily.workspace })!;
     const child = engine.createChildTask(claim.turn.id, claim.token, { goal: "bisect" });
-    engine.setDisposition(claim.turn.id, claim.token, { kind: "wait", reason: "bisect", forChildren: true });
+    engine.endWith(claim.turn.id, claim.token, { notes: "n", kind: "wait", reason: "bisect", forChildren: true });
     engine.endTurn(claim.turn.id, { exit: "ok", usage: { inputTokens: 5000, cachedTokens: 4000, outputTokens: 200, contextTokens: 5200 } });
     turn(child.id, { kind: "done", result: "commit abc broke it" });
     turn(run.taskId!, { kind: "done", result: "reverted abc" });
@@ -214,7 +214,7 @@ describe("automation runs", () => {
 });
 
 describe("questions of an automation", () => {
-  const ask = (question: string): Disposition => ({ kind: "ask", decision: { question } });
+  const ask = (question: string): EndTurn => ({ kind: "ask", decision: { question } });
 
   it("come one by one within the budget, then grouped into one per day; nothing is answered or hidden", async () => {
     const { engine, automations, daily, turn, setNow } = setup();
@@ -223,7 +223,7 @@ describe("questions of an automation", () => {
     const run = await automations.run(a.id);
     const parent = engine.claim(run.taskId!, { adapter: "fake", cwd: daily.workspace })!;
     const parts = [1, 2, 3, 4].map((n) => engine.createChildTask(parent.turn.id, parent.token, { goal: `part ${n}` }));
-    engine.setDisposition(parent.turn.id, parent.token, { kind: "wait", reason: "the parts", forChildren: true });
+    engine.endWith(parent.turn.id, parent.token, { notes: "n", kind: "wait", reason: "the parts", forChildren: true });
     engine.endTurn(parent.turn.id, { exit: "ok" });
     parts.forEach((part, i) => {
       if (i === 3) setNow("2026-03-03T08:00:05"); // the fourth question is asked a day later

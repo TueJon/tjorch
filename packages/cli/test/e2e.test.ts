@@ -22,13 +22,13 @@ case "$brief" in
   *"FORGET"*"ended without a next action"*) tjorch turn done "remembered on the second try" ;;
   *"FORGET"*) echo "(agent stops without saying what is next)" ;;
   *"Answer: blue"*) tjorch turn done "painted it blue" ;;
-  *"ASK"*) tjorch turn ask "Which colour?" --recommend red --option blue ;;
+  *"ASK"*) tjorch turn ask "Which colour?" --notes n --recommend red --option blue ;;
   *"children work"*) tjorch turn done "both children finished" ;;
   *"SNOOP"*) tjorch task list; echo "list exit: $?"; tjorch task stop 1; echo "stop exit: $?"; tjorch open; echo "open exit: $?"; tjorch turn done "tried" ;;
   *"PARENT"*)
     tjorch task new "CHILD one"
     tjorch task new "CHILD two"
-    tjorch turn wait "children work" --for-children ;;
+    tjorch turn wait "children work" --notes n --for-children ;;
   *"CRASH"*) tjorch turn done "said done, then crashed"; exit 7 ;;
   *) tjorch turn done "did: $TJORCH_TASK" ;;
 esac
@@ -106,7 +106,7 @@ describe("tjorch end to end", () => {
     expect(await tjorch("task", "log", "1")).toContain("## Goal\nwrite the changelog");
   });
 
-  it("asks the human, takes the answer and finishes", async () => {
+  it("asks the person, takes the answer and finishes", async () => {
     await start();
     await tjorch("task", "new", "ASK then paint", "--agent", "fake");
     await until(() => state(1) === "waiting", "decision");
@@ -124,7 +124,7 @@ describe("tjorch end to end", () => {
     await start();
     await tjorch("task", "new", "FORGET the protocol", "--agent", "fake");
     await until(() => state(1) === "done", "task done");
-    expect(server.engine.listTurns(1).map((t) => [t.reminder, t.disposition?.kind ?? null])).toEqual([[false, null], [true, "done"]]);
+    expect(server.engine.listTurns(1).map((t) => [t.reminder, t.ending?.kind ?? null])).toEqual([[false, null], [true, "done"]]);
   });
 
   it("lets a parent create children and resumes it when they are done", async () => {
@@ -136,7 +136,7 @@ describe("tjorch end to end", () => {
     expect(server.engine.getTask(1).result).toBe("both children finished");
   });
 
-  it("hands a crashed turn to the human, who can send it back to work", async () => {
+  it("hands a crashed turn to the person, who can send it back to work", async () => {
     await start();
     await tjorch("task", "new", "CRASH please", "--agent", "fake");
     await until(() => state(1) === "waiting", "handed back");

@@ -42,7 +42,7 @@ async function api(method, path, body) {
   return data;
 }
 
-const NEEDS = { decision: "needs your decision", human: "needs you", takeover: "taken over" };
+const NEEDS = { decision: "needs your decision", person: "needs you", takeover: "taken over" };
 function stateLabel(task, wait) {
   if (task.state !== "waiting" || !wait) return task.state;
   return NEEDS[wait.kind] ?? { time: "waiting for a time", task: `waiting for task ${wait.forTask}`, children: "waiting for children", check: `waiting for ${wait.check?.name}` }[wait.kind];
@@ -152,7 +152,7 @@ async function taskView(id) {
       h("div", { class: "text" }, "Open the terminal with ", h("code", null, `tjorch session attach ${task.id}`), ". The agent continues only after you hand the session back."),
       textForm("What did you do, and what comes next?", "Hand back", (note) => api("POST", `/sessions/${session.id}/handback`, { note })),
     );
-  } else if (task.state === "waiting" && wait?.kind === "human") {
+  } else if (task.state === "waiting" && wait?.kind === "person") {
     needs = h(
       "div",
       { class: "needs-box" },
@@ -180,7 +180,7 @@ async function taskView(id) {
       task.state !== "done" && session?.nativeId && wait?.kind !== "takeover" && h("button", { onclick: sessionAct("takeover", { when: task.state === "running" ? "after_turn" : "now" }) }, task.state === "running" ? "Take over after this turn" : "Take over"),
       task.state !== "done" && h("button", { onclick: act("urgent", { urgent: !task.urgent }) }, task.urgent ? "Not urgent" : "Urgent"),
     ),
-    task.state !== "done" && !(task.state === "waiting" && wait?.kind === "human") && textForm("Send a message to the agent (delivered in its next turn)", "Send", (text) => api("POST", `/tasks/${id}/messages`, { text })),
+    task.state !== "done" && !(task.state === "waiting" && wait?.kind === "person") && textForm("Send a message to the agent (delivered in its next turn)", "Send", (text) => api("POST", `/tasks/${id}/messages`, { text })),
     task.state === "done" && textForm("Continue this task with new instructions", "Reopen", (instructions) => api("POST", `/tasks/${id}/reopen`, { instructions })),
     messages.some((m) => m.state === "queued") && [
       h("h2", null, "Messages not yet delivered"),
@@ -188,7 +188,7 @@ async function taskView(id) {
     ],
     h("h2", null, "Goal"),
     h("div", { class: "panel box text" }, task.goal),
-    task.handover && [h("h2", null, "Handover"), h("div", { class: "panel box text" }, task.handover)],
+    task.notes && [h("h2", null, "Notes"), h("div", { class: "panel box text" }, task.notes)],
     children.length > 0 && [h("h2", null, `Children · ${children.length}`), h("div", { class: "panel" }, children.map((c) => taskRow(c, null)))],
     turns.length > 0 && [h("h2", null, `Turns · ${turns.length}`), h("div", { class: "panel" }, [...turns].reverse().map((t, i) => turnBlock(t, i === 0)))],
   );
@@ -229,7 +229,7 @@ function turnBlock(turn, latest) {
       null,
       h("span", { class: "id" }, `turn ${turn.seq}`),
       h("span", { class: "grow" }, turn.reminder ? "reminder: choose a next action" : "", turn.diagnostic ?? ""),
-      turn.disposition && h("span", { class: "badge" }, `→ ${turn.disposition.kind}`),
+      turn.ending && h("span", { class: "badge" }, `→ ${turn.ending.kind}`),
       h("span", { class: `badge ${running ? "running" : turn.exit === "ok" ? "done" : "failed"}` }, running ? "running" : turn.exit),
     ),
     pre,

@@ -234,7 +234,7 @@ describe("workspace providers", () => {
     expect(git("branch", "--list", "tjorch/*")).toContain(`tjorch/task-${two!.id}`);
     // Finish task one cleanly: a done task gives its worktree back, the branch stays.
     const turn = engine.activeTurn(one!.id)!;
-    engine.db.prepare("update turns set disposition = ? where id = ?").run(JSON.stringify({ kind: "done", result: "r" }), turn.id);
+    engine.db.prepare("update turns set ending = ? where id = ?").run(JSON.stringify({ kind: "done", result: "r" }), turn.id);
     go(one!.id);
     await until(() => engine.getLease(one!.id) === null, "the release");
     expect(existsSync(lease.cwd)).toBe(false);

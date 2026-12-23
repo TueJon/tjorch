@@ -9,11 +9,11 @@ const AGENT_ONLY = "inside a turn you can save checkpoints (tjorch turn checkpoi
 
 function describeState(task: Task, wait: Wait | null): string {
   if (task.state !== "waiting" || !wait) return task.state + (task.urgent && task.state === "queued" ? " (urgent)" : "");
-  return { decision: "needs your decision", human: "needs you", takeover: "taken over", time: "waiting (time)", task: `waiting (task ${wait.forTask})`, children: "waiting (children)", check: `waiting (${wait.check?.name})` }[wait.kind];
+  return { decision: "needs your decision", person: "needs you", takeover: "taken over", time: "waiting (time)", task: `waiting (task ${wait.forTask})`, children: "waiting (children)", check: `waiting (${wait.check?.name})` }[wait.kind];
 }
 
 const describeTurn = (t: Turn) =>
-  `${String(t.seq).padStart(3)}  ${t.mode.padEnd(6)}  ${t.exit ?? "running"}${t.disposition ? " → " + t.disposition.kind : ""}${t.autoResumed ? " (resumed by itself)" : ""}${t.diagnostic ? "  (" + t.diagnostic + ")" : ""}  ${t.usage ? `${t.usage.inputTokens + t.usage.outputTokens} tokens` : "tokens unknown"}`;
+  `${String(t.seq).padStart(3)}  ${t.mode.padEnd(6)}  ${t.exit ?? "running"}${t.ending ? " → " + t.ending.kind : ""}${t.autoResumed ? " (resumed by itself)" : ""}${t.diagnostic ? "  (" + t.diagnostic + ")" : ""}  ${t.usage ? `${t.usage.inputTokens + t.usage.outputTokens} tokens` : "tokens unknown"}`;
 
 /** One entry of a turn's output as text. */
 export function entryText(e: Entry): string {
@@ -100,7 +100,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       if (wait) out(`waits for: ${wait.sentence} (since ${wait.createdAt})`);
       out(`used:      ${usage.turns} turns, ${usage.tokens} tokens${task.budget.turns || task.budget.tokens ? ` of ${[task.budget.turns && `${task.budget.turns} turns`, task.budget.tokens && `${task.budget.tokens} tokens`].filter(Boolean).join(", ")}` : ""}`);
       if (session) out(`session:   ${session.id} (${session.adapter}${session.nativeId ? " " + session.nativeId : ", not named yet"}), owner ${session.owner}, context ${session.contextTokens ?? "unknown"}`);
-      if (task.handover) out(`notes:     ${task.handover}`);
+      if (task.notes) out(`notes:     ${task.notes}`);
       if (task.result) out(`result:    ${task.result}`);
       out(`\ngoal:\n${task.goal}`);
       if (wait?.kind === "decision") (out(""), printDecision(wait, task));

@@ -15,7 +15,7 @@ import type {
   Automation,
   AutomationRun,
   DecisionInput,
-  Disposition,
+  EndTurn,
   Entry,
   Message,
   NewAutomation,
@@ -167,13 +167,13 @@ export interface OutputResponse {
   running: boolean;
 }
 
-/** POST /turn/disposition | checkpoint | tasks: the three things a running agent may do. */
+/** POST /turn/end | checkpoint | tasks: the three things a running agent may do. */
 export interface TurnAuth {
   turn: number;
   token: string;
 }
-export type TurnDispositionRequest = TurnAuth & { disposition: Disposition };
-export type TurnCheckpointRequest = TurnAuth & { handover: string };
+export type TurnEndRequest = TurnAuth & { ending: EndTurn };
+export type TurnCheckpointRequest = TurnAuth & { notes: string };
 export type TurnTaskRequest = TurnAuth & { task: Partial<Pick<NewTask, "goal" | "title" | "agent" | "workspace" | "provider" | "workspaceOptions" | "urgent">> };
 
 /**

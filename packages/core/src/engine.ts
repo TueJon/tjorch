@@ -13,7 +13,8 @@ import {
   type CheckRef,
   type Decision,
   type DecisionInput,
-  type Disposition,
+  type EndTurn,
+  type Ending,
   type Failure,
   type Message,
   type NewTask,
@@ -71,7 +72,7 @@ export interface BriefData {
   /** State of the tasks those waits were about. */
   awaited: Task[];
   messages: Message[];
-  /** True when the previous turn's `done` or `handback` was set aside because a message had arrived unseen. */
+  /** True when the previous turn's `done` or `stuck` was set aside because a message had arrived unseen. */
   superseded: boolean;
   /** What an automation's task may do without asking. */
   scope: string | null;
@@ -138,7 +139,7 @@ export class Engine extends Store {
       if (task.state === "done") throw new CommandError("invalid_state", "task is done; reopen it to continue");
       const message = this.queueMessage(taskId, text, actor);
       const wait = this.activeWait(taskId);
-      if (wait?.kind === "human") this.wake(wait, actor, "message");
+      if (wait?.kind === "person") this.wake(wait, actor, "message");
       return message;
     });
   }
@@ -247,7 +248,7 @@ export class Engine extends Store {
         this.run("update turns set stop_requested = 1 where task_id = ? and ended_at is null", taskId);
         this.emit(taskId, this.activeTurn(taskId)?.id ?? null, actor, "turn.stop_requested", { cause: "stop" });
       } else if (task.state === "queued") {
-        this.park(taskId, "human", { reason: "stopped by " + actor }, actor);
+        this.park(taskId, "person", { reason: "stopped by " + actor }, actor);
       } else {
         throw new CommandError("invalid_state", `task is ${task.state}; nothing to stop`);
       }
@@ -344,11 +345,11 @@ export class Engine extends Store {
       if (task.state !== "queued") return null;
       const spent = this.spentBudget(taskId);
       if (spent) {
-        this.park(taskId, "human", { reason: spent.text, budgetOf: spent.of }, "tjorch");
+        this.park(taskId, "person", { reason: spent.text, budgetOf: spent.of }, "tjorch");
         return null;
       }
       const previous = this.lastTurn(taskId);
-      const reminder = previous !== null && previous.exit === "ok" && previous.disposition === null && !previous.reminder;
+      const reminder = previous !== null && previous.exit === "ok" && previous.ending === null && !previous.reminder;
       const at = this.stamp();
 
       let session = this.currentSession(taskId);
@@ -356,7 +357,7 @@ export class Engine extends Store {
       const warm = previous?.endedAt != null && this.now().getTime() - Date.parse(previous.endedAt) < this.resumeWithinMs;
       const small = session?.contextTokens != null && session.contextTokens < this.resumeBelowTokens;
       // `next` is the agent asking for an empty context; nothing overrides that.
-      const wantsFresh = previous?.exit === "ok" && previous.disposition?.kind === "next";
+      const wantsFresh = previous?.exit === "ok" && previous.ending?.kind === "fresh";
       const resume = !!session?.nativeId && session.adapter === start.adapter && session.owner === "agent" && (forced || (!wantsFresh && warm && small));
       if (session && resume) {
         this.run("update sessions set resume_next = 0, last_used_at = ? where id = ?", at, session.id);
@@ -385,7 +386,7 @@ export class Engine extends Store {
   /** A queued task that cannot start (unknown agent, missing workspace) goes to a person and leaves the queue. */
   failStart(taskId: number, diagnostic: string): void {
     this.tx(() => {
-      if (this.getTask(taskId).state === "queued") this.park(taskId, "human", { reason: `could not start: ${diagnostic}` }, "tjorch");
+      if (this.getTask(taskId).state === "queued") this.park(taskId, "person", { reason: `could not start: ${diagnostic}` }, "tjorch");
     });
   }
 
@@ -394,27 +395,36 @@ export class Engine extends Store {
    * its token. The first one counts: repeating it is fine, changing it is refused. It takes effect in
    * `endTurn`, and only if the agent process then exits cleanly.
    */
-  setDisposition(turnId: number, token: string, input: Disposition): void {
+  endWith(turnId: number, token: string, input: EndTurn): void {
     this.tx(() => {
       const turn = this.authorizeTurn(turnId, token);
-      const disposition = this.normalizeDisposition(turn.taskId, input);
-      if (turn.disposition !== null) {
-        if (JSON.stringify(turn.disposition) === JSON.stringify(disposition)) return;
-        throw new CommandError("invalid_state", `this turn already ended with "${turn.disposition.kind}"; it cannot be changed`);
+      const ending = this.normalizeEnding(turn.taskId, input);
+      if (turn.ending !== null) {
+        if (JSON.stringify(turn.ending) === JSON.stringify(ending)) return;
+        throw new CommandError("invalid_state", `this turn already ended with "${turn.ending.kind}"; it cannot be changed`);
       }
-      this.run("update turns set disposition = ? where id = ?", JSON.stringify(disposition), turnId);
-      this.emit(turn.taskId, turnId, "agent", "turn.disposition", { disposition });
+      if (!blank(input.notes)) this.saveNotes(turn, input.notes);
+      else if (ending.kind !== "done" && !this.one("select 1 from turns where id = ? and notes_saved = 1", turnId)) {
+        throw new CommandError("invalid_input", "save your notes first: whoever continues may start without your memory. Repeat the command with --notes \"<what is done, what is left>\"");
+      }
+      this.run("update turns set ending = ? where id = ?", JSON.stringify(ending), turnId);
+      this.emit(turn.taskId, turnId, "agent", "turn.ending", { ending });
     });
   }
 
   /** Saves the agent's notes for whoever continues. Does not end the turn and may be repeated. */
-  checkpoint(turnId: number, token: string, handover: string): void {
+  checkpoint(turnId: number, token: string, notes: string): void {
     this.tx(() => {
       const turn = this.authorizeTurn(turnId, token);
-      if (blank(handover)) throw new CommandError("invalid_input", "a checkpoint needs the notes to save");
-      this.run("update tasks set handover = ?, updated_at = ?, revision = revision + 1 where id = ?", handover, this.stamp(), turn.taskId);
-      this.emit(turn.taskId, turnId, "agent", "turn.checkpoint", { handover });
+      if (blank(notes)) throw new CommandError("invalid_input", "a checkpoint needs the notes to save");
+      this.saveNotes(turn, notes);
     });
+  }
+
+  private saveNotes(turn: Turn, notes: string): void {
+    this.run("update turns set notes_saved = 1 where id = ?", turn.id);
+    this.run("update tasks set notes = ?, updated_at = ?, revision = revision + 1 where id = ?", notes.trim(), this.stamp(), turn.taskId);
+    this.emit(turn.taskId, turn.id, "agent", "turn.checkpoint", { notes: notes.trim() });
   }
 
   /** Creates a child of the task a running turn belongs to. The only way an agent creates tasks. */
@@ -460,7 +470,7 @@ export class Engine extends Store {
 
   /**
    * The stop hook. Called exactly once when the agent process of a turn is gone. Applies the
-   * disposition, or decides deterministically what happens without one.
+   * ending, or decides deterministically what happens without one.
    */
   endTurn(turnId: number, outcome: TurnOutcome): Task {
     return this.tx(() => {
@@ -487,19 +497,19 @@ export class Engine extends Store {
       // A turn that did not end cleanly may not have read its brief: its messages are delivered again.
       if (exit !== "ok") this.run("update messages set state = 'queued', turn_id = null, delivered_at = null where turn_id = ?", turnId);
 
-      const d = turn.disposition;
+      const d = turn.ending;
       const session = turn.sessionId !== null ? this.getSession(turn.sessionId) : null;
       if (takeover !== null && session) {
         this.beginTakeover(taskId, session, takeover);
       } else if (exit === "ok" && d && this.wouldWaitInCircle(taskId, d)) {
-        this.park(taskId, "human", { reason: "the agent chose to wait for a task that is itself waiting for this one" }, "tjorch");
-      } else if (exit === "ok" && d && (d.kind === "done" || d.kind === "handback") && this.unseenMessages(taskId) > 0) {
+        this.park(taskId, "person", { reason: "the agent chose to wait for a task that is itself waiting for this one" }, "tjorch");
+      } else if (exit === "ok" && d && (d.kind === "done" || d.kind === "stuck") && this.unseenMessages(taskId) > 0) {
         // A message arrived during the turn and was never read. It may be the very thing the agent
         // gave up for, or a change to what it calls done: it gets a turn instead of being lost.
         this.setState(taskId, "queued");
-        this.emit(taskId, turnId, "tjorch", "turn.superseded", { disposition: d.kind, messages: this.unseenMessages(taskId) });
+        this.emit(taskId, turnId, "tjorch", "turn.superseded", { ending: d.kind, messages: this.unseenMessages(taskId) });
       } else if (exit === "ok" && d) {
-        this.applyDisposition(taskId, d);
+        this.applyEnding(taskId, d);
       } else if (exit === "ok" && !turn.reminder) {
         // One follow-up turn that only asks for the missing next action.
         this.setState(taskId, "queued");
@@ -515,7 +525,7 @@ export class Engine extends Store {
         const what = exit === "ok" ? "the agent ended twice without choosing a next action" : `the turn ${exit === "failed" ? "failed" : "was " + exit}`;
         const detail = outcome.diagnostic ? `: ${outcome.diagnostic}` : "";
         const wanted = d ? ` (the agent had chosen "${d.kind}")` : "";
-        this.park(taskId, "human", { reason: what + detail + wanted }, "tjorch");
+        this.park(taskId, "person", { reason: what + detail + wanted }, "tjorch");
       }
       this.settleWaits();
       return this.getTask(taskId);
@@ -746,20 +756,19 @@ export class Engine extends Store {
 
   // ---------------------------------------------------------------- internals
 
-  private normalizeDisposition(taskId: number, d: Disposition): Disposition {
+  private normalizeEnding(taskId: number, d: Ending): Ending {
     const need = (text: string | undefined, what: string) => {
       if (blank(text)) throw new CommandError("invalid_input", `${what} must not be empty`);
     };
     switch (d?.kind) {
-      case "next":
-        need(d.handover, "handover");
-        return { kind: "next", handover: d.handover };
+      case "fresh":
+        return { kind: "fresh" };
       case "done":
         need(d.result, "result");
         return { kind: "done", result: d.result };
-      case "handback":
+      case "stuck":
         need(d.reason, "reason");
-        return { kind: "handback", reason: d.reason };
+        return { kind: "stuck", reason: d.reason };
       case "ask":
         return { kind: "ask", decision: normalizeDecision(d.decision ?? ({} as DecisionInput), 1) };
       case "wait": {
@@ -773,7 +782,7 @@ export class Engine extends Store {
           if (time <= this.now().getTime()) throw new CommandError("invalid_input", `until (${d.until}) is in the past; it is now ${this.stamp()}`);
           until = new Date(time).toISOString();
         }
-        const wait: Disposition = { kind: "wait", reason: d.reason, ...(until ? { until } : {}) };
+        const wait: Ending = { kind: "wait", reason: d.reason, ...(until ? { until } : {}) };
         if (d.forTask !== undefined) {
           if (d.forTask === taskId) throw new CommandError("invalid_input", "a task cannot wait for itself");
           this.getTask(d.forTask);
@@ -794,14 +803,14 @@ export class Engine extends Store {
         return wait;
       }
       default:
-        throw new CommandError("invalid_input", "unknown disposition");
+        throw new CommandError("invalid_input", "unknown ending");
     }
   }
 
-  private applyDisposition(taskId: number, d: Disposition): void {
+  private applyEnding(taskId: number, d: Ending): void {
     switch (d.kind) {
-      case "next":
-        this.setState(taskId, "queued", { handover: d.handover });
+      case "fresh":
+        this.setState(taskId, "queued");
         break;
       case "done":
         this.setState(taskId, "done", { result: d.result });
@@ -810,8 +819,8 @@ export class Engine extends Store {
       case "ask":
         this.park(taskId, "decision", { reason: d.decision.question, decision: d.decision as Decision }, "agent");
         break;
-      case "handback":
-        this.park(taskId, "human", { reason: d.reason }, "agent");
+      case "stuck":
+        this.park(taskId, "person", { reason: d.reason }, "agent");
         break;
       case "wait":
         if (d.forTask !== undefined) this.park(taskId, "task", { reason: d.reason, forTask: d.forTask, wakeAt: d.until }, "agent");
@@ -942,15 +951,14 @@ export class Engine extends Store {
     return row ? rowToTurn(row) : null;
   }
 
-  private setState(taskId: number, state: Task["state"], extra: { handover?: string; result?: string | null } = {}): void {
+  private setState(taskId: number, state: Task["state"], extra: { result?: string | null } = {}): void {
     const at = this.stamp();
     this.run(
       `update tasks set state = ?, updated_at = ?, revision = revision + 1,
          queued_at = case when ? = 'queued' then ? else queued_at end,
-         handover = coalesce(?, handover),
          result = case when ? then ? else result end
        where id = ?`,
-      state, at, state, at, extra.handover ?? null, "result" in extra ? 1 : 0, extra.result ?? null, taskId,
+      state, at, state, at, "result" in extra ? 1 : 0, extra.result ?? null, taskId,
     );
   }
 
@@ -976,7 +984,7 @@ export class Engine extends Store {
     return false;
   }
 
-  private wouldWaitInCircle(taskId: number, d: Disposition): boolean {
+  private wouldWaitInCircle(taskId: number, d: Ending): boolean {
     if (d.kind !== "wait") return false;
     const targets = d.forTask !== undefined ? [d.forTask] : d.forChildren ? this.listTasks({ parentId: taskId }).filter((t) => t.state !== "done").map((t) => t.id) : [];
     return targets.some((target) => this.waitsFor(target, taskId));

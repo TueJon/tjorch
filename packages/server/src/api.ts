@@ -267,8 +267,8 @@ export function createApi(options: ApiOptions): Server {
   });
 
   // ---- agent routes: all a running turn may do is save a checkpoint, create a child task and choose its next action
-  route("POST", "/turn/disposition", ({ body }) => (engine.setDisposition(Number(body.turn), String(body.token ?? ""), body.disposition), { ok: true }), { agent: true });
-  route("POST", "/turn/checkpoint", ({ body }) => (engine.checkpoint(Number(body.turn), String(body.token ?? ""), String(body.handover ?? "")), { ok: true }), { agent: true });
+  route("POST", "/turn/end", ({ body }) => (engine.endWith(Number(body.turn), String(body.token ?? ""), body.ending), { ok: true }), { agent: true });
+  route("POST", "/turn/checkpoint", ({ body }) => (engine.checkpoint(Number(body.turn), String(body.token ?? ""), String(body.notes ?? "")), { ok: true }), { agent: true });
   route("POST", "/turn/tasks", ({ body }) => detail(engine.createChildTask(Number(body.turn), String(body.token ?? ""), body.task ?? {}).id), { agent: true });
 
   const server = createServer(async (req, res) => {

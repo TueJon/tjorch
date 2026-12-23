@@ -32,9 +32,9 @@ printf '{"type":"system","subtype":"init","session_id":"sess-%s"}\\n' "$TJORCH_T
 case "$brief" in
   *"handed it back with this note"*) say "back in charge"; tjorch turn done "merged PR 12 after the manual rebase" ;;
   *"Answer: Merge"*|*"previous turn was interrupted"*) say "merging"; echo $$ >> merging.pids; while :; do sleep 0.05; done ;;
-  *"The check ci:run is true"*) tjorch turn ask "CI is green. Merge PR 12?" --recommend Merge --option Hold --done "pushed the fix" --effect "PR 12 lands on main" --risk low --risk-text "nothing known" ;;
+  *"The check ci:run is true"*) tjorch turn ask "CI is green. Merge PR 12?" --notes n --recommend Merge --option Hold --done "pushed the fix" --effect "PR 12 lands on main" --risk low --risk-text "nothing known" ;;
   *"QUICK QUESTION"*"Answer:"*) tjorch turn done "noted" ;;
-  *"QUICK QUESTION"*) tjorch turn ask "Keep the old name?" --recommend Keep --option Rename ;;
+  *"QUICK QUESTION"*) tjorch turn ask "Keep the old name?" --notes n --recommend Keep --option Rename ;;
   *) tjorch turn checkpoint "fix pushed to PR 12"; tjorch turn wait "CI of PR 12" --check ci:run --arg pr=12 --until +1h ;;
 esac
 `;
@@ -118,7 +118,7 @@ async function slice(killServerInTheMiddle: boolean) {
   expect(await s.tjorch("task", "new", "Repair PR 12: the login test fails on main")).toContain("task 1 created");
   const waiting = await until(async () => (await api.task(1)).wait, "the wait on CI");
   expect(waiting).toMatchObject({ kind: "check", check: { name: "ci:run", args: { pr: 12 } }, reason: "CI of PR 12" });
-  expect((await api.task(1)).task.handover).toBe("fix pushed to PR 12");
+  expect((await api.task(1)).task.notes).toBe("fix pushed to PR 12");
   expect(await s.tjorch("waits")).toMatch(/task 1: the check ci:run \(pr=12\), at the latest until .* \(since /);
 
   // 2. The server checks the condition. No agent runs while it is false.
@@ -144,7 +144,7 @@ async function slice(killServerInTheMiddle: boolean) {
   // 4. The task continues with the answer and the check's evidence in its history.
   await until(() => s.mergingPids().length === 1, "the agent to continue");
   const turns = (await api.task(1)).turns;
-  expect(turns.map((t) => t.disposition?.kind ?? null)).toEqual(["wait", "ask", null]);
+  expect(turns.map((t) => t.ending?.kind ?? null)).toEqual(["wait", "ask", null]);
 
   if (killServerInTheMiddle) {
     // The server dies without a chance to clean up. Its agent keeps running, for now.
@@ -188,7 +188,7 @@ async function slice(killServerInTheMiddle: boolean) {
   await until(async () => (await live.task(1)).task.state === "done", "the task to finish");
   const done = await live.task(1);
   expect(done.task.result).toBe("merged PR 12 after the manual rebase");
-  expect(done.turns.at(-1)).toMatchObject({ mode: "resume", sessionId: session.id, exit: "ok", disposition: { kind: "done" } });
+  expect(done.turns.at(-1)).toMatchObject({ mode: "resume", sessionId: session.id, exit: "ok", ending: { kind: "done" } });
   expect(await s.tjorch("task", "list")).toMatch(/1\s+done\s+Repair PR 12/);
   expect((await live.waits()).waits).toEqual([]);
 }

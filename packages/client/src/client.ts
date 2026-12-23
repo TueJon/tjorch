@@ -18,7 +18,7 @@ import {
   type WaitsResponse,
   type WorkspacesResponse,
 } from "./api.js";
-import type { AnswerInput, DecisionInput, Disposition, Entry, ErrorCode, NewAutomation, TaskEvent, TaskState, Wait } from "./types.js";
+import type { AnswerInput, DecisionInput, EndTurn, Entry, ErrorCode, NewAutomation, TaskEvent, TaskState, Wait } from "./types.js";
 
 /** A request the server refused, with its explanation. */
 export class TjorchError extends Error {
@@ -93,8 +93,8 @@ export class TjorchClient {
   /** What a running agent may do. `auth` is the turn id and the turn token from its environment. */
   turn(auth: { turn: number; token: string }) {
     return {
-      end: (disposition: Disposition, o?: WriteOptions) => this.post<{ ok: true }>("/turn/disposition", { ...auth, disposition }, o),
-      checkpoint: (handover: string, o?: WriteOptions) => this.post<{ ok: true }>("/turn/checkpoint", { ...auth, handover }, o),
+      end: (ending: EndTurn, o?: WriteOptions) => this.post<{ ok: true }>("/turn/end", { ...auth, ending }, o),
+      checkpoint: (notes: string, o?: WriteOptions) => this.post<{ ok: true }>("/turn/checkpoint", { ...auth, notes }, o),
       createTask: (task: Partial<CreateTaskRequest>, o?: WriteOptions) => this.post<TaskDetail>("/turn/tasks", { ...auth, task }, o),
     };
   }

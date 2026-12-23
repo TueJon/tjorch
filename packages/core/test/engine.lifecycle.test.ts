@@ -5,13 +5,13 @@ import { CommandError, openDb, renderBrief } from "../src/index.js";
 import { setup } from "./helpers.js";
 
 describe("task lifecycle", () => {
-  it("runs a task to done through an explicit disposition", () => {
+  it("runs a task to done through an explicit ending", () => {
     const { engine, create, claim } = setup();
     const task = create();
     expect(task.state).toBe("queued");
     const c = claim(task.id);
     expect(c.task.state).toBe("running");
-    engine.setDisposition(c.turn.id, c.token, { kind: "done", result: "shipped" });
+    engine.endWith(c.turn.id, c.token, { kind: "done", result: "shipped" });
     expect(engine.getTask(task.id).state).toBe("running"); // takes effect when the process is gone
     const after = engine.endTurn(c.turn.id, { exit: "ok" });
     expect(after).toMatchObject({ state: "done", result: "shipped" });
@@ -25,20 +25,20 @@ describe("task lifecycle", () => {
     expect(engine.claim(task.id, { adapter: "fake", cwd: task.workspace })).toBeNull();
   });
 
-  it("keeps the first disposition: repeating is fine, changing is refused", () => {
+  it("keeps the first ending: repeating is fine, changing is refused", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    engine.setDisposition(c.turn.id, c.token, { kind: "done", result: "a" });
-    engine.setDisposition(c.turn.id, c.token, { kind: "done", result: "a" });
-    expect(() => engine.setDisposition(c.turn.id, c.token, { kind: "handback", reason: "b" })).toThrow(/already ended with "done"/);
+    engine.endWith(c.turn.id, c.token, { kind: "done", result: "a" });
+    engine.endWith(c.turn.id, c.token, { kind: "done", result: "a" });
+    expect(() => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "stuck", reason: "b" })).toThrow(/already ended with "done"/);
   });
 
-  it("accepts a disposition only from the running turn with its token", () => {
+  it("accepts a ending only from the running turn with its token", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    expect(() => engine.setDisposition(c.turn.id, "wrong", { kind: "done", result: "x" })).toThrow(/wrong turn token/);
+    expect(() => engine.endWith(c.turn.id, "wrong", { kind: "done", result: "x" })).toThrow(/wrong turn token/);
     engine.endTurn(c.turn.id, { exit: "ok" });
-    expect(() => engine.setDisposition(c.turn.id, c.token, { kind: "done", result: "x" })).toThrow(/already ended/);
+    expect(() => engine.endWith(c.turn.id, c.token, { kind: "done", result: "x" })).toThrow(/already ended/);
   });
 
   it("gives one reminder turn when the agent chose nothing, then hands to a person", () => {
@@ -50,22 +50,22 @@ describe("task lifecycle", () => {
     expect(reminder.turn.reminder).toBe(true);
     expect(renderBrief(engine.briefData(reminder.turn.id))).toContain("ended without a next action");
     engine.endTurn(reminder.turn.id, { exit: "ok" });
-    expect(engine.activeWait(task.id)).toMatchObject({ kind: "human", reason: expect.stringContaining("ended twice") });
+    expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: expect.stringContaining("ended twice") });
   });
 
   it("hands a failed turn to a person and names what the agent had chosen", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    engine.setDisposition(c.turn.id, c.token, { kind: "done", result: "x" });
+    engine.endWith(c.turn.id, c.token, { kind: "done", result: "x" });
     const after = engine.endTurn(c.turn.id, { exit: "failed", diagnostic: "exit code 7" });
-    expect(after.state).toBe("waiting"); // a process exit is not a disposition, and a failed one applies none
+    expect(after.state).toBe("waiting"); // a process exit is not a ending, and a failed one applies none
     expect(engine.activeWait(after.id)!.reason).toBe('the turn failed: exit code 7 (the agent had chosen "done")');
   });
 
   it("settles a turn once: a second end changes nothing", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    engine.setDisposition(c.turn.id, c.token, { kind: "done", result: "x" });
+    engine.endWith(c.turn.id, c.token, { kind: "done", result: "x" });
     engine.endTurn(c.turn.id, { exit: "ok" });
     expect(engine.endTurn(c.turn.id, { exit: "failed" }).state).toBe("done");
     expect(engine.getTurn(c.turn.id).exit).toBe("ok");
@@ -74,7 +74,7 @@ describe("task lifecycle", () => {
   it("stops a running turn on request, even if the agent exits cleanly first", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    engine.setDisposition(c.turn.id, c.token, { kind: "done", result: "x" });
+    engine.endWith(c.turn.id, c.token, { kind: "done", result: "x" });
     engine.stop(c.task.id, "jo");
     const after = engine.endTurn(c.turn.id, { exit: "ok" });
     expect(engine.getTurn(c.turn.id).exit).toBe("stopped");
@@ -85,7 +85,7 @@ describe("task lifecycle", () => {
     const { engine, create, turn, claim } = setup();
     const task = create();
     engine.stop(task.id, "jo");
-    expect(engine.activeWait(task.id)).toMatchObject({ kind: "human", reason: "stopped by jo" });
+    expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "stopped by jo" });
     engine.resume(task.id);
     turn(task.id, { kind: "done", result: "v1" });
     expect(() => engine.message(task.id, "more")).toThrow(/reopen/);
@@ -148,16 +148,68 @@ describe("task lifecycle", () => {
   });
 });
 
+describe("notes for whoever continues", () => {
+  const endings = [
+    { kind: "ask", decision: { question: "Merge?" } },
+    { kind: "wait", reason: "deploy window", until: "2030-01-01T00:00:00Z" },
+    { kind: "stuck", reason: "no access" },
+    { kind: "fresh" },
+  ] as const;
+
+  it("are required before a turn may end in anything but done", () => {
+    for (const ending of endings) {
+      const { engine, create, claim } = setup();
+      const c = claim(create().id);
+      expect(() => engine.endWith(c.turn.id, c.token, ending)).toThrow(/save your notes/);
+      expect(engine.getTurn(c.turn.id).ending).toBeNull();
+      engine.checkpoint(c.turn.id, c.token, "tests are green, the merge is left");
+      engine.endWith(c.turn.id, c.token, ending);
+      expect(engine.getTurn(c.turn.id).ending).toEqual(expect.objectContaining({ kind: ending.kind }));
+    }
+    const { engine, create, claim } = setup();
+    const c = claim(create().id);
+    engine.endWith(c.turn.id, c.token, { kind: "done", result: "ok" });
+  });
+
+  it("can come with the ending itself, and are saved only when the ending is accepted", () => {
+    const { engine, create, claim } = setup();
+    const c = claim(create().id);
+    expect(() => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "ask", decision: { question: " " }, notes: "lost" })).toThrow(/question must not be empty/);
+    expect(engine.getTask(c.task.id).notes).toBeNull();
+    engine.endWith(c.turn.id, c.token, { notes: "n", kind: "ask", decision: { question: "Merge?" }, notes: "tests are green" });
+    expect(engine.getTask(c.task.id).notes).toBe("tests are green");
+  });
+
+  it("of an earlier turn do not count: they say nothing about what this turn did", () => {
+    const { engine, create, turn, claim } = setup();
+    const task = create();
+    turn(task.id, { kind: "fresh", notes: "turn 1" });
+    const c = claim(task.id);
+    expect(() => engine.endWith(c.turn.id, c.token, { kind: "stuck", reason: "stuck" })).toThrow(/save your notes/);
+  });
+
+  it("reach the fresh agent that continues after an answer an hour later", () => {
+    const { engine, create, turn, claim, clock } = setup();
+    const task = create();
+    turn(task.id, { kind: "ask", decision: { question: "Merge?" }, notes: "PR 12 is ready, only the merge is left" });
+    clock.advance(62 * 60_000);
+    engine.answer([{ decision: engine.activeWait(task.id)!.id, revision: 1, text: "yes" }]);
+    const next = claim(task.id);
+    expect(next.turn.mode).toBe("fresh");
+    expect(renderBrief(engine.briefData(next.turn.id))).toContain("PR 12 is ready, only the merge is left");
+  });
+});
+
 describe("checkpoint", () => {
-  it("saves the handover without ending the turn, and may be repeated", () => {
+  it("saves the notes without ending the turn, and may be repeated", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
     engine.checkpoint(c.turn.id, c.token, "step 1 done");
     engine.checkpoint(c.turn.id, c.token, "step 2 done, tests next");
-    expect(engine.getTask(c.task.id)).toMatchObject({ state: "running", handover: "step 2 done, tests next" });
-    expect(engine.getTurn(c.turn.id)).toMatchObject({ endedAt: null, disposition: null });
-    // The turn can still end with any disposition, and a note after it is accepted.
-    engine.setDisposition(c.turn.id, c.token, { kind: "done", result: "ok" });
+    expect(engine.getTask(c.task.id)).toMatchObject({ state: "running", notes: "step 2 done, tests next" });
+    expect(engine.getTurn(c.turn.id)).toMatchObject({ endedAt: null, ending: null });
+    // The turn can still end with any ending, and a note after it is accepted.
+    engine.endWith(c.turn.id, c.token, { kind: "done", result: "ok" });
     engine.checkpoint(c.turn.id, c.token, "final notes");
     expect(engine.endTurn(c.turn.id, { exit: "ok" }).state).toBe("done");
   });
