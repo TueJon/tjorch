@@ -51,15 +51,35 @@ describe("accounts", () => {
   it("keep a reserve of their quota for the person, and start again when the quota does", async () => {
     const { engine, registry, dispatcher, create, order } = setup({ a: { reserve: 0.2 } });
     const resetAt = new Date(Date.now() + 1500).toISOString();
-    registry.noteQuota("a", { used: 0.79, resetAt });
+    registry.noteQuotas("a", [{ window: "5h", used: 0.79, resetAt, seenAt: new Date().toISOString() }]);
     expect(registry.refusal("a", 0)).toBeNull();
-    registry.noteQuota("a", { used: 0.8, resetAt });
+    registry.noteQuotas("a", [{ window: "5h", used: 0.8, resetAt, seenAt: new Date().toISOString() }]);
     const task = create();
     await dispatcher.start();
     await until(() => engine.getTask(task.id).blocked !== null, "the reason");
-    expect(engine.getTask(task.id).blocked).toBe(`80 % of the quota of the account "a" is used; the rest is kept for you, until ${resetAt}`);
+    expect(engine.getTask(task.id).blocked).toBe(`80 % of the quota of the account "a" (5h) is used; the rest is kept for you, until ${resetAt}`);
     expect(order()).toEqual([]);
     await until(() => order().length === 1, "the start after the reset");
+  });
+
+  it("keep it in every window of the quota: the short one starting anew does not open the long one", () => {
+    const { engine, clock } = engineSetup();
+    const accounts = new Accounts(engine, { a: { reserve: 0.2 } });
+    const at = (minutes: number) => new Date(clock.now().getTime() + minutes * 60_000).toISOString();
+    const [short, long, started] = [at(1), at(60), at(0)];
+    accounts.noteQuotas("a", [{ window: "5h", used: 0.9, resetAt: short, seenAt: started }, { window: "7d", used: 0.85, resetAt: long, seenAt: started }]);
+    expect(accounts.refusal("a", 0)).toMatchObject({ until: long });
+    clock.advance(2 * 60_000);
+    expect(accounts.refusal("a", 0)).toMatchObject({ reason: '85 % of the quota of the account "a" (7d) is used; the rest is kept for you', until: long });
+    expect(accounts.list(() => 0)[0]!.quotas).toMatchObject([{ window: "7d", used: 0.85 }]); // of the other one nothing is known any more
+    // A turn that began earlier reports late what it saw before.
+    accounts.noteQuotas("a", [{ window: "7d", used: 0.5, resetAt: long, seenAt: at(-10) }]);
+    expect(accounts.refusal("a", 0)).not.toBeNull();
+    // The other window alone says nothing about this one.
+    accounts.noteQuotas("a", [{ window: "5h", used: 0.1, resetAt: at(300), seenAt: at(1) }]);
+    expect(accounts.refusal("a", 0)).not.toBeNull();
+    clock.advance(60 * 60_000);
+    expect(accounts.refusal("a", 0)).toBeNull();
   });
 
   it("learn a spent quota from one turn, so that not every queued task has to find out", async () => {
@@ -89,7 +109,7 @@ describe("a plugin that chooses accounts", () => {
     await dispatcher.start();
     await until(() => order().length === 2, "both starts");
     expect(order().sort()).toEqual(["1 on second", "2 on configured"]);
-    expect(requests[0]).toMatchObject({ adapter: "generic", account: "a", session: null, accounts: [{ name: "a" }, { name: "second", parallel: 3, quota: null }] });
+    expect(requests[0]).toMatchObject({ adapter: "generic", account: "a", session: null, accounts: [{ name: "a" }, { name: "second", parallel: 3, quotas: [] }] });
   });
 
   it("can refuse with a reason and a time, and is not asked again before", async () => {

@@ -1,8 +1,8 @@
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Failure, Usage } from "../types.js";
-import { fromSeconds, jsonLine, modelArgs, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser, type Quota } from "./types.js";
+import type { Failure, Quota, Usage } from "../types.js";
+import { fromSeconds, jsonLine, modelArgs, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
 
 interface Tokens {
   input_tokens: number;
@@ -36,7 +36,7 @@ const TRANSIENT = /stream disconnected|at capacity|high demand|exceeded retry li
 
 class CodexParser implements OutputParser {
   nativeId: string | null = null;
-  quota: Quota | null = null;
+  quotas: Quota[] = [];
   failure: Failure | undefined;
   private readonly before: Tokens | null;
   private total: Tokens | null = null;
@@ -59,8 +59,8 @@ class CodexParser implements OutputParser {
     if (!session) return;
     if (!this.total || session.total.input_tokens > this.total.input_tokens) this.total = session.total;
     this.context = session.context;
-    this.quota = session.quota;
-    if (this.failure?.kind === "quota") this.failure = { kind: "quota", resetAt: session.quota?.resetAt ?? null };
+    this.quotas = session.quotas;
+    if (this.failure?.kind === "quota") this.failure = { kind: "quota", resetAt: lastReset(session.quotas) };
   }
 
   line(text: string, stream: "stdout" | "stderr"): EntryBody[] {
@@ -110,10 +110,17 @@ function item(item: Record<string, any>): EntryBody[] {
   }
 }
 
+/** When a spent quota can be used again: when the last of its spent windows starts anew. */
+function lastReset(quotas: Quota[]): string | null {
+  const spent = quotas.filter((q) => q.used >= 1);
+  const resets = (spent.length ? spent : quotas).flatMap((q) => q.resetAt ?? []);
+  return resets.sort().at(-1) ?? null;
+}
+
 const TAIL = 512 * 1024;
 
 /** The last token count in a thread's session file: what the thread has used, its context, the quota. */
-function readSession(home: string, threadId: string): { total: Tokens; context: number; quota: Quota | null } | null {
+function readSession(home: string, threadId: string): { total: Tokens; context: number; quotas: Quota[] } | null {
   const file = sessionFile(home, threadId);
   if (!file) return null;
   const fd = openSync(file, "r");
@@ -128,13 +135,19 @@ function readSession(home: string, threadId: string): { total: Tokens; context: 
   }
   for (const line of text.split("\n").reverse()) {
     if (!line.includes('"token_count"')) continue;
-    const { info, rate_limits: limits } = jsonLine(line)?.payload ?? {};
+    const { timestamp, payload } = jsonLine(line) ?? {};
+    const { info, rate_limits: limits } = payload ?? {};
     if (!info?.total_token_usage || !info.last_token_usage) continue;
-    const windows = [limits?.primary, limits?.secondary].filter((w) => typeof w?.used_percent === "number").sort((a, b) => b.used_percent - a.used_percent);
     return {
       total: info.total_token_usage,
       context: (info.last_token_usage.input_tokens ?? 0) + (info.last_token_usage.output_tokens ?? 0),
-      quota: windows.length ? { used: windows[0].used_percent / 100, resetAt: fromSeconds(windows[0].resets_at) } : null,
+      quotas: (["primary", "secondary"] as const).flatMap((name): Quota[] => {
+        const w = limits?.[name];
+        if (typeof w?.used_percent !== "number") return [];
+        const length = typeof w.window_minutes === "number" ? (w.window_minutes % 1440 ? `${w.window_minutes / 60}h` : `${w.window_minutes / 1440}d`) : name;
+        // Some models have a limit of their own beside the account's.
+        return [{ window: limits.limit_id && limits.limit_id !== "codex" ? `${limits.limit_id} ${length}` : length, used: w.used_percent / 100, resetAt: fromSeconds(w.resets_at), seenAt: String(timestamp ?? new Date().toISOString()) }];
+      }),
     };
   }
   return null;

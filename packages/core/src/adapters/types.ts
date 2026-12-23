@@ -1,4 +1,4 @@
-import type { Entry, Failure, Usage } from "../types.js";
+import type { Entry, Failure, Quota, Usage } from "../types.js";
 
 /** How an agent is configured. `adapter` chooses who builds its command line and reads its output. */
 export interface AgentConfig {
@@ -25,12 +25,6 @@ export interface AgentConfig {
 /** An entry as the parser produces it; the runner numbers and dates it. */
 export type EntryBody = Entry extends infer E ? (E extends unknown ? Omit<E, "seq" | "at"> : never) : never;
 
-/** What the provider says about an account: the share of its quota that is used, and when it starts anew. */
-export interface Quota {
-  used: number;
-  resetAt: string | null;
-}
-
 /** Reads the output of one turn, line by line. It may throw on a line it cannot read; the turn goes on. */
 export interface OutputParser {
   line(text: string, stream: "stdout" | "stderr"): EntryBody[];
@@ -40,7 +34,8 @@ export interface OutputParser {
   refresh?(): void;
   /** Tokens of the turn so far; null while nothing is known. */
   usage: Usage | null;
-  quota?: Quota | null;
+  /** What the provider said about the account's quota, with the time it was so. */
+  quotas?: Quota[];
   /** Why the turn failed, in the agent CLI's own terms. */
   failure?: Failure;
 }

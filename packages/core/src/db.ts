@@ -298,13 +298,15 @@ const MIGRATIONS: string[] = [
     unique (automation_id, key)
   );
 
-  -- What providers said about the quota of an account.
-  create table accounts (
-    name text primary key,
+  -- What providers said about the quota of an account, for each of its windows.
+  create table quotas (
+    account text not null,
+    window text not null,
     used real not null,
     reset_at text,
-    seen_at text not null
-  );
+    seen_at text not null,
+    primary key (account, window)
+  ) without rowid;
 
   create table meta (
     key text primary key,

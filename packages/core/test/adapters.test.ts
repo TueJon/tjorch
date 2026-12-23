@@ -69,9 +69,13 @@ describe("claude adapter, output of real sessions", () => {
     return parser;
   };
 
-  it("knows how much of the quota is used, by the fullest window", () => {
-    expect(parse(allowed).quota).toEqual({ used: 0.73, resetAt: new Date(1798002000_000).toISOString() });
-    expect(parse(rejected).quota).toEqual({ used: 1, resetAt: new Date(1798002000_000).toISOString() });
+  it("knows how much is used of every window of the quota", () => {
+    const seenAt = expect.any(String);
+    const [soon, later] = [1797990000, 1798002000].map((s) => new Date(s * 1000).toISOString());
+    expect(parse(allowed).quotas).toEqual([{ window: "five_hour", used: 0.2, resetAt: soon, seenAt }, { window: "seven_day", used: 0.73, resetAt: later, seenAt }]);
+    expect(parse(rejected).quotas).toEqual([{ window: "quota", used: 1, resetAt: later, seenAt }]); // it does not say which
+    const which = { ...allowed.rate_limit_info, status: "rejected", rateLimitType: "five_hour", resetsAt: 1797990000 };
+    expect(parse({ ...allowed, rate_limit_info: which }).quotas).toMatchObject([{ window: "five_hour", used: 1 }, { window: "seven_day", used: 0.73 }]);
   });
 
   it("counts no failure when the CLI went on after a rejected request and succeeded", () => {
@@ -128,7 +132,7 @@ describe("codex adapter", () => {
   });
 
   /** A Codex home with a session file for a thread that began at the given time, as Codex 0.179 writes it. */
-  const home = (tokenCounts: Array<{ total: number[]; last: number[]; used?: number; resets?: number }>) => {
+  const home = (tokenCounts: Array<{ total: number[]; last: number[]; used?: number; resets?: number; week?: number }>) => {
     const dir = mkdtempSync(join(tmpdir(), "tjorch-codex-"));
     const began = new Date(2026, 11, 22, 23, 41, 23);
     const thread = `${began.getTime().toString(16).padStart(12, "0").replace(/^(.{8})/, "$1-")}-7a13-a4f9-90f2143d03cf`;
@@ -138,7 +142,7 @@ describe("codex adapter", () => {
     const write = (counts: typeof tokenCounts) =>
       writeFileSync(
         join(day, `rollout-2026-12-22T23-41-23-${thread}.jsonl`),
-        counts.map((c) => JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: tokens(c.total), last_token_usage: tokens(c.last) }, rate_limits: { primary: { used_percent: c.used ?? 10, resets_at: c.resets ?? 1798322326 }, secondary: null } } })).join("\n") + '\n{"type":"response_item"}\n',
+        counts.map((c) => JSON.stringify({ timestamp: "2026-12-22T23:00:00.000Z", type: "event_msg", payload: { type: "token_count", info: { total_token_usage: tokens(c.total), last_token_usage: tokens(c.last) }, rate_limits: { limit_id: "codex", primary: { used_percent: c.used ?? 10, window_minutes: 300, resets_at: c.resets ?? 1798322326 }, secondary: c.week === undefined ? null : { used_percent: c.week, window_minutes: 10080, resets_at: 1798900000 } } } })).join("\n") + '\n{"type":"response_item"}\n',
       );
     write(tokenCounts);
     return { env: { CODEX_HOME: dir }, thread, write };
@@ -167,10 +171,12 @@ describe("codex adapter", () => {
     parser.refresh!();
     expect(parser.usage).toBeNull();
     // Six requests of about 12,000 tokens: the turn used 72,000, the session holds 12,300.
-    h.write([{ total: [12_000, 0, 100], last: [12_000, 0, 100] }, { total: [72_000, 60_000, 900], last: [12_000, 11_000, 300], used: 48 }]);
+    h.write([{ total: [12_000, 0, 100], last: [12_000, 0, 100] }, { total: [72_000, 60_000, 900], last: [12_000, 11_000, 300], used: 48, week: 85 }]);
     parser.refresh!();
     expect(parser.usage).toEqual({ inputTokens: 72_000, cachedTokens: 60_000, outputTokens: 900, contextTokens: 12_300 });
-    expect(parser.quota).toEqual({ used: 0.48, resetAt: new Date(1798322326_000).toISOString() });
+    // When it was so, not when it was read: the file may be older than what another turn has just learned.
+    const seenAt = "2026-12-22T23:00:00.000Z";
+    expect(parser.quotas).toEqual([{ window: "5h", used: 0.48, resetAt: new Date(1798322326_000).toISOString(), seenAt }, { window: "7d", used: 0.85, resetAt: new Date(1798900000_000).toISOString(), seenAt }]);
   });
 
   it("knows a spent quota, with the reset time of the session file, and trouble that passes", () => {
@@ -182,6 +188,8 @@ describe("codex adapter", () => {
       return parser.failure;
     };
     expect(failure("You've hit your usage limit. Upgrade to Pro (https://…) or try again later.", h.env)).toEqual({ kind: "quota", resetAt: new Date(1798322326_000).toISOString() });
+    h.write([{ total: [10, 0, 1], last: [10, 0, 1], used: 100, resets: 1798322326, week: 100 }]);
+    expect(failure("You've hit your usage limit.", h.env)).toEqual({ kind: "quota", resetAt: new Date(1798900000_000).toISOString() }); // both are spent
     expect(failure("You've hit your usage limit.", { CODEX_HOME: "/nonexistent" })).toEqual({ kind: "quota", resetAt: null });
     expect(failure("stream disconnected before completion: response.completed not received")).toEqual({ kind: "transient" });
     expect(failure("Selected model is at capacity. Please try a different model.")).toEqual({ kind: "transient" });

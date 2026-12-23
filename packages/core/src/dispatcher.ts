@@ -261,7 +261,7 @@ export class Dispatcher {
         this.engine,
         claim,
         { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env }), limits: config },
-        { hub: this.options.hub, onQuota: (quota) => this.options.accounts.noteQuota(account.account, quota), killGraceMs: this.options.killGraceMs, endProcesses: this.options.endProcesses, outputFile: turnOutputFile(this.options.dataDir, claim.turn.id), log: this.options.log },
+        { hub: this.options.hub, onQuotas: (quotas) => this.options.accounts.noteQuotas(account.account, quotas), killGraceMs: this.options.killGraceMs, endProcesses: this.options.endProcesses, outputFile: turnOutputFile(this.options.dataDir, claim.turn.id), log: this.options.log },
       );
       void slot.run.done.finally(() => {
         this.slots.delete(task.id); // the slot is freed whatever happened to the turn

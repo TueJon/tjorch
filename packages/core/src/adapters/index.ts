@@ -4,7 +4,7 @@ import { genericAdapter } from "./generic.js";
 import type { AgentAdapter, AgentConfig } from "./types.js";
 
 export { claudeAdapter, codexAdapter, genericAdapter };
-export type { AgentAdapter, AgentConfig, EntryBody, Headless, OutputParser, Quota } from "./types.js";
+export type { AgentAdapter, AgentConfig, EntryBody, Headless, OutputParser } from "./types.js";
 
 const ADAPTERS: Record<string, AgentAdapter> = { generic: genericAdapter, claude: claudeAdapter, codex: codexAdapter };
 

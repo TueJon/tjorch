@@ -683,8 +683,17 @@ export interface AccountState {
   parallel: number | null;
   /** The share of its quota that is kept for the person. */
   reserve: number;
-  /** The share that is used, as the provider last said. */
-  quota: { used: number; resetAt: string | null; seenAt: string } | null;
+  /** What the provider last said about each window of the quota that is not over. */
+  quotas: Quota[];
+}
+
+/** One window of an account's quota, such as five hours or a week: the share that is used, and when it starts anew. */
+export interface Quota {
+  window: string;
+  used: number;
+  resetAt: string | null;
+  /** When it was so. */
+  seenAt: string;
 }
 
 /** While tjorch is paused no turn starts. Running turns, checks and terminals go on. */

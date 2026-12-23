@@ -1,5 +1,5 @@
-import type { Failure, Usage } from "../types.js";
-import { fromSeconds, jsonLine, modelArgs, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser, type Quota } from "./types.js";
+import type { Failure, Quota, Usage } from "../types.js";
+import { fromSeconds, jsonLine, modelArgs, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
 
 const EDITING = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
@@ -25,7 +25,7 @@ export const claudeAdapter: AgentAdapter = {
 
 class ClaudeParser implements OutputParser {
   nativeId: string | null = null;
-  quota: Quota | null = null;
+  quotas: Quota[] = [];
   failure: Failure | undefined;
   private tools = new Map<string, string>();
   /** Usage per request. One request can arrive in several messages, each repeating its usage. */
@@ -77,12 +77,15 @@ class ClaudeParser implements OutputParser {
   }
 
   private rateLimit(info: Record<string, any> | undefined): void {
-    const windows = Object.values((info?.unifiedWindows ?? {}) as Record<string, { utilization?: number; resetsAt?: number }>);
-    const fullest = windows.sort((a, b) => (b.utilization ?? 0) - (a.utilization ?? 0))[0];
-    if (typeof fullest?.utilization === "number") this.quota = { used: fullest.utilization, resetAt: fromSeconds(fullest.resetsAt) };
+    const seenAt = new Date().toISOString();
+    const windows = Object.entries((info?.unifiedWindows ?? {}) as Record<string, { utilization?: number; resetsAt?: number }>);
+    const quotas = windows.flatMap(([window, w]): Quota[] => (typeof w?.utilization === "number" ? [{ window, used: w.utilization, resetAt: fromSeconds(w.resetsAt), seenAt }] : []));
+    if (quotas.length) this.quotas = quotas;
     if (info?.status !== "rejected") return;
-    this.failure = { kind: "quota", resetAt: fromSeconds(info.resetsAt) };
-    this.quota = { used: 1, resetAt: this.failure.resetAt };
+    const resetAt = fromSeconds(info.resetsAt);
+    this.failure = { kind: "quota", resetAt };
+    const window = String(info.rateLimitType ?? "quota");
+    this.quotas = [...this.quotas.filter((q) => q.window !== window), { window, used: 1, resetAt, seenAt }].sort((x, y) => (x.window < y.window ? -1 : 1));
   }
 
   private content(content: unknown): EntryBody[] {
