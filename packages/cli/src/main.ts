@@ -55,7 +55,8 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch task assign <id> [--agent <name>] [--model <name>]   from its next turn on
   tjorch task urgent <id> [--off]                start it before all others
   tjorch task move <id> --to <space> [--dock <id> …]   it starts anew in the entry dock there, with its notes
-  tjorch task close <id> ["<why>"]                end it without a result
+  tjorch task close <id> ["<why>"] [--with-children | --keep-children]   end it without a result; the options say what
+                                                 becomes of unfinished tasks created from it
   tjorch task reopen <id> "<instructions>"       continue a finished task
 
   tjorch decision list [--state open|snoozed|answered|withdrawn] [--all]   questions, with what they need to be answered cold

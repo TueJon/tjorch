@@ -7,7 +7,7 @@
  * - Every write (POST, DELETE) carries an `Idempotency-Key` header. Sending the same key again
  *   returns the first response and changes nothing; the same key with another request is a 409.
  * - Errors are `{ error, code }` with status 400 (invalid_input), 401 (unauthorized), 403 (forbidden),
- *   404 (not_found) or 409 (invalid_state, conflict).
+ *   404 (not_found) or 409 (invalid_state, conflict, unfinished_children).
  */
 import type {
   AccountQuotas,
@@ -285,7 +285,7 @@ export interface DocksResponse {
 }
 
 /** POST /tasks/:id/resume | stop | reopen | urgent | close | restart | assign | move → TaskResponse */
-export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean } | { command: "close"; reason?: string } | { command: "restart" } | { command: "assign"; agent?: string; model?: string | null } | { command: "move"; space: string; docks?: string[] };
+export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean } | { command: "close"; reason?: string; /** What becomes of unfinished tasks created from it; needed if there are any. */ children?: "close" | "keep" } | { command: "restart" } | { command: "assign"; agent?: string; model?: string | null } | { command: "move"; space: string; docks?: string[] };
 
 /** POST /tasks/:id/attachments, GET /attachments/:id (the file itself). `data` is base64; at most 25 MB. */
 export interface NewAttachment {
@@ -415,7 +415,8 @@ export interface OutputResponse {
 }
 
 /**
- * What a running agent may do, all of it on its own task: POST /turn/end { ending }, /turn/checkpoint { notes },
+ * What a running agent may do, on its own task unless it says otherwise: POST /turn/end { ending }, /turn/checkpoint { notes },
+ * /turn/tell { task, text }, a message to another task of the same tree or space, answered like one of a person,
  * /turn/tasks { task }, /turn/references { reference }, /turn/attachments (NewAttachment) and
  * /turn/attachments/fetch { id }, which answers with the file as base64 in `data`.
  */

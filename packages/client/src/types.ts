@@ -307,7 +307,7 @@ export type Ending =
   | { kind: "wait"; reason: string; until?: string; forTask?: number; forChildren?: boolean; check?: { name: string; args?: Record<string, unknown> } }
   | { kind: "stuck"; reason: string }
   /** The first line of the result says what is different now; what follows is for who wants to know more. */
-  | { kind: "done"; result: string };
+  | { kind: "done"; result: string; /** Why child tasks that are not finished go on without it. Needed if there are any. */ childrenGoOn?: string };
 
 /**
  * Where tasks live. Its members see its tasks, questions and automations, and nobody else
@@ -983,4 +983,4 @@ export interface Pause {
   at: string;
 }
 
-export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict";
+export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict" | "unfinished_children";

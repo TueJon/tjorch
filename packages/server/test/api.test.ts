@@ -226,7 +226,11 @@ describe("API v1", () => {
     await expect(agent.createTask({ goal: "part", agent: "nope" })).rejects.toThrow(/no agent named "nope"/);
     const wrong = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token: "guess" });
     for (const attempt of [wrong.checkpoint("x"), wrong.end({ kind: "done", result: "x" }), wrong.createTask({ goal: "x" }), wrong.link({ kind: "k", id: "i" }), wrong.attach({ name: "a", data: "eA==" })]) await expect(attempt).rejects.toMatchObject({ status: 403 });
-    await agent.end({ kind: "done", result: "ok" });
+    const other = await api.createTask({ goal: "elsewhere", writes: [] });
+    expect(await agent.tell(other.task.id, "the interface is there")).toMatchObject({ message: { from: { kind: "agent", id: String(task.id) } }, effect: "the agent reads it in the next turn" });
+    await expect(api.taskCommand(task.id, { command: "close" })).rejects.toMatchObject({ code: "unfinished_children", status: 409 });
+    await expect(agent.end({ kind: "done", result: "ok" })).rejects.toThrow(/a task is not finished that was .* created from this one/);
+    await agent.end({ kind: "done", result: "ok", childrenGoOn: "it is not needed for this" });
     server.engine.endTurn(turn.id, { exit: "ok" });
     await expect(agent.checkpoint("too late")).rejects.toMatchObject({ status: 409 });
     void api, go();

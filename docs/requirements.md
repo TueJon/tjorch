@@ -120,7 +120,7 @@ that every test named here exists.
 | 45 | No wait in the past, beside an open question, or on a task that cannot run | **Yes** `waits › refuses a wait in the past`; a task has one wait at a time, so the rest cannot occur |
 | 46 | No wait for children that do not exist or are finished | **Yes** `waits › without a target` |
 | 47 | No wait in a circle | **Yes** `waits › refuses a wait that would close a circle` |
-| 48 | A task with unfinished children is not finished without a reason | **No**: children are tasks of their own; an unfinished one shows up by itself |
+| 48 | A task with unfinished children is not finished without a reason | **Yes** `lifecycle › is done only with a reason why they go on`. A person who closes one says once what becomes of all of them `lifecycle › is closed with one answer` |
 | 49 | An automatic end applies only to the wait that was looked at | **Yes** `between › applies a check result only to the waits the poll was started for` |
 | 54 | Being blocked by another task is a wait, not a question | **Yes**, by the instructions every agent gets `sessions › gives a fresh agent goal, notes and instructions`. The core does not judge prose |
 | 55 | Everything that waits has an owner and an end | **Yes** `waits › every wait has one` |
@@ -175,7 +175,7 @@ that every test named here exists.
 | 107 | The receipt outlives what was requested | **Yes**, for a month `lists › forgets request keys after a month` |
 | 108 | A repeated message never answers a later question | **Yes**: no message answers a question |
 | 109 | A person's note wakes a waiting task | **Yes**, if it was sent after the wait began; not with `--no-wake`, and never past an open question `waits › of a person end whatever the task waits for` `waits › do not wake a task that was stopped or has failed after they were said` |
-| 110 | A message from another task ends a wait | **No**: only a person's does, see 109. A task that must hear of another waits for it |
+| 110 | A message from another task ends a wait | **Yes**, if it waits for that very task; any other reads it in its next turn `waits › of a task reach others of its tree or space` |
 
 ## Tasks
 

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { agentOf, describeActor, TJORCH } from "./actors.js";
+import { actorText, agentOf, describeActor, TJORCH } from "./actors.js";
 import { Attachments } from "./attachments.js";
 import { outOfBudget, refillBudget, spentBudget } from "./budgets.js";
 import { normalizeWrites, overlap } from "./checkouts.js";
@@ -261,7 +261,7 @@ export class Engine extends Records {
     if (wait?.kind === "takeover") return "the agent reads it once the session has been handed back";
     if (task.state === "running") return `the agent reads it in the turn after the one that runs${wake ? ", which follows at once" : ""}`;
     if (!wait) return "the agent reads it in the next turn";
-    if (wake && from.kind === "person") return `the task waited for ${wait.sentence}; the message ends that at ${effectiveAt}`;
+    if (wake && (from.kind === "person" || (wait.kind === "task" && from.kind === "agent" && from.id === String(wait.forTask)))) return `the task waited for ${wait.sentence}; the message ends that at ${effectiveAt}`;
     return `the task goes on waiting for ${wait.sentence}; the agent reads it after that`;
   }
 
@@ -363,11 +363,19 @@ export class Engine extends Records {
     });
   }
 
-  /** Ends a task without a result. A running turn is stopped first. Whoever waits for the task learns of it. */
-  close(taskId: number, reason: string | null, by: Actor): Task {
+  /**
+   * Ends a task without a result. A running turn is stopped first. Whoever waits for the task learns of it. What
+   * becomes of unfinished tasks that were created from it is one question for whoever closes it, not one for each.
+   */
+  close(taskId: number, reason: string | null, by: Actor, children?: "close" | "keep"): Task {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (finished(task)) throw new CommandError("invalid_state", `task is already ${task.state}`);
+      if (children !== undefined && children !== "close" && children !== "keep") throw new CommandError("invalid_input", 'children is "close" or "keep"');
+      const below = this.unfinishedDescendants(taskId);
+      if (below.length && children === undefined) throw new CommandError("unfinished_children", `${named(below)} created from it. Are they closed too, or do they go on?`);
+      // The parent first: it must not be woken by the end of what it waits for.
+      if (children === "close") return this.close(taskId, reason, by, "keep"), below.forEach((child) => this.close(child.id, reason ?? `task ${taskId} was closed`, by, "keep")), this.getTask(taskId);
       const session = this.currentSession(taskId);
       if (session?.terminal) throw new CommandError("invalid_state", "the session is open in a terminal; hand it back first");
       const text = blank(reason) ? null : reason.trim();
@@ -668,6 +676,21 @@ export class Engine extends Records {
     this.emit(turn.taskId, turn.id, agentOf(turn.taskId), "turn.checkpoint", { notes: notes.trim() });
   }
 
+  /**
+   * A message to another task of the same tree or space: "you can go on", or what it has to know. It is read with that
+   * task's next turn, and ends its wait only if it waits for this very task. Agents that could wake each other would.
+   */
+  tell(turnId: number, token: string, taskId: number, text: string): Message {
+    return this.tx(() => {
+      const own = this.getTask(this.authorizeTurn(turnId, token).taskId);
+      if (taskId === own.id) throw new CommandError("invalid_input", "that is this task itself; save notes with `tjorch turn checkpoint`");
+      const root = (id: number): number => this.one("with recursive up(id, parent_id) as (select id, parent_id from tasks where id = ? union all select t.id, t.parent_id from tasks t join up on t.id = up.parent_id) select id from up where parent_id is null", id)?.id as number;
+      const other = this.one("select space_id from tasks where id = ?", taskId);
+      if (!other || (other.space_id !== own.space && root(taskId) !== root(own.id))) throw new CommandError("not_found", `task ${taskId} does not exist in this space`);
+      return this.message(taskId, text, agentOf(own.id), { holdSeconds: 0 });
+    });
+  }
+
   /** Creates a child of the task a running turn belongs to. The only way an agent creates tasks. */
   createChildTask(turnId: number, token: string, input: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "space" | "docks" | "writes" | "urgent">>): Task {
     return this.tx(() => {
@@ -774,9 +797,10 @@ export class Engine extends Records {
     if (pending?.kind === "stop") return this.park(taskId, { kind: "person", reason: pending.reason }, TJORCH);
     if (exit === "ok" && ending) {
       if (this.wouldWaitInCircle(taskId, ending)) return this.park(taskId, { kind: "person", reason: "the agent chose to wait for a task that is itself waiting for this one" }, TJORCH);
-      // Whoever ends its work hears everybody first; whoever goes on later anyway only a person.
+      // Whoever ends its work hears everybody first; whoever goes on later anyway only a person, and the task it is about to wait for.
       const from = ending.kind === "done" || ending.kind === "stuck" ? "%" : "person:%";
-      const unseen = this.one("select count(*) n, max(effective_at) at from messages where task_id = ? and state = 'queued' and wake = 1 and actor like ?", taskId, from)!;
+      const awaited = ending.kind === "wait" && ending.forTask !== undefined ? actorText(agentOf(ending.forTask)) : "";
+      const unseen = this.one("select count(*) n, max(effective_at) at from messages where task_id = ? and state = 'queued' and wake = 1 and (actor like ? or actor = ?)", taskId, from, awaited)!;
       if (ending.kind !== "fresh" && (unseen.n as number) > 0) {
         // A message arrived during the turn and was never read. It may be the very thing the agent asks for or
         // waits for, or a change to what it calls done: it gets a turn instead of being lost or read a day later.
@@ -1100,7 +1124,9 @@ export class Engine extends Records {
         return { kind: "fresh" };
       case "done":
         need(d.result, "result");
-        return { kind: "done", result: checkResult(d.result, this.texts) };
+        const children = this.unfinishedChildren(taskId);
+        if (children.length && blank(d.childrenGoOn)) throw new CommandError("invalid_input", `${named(children)} created from this one. Wait with: tjorch turn wait "<reason>" --for-children. Or say why the goal is reached all the same: --children-go-on "<why>"`);
+        return { kind: "done", result: checkResult(d.result, this.texts), ...(blank(d.childrenGoOn) ? {} : { childrenGoOn: d.childrenGoOn.trim() }) };
       case "stuck":
         need(d.reason, "reason");
         return { kind: "stuck", reason: d.reason };
@@ -1140,7 +1166,7 @@ export class Engine extends Records {
       case "fresh":
         return this.setState(taskId, "queued");
       case "done":
-        return this.finish(taskId, { state: "done", result: d.result });
+        return this.finish(taskId, { state: "done", result: d.childrenGoOn === undefined ? d.result : `${d.result}\n\nChild tasks go on: ${d.childrenGoOn}` });
       case "ask":
         return this.decisions.ask(taskId, normalizeQuestion(d.decision, this.texts), by);
       case "stuck":
@@ -1240,15 +1266,15 @@ export class Engine extends Records {
   }
 
   /**
-   * Messages of people whose hold is over end what the task waits for, except a question and a take-over. What
-   * programs say is read in the next turn; it is not the go-ahead that was waited for. Neither is what was said
+   * Messages of people whose hold is over end what the task waits for, except a question and a take-over; so do those
+   * of the task it waits for. What others say is read in the next turn; it is not the go-ahead that was waited for. Neither is what was said
    * before the wait began: a message that a stopped or failed turn had got is queued again, and would start the task
    * anew by itself.
    */
   private settleMessages(): void {
     const due = this.all(
       `select m.id message, w.id wait, w.task_id task from messages m join waits w on w.task_id = m.task_id and w.closed_at is null and w.kind not in ('decision', 'takeover')
-       where m.state = 'queued' and m.wake = 1 and m.effective_at <= ? and m.created_at >= w.created_at and m.actor like 'person:%' order by m.id`,
+       where m.state = 'queued' and m.wake = 1 and m.effective_at <= ? and m.created_at >= w.created_at and (m.actor like 'person:%' or (w.kind = 'task' and m.actor = 'agent:' || w.for_task)) order by m.id`,
       this.stamp(),
     );
     for (const row of due) {
@@ -1356,6 +1382,9 @@ export class Engine extends Records {
     return targets.some((target) => this.waitsFor(target, taskId));
   }
 }
+
+/** Unfinished tasks in a refusal. */
+const named = (tasks: Task[]): string => `${tasks.length === 1 ? "a task is not finished that was" : `${tasks.length} tasks are not finished that were`} (${tasks.slice(0, 5).map((t) => `${t.id} "${t.title}"`).join(", ")}${tasks.length > 5 ? ", …" : ""})`;
 
 /** The checkouts a task works in itself, which only one task may do at a time. */
 export const lockedPaths = (task: Pick<Task, "writes">): string[] => task.writes.filter((w) => !w.worktree).map((w) => w.directory);

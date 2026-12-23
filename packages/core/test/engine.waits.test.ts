@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderBrief, type EndTurn } from "../src/index.js";
-import { ci, jo, setup } from "./helpers.js";
+import { ci, jo, kim, setup } from "./helpers.js";
 
 describe("waits the server checks", () => {
   it("wakes a time wait when the time has come, not before", () => {
@@ -298,11 +298,33 @@ describe("messages", () => {
       expect(engine.getTask(task!.id).state).toBe("queued");
     }
     const brief = renderBrief(engine.briefData(claim(timed!.id).turn.id));
-    expect(brief).toContain("A person wrote to you while you waited; see the messages below. If there is none, it was taken back. You waited: the night");
+    expect(brief).toContain("Somebody wrote to you while you waited; see the messages below. If there is none, it was taken back. You waited: the night");
     const note = engine.message(noted!.id, "for your information", jo, { wake: false });
     engine.tick();
     expect(engine.getTask(noted!.id).state).toBe("waiting");
     expect(engine.whenRead(note)).toMatch(/^the task goes on waiting for .*; the agent reads it after that$/);
+  });
+
+  it("of a task reach others of its tree or space, and end a wait only for that very task", () => {
+    const { engine, create, turn, claim } = setup();
+    const [speaker, waiting, busy] = ["a", "b", "c"].map((name) => create(name, { writes: [] }));
+    turn(waiting!.id, { kind: "wait", reason: "the interface of a", forTask: speaker!.id });
+    turn(busy!.id, { kind: "wait", reason: "the second part", forTask: waiting!.id });
+    const c = claim(speaker!.id);
+    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
+    const tell = (id: number, text = "the interface is there") => engine.whenRead(engine.tell(c.turn.id, c.token, id, text));
+    tell(busy!.id);
+    expect(engine.getTask(busy!.id).state).toBe("waiting");
+    tell(waiting!.id);
+    expect(engine.getTask(waiting!.id).state).toBe("queued");
+    expect(tell(child.id)).toBe("the agent reads it in the next turn");
+    expect(renderBrief(engine.briefData(claim(waiting!.id).turn.id))).toContain(`- the agent of task ${speaker!.id}, `);
+    expect(() => tell(speaker!.id)).toThrow(/that is this task itself/);
+    expect(() => tell(99)).toThrow(/does not exist in this space/);
+    const elsewhere = engine.createTask({ goal: "g", writes: [] }, kim);
+    expect(() => tell(elsewhere.id)).toThrow(/does not exist in this space/);
+    engine.close(child.id, null, jo);
+    expect(() => tell(child.id)).toThrow(/is finished/);
   });
 
   it("say what happens to them when a question is open", () => {

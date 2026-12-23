@@ -37,6 +37,11 @@ export class Records extends Store {
     return this.all(`select * from tasks where parent_id = ? and ${UNFINISHED} order by id`, taskId).map(rowToTask);
   }
 
+  /** The unfinished tasks created from a task, and from those, whatever has become of the ones between. */
+  unfinishedDescendants(taskId: number): Task[] {
+    return this.all(`with recursive below(id) as (select id from tasks where parent_id = ? union select t.id from tasks t join below b on t.parent_id = b.id) select * from tasks where id in (select id from below) and ${UNFINISHED} order by id`, taskId).map(rowToTask);
+  }
+
   /** Since when a task has been in the queue. */
   queuedSince(taskId: number): string {
     return this.row("tasks", taskId).queued_at as string;

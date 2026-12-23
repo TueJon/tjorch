@@ -55,7 +55,7 @@ interface Route {
 /** Somebody who is not known. A person without a name is a member of no space, so whatever forgets to ask shows them nothing. */
 const NOBODY: Actor = { kind: "person", id: "" };
 
-const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthorized: 401, forbidden: 403, not_found: 404, invalid_state: 409, conflict: 409 };
+const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthorized: 401, forbidden: 403, not_found: 404, invalid_state: 409, conflict: 409, unfinished_children: 409 };
 
 /** Finds the route of a request, the caller and the body, and turns results and errors into responses. */
 export class Router {

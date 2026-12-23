@@ -34,7 +34,7 @@ const commands = (engine: Engine, agents: Record<string, AgentConfig>, by: Actor
     stop: (id) => engine.stop(task(id), by),
     reopen: (id, instructions) => engine.reopen(task(id), instructions, by),
     setUrgent: (id, urgent) => engine.setUrgent(task(id), urgent, by),
-    close: (id, reason) => engine.close(task(id), reason, by),
+    close: (id, reason, children) => engine.close(task(id), reason, by, children),
     link: (id, reference) => engine.references.link(task(id), reference, by),
     updateReference: (reference) => engine.references.update(reference, by),
   };

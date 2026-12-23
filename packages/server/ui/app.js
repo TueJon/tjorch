@@ -45,7 +45,7 @@ async function api(method, path, body) {
   if (res.status === 401 && path !== "/login") localStorage.removeItem(TOKEN_KEY); // a token that is not the right one any more
   if (res.status === 401) throw Object.assign(new Error("unauthorized"), { unauthorized: true });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error ?? `request failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(data.error ?? `request failed (${res.status})`), { code: data.code });
   return data;
 }
 
@@ -158,6 +158,15 @@ async function taskView(id) {
     );
   };
 
+  /** One question about all that was created from it. */
+  const closeTask = async () => {
+    if (!confirm("Close this task without a result?")) return;
+    await act("close")().catch((err) => {
+      if (err.code !== "unfinished_children") throw err;
+      return act("close", { children: confirm(`${err.message}\n\nOK closes them too, Cancel lets them go on.`) ? "close" : "keep" })();
+    });
+  };
+
   let needs = null;
   if (decision) {
     const d = decision;
@@ -218,7 +227,7 @@ async function taskView(id) {
       task.state === "running" && h("button", { class: "danger", onclick: act("stop") }, "Stop turn"),
       task.state === "queued" && h("button", { onclick: act("stop") }, "Take out of the queue"),
       !task.finishedAt && wait?.kind !== "takeover" && h("button", { onclick: act("restart") }, "Restart with an empty context"),
-      !task.finishedAt && wait?.kind !== "takeover" && h("button", { class: "danger", onclick: async () => confirm("Close this task without a result?") && act("close")() }, "Close"),
+      !task.finishedAt && wait?.kind !== "takeover" && h("button", { class: "danger", onclick: closeTask }, "Close"),
       task.state === "waiting" && wait && !(wait.kind in NEEDS) && h("button", { onclick: act("resume") }, "Resume now"),
       !task.finishedAt && session?.nativeId && wait?.kind !== "takeover" && h("button", { onclick: sessionAct("takeover", { when: task.state === "running" ? "after_turn" : "now" }) }, task.state === "running" ? "Take over after this turn" : "Take over"),
       !task.finishedAt && h("button", { onclick: act("urgent", { urgent: !task.urgent }) }, task.urgent ? "Not urgent" : "Urgent"),

@@ -123,7 +123,7 @@ function wakeReason(wait: BriefData["waits"][number], awaited: Task[]): string[]
     case "restart":
       return [`A person restarted the task with an empty context. It had been waiting for ${wait.sentence}.`];
     case "message":
-      if (wait.kind !== "person") return [`A person wrote to you while you waited; see the messages below. If there is none, it was taken back. ${waited}`, "What you waited for has not come. If you still need it, wait for it again."];
+      if (wait.kind !== "person") return [`Somebody wrote to you while you waited; see the messages below. If there is none, it was taken back. ${waited}`, "What you waited for has not come. If you still need it, wait for it again."];
       return ["Somebody replied; see the messages below. If there is none, it was taken back."];
     default:
       return [];

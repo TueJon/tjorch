@@ -210,6 +210,7 @@ export class TjorchClient {
     return {
       end: (ending: EndTurn, o?: WriteOptions) => post<{ ok: true }>("end", { ending }, o),
       checkpoint: (notes: string, o?: WriteOptions) => post<{ ok: true }>("checkpoint", { notes }, o),
+      tell: (task: number, text: string, o?: WriteOptions) => post<SentMessageResponse>("tell", { task, text }, o),
       createTask: (task: Partial<CreateTaskRequest>, o?: WriteOptions) => post<TaskResponse>("tasks", { task }, o),
       link: (reference: ReferenceInput, o?: WriteOptions) => post<ReferenceResponse>("references", { reference }, o),
       fetch: (id: number) => post<AttachmentResponse & { data: string }>("attachments/fetch", { id }),

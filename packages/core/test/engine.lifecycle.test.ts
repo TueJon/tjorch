@@ -256,3 +256,42 @@ describe("checkpoint", () => {
     expect(() => engine.checkpoint(c.turn.id, c.token, " ")).toThrow(/needs the notes/);
   });
 });
+
+describe("a task with unfinished children", () => {
+  function family() {
+    const s = setup();
+    const parent = s.create("parent", { writes: [] });
+    const c = s.claim(parent.id);
+    const [one, two] = ["one", "two"].map((goal) => s.engine.createChildTask(c.turn.id, c.token, { goal }));
+    const inner = s.claim(one!.id);
+    const deep = s.engine.createChildTask(inner.turn.id, inner.token, { goal: "deep" });
+    const states = () => [parent, one!, two!, deep].map((t) => s.engine.getTask(t.id).state);
+    return { ...s, parent, c, one: one!, two: two!, deep, inner, states };
+  }
+
+  it("is done only with a reason why they go on", () => {
+    const { engine, c, parent, one, two } = family();
+    const done = (childrenGoOn?: string) => engine.endWith(c.turn.id, c.token, { kind: "done", result: "The plan stands.", childrenGoOn });
+    expect(() => done()).toThrow(`2 tasks are not finished that were (${one.id} "one", ${two.id} "two") created from this one. Wait with: tjorch turn wait`);
+    done("they only tidy up");
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    expect(engine.getTask(parent.id)).toMatchObject({ state: "done", result: "The plan stands.\n\nChild tasks go on: they only tidy up" });
+  });
+
+  it("is closed with one answer to what becomes of all of them", () => {
+    const { engine, c, parent, deep, states, inner } = family();
+    engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "both", forChildren: true, notes: "n" });
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    expect(() => engine.close(parent.id, null, jo)).toThrow(/^3 tasks are not finished that were .* created from it\. Are they closed too, or do they go on\?$/);
+    expect(states()).toEqual(["waiting", "running", "queued", "queued"]);
+    engine.close(parent.id, "not needed", jo, "close");
+    engine.endTurn(inner.turn.id, { exit: "stopped" }); // the turn of one ran
+    expect(states()).toEqual(["closed", "closed", "closed", "closed"]);
+    expect(engine.getTask(deep.id).closed).toMatchObject({ reason: "not needed", by: jo });
+    const other = family();
+    other.engine.close(other.two.id, null, jo);
+    other.engine.endTurn(other.c.turn.id, { exit: "stopped" });
+    other.engine.close(other.parent.id, null, jo, "keep");
+    expect(other.states()).toEqual(["closed", "running", "closed", "queued"]);
+  });
+});

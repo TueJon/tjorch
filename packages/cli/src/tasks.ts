@@ -20,6 +20,8 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       urgent: { type: "boolean" },
       off: { type: "boolean" },
       "no-wake": { type: "boolean" },
+      "with-children": { type: "boolean" },
+      "keep-children": { type: "boolean" },
       turns: { type: "string" },
       tokens: { type: "string" },
       state: { type: "string" },
@@ -45,7 +47,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       assign: [1, "agent", "model"],
       urgent: [1, "off"],
       move: [1, "to", "dock"],
-      close: [2],
+      close: [2, "with-children", "keep-children"],
       reopen: [2],
     },
   );
@@ -151,10 +153,15 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       out(`task ${task.id} is in the space ${task.space} now and starts anew in ${task.dock}`);
       return 0;
     }
-    case "close":
-      await api.taskCommand(needId(first), { command: "close", reason: second });
+    case "close": {
+      if (values["with-children"] && values["keep-children"]) throw new UsageError("--with-children and --keep-children are opposites");
+      const children = values["with-children"] ? "close" : values["keep-children"] ? "keep" : undefined;
+      await api.taskCommand(needId(first), { command: "close", reason: second, children }).catch((err) => {
+        throw err.code === "unfinished_children" ? new UsageError(`${err.message} Repeat it with --with-children or --keep-children`) : err;
+      });
       out("task closed without a result");
       return 0;
+    }
     case "reopen":
       await api.taskCommand(needId(first), { command: "reopen", instructions: needText(second, "instructions") });
       out("task reopened");

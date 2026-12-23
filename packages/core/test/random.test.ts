@@ -244,11 +244,16 @@ class World {
       return;
     }
     if (easy) {
-      this.tryTo(`agent ${agent.taskId} done`, () => engine.endWith(agent.turnId, agent.token, { kind: "done", result: "r" }));
+      this.tryTo(`agent ${agent.taskId} done`, () => engine.endWith(agent.turnId, agent.token, { kind: "done", result: "r", childrenGoOn: "they can" }));
       return agent.exit({ exit: "ok" });
     }
     if (r.chance(0.25)) return void this.tryTo(`agent ${agent.taskId} creates a child`, () => engine.createChildTask(agent.turnId, agent.token, { goal: "part", ...(r.chance(0.4) ? { writes: [] } : {}) }));
     const task = () => r.pick(this.ids("select id from tasks"));
+    if (r.chance(0.1)) {
+      const [id, text] = [task(), `M${this.messages.size + 1}.`];
+      const m = this.tryTo(`agent ${agent.taskId} tells ${id} ${text}`, () => engine.tell(agent.turnId, agent.token, id, text));
+      return void (m && this.messages.set(m.id, text));
+    }
     const hasChildren = engine.one("select 1 from tasks where parent_id = ? and finished_at is null", agent.taskId) !== undefined;
     // A deadline that passes while the child is being started is worth more than most things that can happen.
     const forChildren = (): EndTurn => ({ kind: "wait", reason: "w", forChildren: true, ...(r.chance(0.7) ? { until: new Date(Date.now() + r.int(5, 60) * SECOND).toISOString() } : {}) });
@@ -256,7 +261,7 @@ class World {
       () => this.question(),
       () => this.question(),
       () => this.question(),
-      () => ({ kind: "done", result: "r" }),
+      () => ({ kind: "done", result: "r", ...(r.chance(0.7) ? { childrenGoOn: "they can" } : {}) }),
       () => ({ kind: "wait", reason: "w", until: new Date(Date.now() + r.int(1, 300) * 60 * SECOND).toISOString() }),
       () => ({ kind: "wait", reason: "w", forTask: task() }),
       forChildren,
@@ -316,7 +321,7 @@ class World {
       [1, () => { const id = task(); return this.tryTo(`resume ${id}`, () => engine.resume(id, who())); }],
       [2, () => { const id = task(); return this.tryTo(`stop ${id}`, () => engine.stop(id, who())); }],
       [2, () => { const id = task(); return this.tryTo(`restart ${id}`, () => engine.restart(id, who())); }],
-      [1, () => { const id = task(); return this.tryTo(`close ${id}`, () => engine.close(id, null, who())); }],
+      [1, () => { const id = task(); return this.tryTo(`close ${id}`, () => engine.close(id, null, who(), r.pick([undefined, "close", "keep"]))); }],
       [1, () => { const id = one("select id from tasks where finished_at is not null"); return this.tryTo(`reopen ${id}`, () => { const text = `M${this.messages.size + 1}.`; engine.reopen(id, text, who()); this.messages.set(this.ids("select max(id) id from messages")[0]!, text); }); }],
       // An answer with a premise hangs on a check for a moment. That is when things have to go wrong.
       [

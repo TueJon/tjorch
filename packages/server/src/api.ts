@@ -226,7 +226,7 @@ export function createApi(options: ApiOptions): Server {
       resume: () => engine.resume(id(r), by),
       stop: () => engine.stop(id(r), by),
       restart: () => engine.restart(id(r), by),
-      close: () => engine.close(id(r), body.reason ?? null, by),
+      close: () => engine.close(id(r), body.reason ?? null, by, body.children),
       move: () => engine.move(id(r), { space: String(body.space ?? ""), docks: body.docks }, by),
       reopen: () => engine.reopen(id(r), String(body.instructions ?? ""), by),
       urgent: () => engine.setUrgent(id(r), body.urgent !== false, by),
@@ -412,7 +412,7 @@ export function createApi(options: ApiOptions): Server {
     return undefined;
   });
 
-  // ---- what a running agent may do, all of it on its own task
+  // ---- what a running agent may do, on its own task except for `tell`
   // The router has checked the turn before it read the body; the commands check it again, because it may have ended since.
   const turn = (path: string, command: (r: Request) => unknown, maxBody?: number) => route("POST", `/turn/${path}`, command, { agent: true, maxBody });
   const own = ({ turn: { id, token } }: Request) => {
@@ -421,6 +421,10 @@ export function createApi(options: ApiOptions): Server {
   };
   turn("end", ({ turn: { id, token }, body }) => (engine.endWith(id, token, body.ending), { ok: true }));
   turn("checkpoint", ({ turn: { id, token }, body }) => (engine.checkpoint(id, token, String(body.notes ?? "")), { ok: true }));
+  turn("tell", ({ turn: { id, token }, body }) => {
+    const message = engine.tell(id, token, Number(body.task), String(body.text ?? ""));
+    return { message, effect: engine.whenRead(message) };
+  });
   turn("tasks", (r) => {
     const { goal, title, agent, model, space, docks, writes, urgent } = (r.body.task ?? {}) as NewTask;
     const parent = engine.getTask(own(r).taskId).agent;

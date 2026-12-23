@@ -151,8 +151,8 @@ export interface TaskCommands {
   stop(id: number): Task;
   reopen(id: number, instructions: string): Task;
   setUrgent(id: number, urgent: boolean): Task;
-  /** Ends a task without a result. */
-  close(id: number, reason: string): Task;
+  /** Ends a task without a result. If tasks created from it are not finished, `children` has to say whether they are closed too or go on. */
+  close(id: number, reason: string, children?: "close" | "keep"): Task;
   /** Says which thing outside of tjorch a task is about, and what is known about that. */
   link(id: number, reference: ReferenceInput): Reference;
   /** Says what has become of such a thing, for all tasks that are about it. */

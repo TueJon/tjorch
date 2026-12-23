@@ -87,6 +87,9 @@ read (after a mistake in an earlier version, or an edit by hand) is emptied when
 in the way. The event `record.mended` keeps what stood there. If the database itself does not answer, nobody is asked
 and everything is tried again.
 
+**A task with unfinished children** is done only if the agent says why they go on without it. Whoever closes one
+is asked once whether all that was created from it is closed too.
+
 ## Waits
 
 | Kind | Ends when |
@@ -100,6 +103,8 @@ and everything is tried again.
 
 A message of a person ends any of them except `decision` and `takeover`, or it could lie unread for a day; the
 brief says that what was waited for has not come. `--no-wake` makes it a note, which is read with the next turn.
+Agents write to each other with `tjorch turn tell`, within a tree or a space. That is read with the next turn as well,
+and ends a wait only if the task waits for the very one that writes; otherwise pairs of tasks would wake each other.
 
 Every wait has a deadline (24 hours, or a week where a person has to act, unless given). When it passes, the
 agent is woken and told that nothing has come true, with the last evidence. Where only a person can go on, the
