@@ -9,6 +9,8 @@ import { cookieName, cookieOf, type Authentication } from "./identity.js";
 /** How long somebody may take at the login service. */
 const AWAY_MS = 10 * 60_000;
 const PATIENCE_MS = 20_000;
+/** How long the web UI can ask why a login service let nobody in. */
+const REFUSED_SECONDS = 60;
 
 /**
  * Logging in, signing out, and the people who may. All writes here are `external`: a receipt would store
@@ -34,6 +36,7 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
     }, log);
     const { identity } = people.find(token)!;
     cookie(r, "login", token, 400 * 86_400);
+    if (cookieOf(allowed, r.req, "refused")) cookie(r, "refused", "", 0);
     if (authentication.kind === "password") cookie(r, "known", people.mark(identity.id), 400 * 86_400);
     return { you: identity };
   };
@@ -48,6 +51,7 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
     kind: authentication.kind ?? "redirect",
     title: authentication.provider?.title ?? null,
     problem: problem(),
+    refused: Buffer.from(cookieOf(allowed, r.req, "refused") ?? "", "base64url").toString() || null,
     you: r.identity,
   }), { anybody: true });
 
@@ -72,6 +76,13 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
   // ---- at a login service, through a plugin
   /** Who is away at the login service. Lost with a restart; they start again. */
   const away = new Map<string, { browser: string; until: number; returnTo: string; callback: string; keep: unknown }>();
+  /** Somebody who is not let in is back at the web UI, which says why in its own language. The browser keeps the reason, so that no link can put words there. */
+  const refuse = (r: Request, err: unknown) => {
+    const why = String(err instanceof Error ? err.message : err).replace(/\p{Cc}/gu, " ").slice(0, 500); // the address can say what it wants
+    log(`login failed: ${why}`);
+    cookie(r, "refused", Buffer.from(why).toString("base64url"), REFUSED_SECONDS);
+    goTo(r.res, "/");
+  };
   route("GET", "/login/start", async (r) => {
     // Only a place on this server: a link here must not be a way to send people elsewhere.
     const wanted = r.query.get("return") ?? "/";
@@ -85,14 +96,15 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
       cookie(r, "start", browser, AWAY_MS / 1000);
       goTo(r.res, redirect);
     } catch (err) {
-      refuse(r.res, err);
+      refuse(r, err);
     }
   }, { anybody: true });
   route("GET", "/login/callback", async (r) => {
+    const state = r.query.get("state") ?? "";
+    const began = away.get(state);
+    away.delete(state); // once
+    if (!began && r.identity) return goTo(r.res, "/"); // somebody who is in has gone back to here
     try {
-      const state = r.query.get("state") ?? "";
-      const began = away.get(state);
-      away.delete(state); // once
       // Or somebody could be made to log in as somebody else, by a link.
       if (!began || began.until < Date.now() || began.browser !== cookieOf(allowed, r.req, "start")) throw new Error("this login was not started in this browser, or it took too long");
       const url = new URL(r.req.url!, began.callback);
@@ -101,8 +113,7 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
       cookie(r, "start", "", 0);
       goTo(r.res, began.returnTo);
     } catch (err) {
-      log(`login failed: ${String(err instanceof Error ? err.message : err).replace(/\p{Cc}/gu, " ").slice(0, 500)}`); // the address can say what it wants
-      refuse(r.res, err);
+      refuse(r, err);
     }
   }, { anybody: true });
   route("POST", "/login/notify", async (r) => {
@@ -140,11 +151,4 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
 function goTo(res: ServerResponse, location: string): void {
   res.writeHead(302, { location, "cache-control": "no-store" });
   res.end();
-}
-
-/** What a browser shows that came back without being let in. */
-function refuse(res: ServerResponse, err: unknown): void {
-  const text = (err instanceof Error ? err.message : String(err)).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
-  res.writeHead(403, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'", "x-content-type-options": "nosniff" });
-  res.end(`<!doctype html><title>tjorch</title><p>You are not logged in: ${text}</p><p><a href="/">Try again</a></p>`);
 }

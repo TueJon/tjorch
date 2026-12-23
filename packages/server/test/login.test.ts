@@ -58,6 +58,10 @@ class Browser {
   async you() {
     return ((await (await this.fetch("/login")).json()) as { you: unknown }).you;
   }
+
+  async refused() {
+    return ((await (await this.fetch("/login")).json()) as { refused: string | null }).refused;
+  }
 }
 
 const secretOf = (link: string) => /#invitation=([\w-]+)$/.exec(link)![1]!;
@@ -73,7 +77,7 @@ async function joined(url: string, operator: TjorchClient, id: string, options?:
 describe("people with a password", () => {
   it("come in by an invitation of the operator, which works once, and log in with what they chose", async () => {
     const { url, operator } = await start();
-    expect(await operator.login()).toEqual({ login: "password", kind: "password", title: null, problem: null, you: { kind: "person", id: "jo", operator: true } });
+    expect(await operator.login()).toEqual({ login: "password", kind: "password", title: null, problem: null, refused: null, you: { kind: "person", id: "jo", operator: true } });
     const { person, link } = await operator.invite("kim", { name: "Kim" });
     expect(person).toMatchObject({ id: "kim", operator: false, joined: false });
     const browser = new Browser(url);
@@ -462,7 +466,9 @@ describe("the way to log in", () => {
     const { url, operator } = await start({ login: "gone" });
     expect(await operator.login()).toMatchObject({ login: "gone", problem: expect.stringContaining('the plugin "gone"'), you: { id: "jo" } });
     expect((await new Browser(url).post("/login", { person: "jo", password: PASSWORD })).status).toBe(409);
-    expect((await new Browser(url).fetch("/login/start")).status).toBe(403);
+    const lee = new Browser(url);
+    expect((await lee.fetch("/login/start")).headers.get("location")).toBe("/");
+    expect(await lee.refused()).toContain('the plugin "gone"');
   });
 });
 
@@ -529,26 +535,37 @@ describe("a central login, with the example plugin for OpenID Connect", () => {
     const { url, operator, logged, who, logIn } = await withProvider(KIM);
     expect(await operator.login()).toMatchObject({ login: "oidc-login", kind: "redirect", title: "Log in at home", problem: null });
     const browser = new Browser(url);
-    const { address, res } = await logIn(browser);
+    const { res } = await logIn(browser);
     expect([res.status, res.headers.get("location")]).toEqual([302, "/#/task/7"]);
     expect(await browser.you()).toEqual({ kind: "person", id: "9f1c", name: "Kim" });
-    expect((await browser.fetch(address)).status).toBe(403); // the way back works once
     expect(server!.engine.one("select ends_at from logins")!.ends_at).not.toBeNull();
     // Roles are the provider's business, and looked at with every login.
     who.access = { roles: ["tjorch-admin"] };
     expect((await logIn(browser)).res.status).toBe(302);
     expect(await browser.you()).toMatchObject({ id: "9f1c", operator: true });
     expect((await operator.events()).events.filter((e) => e.kind === "person.joined")).toHaveLength(1);
-    who.access = { roles: [] };
-    const { res: refused } = await logIn(new Browser(url));
-    expect(refused.status).toBe(403);
-    expect(await refused.text()).toContain("your account is not allowed to use this tjorch");
     // What comes back in the address writes no lines of its own into the log.
     const lied = new Browser(url);
     const away = new URL((await lied.fetch("/login/start")).headers.get("location")!);
     await lied.fetch(`/login/callback?state=${away.searchParams.get("state")}&error_description=no%0Aeverything+is+fine`);
     expect(logged.at(-1)).toBe("login failed: no everything is fine");
-    expect(await (await fetch(`${url}${API_PREFIX}/login/callback?error=x&state=%3Cscript%3E`)).text()).not.toContain("<script>");
+  });
+
+  it("leaves it to the web UI to say why somebody was not let in, and shows it to whoever is in and goes back", async () => {
+    const { url, logged, who, logIn } = await withProvider({ ...KIM, access: { roles: [] } });
+    const browser = new Browser(url);
+    const { address, res } = await logIn(browser);
+    expect([res.status, res.headers.get("location")]).toEqual([302, "/"]);
+    expect(await browser.refused()).toBe("your account is not allowed to use this tjorch");
+    expect(await new Browser(url).refused()).toBeNull(); // nobody else is told
+    expect((await browser.fetch(address)).headers.get("location")).toBe("/");
+    expect(await browser.refused()).toBe("this login was not started in this browser, or it took too long");
+    who.access = { roles: ["tjorch"] };
+    const again = await logIn(browser);
+    expect([await browser.you(), await browser.refused()]).toEqual([{ kind: "person", id: "9f1c", name: "Kim" }, null]);
+    const lines = logged.length;
+    const back = await browser.fetch(again.address);
+    expect([back.status, back.headers.get("location"), await browser.refused(), logged.length]).toEqual([302, "/", null, lines]);
   });
 
   it("believes only a token that is for this login, and forgets who came in another way than the one that is active", async () => {
@@ -556,7 +573,9 @@ describe("a central login, with the example plugin for OpenID Connect", () => {
     for (const wrong of [{ nonce: "of another login" }, { aud: "another program" }, { exp: 1000 }, { iss: "https://evil.example" }]) {
       const before = { ...who };
       Object.assign(who, wrong);
-      expect((await logIn(new Browser(url))).res.status, JSON.stringify(wrong)).toBe(403);
+      const refused = new Browser(url);
+      await logIn(refused);
+      expect([await refused.you(), await refused.refused()], JSON.stringify(wrong)).toEqual([null, expect.any(String)]);
       for (const key of Object.keys(wrong)) delete who[key as keyof typeof who];
       Object.assign(who, before);
     }
@@ -573,8 +592,8 @@ describe("a central login, with the example plugin for OpenID Connect", () => {
     const there = await attacker.fetch("/login/start");
     const here = await fetch(there.headers.get("location")!, { redirect: "manual" });
     const victim = new Browser(url);
-    expect((await victim.fetch(here.headers.get("location")!)).status).toBe(403);
-    expect(await victim.you()).toBeNull();
+    await victim.fetch(here.headers.get("location")!);
+    expect([await victim.you(), await victim.refused()]).toEqual([null, "this login was not started in this browser, or it took too long"]);
     for (const back of ["https://evil.example", "//evil.example", "/\\evil.example", "/\n/evil.example", "/ü"]) expect((await logIn(new Browser(url), back)).res.headers.get("location"), back).toBe("/");
   });
 

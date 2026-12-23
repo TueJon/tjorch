@@ -104,6 +104,8 @@ export interface LoginInfo {
   title: string | null;
   /** Why nobody can log in this way now. The operator token always works. */
   problem: string | null;
+  /** Why the login service has just not let this browser in. Known for a minute, or until it is in. */
+  refused: string | null;
   you: Identity | null;
 }
 
