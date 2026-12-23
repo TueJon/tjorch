@@ -117,15 +117,14 @@ describe("a plugin that chooses accounts", () => {
 
 describe("sessions, accounts and models", () => {
   it("a session is continued only on the account and with the model it began with", () => {
-    const { engine, create, claim, turn } = engineSetup();
+    const { engine, create, turn } = engineSetup();
     const next = (id: number, account: string, model: string | null) => engine.claim(id, { adapter: "fake", account, model, cwd: "/" })!;
     const waiting = () => {
-      const task = create();
+      const task = create("g", { writes: [] });
       turn(task.id, { kind: "stuck", reason: "r" }, { exit: "ok", usage: usage(100) });
       engine.resume(task.id, jo);
       return task.id;
     };
-    void claim;
     expect(next(waiting(), "acc", null).turn).toMatchObject({ mode: "resume", account: "acc", model: null });
     expect(next(waiting(), "other", null).turn.mode).toBe("fresh");
     expect(next(waiting(), "acc", "small").turn).toMatchObject({ mode: "fresh", model: "small" });

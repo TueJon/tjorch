@@ -4,8 +4,8 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { agentOf, describeActor, TJORCH } from "./actors.js";
 import { Attachments } from "./attachments.js";
-import { refillBudget, spentBudget } from "./budgets.js";
-import { canonicalDirectory, normalizeWrites } from "./checkouts.js";
+import { outOfBudget, refillBudget, spentBudget } from "./budgets.js";
+import { canonicalDirectory, normalizeWrites, overlap } from "./checkouts.js";
 import { Decisions, normalizeQuestion } from "./decisions.js";
 import { Lists } from "./lists.js";
 import { finished, NEEDS_PERSON, Records } from "./records.js";
@@ -396,14 +396,15 @@ export class Engine extends Records {
   /**
    * Opens a turn on a queued task: decides between a fresh context and resuming the session, hands
    * the queued messages to the turn and takes the task out of the queue, all in one transaction.
-   * Returns null when the task is not queued any more or its budget is used up.
+   * Returns null when the task is not queued any more, its budget is used up, or somebody else works
+   * in its checkouts.
    */
   claim(taskId: number, start: { adapter: string; account: string; model?: string | null; cwd: string | null }): ClaimedTurn | null {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (task.state !== "queued") return null;
-      const spent = spentBudget(this, taskId);
-      if (spent) return this.stopForBudget(taskId, spent), null;
+      if (!this.withinBudget(taskId) || !this.lockCheckouts(task)) return null;
+      this.run("update locks set used = 1 where task_id = ?", taskId);
       const previous = this.lastTurn(taskId);
       // The reminder only asks for the missing ending. Whoever dealt with the task since then wants more than that.
       const reminder = previous !== null && previous.exit === "ok" && previous.ending === null && !previous.reminder && !this.one("select 1 from waits where task_id = ? and created_at >= ?", taskId, previous.endedAt);
@@ -450,7 +451,7 @@ export class Engine extends Records {
     this.tx(() => {
       if (this.getTask(taskId).state !== "queued") return;
       this.park(taskId, { kind: "person", reason: `could not start: ${diagnostic}` }, TJORCH);
-      if (!this.lastTurn(taskId)) this.run("delete from locks where task_id = ?", taskId); // it has changed nothing yet
+      this.leaveCheckouts(taskId);
     });
   }
 
@@ -582,6 +583,7 @@ export class Engine extends Records {
       const at = this.stamp();
       this.run("update turns set ended_at = ?, exit = ?, diagnostic = ?, failure = ?, silent_since = null where id = ?", at, exit, outcome.diagnostic ?? null, failure ? JSON.stringify(failure) : null, turnId);
       if (turn.sessionId !== null) this.run("update sessions set last_used_at = ? where id = ?", at, turn.sessionId);
+      this.leaveCheckouts(taskId);
       this.emit(taskId, turnId, TJORCH, "turn.ended", { exit, diagnostic: outcome.diagnostic ?? null, failure, usage: this.getTurn(turnId).usage });
       // A turn that did not end cleanly may not have read its brief: its messages are delivered again.
       if (exit !== "ok") this.run("update messages set state = 'queued', turn_id = null, delivered_at = null where turn_id = ?", turnId);
@@ -639,6 +641,7 @@ export class Engine extends Records {
     const open = this.all("select id from turns where ended_at is null") as Array<{ id: number }>;
     for (const { id } of open) this.endTurn(id, { exit: "interrupted", failure: { kind: "restart", planned: false }, diagnostic: "the server crashed during the turn" });
     this.run("update sessions set terminal_marker = null where terminal_marker is not null");
+    for (const { task_id } of this.all("select distinct task_id from locks where admitted = 1")) this.leaveCheckouts(task_id as number); // starts that were being prepared
     return open.length;
   }
 
@@ -663,29 +666,50 @@ export class Engine extends Records {
   }
 
   /**
-   * Locks the checkouts a task works in without a worktree, all or none. The locks stay until the
-   * task is finished, also while it waits: what it has not committed must not become the start of
-   * somebody else's work. Only a task that waits for others lets those in, or neither could go on;
-   * it comes first again as soon as it has been woken. False, with the reason on the task, when
-   * another task is in the way.
+   * What keeps a task from working in its checkouts now, or null. Tasks that work without a worktree
+   * lock their checkouts, and the locks stay until the task is finished, also while it waits: what it
+   * has not committed must not become the start of somebody else's work. Only a task that waits for
+   * others lets those in, or neither could go on; it comes first again once it has been woken, but
+   * never beside a turn that runs or is being prepared, or a person at the terminal of a session.
+   * `soon` says that only running turns are in the way, so that it is a matter of time.
    */
+  inTheWay(task: Task): { reason: string; soon: boolean } | null {
+    const paths = lockedPaths(task);
+    if (this.one("select count(*) n from locks where task_id = ? and admitted = 1", task.id)!.n === paths.length) return null; // it is already in
+    const others = this.all(
+      `select l.id, l.path, l.task_id, l.admitted, l.admitted or exists (select 1 from waits w where w.task_id = l.task_id and w.closed_at is null and w.kind = 'takeover') busy
+       from locks l where l.task_id != ? order by l.id`,
+      task.id,
+    );
+    const obstacles = paths.flatMap((path) => {
+      const own = this.one("select id from locks where path = ? and task_id = ?", path, task.id)?.id as number | undefined;
+      return others.filter((o) => overlap(o.path as string, path) && (o.busy === 1 || ((own === undefined || (o.id as number) < own) && !this.waitsFor(o.task_id as number, task.id))));
+    });
+    if (!obstacles.length) return null;
+    return { reason: `task ${obstacles[0]!.task_id} is working in ${obstacles[0]!.path}`, soon: obstacles.every((o) => o.admitted === 1) };
+  }
+
+  /** Locks the checkouts of a task for its next turn, all or none. False, with the reason on the task, when another one is in the way. */
   lockCheckouts(task: Task): boolean {
-    const taskId = task.id;
-    const paths = task.writes.filter((w) => !w.worktree).map((w) => w.directory);
     return this.tx(() => {
-      for (const path of paths) {
-        const own = this.one("select id from locks where path = ? and task_id = ?", path, taskId)?.id as number | undefined;
-        for (const row of this.all("select l.id, l.task_id, t.state from locks l join tasks t on t.id = l.task_id where l.path = ? and l.task_id != ? order by l.id", path, taskId)) {
-          const holder = row.task_id as number;
-          const comesFirst = own === undefined || (row.id as number) < own;
-          if (row.state !== "running" && (!comesFirst || this.waitsFor(holder, taskId))) continue;
-          this.setBlocked(taskId, `task ${holder} is working in ${path}`);
-          return false;
-        }
-      }
-      for (const path of paths) this.run("insert or ignore into locks (path, task_id) values (?, ?)", path, taskId);
+      const obstacle = this.inTheWay(task);
+      if (obstacle) return this.setBlocked(task.id, obstacle.reason), false;
+      for (const path of lockedPaths(task)) this.run("insert into locks (path, task_id, admitted) values (?, ?, 1) on conflict (path, task_id) do update set admitted = 1", path, task.id);
       return true;
     });
+  }
+
+  /** The turn that was being prepared does not start after all, or has ended. A checkout in which the task has never worked is free again. */
+  leaveCheckouts(taskId: number): void {
+    this.run("delete from locks where task_id = ? and used = 0", taskId);
+    this.run("update locks set admitted = 0 where task_id = ?", taskId);
+  }
+
+  /** False, with the reason where people see it, when the budget a task counts against is used up. */
+  withinBudget(taskId: number): boolean {
+    const spent = spentBudget(this, taskId);
+    if (spent) this.tx(() => this.stopForBudget(taskId, spent));
+    return !spent;
   }
 
   /** Who asked to take the task's session over when its running turn ends. */
@@ -920,7 +944,7 @@ export class Engine extends Records {
     const owner = this.getTask(spent.of);
     const waiting = this.activeWait(owner.id);
     if (owner.id === taskId || finished(owner)) return this.park(taskId, { kind: "person", reason: spent.text, budgetOf: spent.of }, TJORCH);
-    this.setBlocked(taskId, `the budget of task ${owner.id} is used up`);
+    this.setBlocked(taskId, outOfBudget(owner.id));
     if (!waiting || NEEDS_PERSON.includes(waiting.kind)) return; // it is found when the owner itself starts next, or already lies with a person
     this.closeWait(waiting, "budget");
     this.park(owner.id, { kind: "person", reason: spent.text, budgetOf: spent.of, replaces: waiting.id }, TJORCH);
@@ -1040,6 +1064,9 @@ export class Engine extends Records {
     return targets.some((target) => this.waitsFor(target, taskId));
   }
 }
+
+/** The checkouts a task works in itself, which only one task may do at a time. */
+export const lockedPaths = (task: Pick<Task, "writes">): string[] => task.writes.filter((w) => !w.worktree).map((w) => w.directory);
 
 /** Context and writes as they are stored. A directory that does not exist is refused now, not when the task starts. */
 export function normalizePlace(input: { context: ContextInput; writes?: WriteInput[] }): { context: ContextRef; writes: Write[] } {

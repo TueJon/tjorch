@@ -47,6 +47,13 @@ function checkoutOf(directory: string): { path: string; git: boolean } {
   }
 }
 
+/** Whether whoever writes in one of two checkouts may change the other. A repository within a repository is not part of it; a plain directory has all that lies in it. */
+export function overlap(a: string, b: string): boolean {
+  if (a === b) return true;
+  const [outer, inner] = a.length < b.length ? [a, b] : [b, a];
+  return inner.startsWith(outer.endsWith("/") ? outer : `${outer}/`) && !isCheckout(outer);
+}
+
 /**
  * Gives the writes of a task their stored shape. Two directories of one repository are one checkout,
  * because git's index and branch are shared. `context` is the directory of the task's context, or

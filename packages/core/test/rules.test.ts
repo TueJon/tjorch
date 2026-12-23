@@ -83,7 +83,7 @@ describe("a rule", () => {
     expect(ask(restart, { project: "blog" }).task.state).toBe("waiting");
     const parent = create("parent", { directory: "parent" });
     const c = claim(parent.id);
-    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
+    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part", writes: [] });
     engine.rules.create({ ...RULE, class: "delete", for: { task: parent.id } }, jo);
     turn(child.id, { kind: "ask", decision: { question: "Delete?", options, action: { class: "delete", targets: ["acme/web#1"], facts: { ci: "green", files: 1 } } } });
     expect(engine.getTask(child.id).state).toBe("queued");

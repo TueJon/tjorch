@@ -50,8 +50,11 @@ const MIGRATIONS: string[] = [
     id integer primary key autoincrement,
     path text not null,
     task_id integer not null references tasks(id),
+    admitted integer not null, -- a turn of the task runs or is being prepared there
+    used integer not null default 0, -- a turn has run there, so there may be work that is not committed
     unique (path, task_id)
   );
+  create unique index locks_admitted on locks(path) where admitted = 1;
 
   create table sessions (
     id integer primary key autoincrement,

@@ -392,7 +392,7 @@ describe("questions of an automation", () => {
     // One run splits its work into four tasks, and each of them has a question.
     const run = await automations.run(a.id, jo);
     const parent = engine.claim(run.tasks[0]!.id, { adapter: "fake", account: "acc", cwd: daily.context.ref })!;
-    const parts = [1, 2, 3, 4].map((n) => engine.createChildTask(parent.turn.id, parent.token, { goal: `part ${n}` }));
+    const parts = [1, 2, 3, 4].map((n) => engine.createChildTask(parent.turn.id, parent.token, { goal: `part ${n}`, writes: [] }));
     engine.endWith(parent.turn.id, parent.token, { notes: "n", kind: "wait", reason: "the parts", forChildren: true });
     engine.endTurn(parent.turn.id, { exit: "ok" });
     parts.forEach((part, i) => {
@@ -413,12 +413,12 @@ describe("questions of an automation", () => {
 
   it("are never grouped for an urgent task, and not at all without a budget", async () => {
     const { engine, automations, daily, turn } = setup();
-    const limited = automations.create({ ...daily, questionsPerMonth: 0 }, jo);
+    const limited = automations.create({ ...daily, writes: [], questionsPerMonth: 0 }, jo);
     const first = await automations.run(limited.id, jo, "manual:1");
     engine.setUrgent(first.tasks[0]!.id, true, jo);
     turn(first.tasks[0]!.id, ask("Production is down. Roll back?"));
     expect(engine.activeDecision(first.tasks[0]!.id)!.group).toBeNull();
-    const unlimited = automations.create(daily, jo);
+    const unlimited = automations.create({ ...daily, writes: [] }, jo);
     const second = await automations.run(unlimited.id, jo, "manual:1");
     turn(second.tasks[0]!.id, ask("Anything?"));
     expect(engine.activeDecision(second.tasks[0]!.id)!.group).toBeNull();

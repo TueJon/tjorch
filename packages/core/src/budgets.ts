@@ -17,8 +17,12 @@ export function spentBudget(records: Records, taskId: number, only?: "tokens"): 
   return null;
 }
 
+/** Why a task does not start whose budget belongs to another one. */
+export const outOfBudget = (owner: number): string => `the budget of task ${owner} is used up`;
+
 /** Lets a budget count from here on. Only a person does that: by sending the stopped task back to work, replying to it or reopening it. */
 export function refillBudget(records: Records, taskId: number): void {
   const used = records.subtreeUsage(taskId);
+  records.run("update tasks set blocked = null where blocked = ?", outOfBudget(taskId));
   records.run("update tasks set budget_turns_base = ?, budget_tokens_base = ? where id = ?", used.turns, used.tokens, taskId);
 }

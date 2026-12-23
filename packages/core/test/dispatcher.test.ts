@@ -207,6 +207,120 @@ const provider = (extra: Partial<ContextProvider> = {}): ContextProvider => ({
   ...extra,
 });
 
+describe("one writer per checkout", () => {
+  it("holds from the moment a start is prepared: a parent whose deadline passes does not start beside its child", async () => {
+    const { engine, ws, make, create } = setup();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const started: number[] = [];
+    const slow = provider({
+      open: async () => (await gate, { directory: null }),
+      command: async (_cwd, r) => (started.push(r.taskId), { command: "sleep", args: ["30"], cwd: "/", env: {} }),
+    });
+    const parent = create("repo", { context: { provider: "test", ref: "x" }, writes: [{ directory: ws("repo") }] });
+    const c = engine.claim(parent.id, { adapter: "generic", account: "a", cwd: "/" })!;
+    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
+    engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    await make({ contexts: [slow] }).start();
+    await until(() => engine.one("select 1 from locks where admitted = 1") !== undefined, "the child being prepared");
+    engine.run("update waits set until = '2020-01-01' where task_id = ?", parent.id);
+    await until(() => engine.getTask(parent.id).blocked !== null, "the parent to be woken by its deadline");
+    expect(engine.getTask(parent.id)).toMatchObject({ state: "queued", blocked: `task ${child.id} is working in ${ws("repo")}` });
+    expect(engine.claim(parent.id, { adapter: "generic", account: "a", cwd: "/" })).toBeNull(); // whoever asks
+    release();
+    await until(() => started.length === 1, "the start");
+    await sleep(100);
+    expect(started).toEqual([child.id]);
+  });
+
+  it("includes the person at the terminal of a taken-over session", () => {
+    const { engine, create } = setup();
+    const parent = create("same");
+    const c = engine.claim(parent.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
+    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
+    engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    const part = engine.claim(child.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
+    engine.noteProgress(part.turn.id, { nativeId: "s", usage: null });
+    engine.takeOver(child.id, "now", jo);
+    engine.endTurn(part.turn.id, { exit: "stopped" });
+    engine.tick();
+    expect(engine.getTask(parent.id).state).toBe("queued"); // its child needs a person
+    expect(engine.lockCheckouts(engine.getTask(parent.id))).toBe(false);
+    engine.handBack(child.id, "done by hand", jo);
+    expect(engine.lockCheckouts(engine.getTask(parent.id))).toBe(true);
+  });
+
+  it("includes a directory outside of git and whatever lies in it", () => {
+    const { engine, ws, create } = setup();
+    const [outer, inner, beside] = [create("data"), create("data/reports"), create("data-old")];
+    const start = (id: number) => engine.lockCheckouts(engine.getTask(id));
+    expect(start(outer.id)).toBe(true);
+    expect(start(inner.id)).toBe(false);
+    expect(start(beside.id)).toBe(true);
+    // A repository within a repository is a checkout of its own.
+    for (const dir of ["app", "app/vendor/lib"]) execFileSync("git", ["init", "-q"], { cwd: ws(dir) });
+    expect([create("app"), create("app/vendor/lib")].map((t) => start(t.id))).toEqual([true, true]);
+  });
+});
+
+describe("a task that cannot start now", () => {
+  it("keeps no checkout: whoever is refused an account leaves it to others", async () => {
+    const { engine, make, order, create } = setup();
+    const accounts = new Accounts(engine);
+    accounts.register(({ task }) => (task.id === 1 ? { refuse: "not now" } : null));
+    const [refused, other] = [create("same"), create("same")];
+    await make({ accounts }).start();
+    await until(() => order().includes(`start ${other.id}`), "the other task");
+    expect(engine.getTask(refused.id)).toMatchObject({ state: "queued", blocked: expect.any(String) });
+  });
+
+  it("keeps no place: a spent budget is found before anything is prepared", async () => {
+    const { engine, make, order, create } = setup({ maxParallel: 1 });
+    const parent = create("a", { budget: { turns: 1 } });
+    const c = engine.claim(parent.id, { adapter: "generic", account: "a", cwd: "/" })!;
+    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part", writes: [], urgent: true });
+    engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    const other = create("b");
+    let prepared = 0;
+    const contexts = [{ ...directoryContext(), open: async (context: { ref: string }) => (prepared++, { directory: context.ref }) } as ContextProvider];
+    await make({ contexts }).start();
+    await until(() => order().includes(`start ${other.id}`), "the unrelated task");
+    expect(prepared).toBe(1);
+    expect(engine.getTask(child.id).blocked).toBe(`the budget of task ${parent.id} is used up`);
+    expect(engine.activeWait(parent.id)!.kind).toBe("person");
+    engine.resume(parent.id, jo);
+    expect(engine.getTask(child.id).blocked).toBeNull(); // what it said is no longer true
+  });
+
+  it("does not take a place while a plugin thinks about its account", async () => {
+    const { engine, make, order, create } = setup({ maxParallel: 1 });
+    const accounts = new Accounts(engine);
+    accounts.register(({ task }) => (task.id === 1 ? new Promise(() => {}) : null));
+    const [, other] = [create("a"), create("b")];
+    await make({ accounts }).start();
+    await until(() => order().includes(`start ${other.id}`), "the other task");
+  });
+
+  it("gets its checkouts in the end, although others always take one of them", () => {
+    const { engine, ws, make, create } = setup();
+    const d = make({ tickMs: 1e6, onTick: undefined });
+    const both = create("a", { writes: [{ directory: "." }, { directory: ws("b") }] });
+    const holder = create("a");
+    expect(engine.lockCheckouts(engine.getTask(holder.id))).toBe(true);
+    const later = create("b");
+    engine.run("update tasks set queued_at = '2020-01-01' where id = ?", both.id);
+    const tried: number[] = [];
+    const lock = engine.lockCheckouts.bind(engine);
+    engine.lockCheckouts = (task) => (tried.push(task.id), lock(task));
+    d.tick();
+    expect(tried).not.toContain(later.id); // `both` has waited for longer than an hour; `b` is kept for it as long as somebody works in `a`
+    expect(engine.getTask(later.id).blocked).toBe(`task ${both.id} has waited longer for ${ws("b")}`);
+  });
+});
+
 describe("context providers", () => {
   const task = (engine: Engine, ref = "x", writes: Array<{ directory: string }> = []) => engine.createTask({ goal: "g", agent: "a", context: { provider: "test", ref }, writes }, jo);
 
