@@ -39,7 +39,11 @@ function random(seed: number) {
   return { next, chance, pick, int: (from: number, to: number) => from + Math.floor(next() * (to - from + 1)) };
 }
 
-class Injected extends Error {}
+class Injected extends Error {
+  // What SQLite says when the disk does not answer: no record is to blame.
+  code = "ERR_SQLITE_ERROR";
+  errcode = 10;
+}
 
 /** An engine that can die, as a server does, and whose database sometimes refuses a write. */
 class MortalEngine extends Engine {

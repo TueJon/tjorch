@@ -37,11 +37,6 @@ export class Records extends Store {
     return this.all(`select * from tasks where parent_id = ? and ${UNFINISHED} order by id`, taskId).map(rowToTask);
   }
 
-  /** Queued tasks in the order they should start: urgent ones first, then first in, first out. */
-  queue(): Task[] {
-    return this.all("select * from tasks where state = 'queued' order by urgent desc, queued_at, id").map(rowToTask);
-  }
-
   /** Since when a task has been in the queue. */
   queuedSince(taskId: number): string {
     return this.row("tasks", taskId).queued_at as string;

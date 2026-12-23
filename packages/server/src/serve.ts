@@ -142,6 +142,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const db = openDb(join(options.dataDir, "tjorch.db"));
   const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   try {
+    const mended = engine.mend();
+    if (mended) log(`${mended} stored values could not be read and are empty now; the events \`record.mended\` have them`);
     engine.spaces.begin(options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: engine.spaces.firstDock(), create: () => ownDocks!.ensure(join(options.dataDir, "dock")) })));
   } catch (err) {
     db.close();

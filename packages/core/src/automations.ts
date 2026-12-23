@@ -224,7 +224,7 @@ export class Automations {
     const { body, bearer, signature, key } = request;
     const known = !!secret && ((bearer !== undefined && same(bearer, secret)) || (signature !== undefined && same(signature, `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`)));
     if (!known) throw new CommandError("unauthorized", "there is no such webhook, or its secret is another one");
-    return this.event(id, { key: key ?? "", payload: body.trim() ? JSON.parse(body) : {} });
+    return this.event(id, { key: key ?? "", payload: body.trim() ? parsed(body) : {} });
   }
 
   /** The automation with its latest runs, its findings and the questions its tasks asked this month. */
@@ -434,6 +434,14 @@ export class Automations {
       engine.emit(null, null, by, "automation.run", { automationId: a.id, space: a.space, runId, outcome });
       return this.getRun(runId);
     });
+  }
+}
+
+function parsed(body: string): Record<string, unknown> {
+  try {
+    return JSON.parse(body) as Record<string, unknown>;
+  } catch {
+    throw new CommandError("invalid_input", "the body is not valid JSON");
   }
 }
 

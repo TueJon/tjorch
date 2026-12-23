@@ -109,6 +109,17 @@ describe("API v1", () => {
     await expect(api.releaseAccount("slow")).rejects.toMatchObject({ code: "invalid_state" });
   });
 
+  it("shows the tasks again after one that cannot be read", async () => {
+    const { api, server, raw, create } = await start();
+    const [one, two] = [await create("one"), await create("two")];
+    for (const { id } of [one, two]) await api.taskCommand(id, { command: "close", reason: "enough" });
+    await until(async () => (await api.tasks({ state: "closed" })).items.length === 2, "both closed");
+    server.engine.run("update tasks set closed = '{oops' where id = ?", one.id);
+    expect((await raw("GET", "/tasks?state=closed")).status).toBe(500);
+    expect((await api.tasks({ state: "closed" })).items.map((t) => t.id)).toEqual([two.id, one.id]);
+    expect((await raw("POST", "/tasks", { body: undefined, headers: { "idempotency-key": "k" } })).status).toBe(400);
+  });
+
   it("answers many decisions in one call with a result per item", async () => {
     const { api, server, create, ask, go } = await start({ maxParallel: 3 });
     const tasks = [await create("a"), await create("b"), await create("c")];

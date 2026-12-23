@@ -130,7 +130,7 @@ export class Dispatcher {
         this.options.onTick?.();
       } catch (err) {
         // Checks and automations are extras; a broken one must not keep tasks from starting.
-        this.options.log?.(`tick hook failed: ${err instanceof Error ? err.message : err}`);
+        this.failed("tick hook", err);
       }
       if (this.engine.getPause()) return;
       const queue = this.engine.queue();
@@ -140,34 +140,50 @@ export class Dispatcher {
       for (const task of queue) {
         if (this.slots.size >= (this.options.maxParallel ?? 2)) return;
         if (this.slots.has(task.id) || this.releasing.has(task.id)) continue;
-        // A task that cannot start goes to a person and leaves the queue; it never blocks the tasks behind it.
-        const config = this.options.agents[task.agent];
-        const adapter = config ? adapterOf(config) : null;
-        if (!config || !adapter) this.engine.failStart(task.id, config ? `agent "${task.agent}" names an unknown adapter "${config.adapter}"` : `no agent named "${task.agent}" is configured`);
-        else {
-          // Whatever keeps the task from starting is found out before it takes a place or a checkout from others.
-          if (!this.engine.withinBudget(task.id)) continue;
-          const mine = lockedPaths(task);
-          // Whoever is in a checkout already is who the others wait for.
-          const promise = this.engine.isAdmitted(task.id) ? undefined : promised.find((p) => mine.some((path) => overlap(path, p.path)));
-          const obstacle = promise ? { reason: `task ${promise.task} has waited longer for ${promise.path}`, soon: false } : this.engine.inTheWay(task);
-          if (obstacle) {
-            this.engine.setBlocked(task.id, obstacle.reason);
-            // A task that needs several checkouts would wait for ever if others always took one of them meanwhile.
-            if (obstacle.soon && this.engine.now().getTime() - Date.parse(this.engine.queuedSince(task.id)) > PATIENCE_MS) promised.push(...mine.map((path) => ({ task: task.id, path })));
-            continue;
-          }
-          const account = this.account(task, config, adapter, known);
-          if (!account || !this.engine.lockCheckouts(task)) continue;
-          // The slot is taken here, before anything asynchronous, so no other tick can start the task as well.
-          const slot: Slot = { account: account.account, started: Promise.resolve() };
-          this.slots.set(task.id, slot);
-          this.options.accounts.begins(account.account);
-          slot.started = this.begin(task, slot, account, config, adapter);
+        try {
+          this.consider(task, known, promised);
+        } catch (err) {
+          this.engine.failed(task.id, err);
         }
       }
     } catch (err) {
-      this.options.log?.(`dispatcher tick failed: ${err instanceof Error ? err.message : err}`);
+      this.failed("dispatcher tick", err);
+    }
+  }
+
+  /** Starts a queued task, or says why it does not start. One that cannot goes to a person and leaves the queue; it never blocks the tasks behind it. */
+  private consider(task: Task, known: KnownAccounts, promised: Array<{ task: number; path: string }>): void {
+    const config = this.options.agents[task.agent];
+    const adapter = config ? adapterOf(config) : null;
+    if (!config || !adapter) return this.engine.failStart(task.id, config ? `agent "${task.agent}" names an unknown adapter "${config.adapter}"` : `no agent named "${task.agent}" is configured`);
+    // Whatever keeps the task from starting is found out before it takes a place or a checkout from others.
+    if (!this.engine.withinBudget(task.id)) return;
+    const mine = lockedPaths(task);
+    // Whoever is in a checkout already is who the others wait for.
+    const promise = this.engine.isAdmitted(task.id) ? undefined : promised.find((p) => mine.some((path) => overlap(path, p.path)));
+    const obstacle = promise ? { reason: `task ${promise.task} has waited longer for ${promise.path}`, soon: false } : this.engine.inTheWay(task);
+    if (obstacle) {
+      this.engine.setBlocked(task.id, obstacle.reason);
+      // A task that needs several checkouts would wait for ever if others always took one of them meanwhile.
+      if (obstacle.soon && this.engine.now().getTime() - Date.parse(this.engine.queuedSince(task.id)) > PATIENCE_MS) promised.push(...mine.map((path) => ({ task: task.id, path })));
+      return;
+    }
+    const account = this.account(task, config, adapter, known);
+    if (!account || !this.engine.lockCheckouts(task)) return;
+    // The slot is taken here, before anything asynchronous, so no other tick can start the task as well.
+    const slot: Slot = { account: account.account, started: Promise.resolve() };
+    this.slots.set(task.id, slot);
+    this.options.accounts.begins(account.account);
+    slot.started = this.begin(task, slot, account, config, adapter);
+  }
+
+  /** Logs what never should have happened, and mends records if they are to blame, so that it does not happen with every tick. */
+  private failed(what: string, err: unknown): void {
+    this.options.log?.(`${what} failed: ${err instanceof Error ? err.message : err}`);
+    try {
+      this.engine.mend(err);
+    } catch {
+      // the database does not answer now
     }
   }
 

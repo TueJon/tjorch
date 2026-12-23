@@ -60,7 +60,7 @@ that every test named here exists.
 | 18 | The turn is closed before anything slower is written | **Yes**: closing the turn and moving the task on are one transaction `runner › settles the turn when the database accepts it again` |
 | 19 | Messages are consumed in the transaction that opens the turn | **Yes** `waits › go into exactly one brief` |
 | 20 | A task that cannot start blocks no other | **Yes** `dispatcher › parks a task that cannot start` |
-| 21 | Nothing unreadable stops the dispatcher | **Yes** `dispatcher › is logged and keeps no task from starting` |
+| 21 | Nothing unreadable stops the dispatcher | **Yes** `dispatcher › goes on with everything else when a record cannot be read` `mend › goes to a person, and the others go on` |
 | 22 | A failed write of a budget is not a free turn | **Yes**: the budget is computed from the stored turns, there is nothing to write `sessions › when its turns are used up` |
 | 86 | A stop during the start takes effect | **Yes** `dispatcher › whose turn was stopped while its command was being prepared` |
 | 87 | A turn number is never used twice | **Yes**: a unique index on task and number |

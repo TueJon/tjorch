@@ -169,4 +169,11 @@ function outcome(end: ProcessEnd, stop: Stop | null, parser: OutputParser, comma
 
 /** Ends a turn in the engine. Until that is stored the turn keeps its place among the running ones. */
 export const settle = (engine: Engine, turnId: number, outcome: TurnOutcome, log?: (message: string) => void): Promise<void> =>
-  insist(`turn ${turnId} could not be settled`, () => void engine.endTurn(turnId, outcome), log);
+  insist(`turn ${turnId} could not be settled`, () => {
+    try {
+      engine.endTurn(turnId, outcome);
+    } catch (err) {
+      engine.mend(err); // if a record is to blame, the next try succeeds
+      throw err;
+    }
+  }, log);

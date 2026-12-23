@@ -80,6 +80,12 @@ last one left and recovers the turns of which nothing is left. If the processes 
 die, those turns stay open and their checkouts locked, with the reason on the task, and the server keeps
 trying; other tasks go on. What clears its own environment and leaves its process group escapes this.
 
+**One broken record stops nothing else.** Whatever comes due, a message, an answer, a wait, a start, is done for each
+task apart from the others; where it fails, that task goes to a person with the reason. A stored value that cannot be
+read (after a mistake in an earlier version, or an edit by hand) is emptied when the server starts or as soon as it is
+in the way. The event `record.mended` keeps what stood there. If the database itself does not answer, nobody is asked
+and everything is tried again.
+
 ## Waits
 
 | Kind | Ends when |

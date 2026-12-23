@@ -111,8 +111,8 @@ export class Decisions {
 
   /** Lets the answers take effect whose hold is over. Those with a premise wait until that has been checked. */
   applyDue(): number {
-    const due = this.engine.all("select * from decisions where closed_at is null and effective_at <= ? and premise is null order by id", this.engine.stamp()).map(rowToDecision);
-    due.forEach((d) => this.apply(d));
+    const due = this.engine.all("select id, task_id from decisions where closed_at is null and effective_at <= ? and premise is null order by id", this.engine.stamp());
+    for (const { id, task_id } of due) this.engine.about(task_id as number, () => this.apply(this.engine.getDecision(id as number)));
     return due.length;
   }
 
@@ -240,15 +240,17 @@ export class Decisions {
 
   settleSnoozes(): void {
     const { engine } = this;
-    for (const d of engine.all("select * from decisions where closed_at is null and answer is null and snooze is not null").map(rowToDecision)) {
-      const { until, forTask, at } = d.snooze!;
-      if (until <= engine.stamp()) this.unsnooze(d.id, TJORCH, "the time has come");
-      else if (forTask !== null) {
+    for (const { id, task_id } of engine.all("select id, task_id from decisions where closed_at is null and answer is null and snooze is not null")) {
+      engine.about(task_id as number, () => {
+        const d = engine.getDecision(id as number);
+        const { until, forTask, at } = d.snooze!;
+        if (until <= engine.stamp()) return void this.unsnooze(d.id, TJORCH, "the time has come");
+        if (forTask === null) return;
         const task = engine.getTask(forTask);
         const wait = engine.activeWait(forTask);
         if (finished(task)) this.unsnooze(d.id, TJORCH, `task ${forTask} is ${task.state}`);
         else if (wait && NEEDS_PERSON.includes(wait.kind) && wait.createdAt > at) this.unsnooze(d.id, TJORCH, `task ${forTask} needs a person itself`);
-      }
+      });
     }
   }
 

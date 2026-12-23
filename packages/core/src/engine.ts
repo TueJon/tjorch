@@ -11,6 +11,7 @@ import { noDocks, type Docks } from "./docks.js";
 import { Holds } from "./holds.js";
 import { Instructions } from "./instructions.js";
 import { Lists } from "./lists.js";
+import { databaseFails, mend } from "./mend.js";
 import { newMarker } from "./process.js";
 import { finished, NEEDS_PERSON, Records } from "./records.js";
 import { References } from "./references.js";
@@ -578,6 +579,17 @@ export class Engine extends Records {
     return !!this.one("select 1 from sessions s join tasks t on t.id = s.task_id where t.id = ? and t.fresh_next = 0 and s.resume_next = 1 and s.id = (select max(id) from sessions where task_id = t.id)", taskId);
   }
 
+  /** Queued tasks in the order they should start: urgent ones first, then first in, first out. */
+  queue(): Task[] {
+    return this.all("select * from tasks where state = 'queued' order by urgent desc, queued_at, id").flatMap((row) => {
+      try {
+        return rowToTask(row);
+      } catch (err) {
+        return this.failed(row.id as number, err), [];
+      }
+    });
+  }
+
   /** A queued task that cannot start (unknown agent, missing context) goes to a person and leaves the queue. */
   failStart(taskId: number, diagnostic: string): void {
     this.tx(() => {
@@ -801,12 +813,50 @@ export class Engine extends Records {
 
   /** Lets everything take effect whose time has come or whose condition is met. Safe to call often; the dispatcher calls it on every tick. */
   tick(): number {
+    // Everything here is done record by record, each apart from the others: one that fails goes to a person.
     return this.tx(() => {
       this.settleMessages();
       this.decisions.applyDue();
       this.decisions.settleSnoozes();
       return this.settleWaits();
     });
+  }
+
+  /**
+   * Something about a task failed that never should. If records cannot be read, they are mended, and what failed is
+   * tried again with the next tick; otherwise the task goes to a person. A database that does not work is neither.
+   */
+  failed(taskId: number, err: unknown): void {
+    if (databaseFails(err)) throw err;
+    this.tx(() => {
+      if (!mend(this)) this.setAside(taskId, `it cannot go on: ${err instanceof Error ? err.message : err}`);
+    });
+  }
+
+  /** Does what is due about one task, among others. Whatever goes wrong with it keeps none of them from their turn. */
+  about(taskId: number, what: () => void): void {
+    this.apart(what, (err) => this.failed(taskId, err));
+  }
+
+  /** Mends what cannot be read: at the start, and after an error of which nobody knows what it was about, once a minute at most. Returns how much that was. */
+  mend(after?: unknown): number {
+    const now = Date.now();
+    if (databaseFails(after) || now - this.mendedAt < 60_000) return 0;
+    const found = mend(this);
+    if (!found && after !== undefined) this.mendedAt = now;
+    return found;
+  }
+  private mendedAt = 0;
+
+  /** Whatever a task was doing, a person decides now whether it goes on. */
+  setAside(taskId: number, reason: string): void {
+    const task = this.getTask(taskId);
+    const wait = this.activeWait(taskId);
+    if (finished(task) || wait?.kind === "takeover") return;
+    if (task.state === "running") return void this.halt(task, reason, TJORCH);
+    if (wait) this.closeWait(wait, "stopped");
+    this.decisions.withdraw(taskId, TJORCH, reason);
+    this.park(taskId, { kind: "person", reason, replaces: wait && !NEEDS_PERSON.includes(wait.kind) ? wait.id : undefined }, TJORCH);
   }
 
   /** Records the marker of a session's terminal, or that it is gone. While one runs, the session cannot be handed back. */
@@ -1155,39 +1205,42 @@ export class Engine extends Records {
    */
   private settleMessages(): void {
     const due = this.all(
-      `select m.id message, w.id wait from messages m join waits w on w.task_id = m.task_id and w.closed_at is null and w.kind = 'person'
+      `select m.id message, w.id wait, w.task_id task from messages m join waits w on w.task_id = m.task_id and w.closed_at is null and w.kind = 'person'
        where m.state = 'queued' and m.effective_at <= ? and m.created_at >= w.created_at and m.actor like 'person:%' order by m.id`,
       this.stamp(),
     );
     for (const row of due) {
-      const wait = this.getWait(row.wait as number);
-      if (wait.closedAt !== null) continue;
-      const { from } = this.getMessage(row.message as number);
-      this.refillStoppedBudget(wait, from);
-      this.wake(wait, from, "message");
+      this.about(row.task as number, () => {
+        const wait = this.getWait(row.wait as number);
+        if (wait.closedAt !== null) return;
+        const { from } = this.getMessage(row.message as number);
+        this.refillStoppedBudget(wait, from);
+        this.wake(wait, from, "message");
+      });
     }
   }
 
   private settleWaits(): number {
     let woken = 0;
     const now = this.stamp();
-    for (const { id } of this.all("select id from waits where closed_at is null and (kind in ('task', 'children') or until <= ?) order by id", now)) {
-      const wait = this.getWait(id as number);
-      if (wait.closedAt !== null) continue;
-      const end = this.endOfWait(wait, now);
-      if (!end) continue;
-      if (end.cause === "deadline" && (wait.kind === "person" || wait.kind === "takeover")) {
-        // Only a person can go on here. They are reminded, and again after the same time.
-        this.run("update waits set until = ? where id = ?", this.hoursFromNow(this.options.personWaitHours ?? 168), wait.id);
-        this.emit(wait.taskId, null, TJORCH, "wait.overdue", { waitId: wait.id, since: wait.createdAt, person: this.getTask(wait.taskId).person });
-        continue;
-      }
-      if (wait.kind === "decision") {
-        if (this.getDecision(wait.decisionId!).answer) continue; // answered in time; it takes effect in a moment
-        this.decisions.withdraw(wait.taskId, TJORCH, "nobody answered in time");
-      }
-      this.wake(wait, TJORCH, end.cause, end.note);
-      woken++;
+    for (const { id, task_id } of this.all("select id, task_id from waits where closed_at is null and (kind in ('task', 'children') or until <= ?) order by id", now)) {
+      this.about(task_id as number, () => {
+        const wait = this.getWait(id as number);
+        if (wait.closedAt !== null) return;
+        const end = this.endOfWait(wait, now);
+        if (!end) return;
+        if (end.cause === "deadline" && (wait.kind === "person" || wait.kind === "takeover")) {
+          // Only a person can go on here. They are reminded, and again after the same time.
+          this.run("update waits set until = ? where id = ?", this.hoursFromNow(this.options.personWaitHours ?? 168), wait.id);
+          return this.emit(wait.taskId, null, TJORCH, "wait.overdue", { waitId: wait.id, since: wait.createdAt, person: this.getTask(wait.taskId).person });
+        }
+        if (wait.kind === "decision") {
+          if (this.getDecision(wait.decisionId!).answer) return; // answered in time; it takes effect in a moment
+          this.decisions.withdraw(wait.taskId, TJORCH, "nobody answered in time");
+        }
+        this.wake(wait, TJORCH, end.cause, end.note);
+        woken++;
+      });
     }
     return woken;
   }

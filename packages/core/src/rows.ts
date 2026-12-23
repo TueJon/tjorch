@@ -153,6 +153,15 @@ export function rowToAttachment(r: Row): Attachment {
   return { id: r.id as number, taskId: r.task_id as number, messageId: num(r.message_id), name: r.name as string, mediaType: r.media_type as string, size: r.size as number, by: actorOf(r.actor as string), createdAt: r.created_at as string };
 }
 
+/** Nothing depends on what an event says, and one that cannot be read must not hold up those after it. */
+function payloadOf(value: string): Record<string, unknown> {
+  try {
+    return JSON.parse(value) as Record<string, unknown>;
+  } catch {
+    return { unreadable: value };
+  }
+}
+
 export function rowToEvent(r: Row): TaskEvent {
   return {
     id: r.id as number,
@@ -160,7 +169,7 @@ export function rowToEvent(r: Row): TaskEvent {
     turnId: num(r.turn_id),
     actor: actorOf(r.actor as string),
     kind: r.kind as string,
-    payload: json(r.payload) ?? {},
+    payload: payloadOf(r.payload as string),
     at: r.at as string,
   };
 }

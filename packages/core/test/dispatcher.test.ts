@@ -98,6 +98,23 @@ describe("dispatcher", () => {
     expect(d.activeTurns).toBe(0);
   });
 
+  it("goes on with everything else when a record cannot be read, and gives that task to a person", async () => {
+    const { engine, make, create, order } = setup();
+    const [broken, asking, healthy] = [create("a"), create("b"), create("c")];
+    const c = engine.claim(asking.id, { adapter: "generic", account: "a", cwd: "/" })!;
+    engine.endWith(c.turn.id, c.token, { kind: "ask", notes: "n", decision: { title: "Go on?", background: "Why now." } });
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    engine.decisions.answer([{ decision: 1, revision: 1, text: "yes" }], jo, 60);
+    engine.run("update decisions set answer = '{oops', effective_at = '2020-01-01'");
+    engine.run("update tasks set writes = '{oops' where id = ?", broken.id);
+    await make().start();
+    await until(() => order().includes(`start ${healthy.id}`), "the healthy task");
+    expect(engine.activeWait(broken.id)).toMatchObject({ kind: "person", reason: expect.stringContaining("its record could not be read: tasks.writes was {oops.") });
+    expect(engine.activeWait(asking.id)).toMatchObject({ kind: "person", reason: expect.stringContaining("decisions.answer was {oops.") });
+    expect(engine.lists.tasks({}, {}).items).toHaveLength(3);
+    expect(engine.events().filter((e) => e.kind === "record.mended").map((e) => e.payload)).toContainEqual({ table: "tasks", id: broken.id, column: "writes", was: "{oops" });
+  });
+
   it("ends agents left by a crashed server before it recovers their turns", async () => {
     const { engine, make, create } = setup();
     const task = create("a");
