@@ -235,7 +235,8 @@ tasks, and `--in-place` is the exception then.
 - **Whose a worktree is** stands in the database and is never guessed from a name. It begins on a new branch,
   `tjorch/task-<id>` or, if there is one already, `tjorch/task-<id>-2`: an old branch of that name may be the work of
   an installation before this one. Beside each branch it makes, TJorch writes its mark into the configuration of the
-  repository (`branch.<name>.tjorch`), and it deletes no branch without it.
+  repository (`branch.<name>.tjorch`), and it deletes no branch without it. An agent that runs as another OS user than
+  the one before cannot go on in it; the task goes to a person, who reads how.
 - **What is checked out there is the agent's business.** It may make a branch of its own or stand on none in the
   middle of a rebase; the worktree stays the task's, and a task that is reopened goes on where it was.
 - **The agent starts in it**, at the place its dock has in the repository, with everything the dock gives it.
