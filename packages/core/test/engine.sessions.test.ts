@@ -273,6 +273,19 @@ describe("failures that are not the task's fault", () => {
     expect(engine.endTurn(claim(task.id).turn.id, interrupted).state).toBe("queued");
   });
 
+  it("go on with their session after the server was stopped before their agent had begun, however old the session is", () => {
+    const { engine, create, claim, turn, clock } = setup();
+    const task = create();
+    const { session } = turn(task.id, { kind: "stuck", reason: "look at it" });
+    engine.takeOver(task.id, "now", jo);
+    engine.handBack(task.id, "done", jo);
+    clock.advance(5 * 3_600_000);
+    const cut = claim(task.id);
+    expect(cut.turn.mode).toBe("resume");
+    engine.endTurn(cut.turn.id, { exit: "interrupted", failure: { kind: "restart", planned: true }, unstarted: true });
+    expect(claim(task.id)).toMatchObject({ turn: { mode: "resume" }, session: { id: session.id } });
+  });
+
   it("do not count a planned stop of the server: two deployments in one long turn are nobody's fault", () => {
     const { engine, create, claim } = setup();
     const task = create();

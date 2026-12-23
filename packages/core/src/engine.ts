@@ -835,7 +835,11 @@ export class Engine extends Records {
     }
     // One follow-up turn that only asks for the missing ending.
     if (exit === "ok" && !turn.reminder) return this.setState(taskId, "queued");
-    if (unstarted && failure?.kind === "restart") return this.setState(taskId, "queued"); // the server was stopped, and nobody has begun anything
+    if (unstarted && failure?.kind === "restart") {
+      // The server was stopped before anybody had begun anything. All is as before, also a session that has to go on.
+      if (session && turn.mode === "resume") this.run("update sessions set resume_next = 1 where id = ?", session.id);
+      return this.setState(taskId, "queued");
+    }
     if (failure && accountHeld) {
       // Not the task's fault, and what a person has to do about it concerns the account. The next turn starts on another one, or on this one when it is free again.
       this.run("update turns set auto_resumed = 1 where id = ?", turn.id);

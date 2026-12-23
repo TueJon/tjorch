@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TjorchClient, type UsageBy } from "@tjorch/client";
+import { person } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
 import { fillWithAYear, TURNS } from "./a-year.js";
@@ -37,6 +38,17 @@ async function measure(call: () => Promise<unknown>): Promise<number> {
 }
 
 describe("after a year", () => {
+  it("what the server does for each line of an agent and with each tick takes a few milliseconds", async () => {
+    const { engine } = server;
+    const task = engine.createTask({ goal: "g", agent: "a", writes: [], budget: { turns: 5, tokens: 1e9 } }, person("jo"));
+    const { turn } = engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" })!;
+    let inputTokens = 0;
+    expect(await measure(async () => engine.noteProgress(turn.id, { nativeId: "n", usage: { inputTokens: ++inputTokens, cachedTokens: 0, outputTokens: 1, contextTokens: null } }))).toBeLessThan(5);
+    expect(await measure(async () => engine.tick())).toBeLessThan(5);
+    engine.endTurn(turn.id, { exit: "stopped" });
+    engine.close(task.id, null, person("jo"));
+  });
+
   it(`every list, the search and a task answer within ${LIMIT_MS} ms`, async () => {
     const past = await api.tasks({ state: "done,closed", limit: 200 });
     const deep = async (pages: number) => {
