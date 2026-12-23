@@ -79,6 +79,19 @@ describe("between commands", () => {
     expect(engine.getTask(task.id).state).toBe("queued");
   });
 
+  it("does not bring an old wait back when a later message is cancelled after the task has moved on", () => {
+    const { engine, create, turn, again } = setup();
+    const task = create();
+    turn(task.id, { kind: "handback", reason: "need input" });
+    engine.message(task.id, "here it is"); // wakes the task
+    turn(task.id, { kind: "next", handover: "got it, more to do" }); // the task has moved on
+    const later = engine.message(task.id, "one more thing");
+    engine.cancelMessage(later.id);
+    expect(engine.getTask(task.id).state).toBe("queued");
+    expect(engine.activeWait(task.id)).toBeNull();
+    void again;
+  });
+
   it("answers the rest of a batch when one decision lost the chosen option", () => {
     const { engine, create, turn } = setup();
     const ask = (q: string) => ({ kind: "ask", decision: { question: q, options: [{ label: "yes", recommended: true }, { label: "no" }, { label: "later" }] } }) as const;

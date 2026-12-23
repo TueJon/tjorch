@@ -21,14 +21,14 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch task log <id> [--turn <seq>] [--follow]  output of the latest (or given) turn
   tjorch task message <id> "<text>"              goes into the next brief; resumes a task waiting for you
   tjorch task unsend <message id>                take a message back before a turn got it
-  tjorch task answer <id> "<option or text>"     answer the task's open decision
   tjorch task resume <id>                        send a waiting task back to work
   tjorch task stop <id>                          stop the running turn
   tjorch task urgent <id> [--off]                start it before all others
   tjorch task reopen <id> "<instructions>"       continue a finished task
 
   tjorch decision list                           every open question, with what it needs to be answered cold
-  tjorch decision answer <id>=<option or text> [<id>=<…> …]   answer one or many in one go
+  tjorch decision answer <id>@<revision>=<option or text> […]   answer one or many in one go; the revision
+                                                 is the one the list showed, so an answer never lands on a changed question
   tjorch waits                                   what tasks hang on, and since when
   tjorch workspaces                              where tasks can run
   tjorch events [--after <id>] [--follow]        the event log

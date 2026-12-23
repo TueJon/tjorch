@@ -161,9 +161,10 @@ export class Engine {
       if (message.state === "delivered") throw new CommandError("invalid_state", `message ${messageId} was already delivered to turn ${message.turnId}`);
       this.run("update messages set state = 'cancelled' where id = ?", messageId);
       this.emit(message.taskId, null, actor, "message.cancelled", { messageId });
-      // If this message was the only reason the task left its wait for a person, the wait is back.
+      // If this message was the only reason the task left its wait for a person, and no turn has run since, the wait is back.
       const last = this.one("select * from waits where task_id = ? order by id desc limit 1", message.taskId);
-      if (last?.closed_cause === "message" && this.getTask(message.taskId).state === "queued" && this.unseenMessages(message.taskId) === 0) {
+      const movedOn = !!last && !!this.one("select 1 from turns where task_id = ? and started_at >= ?", message.taskId, last.closed_at as string);
+      if (last?.closed_cause === "message" && !movedOn && this.getTask(message.taskId).state === "queued" && this.unseenMessages(message.taskId) === 0) {
         this.run("update waits set closed_at = null, closed_cause = null where id = ?", last.id as number);
         this.setState(message.taskId, "waiting");
         this.emit(message.taskId, null, actor, "task.waiting", { waitId: last.id, kind: last.kind, reason: last.reason });
@@ -596,6 +597,11 @@ export class Engine {
   getLease(taskId: number): Lease | null {
     const row = this.one("select lease from tasks where id = ?", taskId) as { lease: string | null } | undefined;
     return row?.lease ? (JSON.parse(row.lease) as Lease) : null;
+  }
+
+  /** Who asked to take the task's session over when its running turn ends. */
+  pendingTakeOver(taskId: number): string | null {
+    return (this.one("select takeover from tasks where id = ?", taskId) as { takeover: string | null } | undefined)?.takeover ?? null;
   }
 
   /** Lock keys of the workspaces in which a person holds a taken-over session. */

@@ -49,6 +49,16 @@ importers:
       '@tjorch/plugin-api':
         specifier: workspace:*
         version: link:../plugin-api
+    devDependencies:
+      '@tjorch/client':
+        specifier: workspace:*
+        version: link:../client
+      '@tjorch/core':
+        specifier: workspace:*
+        version: link:../core
+      '@tjorch/server':
+        specifier: workspace:*
+        version: link:../server
 
   packages/plugin-api:
     dependencies:

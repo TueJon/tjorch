@@ -67,6 +67,8 @@ export interface TaskDetail {
   messages: Message[];
   /** The session the next turn would continue, and a person could take over. */
   session: Session | null;
+  /** Who asked to take the session over when the running turn ends; null if nobody did. */
+  takeOverRequestedBy: string | null;
   /** Turns and tokens of this task and the tasks created from it. */
   usage: { turns: number; tokens: number };
 }

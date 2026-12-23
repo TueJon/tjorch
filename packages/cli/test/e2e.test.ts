@@ -113,7 +113,9 @@ describe("tjorch end to end", () => {
     const shown = await tjorch("task", "show", "1");
     expect(shown).toContain("Which colour?");
     expect(shown).toContain("1) red  (recommended)");
-    await tjorch("task", "answer", "1", "blue");
+    expect(shown).toContain("decision 1 (revision 1)");
+    await expect(tjorch("decision", "answer", "1=blue")).rejects.toThrow(/write <decision id>@<revision>=/);
+    expect(await tjorch("decision", "answer", "1@1=blue")).toContain("decision 1: answered");
     await until(() => state(1) === "done", "task done");
     expect(server.engine.getTask(1).result).toBe("painted it blue");
   });

@@ -142,6 +142,19 @@ describe("runTurn", () => {
     await running.done;
   });
 
+  it("shows a watcher an entry only once it can also be read from the file", async () => {
+    const { start, hub, dir } = setup();
+    const { claim, running } = start(sh("cat >/dev/null; echo one; echo two; sleep 0.2"));
+    const missing: number[] = [];
+    // Whoever connects at any moment reads the file and then listens; no entry may fall between the two.
+    hub.subscribe(claim.turn.id, (entry) => {
+      if (entry && !readEntries(dir, claim.turn.id).some((e) => e.seq === entry.seq)) missing.push(entry.seq);
+    });
+    await running.done;
+    expect(missing).toEqual([]);
+    expect(readEntries(dir, claim.turn.id)).toHaveLength(2);
+  });
+
   it("streams entries to watchers while the turn runs and says when it is over", async () => {
     const { start, hub } = setup();
     const { claim, running } = start(sh("cat >/dev/null; echo one; sleep 0.1; echo two"));

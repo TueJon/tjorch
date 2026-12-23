@@ -26,5 +26,10 @@
   "author": "Jonas Tüchler",
   "engines": {
     "node": ">=24"
+  },
+  "devDependencies": {
+    "@tjorch/client": "workspace:*",
+    "@tjorch/core": "workspace:*",
+    "@tjorch/server": "workspace:*"
   }
 }

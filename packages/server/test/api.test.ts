@@ -191,6 +191,17 @@ describe("API v1", () => {
     void api;
   });
 
+  it("shows a pending take-over on the task, so a client that reconnects knows of it", async () => {
+    const { api, server, create, go } = await start();
+    const task = await create();
+    await until(() => server.engine.activeTurn(task.id) !== null, "the turn");
+    expect((await api.task(task.id)).takeOverRequestedBy).toBeNull();
+    server.engine.noteSession(server.engine.activeTurn(task.id)!.id, "n-1");
+    server.engine.takeOver(task.id, "after_turn", "jo");
+    expect((await api.task(task.id)).takeOverRequestedBy).toBe("jo");
+    go();
+  });
+
   it("reports what is configured", async () => {
     const { api } = await start();
     expect(await api.status()).toMatchObject({ apiVersion: 1, agents: [{ name: "slow", adapter: "generic", account: "slow", takeOver: false }], providers: ["directory"], checks: [], plugins: [], activeTurns: 0 });

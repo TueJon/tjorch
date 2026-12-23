@@ -15,6 +15,7 @@ export interface Limits {
 
 export interface DispatcherOptions {
   agents: Record<string, AgentConfig>;
+  /** Looked up at every start, so providers that plugins register later are found. */
   providers: WorkspaceProvider[];
   /** How many turns may run at the same time. Default 2. */
   maxParallel?: number;
@@ -49,10 +50,8 @@ export class Dispatcher {
   private timer: NodeJS.Timeout | undefined;
   private soon: NodeJS.Immediate | undefined;
   private stopping = false;
-  private readonly providers: Map<string, WorkspaceProvider>;
 
   constructor(private readonly engine: Engine, private readonly options: DispatcherOptions) {
-    this.providers = new Map(options.providers.map((p) => [p.id, p]));
     engine.onEvent((event) => {
       if (event.taskId === null) return;
       if (event.kind === "turn.stop_requested") this.slots.get(event.taskId)?.run?.interrupt("stopped", "stopped on request");
@@ -97,7 +96,7 @@ export class Dispatcher {
         // A task that cannot start goes to a person and leaves the queue; it never blocks the tasks behind it.
         const config = this.options.agents[task.agent];
         const adapter = config ? adapterOf(config) : null;
-        const provider = this.providers.get(task.provider);
+        const provider = this.provider(task.provider);
         if (!config || !adapter) this.engine.failStart(task.id, config ? `agent "${task.agent}" names an unknown adapter "${config.adapter}"` : `no agent named "${task.agent}" is configured`);
         else if (!provider) this.engine.failStart(task.id, `no workspace provider named "${task.provider}" is available`);
         else {
@@ -114,6 +113,10 @@ export class Dispatcher {
     } catch (err) {
       this.options.log?.(`dispatcher tick failed: ${err instanceof Error ? err.message : err}`);
     }
+  }
+
+  private provider(id: string): WorkspaceProvider | undefined {
+    return this.options.providers.find((p) => p.id === id);
   }
 
   private count(match: (slot: Slot) => boolean): number {
@@ -142,6 +145,13 @@ export class Dispatcher {
       const resume = claim.turn.mode === "resume" ? claim.session.nativeId : null;
       const headless = adapter.headless(config, renderBrief(this.engine.briefData(claim.turn.id)), resume);
       const argv = await provider.command(lease, { agent: adapter.id, command: config.command, args: headless.args, mode: "headless", taskId: task.id, sessionId: claim.session.id });
+      // A stop or take-over that came while the command was being prepared found no process to stop.
+      // The turn is settled here, without ever starting the agent.
+      if (this.stopping || this.engine.getTurn(claim.turn.id).stopRequested) {
+        this.slots.delete(task.id);
+        this.engine.endTurn(claim.turn.id, this.stopping ? { exit: "interrupted", failure: { kind: "restart" }, diagnostic: "the server stopped before the agent was started" } : { exit: "stopped", diagnostic: "stopped before the agent was started" });
+        return;
+      }
       slot.run = runTurn(
         this.engine,
         claim,
@@ -167,7 +177,7 @@ export class Dispatcher {
   /** Gives the workspace of a finished task back to its provider. */
   private async release(taskId: number): Promise<void> {
     const lease = this.engine.getLease(taskId);
-    const provider = this.providers.get(this.engine.getTask(taskId).provider);
+    const provider = this.provider(this.engine.getTask(taskId).provider);
     if (!lease || !provider || this.releasing.has(taskId)) return;
     this.releasing.add(taskId);
     try {
@@ -189,7 +199,7 @@ export class Dispatcher {
     const session = this.engine.currentSession(taskId);
     const config = this.options.agents[task.agent];
     const adapter = config ? adapterOf(config) : null;
-    const provider = this.providers.get(task.provider);
+    const provider = this.provider(task.provider);
     const lease = this.engine.getLease(taskId);
     if (!session?.nativeId || !config || !adapter?.terminal || !provider || !lease) throw new Error(`the session of task ${taskId} cannot be opened in a terminal`);
     const argv = await provider.command(lease, { agent: adapter.id, command: config.command, args: adapter.terminal(config, session.nativeId), mode: "terminal", taskId, sessionId: session.id });

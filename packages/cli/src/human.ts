@@ -127,11 +127,6 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       await api.cancelMessage(needId(first, "a message id"));
       out("message cancelled");
       return 0;
-    case "answer": {
-      const { wait } = await api.task(needId(first));
-      if (wait?.kind !== "decision") throw new UsageError("this task has no open decision");
-      return answer([`${wait.id}=${needText(second, "an answer")}`]);
-    }
     case "resume":
     case "stop":
       await api.taskCommand(needId(first), { command });
@@ -151,21 +146,24 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
   }
 }
 
-/** Answers decisions given as `<id>=<answer>` or `<id>@<revision>=<answer>`. An answer that names an option chooses it; anything else is free text. */
+/**
+ * Answers decisions given as `<id>@<revision>=<answer>`. The revision is the one `decision list`
+ * showed: if the question has changed since, the answer is not applied. An answer that names an
+ * option chooses it; anything else is free text.
+ */
 async function answer(pairs: string[]): Promise<number> {
   const api = client();
   const { decisions } = await api.decisions();
   const answers = pairs.map((pair): AnswerInput => {
-    const match = /^(\d+)(?:@(\d+))?=([\s\S]+)$/.exec(pair);
-    if (!match) throw new UsageError(`cannot read "${pair}"; write <decision id>=<option or text>`);
+    const match = /^(\d+)@(\d+)=([\s\S]+)$/.exec(pair);
+    if (!match) throw new UsageError(`cannot read "${pair}"; write <decision id>@<revision>=<option or text>, with the revision that \`tjorch decision list\` showed`);
     const open = decisions.find((d) => d.wait.id === Number(match[1]))?.wait.decision;
     const option = open?.options.find((o) => o.id === match[3] || o.label.toLowerCase() === match[3]!.toLowerCase());
-    // Without an explicit revision the answer goes to the decision as it is now.
-    return { decision: Number(match[1]), revision: match[2] ? Number(match[2]) : (open?.revision ?? 1), ...(option ? { option: option.id } : { text: match[3]! }) };
+    return { decision: Number(match[1]), revision: Number(match[2]), ...(option ? { option: option.id } : { text: match[3]! }) };
   });
   const { results } = await api.answer(answers);
   for (const r of results) {
-    out(`decision ${r.decision}: ${{ answered: "answered", already_answered: "was already answered; nothing changed", changed: r.open ? `changed since revision ${answers.find((a) => a.decision === r.decision)!.revision}; look again (tjorch decision list)` : "is no longer open" }[r.result]}`);
+    out(`decision ${r.decision}: ${{ answered: "answered", already_answered: "was already answered; nothing changed", changed: r.open ? `has changed (it is at revision ${r.current.revision} now); look again with \`tjorch decision list\`` : "is no longer open" }[r.result]}`);
   }
   return results.every((r) => r.result === "answered") ? 0 : 1;
 }
@@ -180,7 +178,7 @@ export async function decisionCommand(command: string, args: string[]): Promise<
       return 0;
     }
     case "answer":
-      if (!args.length) throw new UsageError("expected one or more <decision id>=<option or text>");
+      if (!args.length) throw new UsageError("expected one or more <decision id>@<revision>=<option or text>");
       return answer(args);
     default:
       process.stderr.write(`tjorch: unknown command "decision ${command}"\n`);

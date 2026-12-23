@@ -1,10 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 
 /**
- * `pragma user_version` of the first schema below. Databases written by tjorch 0.1 carry a
- * smaller number and a different shape; they are refused, not converted.
+ * `pragma user_version` before the first schema below. Databases with a smaller number were written
+ * by tjorch 0.1, or while this version was being built, and have another shape; they are refused,
+ * not converted.
  */
-const BASE_VERSION = 10;
+const BASE_VERSION = 20;
 
 /** Schema versions, applied in order. Never edit a published entry; append a new one. */
 const MIGRATIONS: string[] = [
@@ -185,7 +186,7 @@ export function openDb(path: string): DatabaseSync {
   const { user_version: found } = db.prepare("pragma user_version").get() as { user_version: number };
   if (found !== 0 && found < BASE_VERSION) {
     db.close();
-    throw new Error(`${path} was written by tjorch 0.1. This version does not convert it; start with a new data directory.`);
+    throw new Error(`${path} was written by an earlier version of tjorch. This version does not convert it; start with a new data directory.`);
   }
   for (let v = Math.max(found, BASE_VERSION); v < BASE_VERSION + MIGRATIONS.length; v++) {
     db.exec("begin immediate");

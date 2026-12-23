@@ -117,5 +117,7 @@ describe("generic adapter", () => {
   it("puts the brief on stdin, or into {prompt}", () => {
     expect(genericAdapter.headless({ command: "x", args: ["-p"] }, "B", "ignored")).toEqual({ args: ["-p"], stdin: "B" });
     expect(genericAdapter.headless({ command: "x", args: ["--say={prompt}"] }, "B", null)).toEqual({ args: ["--say=B"], stdin: null });
+    // The brief is put in as it is, whatever it contains.
+    expect(genericAdapter.headless({ command: "x", args: ["{prompt}"] }, "costs $& and $1 and $$", null).args).toEqual(["costs $& and $1 and $$"]);
   });
 });

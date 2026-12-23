@@ -153,6 +153,50 @@ describe("dispatcher", () => {
 });
 
 describe("workspace providers", () => {
+  it("can be added after the dispatcher was made, as plugins are", async () => {
+    const { engine, make, ws } = setup();
+    const providers: WorkspaceProvider[] = [];
+    const task = engine.createTask({ goal: "g", agent: "a", provider: "late", workspace: "x" });
+    const d = make({ providers, agents: { a: { command: "true" } } });
+    providers.push({ id: "late", list: async () => [], acquire: async () => ({ cwd: ws("late"), lockKey: "late" }), command: async (lease, r) => ({ command: r.command, args: r.args, cwd: lease.cwd, env: {} }), release: async () => {} });
+    d.start();
+    await until(() => engine.listTurns(task.id).length > 0, "the task to start with the provider that came later");
+  });
+
+  it("does not start an agent whose turn was stopped while its command was being prepared", async () => {
+    const { engine, make, ws, root } = setup();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const slow: WorkspaceProvider = {
+      id: "slow",
+      list: async () => [],
+      acquire: async () => ({ cwd: ws("slow"), lockKey: "slow" }),
+      command: async (lease, r) => (await gate, { command: "sh", args: ["-c", `echo started > ${root}/started`], cwd: lease.cwd, env: {} }),
+      release: async () => {},
+    };
+    const task = engine.createTask({ goal: "g", agent: "a", provider: "slow", workspace: "x" });
+    make({ providers: [slow] }).start();
+    await until(() => engine.activeTurn(task.id) !== null, "the claim");
+    engine.stop(task.id, "jo"); // no process exists yet
+    release();
+    await until(() => engine.getTask(task.id).state === "waiting", "the turn to be settled");
+    await sleep(100);
+    expect(existsSync(join(root, "started"))).toBe(false);
+    expect(engine.listTurns(task.id)[0]).toMatchObject({ exit: "stopped" });
+  });
+
+  it("does not take a directory for a task's worktree just because it has the right name", async () => {
+    const { engine, make, root, ws } = setup();
+    const repo = ws("repo");
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
+    const task = engine.createTask({ goal: "g", agent: "a", workspace: repo, workspaceOptions: { worktree: true } });
+    mkdirSync(join(root, "worktrees", `task-${task.id}`), { recursive: true }); // left over from something else
+    make().start();
+    await until(() => engine.getTask(task.id).state === "waiting", "the refusal");
+    expect(engine.activeWait(task.id)!.reason).toMatch(/exists but is not the worktree of this task/);
+  });
+
   it("send headless turns through the provider's command, with its environment", async () => {
     const { engine, make, root, ws } = setup();
     const requests: unknown[] = [];

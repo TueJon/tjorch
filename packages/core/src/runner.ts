@@ -59,8 +59,10 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
   const record = (bodies: ReturnType<OutputParser["line"]>) => {
     for (const body of bodies) {
       const entry = { seq: ++seq, at: new Date().toISOString(), ...body } as Entry;
-      if (!outBroken) out.write(JSON.stringify(entry) + "\n");
-      ctx.hub?.publish(turn.id, entry);
+      // Watchers hear of an entry only once it can be read from the file. Whoever connects reads the
+      // file first and then listens, so no entry can fall between the two.
+      if (outBroken) ctx.hub?.publish(turn.id, entry);
+      else out.write(JSON.stringify(entry) + "\n", () => ctx.hub?.publish(turn.id, entry));
     }
   };
   /** Splits a stream into lines for the parser. Whatever arrives counts as activity, also beyond what is kept. */
@@ -85,10 +87,12 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
 
   let finished = false;
   let timeout: NodeJS.Timeout | undefined;
+  let killTimer: NodeJS.Timeout | undefined;
   const finish = (exit: TurnExit, diagnostic?: string, failure?: Failure) => {
     if (finished) return; // `error` and `exit` can both fire for one process
     finished = true;
     clearTimeout(timeout);
+    clearTimeout(killTimer); // the group is gone; its number may belong to somebody else by the time the timer would fire
     stdout.flush();
     stderr.flush();
     const result = launch.parser.finish();
@@ -128,7 +132,8 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
     if (ending || finished) return;
     ending = { exit, why, failure };
     killGroup("SIGTERM");
-    setTimeout(() => killGroup("SIGKILL"), ctx.killGraceMs ?? 10_000).unref();
+    killTimer = setTimeout(() => killGroup("SIGKILL"), ctx.killGraceMs ?? 10_000);
+    killTimer.unref();
   };
 
   try {

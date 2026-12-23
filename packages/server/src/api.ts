@@ -88,6 +88,7 @@ export function createApi(options: ApiOptions): Server {
       children: engine.listTasks({ parentId: taskId }),
       messages: engine.listMessages(taskId),
       session: engine.currentSession(taskId),
+      takeOverRequestedBy: engine.pendingTakeOver(taskId),
       usage: engine.subtreeUsage(taskId),
     };
   };
@@ -239,7 +240,7 @@ export function createApi(options: ApiOptions): Server {
   });
   route("GET", "/turns/:id/output", (ctx) => {
     const turn = engine.getTurn(id(ctx));
-    const after = Number(ctx.query.get("after") ?? 0);
+    const after = Number(ctx.req.headers["last-event-id"] ?? ctx.query.get("after") ?? 0);
     if (!wantsStream(ctx.req)) return { entries: readEntries(options.dataDir, turn.id, after), running: turn.endedAt === null };
     const stream = openStream(ctx);
     let last = after;

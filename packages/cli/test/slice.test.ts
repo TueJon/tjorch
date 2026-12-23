@@ -137,7 +137,7 @@ async function slice(killServerInTheMiddle: boolean) {
   expect(listed).toContain("1) Merge  (recommended)");
   const { decisions } = await api.decisions();
   const idOf = (taskId: number) => decisions.find((d) => d.task.id === taskId)!.wait.id;
-  const answered = await s.tjorch("decision", "answer", `${idOf(1)}=Merge`, `${idOf(2)}=Keep`, `${idOf(3)}=call it v2`);
+  const answered = await s.tjorch("decision", "answer", `${idOf(1)}@1=Merge`, `${idOf(2)}@1=Keep`, `${idOf(3)}@1=call it v2`);
   expect(answered.trim().split("\n")).toEqual([`decision ${idOf(1)}: answered`, `decision ${idOf(2)}: answered`, `decision ${idOf(3)}: answered`]);
   await until(async () => (await api.task(2)).task.state === "done" && (await api.task(3)).task.state === "done", "the two small tasks");
 

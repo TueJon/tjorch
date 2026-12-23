@@ -31,7 +31,14 @@ export function directoryProvider(options: DirectoryProviderOptions): WorkspaceP
       if (task.workspaceOptions.worktree !== true) return { cwd: dir, lockKey: dir };
       const path = join(options.worktreeRoot, `task-${task.id}`);
       const branch = `tjorch/task-${task.id}`;
-      if (!existsSync(path)) {
+      if (existsSync(path)) {
+        // A directory with the right name is not enough: it has to be this repository's worktree on this task's branch.
+        const [head, common, own] = await Promise.all([git(path, "rev-parse", "--abbrev-ref", "HEAD"), git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"), git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")]).then(
+          (results) => results.map((r) => r.stdout.trim()),
+          () => [],
+        );
+        if (head !== branch || !common || common !== own) throw new Error(`${path} exists but is not the worktree of this task (branch ${branch} of ${dir}); move it away`);
+      } else {
         await git(dir, "rev-parse", "--git-dir").catch(() => {
           throw new Error(`${dir} is not a git repository, so the task cannot get its own worktree`);
         });
