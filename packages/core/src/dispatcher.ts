@@ -47,6 +47,7 @@ export class Dispatcher {
   private slots = new Map<number, Slot>();
   private releasing = new Set<number>();
   private timer: NodeJS.Timeout | undefined;
+  private soon: NodeJS.Immediate | undefined;
   private stopping = false;
   private readonly providers: Map<string, WorkspaceProvider>;
 
@@ -56,6 +57,13 @@ export class Dispatcher {
       if (event.taskId === null) return;
       if (event.kind === "turn.stop_requested") this.slots.get(event.taskId)?.run?.interrupt("stopped", "stopped on request");
       if (event.kind === "task.done") void this.release(event.taskId);
+      // New work does not wait for the next tick.
+      if ((event.kind === "task.created" || event.kind === "task.woken" || event.kind === "task.reopened") && !this.soon) {
+        this.soon = setImmediate(() => {
+          this.soon = undefined;
+          if (this.timer) this.tick();
+        });
+      }
     });
   }
 
@@ -201,6 +209,7 @@ export class Dispatcher {
   async stop(): Promise<void> {
     this.stopping = true;
     clearInterval(this.timer);
+    this.timer = undefined;
     await Promise.all([...this.slots.values()].map((s) => s.started));
     const runs = [...this.slots.values()].flatMap((s) => (s.run ? [s.run] : []));
     for (const run of runs) run.interrupt("interrupted", "the server stopped during the turn", { kind: "restart" });

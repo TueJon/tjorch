@@ -14,6 +14,7 @@ export interface Config {
   resumeWithinMinutes: number;
   resumeBelowTokens: number;
   directories: string[];
+  checkIntervalSeconds: number;
   defaultAgent: string;
   agents: Record<string, AgentConfig>;
   plugins: string[];
@@ -31,6 +32,7 @@ resumeWithinMinutes = 30   # a turn continues the agent's session only this soon
 resumeBelowTokens = 60000  # … and only while the session's context is smaller than this; otherwise it starts fresh
 defaultAgent = "claude"
 directories = []           # directories listed as workspaces; any existing directory works without being listed
+checkIntervalSeconds = 30  # how often a condition tasks wait on is checked, unless its plugin says otherwise
 plugins = []               # npm packages or paths (relative to this directory) of tjorch plugins
 
 # Turns running at the same time per workspace and per agent account.
@@ -83,6 +85,7 @@ export function loadConfig(dir = dataDir()): Config {
     resumeWithinMinutes: raw.resumeWithinMinutes ?? 30,
     resumeBelowTokens: raw.resumeBelowTokens ?? 60_000,
     directories: raw.directories ?? [],
+    checkIntervalSeconds: raw.checkIntervalSeconds ?? 30,
     defaultAgent: raw.defaultAgent ?? Object.keys(agents)[0] ?? "claude",
     agents,
     plugins: raw.plugins ?? [],
