@@ -24,6 +24,7 @@ import type {
   EndTurn,
   Entry,
   Finding,
+  InstructionsText,
   Message,
   NewAutomation,
   NewTask,
@@ -86,6 +87,7 @@ export interface PauseResponse {
  * | GET /references | ReferenceGroup | kind, state, finished=true |
  * | GET /automations/:id/findings | Finding | |
  * | GET /waits | WaitGroup: what tasks hang on, one entry per condition | person |
+ * | GET /instructions/:part/versions | InstructionsText: the present one first | space |
  * | GET /search | SearchHit: the best 200, without finished tasks and closed questions | q, kind, person, finished=true |
  *
  * `person=*` is everybody. Without `person`, people get what is theirs and services everything. All
@@ -155,6 +157,29 @@ export interface SpacesResponse {
 /** GET /spaces/:id; POST /spaces (NewSpace); POST /spaces/:id/update (SpacePatch) */
 export interface SpaceResponse {
   space: Space;
+}
+
+/**
+ * GET /instructions?space=&task=: what tjorch tells an agent, part by part, and the brief one gets that
+ * starts now: on the task, or on a new one of the space (default: the caller's own). Sizes are in bytes.
+ */
+export interface InstructionsResponse {
+  space: string;
+  parts: {
+    /** How a turn ends and how to write for people. Part of tjorch; nobody changes it. */
+    protocol: { text: string; bytes: number };
+    installation: InstructionsText & { bytes: number };
+    space: InstructionsText & { bytes: number };
+  };
+  brief: { text: string; bytes: number };
+}
+
+/** The texts that can be changed: that of the installation by its operator, that of a space by its members. */
+export type InstructionsPart = "installation" | "space";
+
+/** POST /instructions/:part { space?, text, revision }; POST /instructions/:part/restore { space?, version, revision }. `revision` is the one the edit is based on. */
+export interface InstructionsSaved {
+  instructions: InstructionsText;
 }
 
 /** GET /docks: the docks your spaces reach; for the operator all of this machine */

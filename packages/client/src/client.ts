@@ -11,6 +11,9 @@ import {
   type DecisionQuery,
   type DecisionResponse,
   type EventsResponse,
+  type InstructionsPart,
+  type InstructionsResponse,
+  type InstructionsSaved,
   type MessageResponse,
   type NewAttachment,
   type OutputResponse,
@@ -37,6 +40,7 @@ import type {
   EndTurn,
   Entry,
   ErrorCode,
+  InstructionsText,
   Message,
   NewAutomation,
   NewSpace,
@@ -97,6 +101,10 @@ export class TjorchClient {
   space = (id: string) => this.get<SpaceResponse>(`/spaces/${id}`);
   createSpace = (space: NewSpace, o?: WriteOptions) => this.post<SpaceResponse>("/spaces", space, o);
   updateSpace = (id: string, patch: SpacePatch, o?: WriteOptions) => this.post<SpaceResponse>(`/spaces/${id}/update`, patch, o);
+  instructions = (of: { space?: string; task?: number } = {}) => this.get<InstructionsResponse>("/instructions", of);
+  saveInstructions = (part: InstructionsPart, change: { space?: string; text: string; revision: number }, o?: WriteOptions) => this.post<InstructionsSaved>(`/instructions/${part}`, change, o);
+  restoreInstructions = (part: InstructionsPart, change: { space?: string; version: number; revision: number }, o?: WriteOptions) => this.post<InstructionsSaved>(`/instructions/${part}/restore`, change, o);
+  instructionsVersions = (part: InstructionsPart, query: PageQuery & { space?: string } = {}) => this.get<Page<InstructionsText>>(`/instructions/${part}/versions`, query);
   docks = () => this.get<DocksResponse>("/docks");
 
   tasks = (query: TaskQuery = {}) => this.get<Page<TaskSummary>>("/tasks", query);

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { API_PREFIX, TjorchClient, type TaskEvent } from "@tjorch/client";
-import { person } from "@tjorch/core";
+import { person, renderBrief } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
 
@@ -47,7 +47,7 @@ describe("spaces", () => {
     const { automation } = await kim.createAutomation({ space: "team", goal: "secret", schedule: "0 0 1 1 *", writes: [] });
 
     const get = async (who: string, path: string) => (await fetch(`${url}${API_PREFIX}${path}`, { headers: { "x-login": who } })).status;
-    const addresses = [`/tasks/${task.id}`, `/tasks/${task.id}/turns`, `/tasks/${task.id}/messages`, `/turns/${claim.turn.id}/output`, "/decisions/1", `/automations/${automation.id}`, `/attachments/${attachment.id}`, `/events?task=${task.id}`, "/tasks?space=team", "/spaces/team"];
+    const addresses = [`/tasks/${task.id}`, `/tasks/${task.id}/turns`, `/tasks/${task.id}/messages`, `/turns/${claim.turn.id}/output`, "/decisions/1", `/automations/${automation.id}`, `/attachments/${attachment.id}`, `/events?task=${task.id}`, "/tasks?space=team", "/spaces/team", "/instructions?space=team", `/instructions?task=${task.id}`, "/instructions/space/versions?space=team"];
     for (const path of addresses) expect([path, await get("jo", path), await get("lee", path)]).toEqual([path, 200, 404]);
 
     const all = { person: "*" };
@@ -60,7 +60,33 @@ describe("spaces", () => {
     expect(await post("/decisions/snooze", { decisions: [1], minutes: 5 })).toBe(404);
     expect(await post(`/automations/${automation.id}/run`, {})).toBe(404);
     expect(await post("/tasks", { goal: "g", space: "team" })).toBe(404);
+    expect(await post("/instructions/space", { space: "team", text: "t", revision: 0 })).toBe(404);
     expect(engine.getTask(task.id).state).toBe("waiting");
+  });
+
+  it("have instructions that members write, beside those of the installation", async () => {
+    const { as, engine } = await start();
+    const kim = as("kim");
+    expect(await kim.saveInstructions("space", { space: "team", text: "Use the staging server.", revision: 0 })).toMatchObject({ instructions: { revision: 1, by: { id: "kim" } } });
+    await expect(kim.saveInstructions("installation", { text: "Be kind.", revision: 0 })).rejects.toMatchObject({ status: 403 });
+    await as("jo").saveInstructions("installation", { text: "Tests first.", revision: 0 });
+    const { parts, brief, space } = await kim.instructions({ space: "team" });
+    expect(space).toBe("team");
+    expect(parts).toMatchObject({ protocol: { bytes: Buffer.byteLength(parts.protocol.text) }, installation: { text: "Tests first.", bytes: 12, revision: 1 }, space: { text: "Use the staging server.", revision: 1 } });
+    for (const part of Object.values(parts)) expect(brief.text).toContain(part.text);
+    expect(brief.bytes).toBe(Buffer.byteLength(brief.text));
+    // The brief of a task is the one its agent gets.
+    const { task } = await kim.createTask({ goal: "Look at the login", space: "team", writes: [] });
+    const { brief: shown } = await kim.instructions({ task: task.id });
+    const claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" })!;
+    const time = /It is .*/;
+    expect(renderBrief(engine.briefData(claim.turn.id), []).replace(time, "")).toBe(shown.text.replace(time, ""));
+
+    await kim.saveInstructions("space", { space: "team", text: "Use nothing.", revision: 1 });
+    expect((await kim.restoreInstructions("space", { space: "team", version: 1, revision: 2 })).instructions).toMatchObject({ text: "Use the staging server.", revision: 3 });
+    expect((await kim.instructionsVersions("space", { space: "team" })).items.map((v) => v.revision)).toEqual([3, 2, 1]);
+    expect((await as("lee").instructions()).parts).toMatchObject({ installation: { text: "Tests first." }, space: { text: "", revision: 0 } });
+    await expect(kim.instructionsVersions("dock" as "space")).rejects.toMatchObject({ status: 404 });
   });
 
   it("keep their events to themselves, and those who may not read them still get the next one of theirs", async () => {

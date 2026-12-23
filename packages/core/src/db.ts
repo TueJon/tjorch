@@ -379,6 +379,16 @@ export const MIGRATIONS: string[] = [
   ) without rowid;
   create index space_members_person on space_members(person, space_id);
 
+  -- What agents are told; the row with the highest revision holds, the others are its history.
+  create table instructions (
+    space_id text references spaces(id), -- null: the whole installation
+    revision integer not null,
+    text text not null,
+    actor text not null,
+    at text not null
+  );
+  create unique index instructions_revision on instructions(coalesce(space_id, ''), revision);
+
   alter table tasks add column space_id text references spaces(id);
   alter table tasks add column dock text not null default '';
   alter table tasks add column docks text not null default '[]';

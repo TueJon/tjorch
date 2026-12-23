@@ -46,7 +46,7 @@ export class Router {
 
   constructor(private readonly engine: Engine, private readonly authentication: Authentication) {}
 
-  /** `:id` stands for a number, `:command` for a word, `:name` for the id of a space. The first route that matches is taken. */
+  /** `:id` stands for a number, `:command` for a word, `:name` for a word or the id of a space. The first route that matches is taken. */
   add(method: string, path: string, handler: Route["handler"], options: Pick<Route, "agent" | "external" | "open" | "maxBody"> = {}): void {
     const keys: string[] = [];
     const pattern = new RegExp(`^${API_PREFIX}${path.replace(/:(\w+)/g, (_, key: string) => (keys.push(key), ({ command: "([a-z-]+)", name: "([a-z0-9_-]+)" })[key] ?? "(\\d+)"))}$`);

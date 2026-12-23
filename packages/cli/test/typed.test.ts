@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,29 @@ afterEach(() => server.close());
 /** What the command printed, or why it was refused. */
 const tjorch = (...args: string[]): Promise<string> =>
   promisify(execFile)(bin, args, { env: { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "", TJORCH_TURN: "" } }).then((r) => r.stdout, (err: { stdout: string; stderr: string }) => err.stdout + err.stderr);
+
+describe("tjorch instructions", () => {
+  it("shows all parts, and saves from an editor or a file what is based on the present text", async () => {
+    const editor = join(home, "editor.sh");
+    writeFileSync(editor, `#!/bin/sh\nprintf 'Tests first.\\n' >> "$2"\n`, { mode: 0o755 });
+    process.env.EDITOR = `${editor} --wait`;
+    expect(await tjorch("instructions", "edit", "installation")).toContain("saved as revision 1");
+    delete process.env.EDITOR;
+    const file = join(home, "space.md");
+    writeFileSync(file, "Use the staging server.\n");
+    expect(await tjorch("instructions", "save", "space", file)).toContain("--revision says which version");
+    expect(await tjorch("instructions", "save", "space", file, "--revision", "0")).toContain("saved as revision 1");
+    expect(await tjorch("instructions", "save", "space", file, "--revision", "0")).toContain("changed meanwhile");
+    const shown = await tjorch("instructions", "show");
+    for (const part of ["## How to end this turn", "# Installation (12 bytes, revision 1, by jo at", "Tests first.", "# Space jo (23 bytes", "Use the staging server."]) expect(shown).toContain(part);
+    expect(await tjorch("instructions", "brief")).toContain("## Instructions\nTests first.\n\nUse the staging server.");
+    writeFileSync(file, "Use nothing.");
+    await tjorch("instructions", "save", "space", file, "--revision", "1");
+    expect(await tjorch("instructions", "restore", "space", "1")).toContain("saved as revision 3");
+    expect(await tjorch("instructions", "versions", "space")).toMatch(/revision 3[^]*staging[^]*revision 2[^]*nothing[^]*revision 1[^]*staging/);
+    expect(await tjorch("instructions", "edit", "dock")).toContain('"installation" or "space"');
+  });
+});
 
 describe("what is typed", () => {
   it("is never dropped in silence", async () => {

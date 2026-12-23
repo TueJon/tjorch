@@ -387,6 +387,45 @@ async function automationsView() {
   );
 }
 
+/** What tjorch itself tells every agent: the protocol, and the two texts people write. */
+async function instructionsView(named) {
+  const { spaces } = await getMeta();
+  const space = named ?? spaces[0].id;
+  const [{ parts, brief }, ...histories] = await Promise.all([api("GET", `/instructions?space=${space}`), ...["installation", "space"].map((part) => api("GET", `/instructions/${part}/versions?space=${space}`))]);
+  const fold = (title, text) => h("details", { class: "turn" }, h("summary", null, h("span", { class: "grow" }, title), h("span", { class: "sub" }, `${new Blob([text]).size} bytes`)), h("div", { class: "text" }, text));
+  const editor = (part, title, { items: versions }) => {
+    const current = parts[part];
+    const input = h("textarea", { rows: 10 });
+    input.value = current.text;
+    const error = h("div", { class: "error" });
+    const save = async (text) => {
+      try {
+        await api("POST", `/instructions/${part}`, { space, text, revision: current.revision });
+        render();
+      } catch (err) {
+        error.textContent = err.message;
+      }
+    };
+    return [
+      h("h2", null, title),
+      h("div", { class: "panel box" }, input, error, h("div", { class: "meta" }, current.by ? `Revision ${current.revision}, by ${current.by.id}, ${ago(current.at)}. ${current.bytes} bytes.` : "Nothing written yet."), h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => save(input.value) }, "Save"))),
+      versions.slice(1).map((v) => h("details", { class: "turn" }, h("summary", null, h("span", { class: "grow" }, `Revision ${v.revision}, by ${v.by.id}, ${ago(v.at)}`)), h("div", { class: "text" }, v.text), h("div", { class: "actions" }, h("button", { onclick: () => save(v.text) }, "Go back to this")))),
+    ];
+  };
+  return h(
+    "div",
+    null,
+    h("h1", null, "Instructions"),
+    h("div", { class: "meta" }, "What tjorch itself tells every agent that starts. The instructions of a dock come on top and are files in the dock."),
+    spaces.length > 1 && h("select", { onchange: (e) => (location.hash = `#/instructions/${e.target.value}`) }, spaces.map((s) => h("option", { value: s.id, selected: s.id === space }, s.title))),
+    editor("installation", "For everybody", histories[0]),
+    editor("space", `For the space ${spaces.find((s) => s.id === space)?.title ?? space}`, histories[1]),
+    h("h2", null, "The rest"),
+    fold("The protocol, part of tjorch", parts.protocol.text),
+    fold("A whole brief of a new task here", brief.text),
+  );
+}
+
 function tokenView() {
   const input = h("input", { placeholder: "operator token", autofocus: true });
   return h(
@@ -414,12 +453,13 @@ async function render({ keepForms = false } = {}) {
   const route = location.hash.replace(/^#/, "") || "/";
   // A background refresh must not wipe what the user is typing.
   if (keepForms && app.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
-  for (const link of document.querySelectorAll("[data-nav]")) link.classList.toggle("active", (link.dataset.nav === "automations") === route.startsWith("/automations"));
+  for (const link of document.querySelectorAll("[data-nav]")) link.classList.toggle("active", link.dataset.nav === (/^\/(automations|instructions)/.exec(route)?.[1] ?? "tasks"));
   let view;
   try {
     const task = /^\/task\/(\d+)$/.exec(route);
     if (task) view = await taskView(Number(task[1]));
     else if (route === "/new") view = keepForms ? null : await newTaskView();
+    else if (route.startsWith("/instructions")) view = keepForms ? null : await instructionsView(route.split("/")[2]);
     else if (route === "/automations") view = await automationsView();
     else view = await tasksView();
   } catch (err) {

@@ -2,8 +2,8 @@ import { createReadStream, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Actor, Automation, NewTask, SearchHit, Space, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
-import { adapterOf, CommandError, MAX_EVENT, pageLimit, readEntries, type Accounts, type AgentConfig, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
+import type { Actor, Automation, InstructionsResponse, NewTask, SearchHit, Space, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
+import { adapterOf, CommandError, MAX_EVENT, pageLimit, protocol, readEntries, renderBrief, type Accounts, type AgentConfig, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
@@ -128,6 +128,29 @@ export function createApi(options: ApiOptions): Server {
     const reached = by.kind !== "person" || by.id === engine.operator ? null : spaces.list(by).flatMap((s) => [s.dock, ...s.docks.map((d) => d.id)]);
     return { docks: engine.docks.list().filter((d) => reached === null || reached.includes(d.id)) };
   });
+
+  // ---- instructions
+  /** The space a text belongs to: null for the installation, otherwise the one that is named or the caller's own. */
+  const partOf = (r: Request, named: unknown): string | null => {
+    const part = r.params.name;
+    if (part !== "installation" && part !== "space") throw new CommandError("not_found", `there are no instructions of the kind "${part}"; there are installation and space`);
+    return part === "installation" ? null : engine.spaceFor(named === undefined ? undefined : String(named), r.by).id;
+  };
+  route("GET", "/instructions", (r): InstructionsResponse => {
+    const task = number(r, "task");
+    if (task !== undefined) spaces.require(r.by, "tasks", task);
+    const space = task !== undefined ? engine.getTask(task).space : engine.spaceFor(text(r, "space"), r.by).id;
+    const user = task === undefined ? null : (options.agents[engine.getTask(task).agent]?.user ?? null);
+    const sized = <T extends { text: string }>(part: T) => ({ ...part, bytes: Buffer.byteLength(part.text) });
+    return {
+      space,
+      parts: { protocol: sized({ text: protocol(engine.texts) }), installation: sized(engine.instructions.get(null)), space: sized(engine.instructions.get(space)) },
+      brief: sized({ text: renderBrief(engine.briefPreview(task !== undefined ? { task } : { space }), task === undefined ? undefined : options.checkouts.of(engine.getTask(task)), { user }) }),
+    };
+  });
+  route("GET", "/instructions/:name/versions", (r) => engine.instructions.versions(partOf(r, text(r, "space")), paging(r)));
+  route("POST", "/instructions/:name", (r) => ({ instructions: engine.instructions.save(partOf(r, r.body.space), r.body, r.by) }));
+  route("POST", "/instructions/:name/restore", (r) => ({ instructions: engine.instructions.restore(partOf(r, r.body.space), r.body, r.by) }));
 
   // ---- tasks
   route("GET", "/tasks", (r) =>

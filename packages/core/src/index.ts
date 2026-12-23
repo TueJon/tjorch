@@ -7,6 +7,7 @@ export { Attachments } from "./attachments.js";
 export { Lists, pageLimit, type PageRequest, type TaskFilter } from "./lists.js";
 export { References } from "./references.js";
 export { Decisions } from "./decisions.js";
+export { Instructions } from "./instructions.js";
 export { Spaces } from "./spaces.js";
 export type { DockRequest, Docks } from "./docks.js";
 export { Engine, type BriefData, type ClaimedTurn, type EngineOptions, type TurnOutcome } from "./engine.js";

@@ -256,6 +256,14 @@ export interface SpaceDock {
   attach: "always" | "on_request";
 }
 
+/** A text every agent is told: of the installation, or of a space. Each save is a revision of its own; 0 is a text nobody has written yet. */
+export interface InstructionsText {
+  text: string;
+  revision: number;
+  by: Actor | null;
+  at: string | null;
+}
+
 export interface NewSpace {
   /** Default: made from the title. */
   id?: string;

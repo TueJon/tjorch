@@ -8,6 +8,7 @@ import { outOfBudget, refillBudget, spentBudget } from "./budgets.js";
 import { normalizeWrites, overlap } from "./checkouts.js";
 import { Decisions, normalizeQuestion } from "./decisions.js";
 import { noDocks, type Docks } from "./docks.js";
+import { Instructions } from "./instructions.js";
 import { Lists } from "./lists.js";
 import { newMarker } from "./process.js";
 import { finished, NEEDS_PERSON, Records } from "./records.js";
@@ -16,7 +17,7 @@ import { rowToTask, rowToWait } from "./rows.js";
 import { Spaces } from "./spaces.js";
 import { blank, hash } from "./store.js";
 import { checkResult, checkText, cut, TEXT_LIMITS } from "./texts.js";
-import { CommandError, type Actor, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Message, type NewTask, type Pause, type Session, type Space, type Task, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause } from "./types.js";
+import { CommandError, type Actor, type Attachment, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Message, type NewTask, type Pause, type Session, type Space, type Task, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause } from "./types.js";
 
 export interface EngineOptions {
   /** The docks of this machine. */
@@ -70,8 +71,8 @@ export interface TurnOutcome {
 
 /** Everything a brief is rendered from. Stored state only. */
 export interface BriefData {
-  task: Task;
-  turn: Turn;
+  task: Pick<Task, "id" | "title" | "goal" | "notes" | "dock" | "docks">;
+  turn: Pick<Turn, "seq" | "mode" | "reminder">;
   previous: Turn | null;
   /** Waits that ended since the last brief, oldest first, with what became of the question asked. */
   waits: Array<Wait & { outcome: ReturnType<Decisions["outcome"]> }>;
@@ -85,6 +86,8 @@ export interface BriefData {
   /** What an automation's task may do without asking. */
   scope: string | null;
   space: Space;
+  /** What the installation and the space say to every agent, as far as they say something. */
+  instructions: string[];
   texts: TextLimits;
   /** The docks the task has besides the one it starts in. */
   docks: DockInfo[];
@@ -106,6 +109,7 @@ const RETRY_MINUTES = [1, 5, 15];
 export class Engine extends Records {
   readonly docks: Docks;
   readonly spaces: Spaces;
+  readonly instructions: Instructions;
   readonly decisions: Decisions;
   readonly references: References;
   readonly attachments: Attachments;
@@ -123,6 +127,7 @@ export class Engine extends Records {
     this.operator = options.operator ?? "operator";
     this.docks = options.docks ?? noDocks;
     this.spaces = new Spaces(this, this.docks);
+    this.instructions = new Instructions(this);
     this.holdSeconds = options.holdSeconds ?? 8;
     this.texts = { ...TEXT_LIMITS, ...options.texts };
     this.holdLimitSeconds = options.holdLimitSeconds ?? 300;
@@ -853,18 +858,49 @@ export class Engine extends Records {
     return {
       task,
       turn,
-      files: files.map((a) => ({ id: a.id, messageId: a.messageId, name: a.name, path: this.attachments.path(a) })),
+      files: this.filesOf(files),
       previous: previousRow ? this.getTurn(previousRow.id as number) : null,
       waits: waits.map((w) => ({ ...w, outcome: this.decisions.outcome(w) })),
       awaited,
       messages,
       superseded: previousRow?.superseded === 1,
-      scope: task.automationId === null ? null : ((this.one("select scope from automations where id = ? and removed_at is null", task.automationId)?.scope as string | null | undefined) ?? null),
-      space: this.spaces.get(task.space),
-      texts: this.texts,
-      docks: task.docks.flatMap((id) => this.docks.find(id) ?? []),
-      now: this.stamp(),
+      scope: this.scopeOf(task),
+      ...this.surroundings(this.spaces.get(task.space), task.docks),
     };
+  }
+
+  private surroundings(space: Space, docks: string[]): Pick<BriefData, "space" | "instructions" | "texts" | "docks" | "now"> {
+    return { space, instructions: [null, space.id].map((id) => this.instructions.get(id).text).filter(Boolean), texts: this.texts, docks: docks.flatMap((id) => this.docks.find(id) ?? []), now: this.stamp() };
+  }
+
+  /** What an agent would be told that starts now with an empty context, on a task or on a new one of a space. */
+  briefPreview(of: { task: number } | { space: string }): BriefData {
+    const nothing = { previous: null, waits: [], awaited: [], messages: [], files: [], superseded: false, scope: null };
+    if ("space" in of) {
+      const space = this.spaces.get(of.space);
+      const docks = this.spaces.reach(space, undefined);
+      return { ...nothing, task: { id: 0, title: "<title>", goal: "<goal>", notes: null, dock: space.dock, docks }, turn: { seq: 1, mode: "fresh", reminder: false }, ...this.surroundings(space, docks) };
+    }
+    const task = this.getTask(of.task);
+    const last = this.one("select max(id) id, coalesce(max(seq), 0) seq from turns where task_id = ?", task.id)!;
+    return {
+      ...nothing,
+      task,
+      turn: { seq: (last.seq as number) + 1, mode: "fresh", reminder: false },
+      previous: last.id === null ? null : { ...this.getTurn(last.id as number), exit: "ok" }, // how it ends is not known yet
+      messages: this.listMessages(task.id).filter((m) => m.state === "queued"),
+      files: this.filesOf(this.attachments.of(task.id)),
+      scope: this.scopeOf(task),
+      ...this.surroundings(this.spaces.get(task.space), task.docks),
+    };
+  }
+
+  private filesOf(attachments: Attachment[]): BriefData["files"] {
+    return attachments.map((a) => ({ id: a.id, messageId: a.messageId, name: a.name, path: this.attachments.path(a) }));
+  }
+
+  private scopeOf({ automationId }: Task): string | null {
+    return automationId === null ? null : ((this.one("select scope from automations where id = ? and removed_at is null", automationId)?.scope as string | null | undefined) ?? null);
   }
 
   /** Forgets request keys after a month, and events after `keepEventsDays`. Called now and then. */

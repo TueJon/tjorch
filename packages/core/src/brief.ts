@@ -40,6 +40,7 @@ export function renderBrief(data: BriefData, checkouts?: Checkout[], { binDir, u
     if (added.length) parts.push("", "## Files added to this task", ...added.map((f) => `- ${file(f)}`));
     if (checkouts) parts.push("", "## Where you write", ...places(checkouts));
     parts.push(...docks(data));
+    if (data.instructions.length) parts.push("", "## Instructions", data.instructions.join("\n\n"));
     if (data.scope) parts.push("", "## What you may do without asking", data.scope, "Ask before anything beyond that.");
   }
 
@@ -55,8 +56,11 @@ export function renderBrief(data: BriefData, checkouts?: Checkout[], { binDir, u
   else parts.push(previous ? "You start with an empty context and no notes were saved. Look at what is there before you continue." : "Nothing has been done yet.");
 
   parts.push("", fresh ? protocol(data.texts) : RESUMED);
+  if (data.space.language !== null) parts.push("", `Whatever people read, write it in ${languageName(data.space.language)}.`);
   return parts.join("\n");
 }
+
+const languageName = (tag: string): string => new Intl.DisplayNames(["en"], { type: "language" }).of(tag) ?? tag;
 
 /** The docks besides the one the agent starts in. Some CLIs show them to it, others know nothing of them; so it is said here. */
 function docks({ task, docks, space }: BriefData): string[] {

@@ -8,6 +8,7 @@ import { inTurn, out, serverUrl, UsageError } from "./context.js";
 import { automationCommand } from "./automations.js";
 import { decisionCommand } from "./decisions.js";
 import { OVERVIEW, overviewCommand } from "./overview.js";
+import { instructionsCommand } from "./instructions.js";
 import { spaceCommand } from "./spaces.js";
 import { taskCommand } from "./tasks.js";
 import { sessionCommand } from "./session.js";
@@ -61,6 +62,13 @@ const HELP = `tjorch — run coding agents on tasks
                                                  where tasks live: every one starts in the entry dock and has those named by
                                                  --with; one that asks for it gets those named by --on-request. Members see it
   tjorch space show|update <id> [the options of new]
+  tjorch instructions show [--space <id>]        what tjorch tells every agent, besides its dock: the protocol, the text of the
+                                                 installation and that of the space, with their sizes
+  tjorch instructions brief [--space <id> | --task <id>]   all an agent gets that starts now
+  tjorch instructions edit installation|space [--space <id>]   in $VISUAL or $EDITOR
+  tjorch instructions save installation|space <file> --revision <n> [--space <id>]
+  tjorch instructions versions installation|space [--space <id>]
+  tjorch instructions restore installation|space <version> [--space <id>]
   tjorch docks                                   the docks of this machine; make one with \`dock init\` and \`dock link\`
   tjorch events [--after <id>] [--follow]        the event log
 
@@ -96,6 +104,7 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "task" && command) return await taskCommand(command, rest);
     if (group === "decision" && command) return await decisionCommand(command, rest);
     if (group === "automation" && command) return await automationCommand(command, rest);
+    if (group === "instructions" && command) return await instructionsCommand(command, rest);
     if (group === "space" && command) return await spaceCommand(command, rest);
     if (group === "session" && command) return await sessionCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);
