@@ -169,7 +169,9 @@ none. The page of a task is `/#/task/<id>` below it.
 | `account.held`, `account.released` | no turn starts on an account, or they do again. With `trouble` it needs a person: its login or bill was refused, or its provider is down. Without, its quota is used up | `account`; for `held` `until`, `trouble` |
 | `record.mended` | something stored could not be read and was emptied | `table`, `id`, `column`, `was` |
 | `plugin.off` | a plugin was switched off | `plugin`, `reason` |
-| `server.disk_low`, `server.backup_failed` | see [operation.md](operation.md) | |
+| `server.storage_high`, `server.memory_high` | storage, disk or memory of the server gets tight; `server.storage_ok` and `server.memory_ok` when that is over | `of`, `text`; `bytes` and `limit`, or `usedMb` and `limitMb` |
+| `server.memory_exceeded` | the server was ended for lack of memory and runs again | `text`, `at`, `limitMb` |
+| `server.disk_low`, `server.backup_failed` | see [operation.md](operation.md#what-tells-you-before-something-is-full) | |
 
 ### Tasks: the same commands people have
 

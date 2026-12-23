@@ -55,8 +55,8 @@ Every task starts in a *dock*, a directory with instructions and tools for this 
 [agentdock](https://github.com/TueJon/agentdock) defines it. If you have none, the first start makes one in `~/.tjorch/dock`; write
 into its `AGENTS.md` what every agent should know. If you have several, it asks you to name one.
 
-`tjorch stop`, or Ctrl-C, ends the server; the next start goes on where it was. To keep it running, and for updates,
-copies and limits, see [docs/operation.md](docs/operation.md).
+`tjorch stop`, or Ctrl-C, ends the server; the next start goes on where it was. To keep it running, as a service or in a
+container, and for updates, copies and limits, see [docs/operation.md](docs/operation.md).
 
 ### Without an agent
 
@@ -318,9 +318,10 @@ for await (const event of tjorch.followEvents(cursor)) console.log(event.kind);
 `@tjorch/client` is not on npm yet; it lies in `packages/client`. Lists come in pages. A stream that breaks off goes on
 where it was; if the server was restored from a copy meanwhile and knows less than the client has seen, it says
 `cursor_ahead`: load everything anew and follow from there. Every write carries a request key, so a request repeated
-after a lost connection has its effect once. While another program writes to the database, or its disk is full, the server refuses with
-`busy` (503) and has changed nothing; the client asks again for some seconds. What a write takes is in [docs/api.md](docs/api.md), and a field that is not
-there is refused.
+after a lost connection has its effect once. While another program writes to the database, or its disk is full, the
+server refuses with `busy` (503) and has changed nothing; the client asks again for some seconds. `storage_full` (507)
+means that the server takes no new files until somebody makes room. What a write takes is in [docs/api.md](docs/api.md),
+and a field that is not there is refused.
 
 The web UI that comes along is small. `ui = "/srv/my-ui/dist"` in `config.toml` serves the built files of
 another one in its place, from the same address, so that logging in and the terminal work as they do. It is a
@@ -343,19 +344,20 @@ a session can type in it. Programs answer nothing.
 
 ## Data
 
-Everything lives in `~/.tjorch` (or `$TJORCH_HOME`): `tjorch.db`, `config.toml`, `operator-token`, the output
-of the turns, attachments, worktrees, the plugins you added and what they keep, and the first dock if TJorch made it. agentdock
+Everything lives in `~/.tjorch` (or `$TJORCH_HOME`): `tjorch.db`, `config.toml`, `operator-token`, the output of the
+turns, attachments, worktrees, the plugins you added and what they keep, and the first dock if TJorch made it. agentdock
 keeps the list of docks in `~/.config/agentdock`. What tasks leave behind is kept unless you say otherwise
-(`keepFilesDays`, `keepEventsDays`). The server copies its database once a day into `backups/`;
-`tjorch backup <file>` makes a copy at any time. What else to keep, and how to go back:
-[docs/operation.md](docs/operation.md#copies-of-the-database).
+(`keepFilesDays`, `keepEventsDays`). Database, attachments and copies together take 20 GB at most (`maxStorageGb`):
+TJorch tells you at 80 percent, and at 95 it takes no new files; `tjorch storage` says what takes the room. The server
+copies its database once a day into `backups/`; `tjorch backup <file>` makes a copy at any time. What else to keep, and
+how to go back: [docs/operation.md](docs/operation.md#copies-of-the-database).
 
 ## More
 
 | | |
 |---|---|
 | [docs/api.md](docs/api.md) | what every write of the API takes |
-| [docs/operation.md](docs/operation.md) | run it as a service, update, copy and restore, limits |
+| [docs/operation.md](docs/operation.md) | run it as a service or in a container, update, copy and restore, limits, monitoring |
 | [docs/agents.md](docs/agents.md) | agents, logins, several accounts |
 | [docs/login.md](docs/login.md), [docs/separate-user.md](docs/separate-user.md) | other people, and a wall between agents and the server |
 | [docs/push.md](docs/push.md) | tell people on their phones |

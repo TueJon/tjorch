@@ -222,7 +222,7 @@ describe("GET /metrics", () => {
   const get = (token?: string) => fetch(`${server!.url}/metrics`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
 
   it("answers monitoring that has the token for it, in the format of Prometheus and with numbers only", async () => {
-    const { create } = await start({ metricsToken: "for-monitoring-and-nobody-else", maxStorageGb: 20 });
+    const { api, create } = await start({ metricsToken: "for-monitoring-and-nobody-else", maxStorageGb: 20 });
     create("A secret goal");
     for (const token of [undefined, "wrong", server!.operatorToken]) expect((await get(token)).status).toBe(401);
     const res = await get("for-monitoring-and-nobody-else");
@@ -231,6 +231,9 @@ describe("GET /metrics", () => {
     for (const line of text.trimEnd().split("\n")) expect(line).toMatch(/^(# (HELP|TYPE) tjorch_\w+ .+|tjorch_\w+(\{\w+="\w+"\})? \d+)$/);
     for (const line of ["tjorch_ready 1", 'tjorch_tasks{state="queued"} 1', "tjorch_turns_running 0", "tjorch_storage_limit_bytes 20000000000", "tjorch_disk_free_bytes 900000000000"]) expect(text).toContain(`\n${line}\n`);
     expect(text).not.toContain("secret");
+    // What counts for the limit is everything but `database_free`.
+    const stored = [...text.matchAll(/^tjorch_storage_bytes\{kind="(\w+)"\} (\d+)$/gm)].filter(([, kind]) => kind !== "database_free").reduce((sum, [, , bytes]) => sum + Number(bytes), 0);
+    expect(stored).toBe((await api.storage()).total);
   });
 
   it("is no address at all without that token in the configuration", async () => {

@@ -2,8 +2,9 @@
 
 ## As a service
 
-[contrib/tjorch.service](../contrib/tjorch.service) is an example for systemd. Copy it, correct the `PATH` and
-the path of `tjorch` (`command -v tjorch` tells it), and look over the memory limits:
+[contrib/tjorch.service](../contrib/tjorch.service) is an example for systemd. Copy it, correct the `PATH`,
+the path of `tjorch` (`command -v tjorch` tells it) and that of the directory you have cloned, and look over the
+memory limits:
 
 ```sh
 mkdir -p ~/.config/systemd/user
@@ -16,6 +17,45 @@ journalctl --user -u tjorch -f
 
 What the service does not find on its `PATH` your agents do not find either. `tjorch agents` says what is missing.
 
+## In a container
+
+[contrib/compose.yaml](../contrib/compose.yaml) is an example for Docker Compose on Linux. It builds an image from the
+directory you have cloned and starts the server in it, with **1 GB of memory at most**:
+
+```sh
+cd contrib
+docker compose up -d --build
+docker compose exec tjorch tjorch open      # prints the link to the web UI
+docker compose logs -f
+```
+
+Every `tjorch` command of this document works like that, with `docker compose exec tjorch` in front of it. The server
+listens on `127.0.0.1` of the machine, as it does without a container, so a proxy finds it in the same place.
+
+Everything there is to keep is in the volume `tjorch_home`. This is how to change the settings:
+
+```sh
+docker compose exec -T tjorch cat .tjorch/config.toml > config.toml
+docker compose exec -T tjorch sh -c 'cat > .tjorch/config.toml' < config.toml      # after you have changed it
+docker compose restart
+```
+
+- **Another limit** goes into a file `.env` beside `compose.yaml`: `TJORCH_MEMORY=2g`. `docker compose up -d` applies
+  it. An empty value means 1 GB again; there is no way to forget the limit. Node.js takes its own share from it.
+- **Agents run in the same container.** Their programs have to be in the image: add them to `compose.yaml`, for example
+  `RUN npm install --global @anthropic-ai/claude-code`, and log in with `docker compose exec tjorch claude`. The limit
+  is for them as well, and 1 GB is little for an agent that builds something. The repositories have to be in the volume,
+  or in another one you add.
+- **Update**: a turn that is running is cut off and goes on afterwards, as with `tjorch stop`.
+  ```sh
+  git pull && docker compose build
+  docker compose run --rm tjorch tjorch check      # the new version looks at your settings, plugins and database
+  docker compose up -d
+  ```
+- **Stop** it with `docker compose stop`. After `tjorch stop` it starts again, as it does after the machine has.
+
+## Behind a proxy
+
 A proxy in front of the server has to speak HTTP/2 to the browsers: each open tab of the web UI keeps a stream of events, and over
 HTTP/1.1 a browser opens only six connections to a host, so the seventh tab would hang.
 
@@ -23,18 +63,85 @@ HTTP/1.1 a browser opens only six connections to a host, so the seventh tab woul
 
 ```sh
 curl -s http://127.0.0.1:4580/health
-{"ready":true,"reason":null,"build":"0.1.0+1a2b3c4","tickAgeSeconds":0}
+{"ready":true,"reason":null,"build":"0.1.0+1a2b3c4","tickAgeSeconds":0,"memory":{"usedMb":160,"limitMb":1024}}
 ```
 
-This needs no login. The status is 200 when the server has looked through its tasks without an error in the last
-minute and its disk has room for turns, and 503 otherwise, also while it is starting; `reason` says why. `build` is the
-commit the running server was built from. Like everything else it is answered only under the server's own address and the
-`publicUrls`.
+This needs no login. The status is 200 when the server has looked through its tasks without an error in the last minute
+and its disk has room for turns, and 503 otherwise, also while it is starting; `reason` says why. `build` is the commit
+the running server was built from. `memory` is explained [below](#memory). Like everything else it is answered only
+under the server's own address and the `publicUrls`.
 
 `/alive` gives the same answer, always with the status 200. That is the address for whatever restarts the server
 when it does not answer, such as the health check of a container: a restart makes no room on a disk.
 
-`ready` does not mean that turns start: somebody may have paused them, or an account may not work. For that see the next section.
+`ready` does not mean that turns start: somebody may have paused them, or an account may not work. For that see
+[Why does nothing start?](#why-does-nothing-start)
+
+### What tells you before something is full
+
+The server looks once a minute. When its storage, its disk or its memory gets tight, or a lack of memory has ended it, its
+operators see that in the web UI and in `tjorch status`, get it by [push](push.md), and find it in the log. Plugins get
+events, for a chat or whatever else you use. Each is told once, when it begins; the next time only after it was over.
+
+| Event | When it begins | When it is over |
+|---|---|---|
+| `server.storage_high` | 80 % of `maxStorageGb` are taken, or 80 % of the disk if it has less room than that ([Disk](#disk)) | below 75 %: `server.storage_ok` |
+| `server.memory_high` | more than 80 % of the memory limit for five minutes ([Memory](#memory)) | below 70 %: `server.memory_ok` |
+| `server.memory_exceeded` | the server was ended for lack of memory | shown for a day |
+| `server.disk_low` | less than `minFreeGb` are free, so no turn starts | `server.disk_ok` |
+| `server.backup_failed` | today's copy of the database could not be made; it is tried again every hour | |
+
+The first three are the ones that come by push. They have a `text` for people, and `of` says what they are about:
+`storage`, `disk`, `memory` or `ended`.
+
+### Numbers for monitoring
+
+With a `metricsToken` in `config.toml` (20 characters at least, for example from `openssl rand -hex 32`) the server
+answers `GET /metrics` in the format of Prometheus. Without one there is no such address. It gives numbers only, no
+titles, names or spaces, and the token opens nothing else.
+
+| Metric | What |
+|---|---|
+| `tjorch_ready` | 1 or 0, as `/health` says |
+| `tjorch_storage_bytes{kind}` | `database`, `attachments` and `copies` count for the limit; `database_free` is room in the file of the database that is used again |
+| `tjorch_storage_limit_bytes` | `maxStorageGb` |
+| `tjorch_disk_bytes`, `tjorch_disk_free_bytes` | the disk with the data directory |
+| `tjorch_memory_bytes`, `tjorch_memory_limit_bytes` | as in `/health` |
+| `tjorch_copy_age_seconds` | since the latest daily copy of the database |
+| `tjorch_turns_running` | turns that run now |
+| `tjorch_tasks{state}` | unfinished tasks that are `queued`, `running` or `waiting` |
+
+What there is not is left out: a limit that is not set, the age of a copy before the first one.
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: tjorch
+    authorization: { credentials: "<the metricsToken>" }
+    static_configs: [{ targets: ["127.0.0.1:4580"] }]
+```
+
+```yaml
+# rules for alerts
+groups:
+  - name: tjorch
+    rules:
+      - alert: TjorchDown
+        expr: up{job="tjorch"} == 0 or tjorch_ready == 0
+        for: 5m
+      - alert: TjorchStorage
+        expr: sum without (kind) (tjorch_storage_bytes{kind!="database_free"}) / tjorch_storage_limit_bytes > 0.8
+      - alert: TjorchDisk
+        expr: tjorch_disk_free_bytes / tjorch_disk_bytes < 0.1
+      - alert: TjorchMemory
+        expr: tjorch_memory_bytes / tjorch_memory_limit_bytes > 0.8
+        for: 5m
+      - alert: TjorchCopy
+        expr: tjorch_copy_age_seconds > 2 * 24 * 60 * 60
+```
+
+A server that is down tells nobody. The first of these alerts, or anything else that asks for `/health` from another
+machine, is the only way to hear of that.
 
 ## Why does nothing start?
 
@@ -90,10 +197,16 @@ but asking again with another time replaces it.
 
 ## Copies of the database
 
-The server makes one a day and keeps the last seven (`keepBackups`), in `backups/` of the data directory, for example
-`backups/daily-2026-01-31.db`; the days are those of UTC. The first one is made as soon as there is something to copy. Before an update changes the schema of the database it makes
-another one, `backups/before-schema-<number>.db`; without it the server does not start and changes nothing. The last
-two of these are kept.
+The server makes one a day, in `backups/` of the data directory, for example `backups/daily-2026-01-31.db.gz`; the days
+are those of UTC. The first one is made as soon as there is something to copy. It keeps the last seven (`keepBackups`),
+and of each of the four weeks before them the first one, for a mistake that is noticed late. Before an update changes
+the schema of the database it makes another one, `backups/before-schema-<number>.db.gz`; without it the server does not
+start and changes nothing. The last two of these are kept.
+
+They are compressed, to about a third, and each is read back once before it counts. Together they take a quarter of
+`maxStorageGb` at most: the oldest go first, the latest always stays. While one is made it needs room for one and a half
+times the database. If less than `minFreeGb` would be left, none is made, and the log and the event
+`server.backup_failed` say so.
 
 ```sh
 tjorch backup /mnt/other/tjorch.db   # one more, at any time, on the machine of the server
@@ -118,7 +231,7 @@ repositories once it is committed.
 tjorch stop
 cd ~/.tjorch
 mkdir -p before-restore && mv tjorch.db* before-restore/    # tjorch.db-wal and tjorch.db-shm, too, if they are there
-cp backups/daily-2026-01-31.db tjorch.db
+(umask 077; gunzip -c backups/daily-2026-01-31.db.gz > tjorch.db)    # nobody else may read it
 tjorch serve
 ```
 
@@ -133,30 +246,69 @@ numbers after those, so nothing is mixed up; `git worktree remove <path>` remove
 themselves, so pause first if you want to look at them (start, then `tjorch pause "restored"`). A client that has
 seen later events than the copy has is told so (`cursor_ahead`) and starts anew; the web UI and the CLI do that by themselves.
 
-To go back to an older version of TJorch after an update, build that version and restore `before-schema-<number>.db`:
+To go back to an older version of TJorch after an update, build that version and restore `before-schema-<number>.db.gz`:
 it cannot read the newer database.
 
 ## Disk
 
-With less than `minFreeGb` (2 GB) free on the disk of the data directory no turn starts. Running ones go on, and
-turns start again by themselves when there is room. `tjorch status`, the web UI and the log say so, and plugins get
-the events `server.disk_low` and `server.disk_ok`. When the disk is really full, whatever is asked for is refused and has changed nothing (`busy`), and what has happened meanwhile is
-written down as soon as there is room; `tjorch stop` works all the same. Only that one disk is looked at. If `/tmp` is small, give the agents
-another one: `env = { TMPDIR = "/var/tmp" }` in `[agents.<name>]`.
+**What the server stores has a limit**, `maxStorageGb = 20` in `config.toml`: the database, the attachments and the
+copies of the database together. At 80 percent its operators are [told](#what-tells-you-before-something-is-full), once.
+From 95 percent on it takes no new files and says why (`storage_full`, 507); everything else goes on, because what an
+agent has done has to be stored. If the disk has less room than the server may take, the same shares of the disk count.
+With 0 there is no limit, and only the disk counts.
+
+```sh
+tjorch storage
+```
+
+This and the page "Storage" of the web UI, both for operators only, say what takes the room: by kind, by space, and the
+twenty largest tasks; how much it was up to 30 days ago, and when the limit is reached if it goes on like that; and what
+`keepFilesDays` and `keepEventsDays` would free. Nothing is deleted from there. The output of the agents and the
+worktrees are shown beside it. They do not count: the output of a turn has its own limit, 32 MB, and worktrees go when
+their task is over. The shares of spaces and tasks in the database are estimates, by the length of their texts.
+
+What is deleted makes the file of the database no smaller, but the room in it is used again, so it does not count. Equal
+attachments are stored once, and go with the last task that has them.
+
+**The disk has a rule of its own.** With less than `minFreeGb` (2 GB) free on the disk of the data directory no turn
+starts. Running ones go on, and turns start again by themselves when there is room. `tjorch status`, the web UI and the
+log say so, and plugins get the events `server.disk_low` and `server.disk_ok`. When the disk is really full, whatever is
+asked for is refused and has changed nothing (`busy`), and what has happened meanwhile is written down as soon as there
+is room; `tjorch stop` works all the same. Only that one disk is looked at. If `/tmp` is small, give the agents another
+one: `env = { TMPDIR = "/var/tmp" }` in `[agents.<name>]`.
 
 Nothing a task has left behind is deleted unless you say so in `config.toml`:
 
 ```toml
 keepFilesDays = 90     # output and attachments of a task, this long after its end
-keepEventsDays = 365   # events; plugins and `tjorch events` do not see older ones any more
+keepEventsDays = 365   # its events, the same; plugins and `tjorch events` do not see them any more
 ```
 
-The tasks themselves, their questions and results stay in the database. A daily copy of it may still have the events; it goes
-after a week.
+Nothing of an unfinished task is deleted. The tasks themselves, their questions and results stay in the database. Copies
+of it may still have the events: the daily and weekly ones for five weeks, those from before a change of the schema for
+longer.
 
 ## Memory
 
-The service file limits the server and all agents together. To limit each turn by itself, so that one that goes wild
+**The server needs little**: about 100 MB with a year of work in its database, and below 350 MB with 20 people reading
+large outputs while others search and twelve attachments of 25 MB arrive. What needs memory is agents and what they
+build.
+
+[The container](#in-a-container) has a limit of 1 GB, the service file one of 85 % of the machine. Both are for the
+server and all agents together. What is used, and the tightest limit there is, stand in `/health` and in the metrics;
+`limitMb` is null where nothing limits it. What the kernel keeps of files does not count, because it gives that back.
+
+- **Above 80 percent for five minutes** the operators are [told](#what-tells-you-before-something-is-full), with the
+  setting to change. `ready` stays true, because a restart would not help.
+- **At the limit** the kernel ends the process that takes the most, usually something an agent has started, and the
+  server goes on. If it is the server itself, it starts again and says so for a day: "The server was ended at 2026-01-31
+  14:02 UTC because it needed more than its 1024 MB of memory. Raise TJORCH_MEMORY in .env and run `docker compose up
+  -d`." What it had confirmed is stored, and turns that were cut off go on as after any other stop.
+- It knows that from [contrib/ended-for-memory](../contrib/ended-for-memory), which starts the server in the container
+  and is the `ExecStopPost` of the service. If Node.js runs out of its own share before that, it leaves a report, and
+  the server says the same.
+
+To limit each turn by itself, so that one that goes wild
 cannot take the memory of the others, start the agent in a systemd scope of its own. Put a program with the agent's
 name into a directory of its own, here `~/.tjorch/limited/claude`:
 

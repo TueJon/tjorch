@@ -12,8 +12,8 @@ export function metrics({ engine, storage, memory, backups, activeTurns, ready }
   const { latest } = backups;
   const lines: Array<[name: string, help: string, values: Array<[labels: string, value: number | null]>]> = [
     ["ready", "1 if turns can be started and their results be stored, as /health says", [["", ready ? 1 : 0]]],
-    ["storage_bytes", "What the server stores; database_free is the part of the database's file that is free and used again", [['{kind="database"}', database.bytes], ['{kind="database_free"}', database.free], ['{kind="attachments"}', attachments], ['{kind="copies"}', copies]]],
-    ["storage_limit_bytes", "maxStorageGb, for database (without what is free in it), attachments and copies together", [["", limit]]],
+    ["storage_bytes", "What the server stores; database_free is the part of the database's file that is free, which is used again and does not count for the limit", [['{kind="database"}', database.bytes - database.free], ['{kind="database_free"}', database.free], ['{kind="attachments"}', attachments], ['{kind="copies"}', copies]]],
+    ["storage_limit_bytes", "maxStorageGb, for database, attachments and copies together", [["", limit]]],
     ["disk_bytes", "Size of the disk with the data directory", [["", disk.bytes]]],
     ["disk_free_bytes", "What is free on that disk", [["", disk.free]]],
     ["memory_bytes", "Memory of the server and what it has started, without the kernel's cache of files", [["", usedMb * mb]]],

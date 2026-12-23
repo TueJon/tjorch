@@ -27,6 +27,8 @@ What TJorch protects:
 - The server sends push messages only to public addresses, although browsers name them, and encrypts them for the
   one device. [docs/push.md](docs/push.md)
 - A plugin runs only after an operator has added it, and only in that version.
+- Without a login the server says only whether it works, which commit it is, and how much memory it uses (`/health`).
+  `/metrics` needs a token of its own, which opens nothing else, and gives numbers only: no title, no person, no space.
 
 What it does not protect:
 
