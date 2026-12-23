@@ -5,7 +5,9 @@ import { delimiter, isAbsolute, join, normalize, relative, sep } from "node:path
 import { PLUGIN_API_VERSION, type PluginManifest, type PluginPart } from "@tjorch/plugin-api";
 
 export const MANIFEST = "tjorch-plugin.json";
-const PARTS: PluginPart[] = ["events", "checks", "automations", "accounts", "agents", "login"];
+const PARTS: PluginPart[] = ["events", "checks", "automations", "accounts", "agents", "login", "http"];
+/** The id of a plugin; also a part of paths and addresses. */
+export const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const KEYS = ["id", "version", "title", "apiVersion", "main", "provides", "needs"];
 const MAX_FILES = 5000;
 
@@ -24,7 +26,7 @@ export function readManifest(folder: string): PluginManifest {
   const { id, version, title, apiVersion, main, provides, needs = {} } = value;
   const unknown = [...Object.keys(value).filter((k) => !KEYS.includes(k)), ...Object.keys(needs ?? {}).filter((k) => k !== "programs" && k !== "settings").map((k) => `needs.${k}`)][0];
   if (unknown) throw wrong(`there is no "${unknown}"`);
-  if (typeof id !== "string" || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(id)) throw wrong("id must be small letters, digits and hyphens");
+  if (typeof id !== "string" || !NAME.test(id)) throw wrong("id must be small letters, digits and hyphens");
   if (typeof version !== "string" || !/^\d[\w.+-]{0,39}$/.test(version)) throw wrong('version must be a version like "1.0.0"');
   if (title !== undefined && typeof title !== "string") throw wrong("title must be a text");
   if (apiVersion !== PLUGIN_API_VERSION) throw wrong(`apiVersion is ${apiVersion}; this tjorch provides ${PLUGIN_API_VERSION}`);

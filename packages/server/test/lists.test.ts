@@ -232,6 +232,13 @@ describe("references", () => {
     const before = changes();
     await api.updateReference({ ...pr, state: "merged" }); // nothing new, no event
     expect(changes()).toBe(before);
+    // How far it is stands beside the state, and is replaced as a whole.
+    await api.updateReference({ ...pr, state: "open", details: { checks: "failed", review: "approved" } });
+    await api.updateReference({ ...pr, details: { draft: true, checks: "ok" } });
+    await api.updateReference({ ...pr, title: "Fix it" });
+    expect((await api.task(fix!.id)).references).toMatchObject([{ state: "open", title: "Fix it", details: { checks: "ok", draft: true } }]);
+    expect((await api.references()).items[0]).toMatchObject({ space: "jo", reference: { details: { checks: "ok", draft: true } } });
+    await expect(api.updateReference({ ...pr, details: { checks: "green" as "ok" } })).rejects.toThrow(/details.checks must be/);
     await api.unlink(review!.id, pr);
     expect((await api.task(review!.id)).references).toEqual([]);
     await expect(api.link(fix!.id, { kind: "x", id: "y", url: "javascript:alert(1)" })).rejects.toThrow(/http/);

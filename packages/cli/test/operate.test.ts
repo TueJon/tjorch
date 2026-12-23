@@ -78,7 +78,7 @@ describe("tjorch check", () => {
     writeFileSync(join(home, "broken.ts"), "export default { name: string = };");
     mkdirSync(join(home, "probe"));
     writeFileSync(join(home, "probe/tjorch-plugin.json"), JSON.stringify({ id: "probe", version: "1.0.0", apiVersion: 2, main: "index.mjs", provides: ["checks"] }));
-    writeFileSync(join(home, "probe/index.mjs"), 'export default { name: "probe", apiVersion: 2, register(api) { api.checks.register("x", { poll: async () => ({ done: true }) }); } };');
+    writeFileSync(join(home, "probe/index.mjs"), 'export default { name: "probe", apiVersion: 2, register(api) { api.checks.register("x", { spaces: "*", poll: async () => ({ done: true }) }); } };');
     await start();
     expect((await tjorch("plugin", "add", "./probe")).code).toBe(0);
     const [copy] = readdirSync(join(home, "plugins"));

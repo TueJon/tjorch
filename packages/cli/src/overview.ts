@@ -3,7 +3,7 @@ import { stringify } from "smol-toml";
 import { describeActor } from "@tjorch/core";
 import { describeLock } from "./print.js";
 import { quotasCommand, usageCommand } from "./usage.js";
-import { AGENT_ONLY, client, inTurn, needCount, needId, needText, out, readOptions, UsageError } from "./context.js";
+import { AGENT_ONLY, client, inTurn, needCount, needId, needText, out, readOptions, standing, UsageError } from "./context.js";
 
 export const OVERVIEW = ["agents", "waits", "locks", "worktrees", "docks", "status", "usage", "quotas", "events", "release", "pause", "unpause", "search", "references"];
 
@@ -82,7 +82,7 @@ export async function overviewCommand(command: string, args: string[]): Promise<
     case "references": {
       const { items } = await api.references({ limit: 200 });
       if (!items.length) out("no unfinished task is about anything");
-      for (const { reference: r, tasks } of items) out(`${r.kind} ${r.id}${r.state ? ` (${r.state})` : ""}${r.title ? ` ${r.title}` : ""}: ${tasks.map((t) => `task ${t.id} (${t.state})`).join(", ")}`);
+      for (const { reference: r, tasks } of items) out(`${r.kind} ${r.id}${standing(r)}${r.title ? ` ${r.title}` : ""}: ${tasks.map((t) => `task ${t.id} (${t.state})`).join(", ")}`);
       return 0;
     }
     case "pause":

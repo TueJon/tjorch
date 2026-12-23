@@ -129,7 +129,8 @@ agent is not started: the person is reminded, and the deadline moves on.
 A **check** is a condition a plugin provides (`<plugin>:<name>` with arguments), or the built-in `git:commit`:
 whether a branch is at a commit. The server looks once per interval, however many tasks hang on the same
 condition, and at once when the plugin signals a change. What it sees is stored as evidence. A failing check
-counts as "not yet".
+counts as "not yet". The plugin says which spaces may ask what; the look is shared, but the answer reaches only
+those, which is decided anew with every answer. Arguments that can never be right are refused when the agent asks.
 
 A wait for a stuck task ends early only for something the waiter was not told at the start of the turn that chose to
 wait, so an agent can decide to wait on. What came first is told by the order of the records, not by the clock, which
@@ -417,7 +418,13 @@ readable.
 - **Plugins** get every event in order from a cursor of their own, at least once; `once(key, …)` makes an
   effect happen once. A plugin may give a task to another agent, and restart one whose turn failed: a fallback is a
   plugin of a few lines, not a rule of the core. An event a plugin cannot handle is set aside after five tries and
-  reported. They provide checks, events for automations, agents, a login and the choice of accounts.
+  reported. They provide checks, events for automations, agents, a login, the choice of accounts, pages for people
+  and webhooks.
+- **What a plugin brings in names its spaces**: a check, an event for automations, what has become of a reference. Only the
+  plugin knows who may see it, and one that forgets to say so is refused instead of telling everybody.
+- **Pages of plugins** lie below `/plugins/<id>/`, behind the same questions as the API: which host, which site, who is it.
+  A plugin never hears of a request that fails one of them. Only a path it has named as a webhook takes a POST from anybody, and there the
+  plugin verifies. A page runs no scripts, because it lies beside the web UI and would act with the login of its reader.
 - **A plugin is a folder with a manifest** and runs inside the server. So it runs only after an operator added it,
   from a copy whose digest is compared at every start; a dock can only offer one. Whatever it throws, also in work it left
   behind, switches it off with a reason and takes back what it had added; the server knows by the asynchronous
@@ -463,7 +470,11 @@ examples/
 - **A plugin is copied when it is added.** Running it from its folder would let whoever can write there, an agent
   for example, change what runs inside the server.
 - **References have no meaning.** That a pull request was merged is something a plugin knows; the core only
-  lists tasks by it.
+  lists tasks by it. Its `state` is a word of where it comes from; checks, review and draft stand beside it, because every
+  client would otherwise take them out of a sentence. Nothing in the core depends on them.
+- **What a plugin keeps is not in the daily copies.** The copies are made by SQLite of one database at one moment; files a
+  plugin is writing to cannot be copied like that. So `plugin-data/` is left to the backup program, and plugins
+  are told to be able to live without it.
 - **No standing permissions.** Answers given in advance to classes of actions need the agent to name its action
   in a fixed form, and the server to judge whether it fits. A text says the same with less, and the agent reads
   it before it asks.

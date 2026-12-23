@@ -38,6 +38,10 @@ export default {
   register(api) {
     // tjorch turn wait "the release" --check website:shows --arg url=https://example.com --arg text="Version 2" --until +1h
     api.checks.register("shows", {
+      spaces: "*",
+      validate({ url, text }) {
+        if (!URL.canParse(String(url)) || !text) throw new Error("it needs url, the address of a page, and text, what has to be on it");
+      },
       async poll({ url, text }) {
         const page = await fetch(String(url), { signal: AbortSignal.timeout(10_000) });
         const found = (await page.text()).includes(String(text));
@@ -72,7 +76,7 @@ Agents can now wait for a text on a page. Tell them when to in the instructions 
 | `title` | One line for people. |
 | `apiVersion` | The version of the contract, now 2. |
 | `main` | The module, inside the folder. |
-| `provides` | The parts it uses: `events`, `checks`, `automations`, `accounts`, `agents`, `login`. It gets no others. |
+| `provides` | The parts it uses: `events`, `checks`, `automations`, `accounts`, `agents`, `login`, `http`. It gets no others. |
 | `needs` | `programs` that have to be on the server's PATH, and `settings` that have to be in its table. Without them it does not start, and says what is missing. |
 
 A field TJorch does not know is refused.
@@ -83,11 +87,24 @@ A field TJorch does not know is refused.
 plugin of Larkfield Bikes, an invented company; `ask` is its own small helper that fetches JSON from the company's
 service. `@tjorch/plugin-api` describes every type.
 
+### Who may know it
+
+What a plugin brings in from outside, it brings for everybody in a space, and only the plugin knows who may see it there.
+So three calls take `spaces`, a list of ids or `"*"` for all: a check, an event for automations, and what has become of a
+thing outside. There is no default; without `spaces` the call is refused.
+
+Let the operator say it in the settings, and begin with nobody. Whoever may use a check learns what the plugin can see with its own
+token, however little they could see themselves.
+
 ### Checks: what a task can wait for
 
 ```ts
 api.checks.register("release", {
+  spaces,
   intervalSeconds: 60,
+  validate({ version }) {
+    if (!/^\d+\.\d+$/.test(String(version))) throw new Error("it needs version, two numbers such as 2.4");
+  },
   async poll({ version }) {
     const release = await ask<Release>(`/releases/${version}`);
     return { done: release.live || release.error !== null, evidence: release };
@@ -99,6 +116,15 @@ TJorch asks once per interval (30 seconds unless you say otherwise), however man
 them. The `evidence` goes into the brief of the agent, so put into it what the agent needs to go on, and keep it small.
 A `poll` that throws means "not yet". Think of the end that is not the good one: a release that failed is over as
 well, and the agent should hear of it now and not at its deadline.
+
+- **`spaces`** says whose tasks may ask, as a list or as a function of the arguments. A poll is
+  shared by all spaces that ask the same, and its answer reaches only those that may have it. TJorch looks again with
+  every answer, so a right that was taken away is gone at once.
+- **`validate`** throws if the arguments can never be right. The agent is refused at once and reads the message,
+  instead of waiting for something that cannot come. What may still become right, such as a release nobody has
+  announced yet, is for `poll`.
+
+Neither waits for anything: they are asked while the agent ends its turn.
 
 If you learn of a change by yourself, say so, and TJorch asks at once instead of at the next interval:
 
@@ -112,7 +138,9 @@ for (const version of news.released) api.checks.signal("release", { version });
 api.onEvent(async (event) => {
   if (event.kind !== "decision.asked") return;
   const { title, person } = event.payload.decision as Decision;
-  const res = await fetch(chat, { method: "POST", body: JSON.stringify({ to: person, text: title, key: event.id }) });
+  if (muted.has(person)) return;
+  const link = api.publicUrl && `${api.publicUrl}/#/task/${event.taskId}`;
+  const res = await fetch(chat, { method: "POST", body: JSON.stringify({ to: person, text: title, link, key: event.id }) });
   if (!res.ok) throw new Error(`the chat answered ${res.status}`);
 });
 ```
@@ -123,6 +151,9 @@ handler returns. If it throws or takes longer than a minute, the same event come
 tries it is set aside, and `plugin.failed` says so. That the database could not be written to for a moment is not one
 of these tries. So throw when something did not work, and expect an event twice: the
 `event.id` stays the same.
+
+`api.publicUrl` is the first of `publicUrls` in `config.toml`, the address people reach the server at, or null if there is
+none. The page of a task is `/#/task/<id>` below it.
 
 `tjorch events --follow` shows what there is. The ones used most:
 
@@ -165,7 +196,7 @@ handler let that pass, and the event comes again; elsewhere try again later.
 | `assign`, `restart` | give a task to another agent; let it begin anew with its notes |
 | `resume`, `stop`, `reopen`, `close`, `setUrgent` | as `tjorch task` does |
 | `reviseDecision` | change an open question because what it is about has moved on |
-| `link`, `updateReference` | say what outside of TJorch a task is about, and what has become of that; `updateReference` throws if no task is about it |
+| `link`, `updateReference` | say what outside of TJorch a task is about, and what has become of that; see below |
 
 `api.once(key, …)` makes sure that commands happen once, all or none of them, however often the event comes. Take the key
 from the event. Only TJorch's own commands belong inside; it cannot take back what you have sent somewhere else. The function
@@ -191,35 +222,114 @@ api.onEvent((event) => {
 The new agent starts with an empty context and the saved notes, and in this order there is one new turn and not two. A plugin
 can restart a task that waits for a person only if its turn has failed; what a person has stopped, only a person starts again.
 
+### What tasks are about
+
+A reference is a thing outside, such as a pull request: `kind`, `id`, `url`, `title`, `state` in the words of where it
+comes from, and `details` for what stands between it and its end:
+
+| `details` | |
+|---|---|
+| `checks` | `ok`, `failed` or `running`: those that run by themselves, all together |
+| `review` | `waiting`, `approved` or `changes_requested`: what people have said, all together |
+| `draft` | `true`: its author is not done |
+
+What does not apply is left out. TJorch shows it and draws no conclusion from it.
+
+```ts
+for (const { space, reference } of api.references.list("larkfield_release")) {
+  if (!spaces.includes(space)) continue;
+  const { live, error } = await ask<Release>(`/releases/${encodeURIComponent(reference.id)}`);
+  api.tasks.updateReference({ ...reference, state: live ? "live" : "planned", details: { checks: error ? "failed" : "ok" } }, [space]);
+}
+```
+
+`api.references.list(kind)` has the things that unfinished tasks are about, with these tasks, one entry for each space: agents and people
+link them, so there is no need to write down which they are. With `{ state: "open", finished: true }` there are also those whose
+tasks are finished, as far as they are in that state. What is known about one is known in its space, so
+`updateReference` takes the spaces that may know it. What you do not give stays as it was; `details` are replaced as a whole, so `{}` empties them. It
+throws if no task there is about it any more.
+
 ### Acting for a person
 
 ```ts
 // The chat service has verified who wrote. Only then may a plugin act as a person.
 for (const { person, decision, revision, text } of news.replies) api.as(person).answer([{ decision, revision, text }]);
+for (const { person, decision, revision } of news.regretted) api.as(person).takeBack([{ decision, revision }]);
 for (const { id, person, task, text, urgent } of news.messages) api.once(`message-${id}`, () => api.as(person).message(task, text, { wake: urgent }));
 for (const { person, task, reason } of news.cancelled) if (!api.tasks.get(task).finishedAt) api.as(person).close(task, reason, "close");
 ```
 
-`api.as(person)` has the commands of `api.tasks`, `answer`, and `releaseAccount` for an account that works again. It sees
+`api.as(person)` has the commands of `api.tasks`, `answer`, `takeBack`, and `releaseAccount` for an account that works again. It sees
 what that person sees, and what it does counts as done by them.
+
+- An answer takes effect a few seconds after it was given, at `answer.effectiveAt`; until then `takeBack` makes it undone, and
+  the question is open again with a new `revision`. Each result says whether it was in time.
 
 - A message of a person ends what the task waits for, unless that is a question. With `wake: false` it is a note that is
   read with the next turn. What a plugin writes in its own name never wakes a task.
 - Closing a task that has created others is refused until somebody says what becomes of the unfinished ones: `"close"` or
   `"keep"`. A rejection, `answer([{ decision, revision, reject: true, children: "close" }])`, asks the same.
 
- Never take the name from a text that somebody could have written. Pass on the `revision` that was shown,
+Never take the name from a text that somebody could have written. Pass on the `revision` that was shown,
 or an answer could land on a question that has changed since.
 
 ### Automations: what starts work
 
 ```ts
-for (const { id, site, text } of news.alerts) api.automations.event("alert", { key: id, payload: { site, text } });
+if (api.automations.listeners().some(({ name }) => name === "alert")) {
+  for (const { id, site, text } of await ask<Alert[]>("/alerts")) api.automations.event("alert", { key: id, payload: { site, text }, spaces });
+}
 ```
 
-Every automation that listens to `larkfield:alert` starts once per `key`. People make them after the plugin was added:
+Every automation in one of these `spaces` that listens to `larkfield:alert` starts once per `key`. People make them after the plugin was added:
 `tjorch automation new "Look at the alert" --event larkfield:alert`. The payload, a JSON object of up to 16 kB, goes
-into the brief as data from outside.
+into the brief as data from outside. `listeners()` says which events automations listen to and in which space, so
+that you look for nothing nobody wants to hear of. It changes whenever somebody edits an automation; ask it each time.
+
+### Pages and webhooks
+
+What a plugin answers lies below `/plugins/<id>/` of the server:
+
+```ts
+api.http.register(({ method, by }) => {
+  if (method === "POST") {
+    if (!muted.delete(by.id)) muted.add(by.id);
+    writeFileSync(file, JSON.stringify([...muted]));
+  }
+  const [now, change] = muted.has(by.id) ? ["do not come", "Send them"] : ["come", "Stop that"];
+  return {
+    headers: { "content-type": "text/html; charset=utf-8" },
+    body: `<!doctype html><title>Chat</title><p>Your questions ${now} to the chat.</p><form method="post"><button>${change}</button></form>`,
+  };
+});
+```
+
+- Only people who are logged in get here; `by` is who that is, and an operator has `by.operator`. Everybody else is sent to
+  the login. The operator token of `tjorch open` is no login of the browser: a program sends it as `Authorization: Bearer …`, and
+  whoever wants to open the page invites themself (`tjorch person invite`).
+- No page of another site can send anything but a GET. So never change anything for a GET.
+- The answer is plain text unless you say `text/html`, and then you escape what others have written. A page runs no scripts and
+  is shown in no frame, because it would act with the login of whoever looks at it. Forms and links are enough for most things; a
+  `content-security-policy` of your own replaces that.
+- On a phone the web UI may run as an app, where no button leads back: give a page a link to `/`.
+
+A service that calls you has no login. It gets a path of its own:
+
+```ts
+api.http.webhook("news", ({ headers, body }) => {
+  if (!signed(body, token, headers["x-larkfield-signature"])) return { status: 401, body: "the signature is wrong" };
+  tryToLook();
+  return { status: 202 };
+});
+```
+
+**Anybody who reaches the server can send a POST there**, so verify every one, with a signature of `body`, which is what was sent, byte
+for byte. Give it an answer at once and do the work afterwards.
+
+Both get at most 1 MB and have 10 seconds to answer. If your code throws, the caller reads that it did not work and the log says why; the
+message of a refused command, such as "task 12 does not exist", reaches a person, but no webhook. While the plugin is off, there is nothing at
+these addresses (404). They answer only under the names of the server, as everything else: for a service on the internet
+the server needs an address in `publicUrls`.
 
 ### Timers and connections
 
@@ -240,7 +350,7 @@ const tryToLook = () => void look().catch((err: Error) => api.log(`no news: ${er
 ### Settings
 
 ```ts
-const { url, token, chat, proxySecret } = api.config as { url: string; token: string; chat: string; proxySecret?: string };
+const { url, token, chat, spaces, proxySecret } = api.config as unknown as Settings;
 ```
 
 `api.config` is the table of the plugin in `config.toml`, which only the server's user can read. That is the place for
@@ -251,7 +361,23 @@ secrets, too. It is read when the server starts.
 url = "https://intranet.larkfield.example"
 token = "…"
 chat = "https://chat.larkfield.example/hook"
+spaces = ["workshop"]      # whose tasks may know what the intranet says
 ```
+
+### What it keeps
+
+```ts
+const file = join(api.dataDir, "muted.json");
+const muted = new Set<string>(existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : []);
+```
+
+`api.dataDir` is a directory of the plugin's own, there before `register` is called, and readable only for the server's user. A
+new version of the plugin finds what the old one has left. Removing the plugin leaves it; `tjorch plugin remove <id> --data`
+removes it as well, also later.
+
+**It is not in the daily copies of the database.** Your backup program can take it along, as `plugin-data/` in the data directory. After
+a restore the database may be older than what you have kept, or the other way round, so be able to live without
+it: ask TJorch what is so now, and use `api.once` for what must not happen twice.
 
 ### Agents
 
@@ -279,10 +405,16 @@ request, for a proxy that has logged people in already:
 ```ts
 api.identity.register(({ headers }) => {
   const user = String(headers["x-larkfield-user"] ?? "");
-  const given = Buffer.from(String(headers["x-larkfield-signature"] ?? ""), "hex");
-  const right = createHmac("sha256", proxySecret).update(user).digest();
-  return given.length === right.length && timingSafeEqual(given, right) ? { kind: "person", id: user } : null;
+  return signed(user, proxySecret, headers["x-larkfield-signature"]) ? { kind: "person", id: user } : null;
 });
+```
+
+```ts
+function signed(content: string | Buffer, secret: string, signature: unknown): boolean {
+  const given = Buffer.from(String(signature ?? ""), "hex");
+  const right = createHmac("sha256", secret).update(content).digest();
+  return given.length === right.length && timingSafeEqual(given, right);
+}
 ```
 
 It has to verify. Agents on the same machine can send any header, so a name alone proves nothing.
@@ -352,7 +484,7 @@ everything the plugin needs, `node_modules` included, and no links.
 ```sh
 tjorch plugin add ./website     # also the name of a package in node_modules of the data directory
 tjorch plugin check             # tries again what is switched off
-tjorch plugin remove website
+tjorch plugin remove website    # and what it has kept: --data
 tjorch check                    # looks at all of them without a server and without running them
 ```
 

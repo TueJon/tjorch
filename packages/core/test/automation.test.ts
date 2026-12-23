@@ -662,10 +662,25 @@ describe("what starts an automation", () => {
     const s = setup();
     const [a, b] = [events(s, { event: "forge:push" }), events(s, { event: "forge:push" })];
     events(s, { event: "forge:tag" });
-    s.automations.raise("forge:push", { key: "1", payload: { ref: "main" } });
-    s.automations.raise("forge:push", { key: "1", payload: { ref: "main" } });
+    s.automations.raise("forge:push", { key: "1", payload: { ref: "main" }, spaces: "*" });
+    s.automations.raise("forge:push", { key: "1", payload: { ref: "main" }, spaces: "*" });
     await s.automations.idle();
     expect(s.engine.listTasks().map((t) => t.automationId).sort()).toEqual([a.id, b.id]);
+  });
+
+  it("reaches only the spaces the plugin names, and is refused if it names none", async () => {
+    const s = setup();
+    const here = events(s, { event: "forge:push" });
+    const other = s.engine.spaces.create({ id: "other", title: "Other", dock: s.engine.spaces.get(here.space).dock }, jo).id;
+    const there = events(s, { event: "forge:push", space: other, docks: [], writes: [] });
+    events(s, { event: "forgery:tag" });
+    s.automations.setEnabled(events(s, { event: "forge:tag" }).id, false, jo);
+    expect(s.automations.listeners("forge")).toEqual([{ name: "push", space: other }, { name: "push", space: here.space }].sort((a, b) => (a.space < b.space ? -1 : 1)));
+    expect(() => s.automations.raise("forge:push", { key: "1" } as never)).toThrow(/does not say where it may start automations/);
+    s.automations.raise("forge:push", { key: "1", spaces: [] });
+    s.automations.raise("forge:push", { key: "1", spaces: [other] });
+    await s.automations.idle();
+    expect(s.engine.listTasks().map((t) => t.automationId)).toEqual([there.id]);
   });
 
   it("is copied with everything else, into an automation that is switched off", () => {

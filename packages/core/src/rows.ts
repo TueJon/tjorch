@@ -150,7 +150,7 @@ export function rowToSession(r: Row): Session {
 }
 
 export function rowToReference(r: Row): Reference {
-  return { kind: r.kind as string, id: r.ref_id as string, url: text(r.url), title: text(r.title), state: text(r.state), updatedAt: r.updated_at as string };
+  return { kind: r.kind as string, id: r.ref_id as string, url: text(r.url), title: text(r.title), state: text(r.state), details: json(r.details), updatedAt: r.updated_at as string };
 }
 
 export function rowToAttachment(r: Row): Attachment {

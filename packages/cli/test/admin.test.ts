@@ -40,12 +40,13 @@ function plugin(home: string, body: string, provides = ["checks"]) {
 
 it("a plugin is checked, added, listed and removed", async () => {
   const { home, tjorch } = await start("agents = {}");
-  plugin(home, 'api.checks.register("x", { poll: async () => ({ done: true }) });');
+  plugin(home, 'api.checks.register("x", { spaces: "*", poll: async () => ({ done: true }) });');
   expect(await tjorch("plugin", "list")).toEqual({ code: 0, text: "no plugins\n" });
   expect(await tjorch("plugin", "check", "./probe")).toMatchObject({ code: 0, text: expect.stringContaining("nothing is missing") });
   expect(await tjorch("plugin", "add", "./probe")).toEqual({ code: 0, text: `probe 1.0.0: running\n    provides checks; from ${join(home, "probe")}\n` });
   expect((await tjorch("plugin", "check")).code).toBe(0);
-  expect(await tjorch("plugin", "remove", "probe")).toEqual({ code: 0, text: "probe is removed\n" });
+  expect(await tjorch("plugin", "remove", "probe")).toMatchObject({ code: 0, text: expect.stringContaining("probe is removed. If it has kept something") });
+  expect(await tjorch("plugin", "remove", "probe", "--data")).toMatchObject({ code: 1, text: expect.stringContaining('there is no plugin "probe"') }); // nor anything it had kept
   expect((await tjorch("plugin", "add", "./nothing")).code).toBe(1);
 }, 30_000);
 

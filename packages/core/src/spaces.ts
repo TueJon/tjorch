@@ -1,3 +1,4 @@
+import type { Spaces as Named } from "@tjorch/plugin-api";
 import type { Docks } from "./docks.js";
 import type { Engine } from "./engine.js";
 import { rowToSpace } from "./rows.js";
@@ -5,6 +6,9 @@ import { blank } from "./store.js";
 import { CommandError, type Actor, type NewSpace, type Space, type SpaceDock, type SpacePatch, type Task } from "./types.js";
 
 const ID = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/** Whether a space is one of those a plugin has named. Whatever else it has said names none. */
+export const covers = (named: Named, space: string): boolean => named === "*" || (Array.isArray(named) && named.includes(space));
 
 const ofTask = (table: string) => `select t.space_id from ${table} x join tasks t on t.id = x.task_id where x.id = ?`;
 /** The space of every kind of record that has a number. */

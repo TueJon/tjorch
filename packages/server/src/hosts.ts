@@ -26,9 +26,14 @@ export class AllowedHosts {
     return this.origins.get(host ?? "");
   }
 
-  /** The address for a link that somebody else opens: the first public one, if there is any. */
+  /** The first public address, if there is any. */
+  get public(): string | null {
+    return this.publicUrls[0] ? new URL(this.publicUrls[0]).origin : null;
+  }
+
+  /** The address for a link that somebody else opens. */
   best(host: string | undefined): string {
-    return this.publicUrls[0] ? new URL(this.publicUrls[0]).origin : this.origin(host)!;
+    return this.public ?? this.origin(host)!;
   }
 
   /** Whether a page may send this. No Origin at all is fine: the caller is no browser page. */

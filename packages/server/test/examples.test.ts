@@ -80,12 +80,12 @@ describe("the first plugin", () => {
 });
 
 describe("the plugin of a company", () => {
-  const settings = (url: string) => ({ larkfield: { url, token: "s3cret", chat: `${url}/chat`, proxySecret: "p" } });
+  const settings = (url: string) => ({ larkfield: { url, token: "s3cret", chat: `${url}/chat`, proxySecret: "p", spaces: ["jo", "workshop"] } });
 
   it("provides a check, passes questions and answers on, follows tasks up and starts automations", async () => {
-    const news = { alerts: [{ id: "a1", site: "shop", text: "slow" }], released: [], replies: [] as unknown[], messages: [] as unknown[], cancelled: [] as unknown[] };
-    const { url, posted } = await web({ "/releases/2.4": { live: true, error: null }, "/news": news });
-    const { api, engine, task } = await start({ plugin: settings(url) });
+    const news = { released: [], replies: [] as unknown[], messages: [] as unknown[], regretted: [] as unknown[], cancelled: [] as unknown[] };
+    const { url, posted } = await web({ "/releases/2.4": { live: true, error: null }, "/news": news, "/alerts": [{ id: "a1", site: "shop", text: "slow" }] });
+    const { api, engine, task } = await start({ plugin: settings(url), publicUrls: ["https://tjorch.larkfield.example"] });
     // What the news say is about something that is there before the plugin starts.
     const automation = await api.createAutomation({ goal: "look at the alert", event: "larkfield:alert", writes: [] }).catch((err: Error) => err.message);
     expect(automation).toContain('there is no plugin "larkfield"');
@@ -100,7 +100,7 @@ describe("the plugin of a company", () => {
     await until(() => engine.getTask(waiting).state === "queued", "the release");
     task({ kind: "ask", notes: "n", decision: { title: "Which size?", background: "The door has a frame." } });
     await until(() => posted.length, "the message to the chat");
-    expect(posted).toMatchObject([{ to: "jo", text: "Which size?" }]);
+    expect(posted).toMatchObject([{ to: "jo", text: "Which size?", link: expect.stringMatching(/^https:\/\/tjorch.larkfield.example\/#\/task\/\d+$/) }]);
 
     const done = task({ kind: "done", result: "New prices" }, { project: "website", title: "Prices" });
     const follows = () => engine.listTasks().filter((t) => t.goal.startsWith(`Task ${done}, "Prices"`));
@@ -113,16 +113,35 @@ describe("the plugin of a company", () => {
     news.messages.push({ id: "m1", person: "jo", task: woken, text: "now", urgent: true }, { id: "m2", person: "jo", task: noted, text: "by the way", urgent: false });
     news.cancelled.push({ person: "jo", task: cancelled, reason: "not needed" });
     const listens = await api.createAutomation({ goal: "look at the alert", event: "larkfield:alert", writes: [] });
-    await api.removePlugin("larkfield");
-    await api.addPlugin(company); // looks at the news when it starts
+    engine.references.link(woken, { kind: "larkfield_release", id: "2.4", state: "planned" }, jo);
+    const call = (secret: string) => fetch(`${server!.url}/plugins/larkfield/news`, { method: "POST", body: "{}", headers: { "x-larkfield-signature": createHmac("sha256", secret).update("{}").digest("hex") } }).then((r) => r.status);
+    expect(await call("guess")).toBe(401);
+    expect(await call("s3cret")).toBe(202); // it looks at the news again
     await until(() => engine.listTasks().some((t) => t.automationId === listens.automation.id), "the task for the alert");
     expect((await api.agents()).agents.map((a) => a.name)).toContain("larkfield");
     expect([woken, noted, cancelled, below].map((id) => engine.getTask(id).state)).toEqual(["queued", "waiting", "closed", "closed"]);
+    await until(() => engine.references.of(woken)[0]!.state === "live", "the state of the release");
+    expect(engine.references.of(woken)).toMatchObject([{ details: { checks: "ok" } }]);
     expect(engine.getTask(below).closed).toMatchObject({ by: jo, reason: "not needed" });
   });
 
+  it("lets everybody say for themselves whether their questions go to the chat, and remembers it", async () => {
+    const { url, posted } = await web({ "/news": { released: [], replies: [], messages: [], regretted: [], cancelled: [] } });
+    const { api, task } = await start({ plugin: settings(url) });
+    await api.addPlugin(company);
+    const page = async (method = "GET") => (await fetch(`${server!.url}/plugins/larkfield/`, { method, headers: { authorization: `Bearer ${server!.operatorToken}` } })).text();
+    expect(await page()).toContain("Your questions come to the chat");
+    expect(await page("POST")).toContain("Your questions do not come to the chat");
+    await api.removePlugin("larkfield");
+    await api.addPlugin(company);
+    expect(await page()).toContain("do not come");
+    task({ kind: "ask", notes: "n", decision: { title: "Which size?", background: "The door has a frame." } });
+    await server!.plugins.idle();
+    expect(posted).toEqual([]);
+  });
+
   it("gives a task whose turn failed to its own agent, once", async () => {
-    const { url } = await web({ "/news": { alerts: [], released: [], replies: [], messages: [], cancelled: [] } });
+    const { url } = await web({ "/news": { released: [], replies: [], messages: [], regretted: [], cancelled: [] } });
     const fails = { command: "false" }; // the operator's own settings for an agent come before those of a plugin
     const { api, engine } = await start({ plugin: settings(url), agents: { a: fails, larkfield: fails }, maxParallel: 1 });
     await api.addPlugin(company);
@@ -134,7 +153,7 @@ describe("the plugin of a company", () => {
   });
 
   it("chooses the account, and says who comes through the company's proxy", async () => {
-    const { url: site } = await web({ "/news": { alerts: [], released: [], replies: [], messages: [], cancelled: [] } });
+    const { url: site } = await web({ "/news": { released: [], replies: [], messages: [], regretted: [], cancelled: [] } });
     const accounts = { main: { env: { LOGIN: "1" } }, workshop: { env: { LOGIN: "2" } } };
     const { api, engine, url } = await start({ plugin: settings(site), login: "larkfield", accounts, maxParallel: 2, agents: { a: { command: "true", accounts: ["main", "workshop"] } } });
     expect((await api.addPlugin(company)).plugins).toMatchObject([{ running: true, note: null }]);

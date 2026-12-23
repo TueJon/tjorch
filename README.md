@@ -287,7 +287,7 @@ Webhooks signed as GitHub does it (`X-Hub-Signature-256`) work as they are.
 ## Plugins
 
 A plugin adds what only your surroundings know: a condition tasks can wait for ("the build is through"), something that
-hears every event and passes questions on to a chat app, events that start automations, a login, the choice of accounts, agents. It is a
+hears every event and passes questions on to a chat app, events that start automations, pages and webhooks, a login, the choice of accounts, agents. It is a
 folder with a manifest and one module in TypeScript or JavaScript:
 
 ```sh
@@ -343,7 +343,7 @@ a session can type in it. Programs answer nothing.
 ## Data
 
 Everything lives in `~/.tjorch` (or `$TJORCH_HOME`): `tjorch.db`, `config.toml`, `operator-token`, the output
-of the turns, attachments, worktrees, the plugins you added, and the first dock if TJorch made it. agentdock
+of the turns, attachments, worktrees, the plugins you added and what they keep, and the first dock if TJorch made it. agentdock
 keeps the list of docks in `~/.config/agentdock`. What tasks leave behind is kept unless you say otherwise
 (`keepFilesDays`, `keepEventsDays`). The server copies its database once a day into `backups/`;
 `tjorch backup <file>` makes a copy at any time. What else to keep, and how to go back:
