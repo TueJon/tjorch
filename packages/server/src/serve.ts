@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Automations, Checks, Dispatcher, Engine, OutputHub, directoryProvider, openDb, within, type AgentConfig, type Limits, type WorkspaceProvider } from "@tjorch/core";
+import { Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, directoryContext, openDb, within, type AgentConfig, type Limits, type ContextProvider } from "@tjorch/core";
 import { createApi } from "./api.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
@@ -21,7 +21,7 @@ export interface ServeOptions {
   host?: string;
   /** Turns running at the same time. Default 2. */
   maxParallel?: number;
-  /** Limits per agent account and per workspace. */
+  /** Limits per agent account. */
   limits?: Limits;
   /** Turns, and tokens, a task started by a person or an automation may use together with the tasks created from it. */
   turnBudget?: number | null;
@@ -34,7 +34,7 @@ export interface ServeOptions {
   /** Deadline of a wait that names none: 24 hours, and a week where a person has to act. */
   waitHours?: number;
   personWaitHours?: number;
-  /** Directories offered as workspaces. Any existing directory can be used, listed or not. */
+  /** Directories offered as contexts. Any existing directory can be used, listed or not. */
   directories?: string[];
   /** Directory with the `tjorch` executable, put on every agent's PATH. */
   binDir?: string;
@@ -112,7 +112,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
   const automations = new Automations(engine);
   const hub = new OutputHub();
-  const providers: WorkspaceProvider[] = [directoryProvider({ worktreeRoot: join(options.dataDir, "worktrees"), directories: options.directories })];
+  const contexts: ContextProvider[] = [directoryContext(options.directories)];
   const pluginNames: string[] = [];
   let dispatcher!: Dispatcher;
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs });
@@ -125,7 +125,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     hub,
     dispatcher: () => dispatcher,
     terminals,
-    providers: () => providers,
+    contexts: () => contexts,
     plugins: () => pluginNames,
     dataDir: options.dataDir,
     authentication,
@@ -147,7 +147,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
 
   dispatcher = new Dispatcher(engine, {
     agents: options.agents,
-    providers,
+    contexts,
+    checkouts: new Checkouts(join(options.dataDir, "worktrees")),
     maxParallel: options.maxParallel,
     limits: options.limits,
     dataDir: options.dataDir,
@@ -164,7 +165,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     },
   });
   const plugins = await loadPlugins({ engine, checks, authentication, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
-  providers.push(...plugins.providers);
+  contexts.push(...plugins.contexts);
   pluginNames.push(...plugins.names);
   automations.recover();
   await dispatcher.start();

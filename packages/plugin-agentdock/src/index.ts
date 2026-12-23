@@ -1,72 +1,68 @@
 /**
- * Runs tjorch tasks in agentdock docks. Neither needs the other: tjorch only asks this provider
- * where a dock lives and how to start an agent there, and agentdock keeps owning rules, skills,
- * hooks and consent.
+ * Lets tjorch tasks take their instructions from agentdock docks. Neither needs the other: agents are
+ * started through `dock run`, so rules, skills, hooks, attached docks and their MCP servers are
+ * agentdock's business, and tjorch keeps no knowledge about them.
  *
  *     plugins = ["@tjorch/plugin-agentdock"]
  *
  *     [plugin.agentdock]
- *     dock = "dock"        # the agentdock CLI; default "dock" on the PATH
+ *     dock = "dock"               # the agentdock CLI; default "dock" on the PATH
+ *     docks = ["work", "lab"]     # docks offered in lists; any registered dock can be used
  *
- * A task then names a dock: `tjorch task new "…" --provider agentdock --workspace <dock id>`.
+ * A task then names a dock, and the checkouts it writes by their full path:
+ *
+ *     tjorch task new "…" --provider agentdock --context work --writes /srv/checkouts/shop --worktree
+ *
+ * Context options: `with` (ids of docks to attach) and `mcp` (compose their MCP servers, default true).
+ * What agentdock should offer to make this simpler is listed in docs/agentdock.md.
  */
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
-import { join } from "node:path";
 import { promisify } from "node:util";
-import type { TjorchPlugin, WorkspaceInfo, WorkspaceProvider } from "@tjorch/plugin-api";
+import type { ContextProvider, ContextRef, TjorchPlugin } from "@tjorch/plugin-api";
 
 const exec = promisify(execFile);
 
-export interface Dock {
-  id: string;
-  path: string;
-  title: string;
+/** Agents for which agentdock knows how to add attached docks and MCP servers. */
+const COMPOSED = ["claude", "codex"];
+
+export interface AgentdockOptions {
+  dock?: string;
+  docks?: string[];
 }
 
-/**
- * Reads the output of `dock tree`: one dock per line, as `<id>  <path>  key=value…  (<title>)`,
- * indented with tree lines. agentdock has no machine-readable listing yet; when it gets one
- * (`dock inspect --json` is proposed), this function is the only thing to replace.
- */
-export function parseDockTree(output: string): Dock[] {
-  const docks: Dock[] = [];
-  for (const line of output.split("\n")) {
-    const match = /^[\s│├└─|`+-]*([A-Za-z0-9][\w.-]*)\s+(~?\/\S*)(?:\s+.*?)?(?:\s+\((.*)\))?\s*$/.exec(line);
-    if (!match) continue;
-    const path = match[2]!.startsWith("~") ? join(homedir(), match[2]!.slice(1)) : match[2]!;
-    docks.push({ id: match[1]!, path, title: match[3] ?? match[1]! });
-  }
-  return docks;
+/** `dock run` and the docks a context attaches. */
+function runArgs({ ref, options }: ContextRef): string[] {
+  const attached = options.with ?? [];
+  if (!Array.isArray(attached) || attached.some((id) => typeof id !== "string")) throw new Error('the context option "with" must be a list of dock ids');
+  return ["run", ref, ...attached.flatMap((id: string) => ["--with", id]), ...(attached.length && options.mcp !== false ? ["--with-mcp"] : [])];
 }
 
-export function agentdockProvider(options: { dock?: string } = {}): WorkspaceProvider {
-  const docks = async (): Promise<Dock[]> => parseDockTree((await exec(options.dock ?? "dock", ["tree"])).stdout);
+export function agentdockProvider({ dock = "dock", docks = [] }: AgentdockOptions = {}): ContextProvider {
   return {
     id: "agentdock",
-    async list(): Promise<WorkspaceInfo[]> {
-      return (await docks()).map((d) => ({ provider: "agentdock", ref: d.id, title: d.title, path: d.path }));
+    async list() {
+      return docks.map((id) => ({ provider: "agentdock", ref: id, title: id }));
     },
-    async acquire(ref) {
-      const dock = (await docks()).find((d) => d.id === ref);
-      if (!dock) throw new Error(`agentdock knows no dock "${ref}" on this machine (see \`dock tree\`)`);
-      return { cwd: dock.path, lockKey: dock.path, data: { dock: dock.id } };
+    /** `dock run --dry-run` starts nothing; its exit code says whether the dock can be used here, and stderr why not. */
+    async open(context) {
+      await exec(dock, [...runArgs(context), "--dry-run"]).catch((err: { stderr?: string; message: string }) => {
+        throw new Error(err.stderr?.trim() || err.message);
+      });
+      return { directory: null }; // only agentdock knows where the dock lies, and only it needs to
     },
-    /**
-     * agentdock acts through the hooks of the agent CLI in the dock's checkout, so the agent is
-     * started as it is, never wrapped a second time. The environment tells agentdock which session
-     * this is, for a turn and for a terminal alike, and keeps its time tracking out of unattended turns.
-     */
-    async command(lease, request) {
+    async command(_cwd, request) {
+      const args = runArgs(request.context);
+      if (args.includes("--with") && !COMPOSED.includes(request.command)) {
+        throw new Error(`agentdock attaches docks only to the commands ${COMPOSED.join(" and ")}, found by their name on the PATH; this agent's command is "${request.command}"`);
+      }
       return {
-        command: request.command,
-        args: request.args,
-        cwd: lease.cwd,
+        command: dock,
+        args: [...args, "--agent", request.command, "--", ...request.args],
+        cwd: homedir(), // `dock run` changes into the dock itself
+        // One agentdock session per agent session, for turns and terminals alike. Unattended turns are nobody's working time.
         env: { AGENTDOCK_SESSION_ID: `tjorch-${request.sessionId}`, ...(request.mode === "headless" ? { AGENTDOCK_TIME_DISABLED: "1" } : {}) },
       };
-    },
-    async release() {
-      // A dock is a shared checkout; there is nothing to give back.
     },
   };
 }
@@ -75,7 +71,8 @@ const plugin: TjorchPlugin = {
   name: "agentdock",
   apiVersion: 2,
   register(api) {
-    api.workspaces.register(agentdockProvider({ dock: typeof api.config.dock === "string" ? api.config.dock : undefined }));
+    const { dock, docks } = api.config as AgentdockOptions;
+    api.contexts.register(agentdockProvider({ dock, docks }));
   },
 };
 

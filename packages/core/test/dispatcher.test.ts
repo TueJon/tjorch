@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { Dispatcher, Engine, MARKER, directoryProvider, endMarked, openDb, readEntries, type AgentConfig, type DispatcherOptions, type WorkspaceProvider } from "../src/index.js";
+import { Dispatcher, Checkouts, Engine, MARKER, directoryContext, endMarked, openDb, readEntries, renderBrief, type AgentConfig, type DispatcherOptions, type Task, type ContextProvider } from "../src/index.js";
 import { jo } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -31,28 +31,31 @@ function setup(options: Partial<DispatcherOptions> = {}) {
   chmodSync(script, 0o755);
   const agents: Record<string, AgentConfig> = { a: { command: script }, b: { command: script, account: "shared" }, c: { command: script, account: "shared" } };
   const make = (extra: Partial<DispatcherOptions> = {}) => {
-    const d = new Dispatcher(engine, { agents, providers: [directoryProvider({ worktreeRoot: join(root, "worktrees") })], dataDir: root, url: "http://127.0.0.1:0", tickMs: 20, killGraceMs: 100, maxParallel: 10, ...options, ...extra });
+    const d = new Dispatcher(engine, { agents, contexts: [directoryContext()], checkouts: new Checkouts(join(root, "worktrees")), dataDir: root, url: "http://127.0.0.1:0", tickMs: 20, killGraceMs: 100, maxParallel: 10, ...options, ...extra });
     dispatchers.push(d);
     return d;
   };
   const order = () => (existsSync(join(root, "order")) ? readFileSync(join(root, "order"), "utf8").trim().split("\n") : []);
   const go = (id: number | "all") => writeFileSync(join(root, `go-${id}`), "");
-  const create = (workspace: string, extra: object = {}) => engine.createTask({ goal: "g", agent: "a", workspace: ws(workspace), ...extra }, jo);
-  return { root, engine, ws, make, order, go, create };
+  /** Lets the running turn of a task end with `done`. */
+  const finish = (id: number) => (engine.run("update turns set ending = ? where task_id = ? and ended_at is null", JSON.stringify({ kind: "done", result: "r" }), id), go(id));
+  const create = (workspace: string, extra: object = {}) => engine.createTask({ goal: "g", agent: "a", context: { ref: ws(workspace) }, ...extra }, jo);
+  return { root, engine, ws, make, order, go, finish, create };
 }
 
 describe("dispatcher", () => {
-  it("runs one turn per workspace at a time and frees the slot when the turn is over", async () => {
-    const { engine, make, order, go, create } = setup();
+  it("runs what does not get in each other's way, and frees the slot when a turn is over", async () => {
+    const { engine, make, order, finish, create } = setup();
     const [one, two, other] = [create("same"), create("same"), create("other")];
     make().start();
     await until(() => order().length === 2, "two starts");
-    expect(order()).toEqual([`start ${one.id}`, `start ${other.id}`]);
-    await sleep(80);
-    expect(engine.getTask(two.id).state).toBe("queued");
-    go(one.id);
-    await until(() => order().includes(`start ${two.id}`), "the second task in the same workspace");
-    go("all");
+    expect(order().sort()).toEqual([`start ${one.id}`, `start ${other.id}`]);
+    await until(() => engine.getTask(two.id).blocked !== null, "the reason");
+    expect(engine.getTask(two.id)).toMatchObject({ state: "queued", blocked: `task ${one.id} is working in ${one.context.ref}` });
+    finish(one.id);
+    await until(() => order().includes(`start ${two.id}`), "the second task in the same checkout");
+    expect(engine.getTask(two.id).blocked).toBeNull();
+    finish(two.id), finish(other.id);
   });
 
   it("starts urgent tasks first", async () => {
@@ -81,43 +84,17 @@ describe("dispatcher", () => {
     go("all");
   });
 
-  it("allows more turns per workspace when configured", async () => {
-    const { make, order, go, create } = setup({ limits: { perWorkspace: 2 } });
-    create("same"), create("same"), create("same");
-    make().start();
-    await until(() => order().length === 2, "two starts");
-    await sleep(80);
-    expect(order()).toHaveLength(2);
-    go("all");
-  });
-
-  it("keeps other tasks out of a workspace in which a person holds a taken-over session", async () => {
-    const { engine, make, order, go, create } = setup();
-    const [mine, other] = [create("same"), create("same")];
-    make().start();
-    await until(() => order().length === 1, "the first turn");
-    engine.noteProgress(engine.activeTurn(mine.id)!.id, { nativeId: "native-1", usage: null });
-    engine.takeOver(mine.id, "now", jo);
-    await until(() => engine.activeWait(mine.id)?.kind === "takeover", "the take-over");
-    await sleep(100);
-    expect(engine.getTask(other.id).state).toBe("queued");
-    expect(order()).toEqual([`start ${mine.id}`]);
-    engine.handBack(mine.id, "done by hand", jo);
-    await until(() => order().includes(`start ${other.id}`), "the other task, once the workspace is free");
-    go("all");
-  });
-
   it("parks a task that cannot start and goes on with the ones behind it", async () => {
     const { engine, make, order, go, create } = setup();
     const unknownAgent = create("a", { agent: "nope" });
-    const unknownProvider = create("b", { provider: "dock" });
+    const unknownProvider = engine.createTask({ goal: "g", agent: "a", context: { provider: "dock", ref: "x" }, writes: [] }, jo);
     const badAdapter = create("c", { agent: "weird" });
     const fine = create("d");
     go("all");
-    make({ agents: { a: { command: join(engine.getTask(fine.id).workspace, "../agent.sh") }, weird: { command: "x", adapter: "martian" } } }).start();
+    make({ agents: { a: { command: join(engine.getTask(fine.id).context.ref, "../agent.sh") }, weird: { command: "x", adapter: "martian" } } }).start();
     await until(() => order().length === 2, "the good task");
     expect(engine.activeWait(unknownAgent.id)!.reason).toBe('could not start: no agent named "nope" is configured');
-    expect(engine.activeWait(unknownProvider.id)!.reason).toBe('could not start: no workspace provider named "dock" is available');
+    expect(engine.activeWait(unknownProvider.id)!.reason).toBe('could not start: no plugin provides contexts of the kind "dock"');
     expect(engine.activeWait(badAdapter.id)!.reason).toContain('unknown adapter "martian"');
   });
 
@@ -150,143 +127,210 @@ describe("dispatcher", () => {
   });
 });
 
-describe("workspace providers", () => {
+describe("locks", () => {
+  it("are kept while a task waits: what it has not committed must not become the start of somebody else's work", async () => {
+    const { engine, make, order, go, create } = setup();
+    const [one, two] = [create("same"), create("same")];
+    go("all"); // the agent never says how its turn ends, so after two turns the task lies with a person
+    await make().start();
+    await until(() => engine.activeWait(one.id)?.kind === "person", "the first task to wait");
+    await sleep(100);
+    expect(order()).not.toContain(`start ${two.id}`);
+    engine.close(one.id, null, jo);
+    await until(() => order().includes(`start ${two.id}`), "the second task, once the first is finished");
+  });
+
+  it("are not needed by a task that writes nothing, nor by one with other checkouts, whatever context they share", async () => {
+    const { ws, make, order, create } = setup();
+    const context = ws("rules");
+    create("rules");
+    create("rules", { context: { ref: context }, writes: [] });
+    create("rules", { context: { ref: context }, writes: [{ directory: ws("shop") }] });
+    create("rules", { context: { ref: context }, writes: [{ directory: ws("blog") }] });
+    await make().start();
+    await until(() => order().length === 4, "all four at once");
+  });
+
+  it("are taken for the whole repository, by all of a task's checkouts or none", async () => {
+    const { engine, ws, make, order, create, finish } = setup();
+    const repo = ws("repo");
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    const one = create("repo/api");
+    const two = create("elsewhere", { writes: [{ directory: "." }, { directory: ws("repo/web") }] });
+    const three = create("elsewhere");
+    await make().start();
+    await until(() => order().length === 2, "two starts");
+    expect(order().sort()).toEqual([`start ${one.id}`, `start ${three.id}`]); // two holds nothing while it waits for the repository
+    expect(engine.getTask(two.id).blocked).toBe(`task ${one.id} is working in ${repo}`);
+    finish(one.id), finish(three.id);
+    await until(() => order().includes(`start ${two.id}`), "the task with both");
+  });
+
+  it("let those in whom the holder waits for, and the holder comes first again when it is woken", () => {
+    const { engine, create } = setup();
+    const parent = create("same");
+    const start = (id: number) => engine.lockCheckouts(engine.getTask(id));
+    expect(start(parent.id)).toBe(true);
+    const c = engine.claim(parent.id, { adapter: "fake", cwd: "/x" })!;
+    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
+    const stranger = create("same");
+    expect(start(child.id)).toBe(false); // the parent is still running
+    engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    expect(start(stranger.id)).toBe(false);
+    expect(start(child.id)).toBe(true);
+    // The child gets stuck and the parent is woken. It must be able to start, although the child holds the checkout as well.
+    const part = engine.claim(child.id, { adapter: "fake", cwd: "/x" })!;
+    engine.endWith(part.turn.id, part.token, { kind: "stuck", reason: "no access", notes: "n" });
+    engine.endTurn(part.turn.id, { exit: "ok" });
+    expect(engine.getTask(parent.id).state).toBe("queued");
+    expect(start(parent.id)).toBe(true);
+    engine.resume(child.id, jo);
+    expect(start(child.id)).toBe(false); // now the child waits until the parent does so again
+  });
+});
+
+const provider = (extra: Partial<ContextProvider> = {}): ContextProvider => ({
+  id: "test",
+  list: async () => [],
+  open: async () => ({ directory: null }),
+  command: async (_cwd, r) => ({ command: r.command, args: r.args, cwd: "/", env: {} }),
+  ...extra,
+});
+
+describe("context providers", () => {
+  const task = (engine: Engine, ref = "x", writes: Array<{ directory: string }> = []) => engine.createTask({ goal: "g", agent: "a", context: { provider: "test", ref }, writes }, jo);
+
   it("can be added after the dispatcher was made, as plugins are", async () => {
-    const { engine, make, ws } = setup();
-    const providers: WorkspaceProvider[] = [];
-    const task = engine.createTask({ goal: "g", agent: "a", provider: "late", workspace: "x" }, jo);
-    const d = make({ providers, agents: { a: { command: "true" } } });
-    providers.push({ id: "late", list: async () => [], acquire: async () => ({ cwd: ws("late"), lockKey: "late" }), command: async (lease, r) => ({ command: r.command, args: r.args, cwd: lease.cwd, env: {} }), release: async () => {} });
+    const { engine, make } = setup();
+    const contexts: ContextProvider[] = [];
+    const { id } = task(engine);
+    const d = make({ contexts, agents: { a: { command: "true" } } });
+    contexts.push(provider());
     d.start();
-    await until(() => engine.listTurns(task.id).length > 0, "the task to start with the provider that came later");
+    await until(() => engine.listTurns(id).length > 0, "the task to start with the provider that came later");
   });
 
   it("do not stop other tasks when they hang: the start fails after a while", async () => {
     const { engine, make, create, order, go } = setup();
-    const never: WorkspaceProvider = { id: "never", list: async () => [], acquire: () => new Promise(() => {}), command: () => new Promise(() => {}), release: async () => {} };
-    const [one, two] = [1, 2].map((n) => engine.createTask({ goal: "g", agent: "a", provider: "never", workspace: `w${n}` }, jo));
+    const [one, two] = [task(engine, "w1"), task(engine, "w2")];
     const fine = create("fine");
     go("all");
-    const d = make({ maxParallel: 2, providers: [never, directoryProvider({ worktreeRoot: "/unused" })], providerTimeoutMs: 80 });
-    await d.start();
+    await make({ maxParallel: 2, contexts: [provider({ open: () => new Promise(() => {}) }), directoryContext()], providerTimeoutMs: 80 }).start();
     await until(() => order().includes(`start ${fine.id}`), "the task behind the two that hang");
-    expect(engine.activeWait(one!.id)!.reason).toBe('could not start: the workspace provider "never" (acquire) did not answer within 0.08 seconds');
-    expect(engine.activeWait(two!.id)!.kind).toBe("person");
+    expect(engine.activeWait(one.id)!.reason).toBe('could not start: the context provider "test" (open) did not answer within 0.08 seconds');
+    expect(engine.activeWait(two.id)!.kind).toBe("person");
   });
 
   it("does not start an agent whose turn was stopped while its command was being prepared", async () => {
-    const { engine, make, ws, root } = setup();
+    const { engine, make, root } = setup();
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
-    const slow: WorkspaceProvider = {
-      id: "slow",
-      list: async () => [],
-      acquire: async () => ({ cwd: ws("slow"), lockKey: "slow" }),
-      command: async (lease, r) => (await gate, { command: "sh", args: ["-c", `echo started > ${root}/started`], cwd: lease.cwd, env: {} }),
-      release: async () => {},
-    };
-    const task = engine.createTask({ goal: "g", agent: "a", provider: "slow", workspace: "x" }, jo);
-    make({ providers: [slow] }).start();
-    await until(() => engine.activeTurn(task.id) !== null, "the claim");
-    engine.stop(task.id, jo); // no process exists yet
+    const { id } = task(engine);
+    make({ contexts: [provider({ command: async () => (await gate, { command: "sh", args: ["-c", `echo started > ${root}/started`], cwd: "/", env: {} }) })] }).start();
+    await until(() => engine.activeTurn(id) !== null, "the claim");
+    engine.stop(id, jo); // no process exists yet
     release();
-    await until(() => engine.getTask(task.id).state === "waiting", "the turn to be settled");
+    await until(() => engine.getTask(id).state === "waiting", "the turn to be settled");
     await sleep(100);
     expect(existsSync(join(root, "started"))).toBe(false);
-    expect(engine.listTurns(task.id)[0]).toMatchObject({ exit: "stopped" });
+    expect(engine.listTurns(id)[0]).toMatchObject({ exit: "stopped" });
   });
 
-  it("does not take a directory for a task's worktree just because it has the right name", async () => {
-    const { engine, make, root, ws } = setup();
-    const repo = ws("repo");
-    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
-    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
-    const task = engine.createTask({ goal: "g", agent: "a", workspace: repo, workspaceOptions: { worktree: true } }, jo);
-    mkdirSync(join(root, "worktrees", `task-${task.id}`), { recursive: true }); // left over from something else
-    make().start();
-    await until(() => engine.getTask(task.id).state === "waiting", "the refusal");
-    expect(engine.activeWait(task.id)!.reason).toMatch(/exists but is not the worktree of this task/);
-  });
-
-  it("send headless turns through the provider's command, with its environment", async () => {
-    const { engine, make, root, ws } = setup();
+  it("build the command line of a turn, with their environment", async () => {
+    const { engine, make, root } = setup();
     const requests: unknown[] = [];
-    const wrapping: WorkspaceProvider = {
-      id: "wrap",
-      list: async () => [],
-      acquire: async (ref) => ({ cwd: ws(ref), lockKey: `wrap:${ref}` }),
-      command: async (lease, request) => (requests.push(request), { command: "sh", args: ["-c", 'echo "wrapped $WRAPPED in $PWD: $0 $*"', request.command, ...request.args], cwd: lease.cwd, env: { WRAPPED: "yes" } }),
-      release: async () => {},
-    };
-    const task = engine.createTask({ goal: "g", agent: "a", provider: "wrap", workspace: "inner" }, jo);
-    make({ providers: [wrapping], agents: { a: { command: "my-agent", args: ["--flag"] } } }).start();
-    await until(() => engine.listTurns(task.id)[0]?.endedAt != null, "the turn");
-    const [entry] = readEntries(root, engine.listTurns(task.id)[0]!.id);
-    expect(entry).toMatchObject({ text: `wrapped yes in ${join(root, "inner")}: my-agent --flag` });
-    expect(requests[0]).toEqual({ agent: "generic", command: "my-agent", args: ["--flag"], mode: "headless", taskId: task.id, sessionId: 1 });
-    expect(engine.getLease(task.id)).toEqual({ cwd: join(root, "inner"), lockKey: "wrap:inner" });
+    const { id, context } = task(engine, "inner");
+    make({
+      contexts: [provider({ command: async (cwd, request) => (requests.push([cwd, request]), { command: "sh", args: ["-c", 'echo "wrapped $WRAPPED in $PWD: $0 $*"', request.command, ...request.args], cwd: root, env: { WRAPPED: "yes" } }) })],
+      agents: { a: { command: "my-agent", args: ["--flag"] } },
+    }).start();
+    await until(() => engine.listTurns(id)[0]?.endedAt != null, "the turn");
+    expect(readEntries(root, engine.listTurns(id)[0]!.id)[0]).toMatchObject({ text: `wrapped yes in ${root}: my-agent --flag` });
+    expect(requests[0]).toEqual([null, { agent: "generic", command: "my-agent", args: ["--flag"], mode: "headless", context, taskId: id, sessionId: 1 }]);
   });
 
-  it("give each task its own git worktree when asked, and take it back when the task is done", async () => {
-    const { engine, make, go, root, ws } = setup();
-    const repo = ws("repo");
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).toString();
-    git("init", "-q", "-b", "main");
-    writeFileSync(join(repo, "file.txt"), "hello\n");
-    git("add", "."), git("commit", "-q", "-m", "init");
-    const [one, two] = [1, 2].map(() => engine.createTask({ goal: "g", agent: "a", workspace: repo, workspaceOptions: { worktree: true } }, jo));
-    const d = make();
-    d.start();
-    // Both run at the same time although they share the repository: each has its own directory and lock.
-    await until(() => engine.listTasks({ state: "running" }).length === 2, "both tasks running");
-    const lease = engine.getLease(one!.id)!;
-    expect(lease.cwd).toBe(join(root, "worktrees", `task-${one!.id}`));
-    expect(readFileSync(join(lease.cwd, "file.txt"), "utf8")).toBe("hello\n");
-    expect(git("branch", "--list", "tjorch/*")).toContain(`tjorch/task-${two!.id}`);
-    // Finish task one cleanly: a done task gives its worktree back, the branch stays.
-    const turn = engine.activeTurn(one!.id)!;
-    engine.db.prepare("update turns set ending = ? where id = ?").run(JSON.stringify({ kind: "done", result: "r" }), turn.id);
-    go(one!.id);
-    await until(() => engine.getLease(one!.id) === null, "the release");
-    expect(existsSync(lease.cwd)).toBe(false);
-    expect(git("branch", "--list", "tjorch/*")).toContain(`tjorch/task-${one!.id}`);
-    go("all");
+  it("without a directory tjorch knows need the checkouts by their full path, or none", () => {
+    const { engine, ws } = setup();
+    const create = (writes?: Array<{ directory: string }>) => engine.createTask({ goal: "g", agent: "a", context: { provider: "test", ref: "x" }, writes }, jo);
+    expect(() => create()).toThrow(/say which checkouts the task writes/);
+    expect(() => create([{ directory: "." }])).toThrow(/name the checkout with its full path/);
+    expect(create([]).writes).toEqual([]);
+    expect(create([{ directory: ws("shop") }]).writes).toEqual([{ directory: ws("shop"), worktree: false, base: null }]);
   });
 
-  it("starts a task's branch from the default branch, its parent's branch or a named base, never from what happens to be checked out", async () => {
-    const { root, ws, engine } = setup();
-    const repo = ws("repo");
-    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: repo, encoding: "utf8", stdio: "pipe" }).trim();
-    git("init", "-q", "-b", "main"), git("commit", "-q", "--allow-empty", "-m", "main work");
-    git("checkout", "-q", "-b", "experiment"), git("commit", "-q", "--allow-empty", "-m", "half-done experiment");
-    const provider = directoryProvider({ worktreeRoot: join(root, "worktrees") });
-    const subject = (ref: string) => git("log", "-1", "--format=%s", ref);
-    const create = (extra: object = {}, options: object = {}) => engine.createTask({ goal: "g", agent: "a", workspace: repo, workspaceOptions: { worktree: true, ...options }, ...extra }, jo);
-    const parent = create();
-    const lease = await provider.acquire(repo, parent);
-    expect(subject(`tjorch/task-${parent.id}`)).toBe("main work");
-    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "the parent's work"], { cwd: lease.cwd });
-    const child = create({ parentId: parent.id });
-    await provider.acquire(repo, child);
-    expect(subject(`tjorch/task-${child.id}`)).toBe("the parent's work");
-    const named = create({}, { base: "experiment" });
-    await provider.acquire(repo, named);
-    expect(subject(`tjorch/task-${named.id}`)).toBe("half-done experiment");
-    await expect(provider.acquire(repo, create({}, { base: "nope" }))).rejects.toThrow(/no branch or commit "nope"/);
-  });
-
-  it("refuses a worktree outside a git repository with a reason a person can act on", async () => {
-    const { engine, make, ws } = setup();
-    const task = engine.createTask({ goal: "g", agent: "a", workspace: ws("plain"), workspaceOptions: { worktree: true } }, jo);
-    make().start();
-    await until(() => engine.getTask(task.id).state === "waiting", "the refusal");
-    expect(engine.activeWait(task.id)!.reason).toMatch(/could not start: .*plain is not a git repository/);
-  });
-
-  it("lists the configured directories", async () => {
+  it("offer the configured directories", async () => {
     const { ws } = setup();
     const dir = ws("listed");
-    const provider = directoryProvider({ worktreeRoot: "/unused", directories: [dir, "/does/not/exist"] });
-    expect(await provider.list("jo")).toEqual([{ provider: "directory", ref: dir, title: "listed", path: dir }]);
+    expect(await directoryContext([dir, "/does/not/exist"]).list("jo")).toEqual([{ provider: "directory", ref: dir, title: "listed" }]);
+  });
+});
+
+describe("worktrees", () => {
+  function repository() {
+    const s = setup();
+    const repo = s.ws("repo");
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: repo, encoding: "utf8", stdio: "pipe" }).trim();
+    git("init", "-q", "-b", "main");
+    mkdirSync(join(repo, "api"));
+    writeFileSync(join(repo, "api/file.txt"), "hello\n");
+    git("add", "."), git("commit", "-q", "-m", "main work");
+    const create = (extra: object = {}, base?: string) => s.engine.createTask({ goal: "g", agent: "a", context: { ref: repo }, writes: [{ directory: ".", worktree: true, base }], ...extra }, jo);
+    const checkouts = new Checkouts(join(s.root, "worktrees"));
+    const prepare = async (task: Task) => (await checkouts.prepare(task), checkouts.of(task)[0]!);
+    return { ...s, repo, git, create, prepare, checkouts };
+  }
+
+  it("let tasks work on one repository at the same time, start their agents there, and go when the task is done", async () => {
+    const { engine, root, repo, git, create, make, finish, order, checkouts } = repository();
+    const [one, two] = [create({ context: { ref: join(repo, "api") } }), create()];
+    await make().start();
+    await until(() => order().length === 2, "both tasks running");
+    const [checkout] = checkouts.of(one);
+    expect(checkout).toMatchObject({ checkout: repo, path: join(root, "worktrees", `task-${one.id}`, "repo"), branch: `tjorch/task-${one.id}` });
+    expect(engine.currentSession(one.id)!.cwd).toBe(join(checkout!.path, "api")); // the same place, in the worktree
+    expect(renderBrief(engine.briefData(engine.activeTurn(one.id)!.id), checkouts.of(one))).toContain(`- ${checkout!.path}, your own worktree of ${repo} on the branch tjorch/task-${one.id}`);
+    finish(one.id);
+    await until(() => !existsSync(checkout!.path), "the release");
+    expect(git("branch", "--list", "tjorch/*")).toContain(`tjorch/task-${one.id}`);
+    finish(two.id);
+  });
+
+  it("start from the default branch, the parent's branch or a named base, never from what happens to be checked out", async () => {
+    const { git, create, prepare } = repository();
+    git("checkout", "-q", "-b", "experiment"), git("commit", "-q", "--allow-empty", "-m", "half-done experiment");
+    const subject = (task: Task) => git("log", "-1", "--format=%s", `tjorch/task-${task.id}`);
+    const parent = create();
+    const { path } = await prepare(parent);
+    expect(subject(parent)).toBe("main work");
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "the parent's work"], { cwd: path });
+    const child = create({ parentId: parent.id });
+    await prepare(child);
+    expect(subject(child)).toBe("the parent's work");
+    const named = create({}, "experiment");
+    await prepare(named);
+    expect(subject(named)).toBe("half-done experiment");
+    await expect(prepare(create({}, "nope"))).rejects.toThrow(/no branch or commit "nope"/);
+  });
+
+  it("are not taken for a task's own just because the directory has the right name", async () => {
+    const { create, prepare, root } = repository();
+    const task = create();
+    mkdirSync(join(root, "worktrees", `task-${task.id}`, "repo"), { recursive: true }); // left over from something else
+    await expect(prepare(task)).rejects.toThrow(/exists but is not the worktree of this task/);
+  });
+
+  it("stay when they hold work that is not committed", async () => {
+    const { create, prepare, checkouts } = repository();
+    const task = create();
+    const checkout = await prepare(task);
+    writeFileSync(join(checkout.path, "new.txt"), "not committed");
+    await expect(checkouts.release(task)).rejects.toThrow(/untracked|modified/);
+    expect(existsSync(join(checkout.path, "new.txt"))).toBe(true);
+  });
+
+  it("need a git repository, and are refused at once without one", () => {
+    const { engine, ws } = setup();
+    expect(() => engine.createTask({ goal: "g", agent: "a", context: { ref: ws("plain") }, writes: [{ directory: ".", worktree: true }] }, jo)).toThrow(/plain is not a git repository/);
   });
 });

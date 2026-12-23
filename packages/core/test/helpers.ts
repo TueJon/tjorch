@@ -16,10 +16,10 @@ export function setup(options: EngineOptions = {}) {
   const root = mkdtempSync(join(tmpdir(), "tjorch-engine-"));
   /** A real directory per name, because workspaces must exist. */
   const ws = (name = "ws") => (mkdirSync(join(root, name), { recursive: true }), join(root, name));
-  const create = (goal = "do the thing", extra: Partial<NewTask> = {}) => engine.createTask({ goal, agent: "fake", ...extra, workspace: ws(extra.workspace ?? "ws") }, jo);
+  const create = (goal = "do the thing", { workspace = "ws", ...extra }: Partial<NewTask> & { workspace?: string } = {}) => engine.createTask({ goal, agent: "fake", context: { ref: ws(workspace) }, ...extra }, jo);
   /** Opens a turn the way the dispatcher does; `native` gives the session an id, as a real adapter would. */
   const claim = (taskId: number, native: string | null = "native-1"): ClaimedTurn => {
-    const claimed = engine.claim(taskId, { adapter: "fake", cwd: engine.getTask(taskId).workspace });
+    const claimed = engine.claim(taskId, { adapter: "fake", cwd: engine.getTask(taskId).context.ref });
     if (!claimed) throw new Error(`task ${taskId} could not be claimed`);
     if (native !== null && claimed.turn.mode === "fresh") engine.noteProgress(claimed.turn.id, { nativeId: `${native}-${claimed.session.id}`, usage: null });
     return claimed;

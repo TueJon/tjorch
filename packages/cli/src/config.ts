@@ -41,15 +41,13 @@ waitHours = 24             # deadline of a wait that names none
 personWaitHours = 168      # an unanswered question goes back to the agent, and other things that wait for you are brought up again, after this long
 # person = "jo"            # who you are in the records; default: your user name on this machine
 defaultAgent = "claude"
-directories = []           # directories listed as workspaces; any existing directory works without being listed
+directories = []           # directories listed as contexts; any existing directory works without being listed
 checkIntervalSeconds = 30  # how often a condition tasks wait on is checked, unless its plugin says otherwise
 passEnv = []               # environment variables of the server that agents get besides PATH, HOME and the like, e.g. ["ANTHROPIC_API_KEY"]
 publicUrls = []            # addresses under which a proxy or tunnel makes the server reachable, e.g. ["https://tjorch.example.com"]
 plugins = []               # npm packages or paths (relative to this directory) of tjorch plugins
 
-# Turns running at the same time per workspace and per agent account.
-# [limits]
-# perWorkspace = 1
+# Turns running at the same time per agent account.
 # [limits.accounts]
 # claude = 2
 

@@ -57,7 +57,7 @@ async function start() {
   chmodSync(cli, 0o755);
   server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, agents: { fake: { adapter: "claude", command: cli, terminalArgs: ["--fast"] } }, tickMs: 20, run: { killGraceMs: 200 }, log: () => {} });
   const api = new TjorchClient({ url: server.url, token: server.operatorToken });
-  const { task } = await api.createTask({ goal: "fix it", agent: "fake", workspace });
+  const { task } = await api.createTask({ goal: "fix it", agent: "fake", context: { ref: workspace } });
   const engine = server.engine;
   await until(() => !!engine.currentSession(task.id)?.nativeId, "the session to be named");
   const session = engine.currentSession(task.id)!;

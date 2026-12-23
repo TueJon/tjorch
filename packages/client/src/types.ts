@@ -194,15 +194,51 @@ export type Ending =
   | { kind: "stuck"; reason: string }
   | { kind: "done"; result: string };
 
+/**
+ * Where an agent's instructions, skills and tools come from: a directory, or whatever else a plugin
+ * provides, named by `ref`. Several tasks can share a context and run at the same time.
+ */
+export interface ContextRef {
+  /** `directory` unless a plugin provides another. */
+  provider: string;
+  /** For `directory` the absolute path. */
+  ref: string;
+  /** What else the provider understands. */
+  options: Record<string, unknown>;
+}
+
+export type ContextInput = Pick<ContextRef, "ref"> & Partial<ContextRef>;
+
+/** A checkout a task changes. Without a worktree it is locked for the task from its first turn until the task is finished. */
+export interface Write {
+  /** The root of the git checkout, or the directory itself outside of git. In a request: any directory in it; `.` is that of the context. */
+  directory: string;
+  /** Work in a git worktree on a branch of its own instead, so that others can work on the repository as well. */
+  worktree: boolean;
+  /** What the worktree's branch starts from. Default: the parent task's branch, else the default branch. */
+  base: string | null;
+}
+
+export type WriteInput = Pick<Write, "directory"> & Partial<Write>;
+
+/** Where a task really writes. */
+export interface Checkout {
+  checkout: string;
+  /** The checkout itself, or the task's worktree of it. */
+  path: string;
+  /** The worktree's branch; null when the task works in the checkout itself. */
+  branch: string | null;
+  base: string | null;
+}
+
 export interface Task {
   id: number;
   title: string;
   goal: string;
-  /** Id of the workspace provider, `directory` unless a plugin provides another. */
-  provider: string;
-  /** What the provider calls the workspace; for `directory` the absolute path. */
-  workspace: string;
-  workspaceOptions: Record<string, unknown>;
+  /** Where the agent's instructions come from. */
+  context: ContextRef;
+  /** The checkouts the task changes. Empty for a task that only reads: it locks nothing. */
+  writes: Write[];
   agent: string;
   parentId: number | null;
   automationId: number | null;
@@ -331,7 +367,8 @@ export interface Session {
   adapter: string;
   /** The id the agent CLI gave the conversation; null until it reports one. */
   nativeId: string | null;
-  cwd: string;
+  /** Where the agent was started; null when only the context's provider knows. */
+  cwd: string | null;
   /** The person who has taken the session over; null while it is the agent's. */
   heldBy: string | null;
   lastUsedAt: string;
@@ -354,10 +391,10 @@ export interface TaskEvent {
 
 export interface NewTask {
   goal: string;
-  workspace: string;
   agent: string;
-  provider?: string;
-  workspaceOptions?: Record<string, unknown>;
+  context: ContextInput;
+  /** Default: the checkout the context lies in. */
+  writes?: WriteInput[];
   title?: string;
   parentId?: number;
   urgent?: boolean;
@@ -392,8 +429,8 @@ export interface Automation {
   timezone: string | null;
   goal: string;
   agent: string;
-  provider: string;
-  workspace: string;
+  context: ContextRef;
+  writes: Write[];
   /** Program and arguments run first: exit 0 quiet, exit 10 finding, anything else an error. */
   probe: string[] | null;
   /** Why the automation exists. */
@@ -416,8 +453,8 @@ export interface NewAutomation {
   schedule: string;
   goal: string;
   agent: string;
-  workspace: string;
-  provider?: string;
+  context: ContextInput;
+  writes?: WriteInput[];
   timezone?: string | null;
   title?: string;
   probe?: string[] | null;
@@ -444,11 +481,11 @@ export interface AutomationRun {
   cost: { turns: number; tokens: number };
 }
 
-export interface WorkspaceInfo {
+/** A context a person can choose. */
+export interface ContextInfo {
   provider: string;
   ref: string;
   title: string;
-  path: string | null;
 }
 
 export type ErrorCode = "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict";

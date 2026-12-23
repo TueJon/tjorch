@@ -22,7 +22,7 @@ describe("task lifecycle", () => {
     const { engine, create, claim } = setup();
     const task = create();
     claim(task.id);
-    expect(engine.claim(task.id, { adapter: "fake", cwd: task.workspace })).toBeNull();
+    expect(engine.claim(task.id, { adapter: "fake", cwd: task.context.ref })).toBeNull();
   });
 
   it("keeps the first ending: repeating is fine, changing is refused", () => {
@@ -98,9 +98,9 @@ describe("task lifecycle", () => {
     const { engine, ws, root } = setup();
     const real = ws("real");
     symlinkSync(real, join(root, "link"));
-    expect(engine.createTask({ goal: "g", agent: "fake", workspace: join(root, "link") }, jo).workspace).toBe(real);
-    expect(() => engine.createTask({ goal: "g", agent: "fake", workspace: join(root, "nope") }, jo)).toThrow(CommandError);
-    expect(engine.createTask({ goal: "g", agent: "fake", provider: "dock", workspace: "anything" }, jo).workspace).toBe("anything");
+    expect(engine.createTask({ goal: "g", agent: "fake", context: { ref: join(root, "link") } }, jo).context.ref).toBe(real);
+    expect(() => engine.createTask({ goal: "g", agent: "fake", context: { ref: join(root, "nope") } }, jo)).toThrow(CommandError);
+    expect(engine.createTask({ goal: "g", agent: "fake", context: { provider: "dock", ref: "anything" }, writes: [] }, jo).context.ref).toBe("anything");
   });
 
   it("makes a child of the calling turn's task, in the same workspace", () => {
@@ -108,7 +108,7 @@ describe("task lifecycle", () => {
     const parent = create("parent", { urgent: true });
     const c = claim(parent.id);
     const child = engine.createChildTask(c.turn.id, c.token, { goal: "part one" });
-    expect(child).toMatchObject({ parentId: parent.id, workspace: parent.workspace, agent: "fake", urgent: true, createdBy: { kind: "agent", id: String(parent.id) }, person: "jo" });
+    expect(child).toMatchObject({ parentId: parent.id, context: parent.context, writes: parent.writes, agent: "fake", urgent: true, createdBy: { kind: "agent", id: String(parent.id) }, person: "jo" });
     expect(() => engine.createChildTask(c.turn.id, "wrong", { goal: "x" })).toThrow(/wrong turn token/);
   });
 

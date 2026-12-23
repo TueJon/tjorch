@@ -88,7 +88,7 @@ function setup() {
   writeFileSync(join(home, "ci.mjs"), PLUGIN);
   writeFileSync(
     join(home, "config.toml"),
-    `port = 0\nperson = "jo"\nholdSeconds = 0\nmaxParallel = 3\ndefaultAgent = "fake"\nplugins = ["./ci.mjs"]\n[limits]\nperWorkspace = 3\n[agents.fake]\nadapter = "claude"\ncommand = "${join(home, "fake-claude")}"\n[plugin.ci]\ndir = "${home}"\n`,
+    `port = 0\nperson = "jo"\nholdSeconds = 0\nmaxParallel = 3\ndefaultAgent = "fake"\nplugins = ["./ci.mjs"]\n[agents.fake]\nadapter = "claude"\ncommand = "${join(home, "fake-claude")}"\n[plugin.ci]\ndir = "${home}"\n`,
   );
   const env = { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "", TJORCH_TURN: "", TJORCH_TOKEN: "" };
   const tjorch = async (...args: string[]) => (await run(bin, args, { cwd: workspace, env })).stdout;
@@ -128,8 +128,8 @@ async function slice(killServerInTheMiddle: boolean) {
   writeFileSync(join(s.home, "ci-12"), "success\n");
 
   // 3. Woken with the evidence, the agent asks. Two other tasks ask too; all three are answered in one batch.
-  await s.tjorch("task", "new", "QUICK QUESTION one");
-  await s.tjorch("task", "new", "QUICK QUESTION two");
+  await s.tjorch("task", "new", "QUICK QUESTION one", "--read-only");
+  await s.tjorch("task", "new", "QUICK QUESTION two", "--read-only");
   await until(async () => (await api.decisions()).decisions.length === 3, "three open decisions");
   const listed = await s.tjorch("decision", "list");
   expect(listed).toContain("CI is green. Merge PR 12?");

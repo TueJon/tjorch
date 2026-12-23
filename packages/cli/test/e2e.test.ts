@@ -131,7 +131,7 @@ describe("tjorch end to end", () => {
 
   it("lets a parent create children and resumes it when they are done", async () => {
     await start();
-    await tjorch("task", "new", "PARENT job", "--agent", "fake", "--workspace", workspace);
+    await tjorch("task", "new", "PARENT job", "--agent", "fake", "--context", workspace);
     await until(() => state(1) === "done", "parent done");
     const children = server.engine.listTasks({ parentId: 1 });
     expect(children.map((c) => c.state)).toEqual(["done", "done"]);

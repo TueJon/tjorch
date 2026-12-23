@@ -1,6 +1,7 @@
 import { adapterOf, type AgentAdapter, type AgentConfig } from "./adapters/index.js";
 import { renderBrief } from "./brief.js";
-import type { Argv, WorkspaceProvider } from "@tjorch/plugin-api";
+import type { Argv, ContextProvider } from "@tjorch/plugin-api";
+import { startDirectory, type Checkouts } from "./checkouts.js";
 import type { ClaimedTurn, Engine } from "./engine.js";
 import { turnOutputFile, type OutputHub } from "./output.js";
 import { agentEnvironment } from "./environment.js";
@@ -12,14 +13,13 @@ import { within } from "./patience.js";
 export interface Limits {
   /** Turns that may run at the same time per agent account. Accounts not named have no limit of their own. */
   accounts?: Record<string, number>;
-  /** Turns that may run at the same time in one workspace (one lease key). Default 1. */
-  perWorkspace?: number;
 }
 
 export interface DispatcherOptions {
   agents: Record<string, AgentConfig>;
   /** Looked up at every start, so providers that plugins register later are found. */
-  providers: WorkspaceProvider[];
+  contexts: ContextProvider[];
+  checkouts: Checkouts;
   /** How many turns may run at the same time. Default 2. */
   maxParallel?: number;
   limits?: Limits;
@@ -33,7 +33,7 @@ export interface DispatcherOptions {
   hub?: OutputHub;
   tickMs?: number;
   killGraceMs?: number;
-  /** How long a workspace provider may take to answer. Default 60 seconds. */
+  /** How long a context provider, or git, may take to answer. Default 60 seconds. */
   providerTimeoutMs?: number;
   /** Called on every tick before tasks are started: checks, automations. */
   onTick?: () => void;
@@ -42,7 +42,6 @@ export interface DispatcherOptions {
 
 interface Slot {
   account: string;
-  lockKey: string | null;
   run?: RunningTurn;
   started: Promise<void>;
 }
@@ -104,16 +103,16 @@ export class Dispatcher {
         // A task that cannot start goes to a person and leaves the queue; it never blocks the tasks behind it.
         const config = this.options.agents[task.agent];
         const adapter = config ? adapterOf(config) : null;
-        const provider = this.provider(task.provider);
+        const provider = this.provider(task.context.provider);
         if (!config || !adapter) this.engine.failStart(task.id, config ? `agent "${task.agent}" names an unknown adapter "${config.adapter}"` : `no agent named "${task.agent}" is configured`);
-        else if (!provider) this.engine.failStart(task.id, `no workspace provider named "${task.provider}" is available`);
+        else if (!provider) this.engine.failStart(task.id, `no plugin provides contexts of the kind "${task.context.provider}"`);
         else {
           const account = config.account ?? task.agent;
-          const lease = this.engine.getLease(task.id);
           if (this.count((s) => s.account === account) >= (this.options.limits?.accounts?.[account] ?? Infinity)) continue;
-          if (lease && this.workspaceFull(lease.lockKey)) continue;
+          // Asked in the order of the queue, so whoever came first gets the checkout first.
+          if (!this.engine.lockCheckouts(task)) continue;
           // The slot is taken here, before anything asynchronous, so no other tick can start the task as well.
-          const slot: Slot = { account, lockKey: lease?.lockKey ?? null, started: Promise.resolve() };
+          const slot: Slot = { account, started: Promise.resolve() };
           this.slots.set(task.id, slot);
           slot.started = this.begin(task, slot, config, adapter, provider);
         }
@@ -123,36 +122,30 @@ export class Dispatcher {
     }
   }
 
-  private provider(id: string): WorkspaceProvider | undefined {
-    return this.options.providers.find((p) => p.id === id);
+  private provider(id: string): ContextProvider | undefined {
+    return this.options.contexts.find((c) => c.id === id);
   }
 
   private count(match: (slot: Slot) => boolean): number {
     return [...this.slots.values()].filter(match).length;
   }
 
-  /** A person working in a taken-over session occupies the workspace like a turn does. */
-  private workspaceFull(lockKey: string, self?: Slot): boolean {
-    const people = this.engine.takenOverLocks().filter((key) => key === lockKey).length;
-    return this.count((s) => s !== self && s.lockKey === lockKey) + people >= (this.options.limits?.perWorkspace ?? 1);
+  /** Where the agent of a task starts, with the task's worktrees there. */
+  private async place(task: Task, provider: ContextProvider): Promise<string | null> {
+    const { directory } = await this.ask(provider, "open", provider.open(task.context));
+    await within(this.options.checkouts.prepare(task), this.options.providerTimeoutMs ?? 60_000, "git");
+    return startDirectory(directory, this.options.checkouts.of(task));
   }
 
-  private async begin(task: Task, slot: Slot, config: AgentConfig, adapter: AgentAdapter, provider: WorkspaceProvider): Promise<void> {
+  private async begin(task: Task, slot: Slot, config: AgentConfig, adapter: AgentAdapter, provider: ContextProvider): Promise<void> {
     let claim: ClaimedTurn | null = null;
     try {
-      let lease = this.engine.getLease(task.id);
-      if (!lease) {
-        lease = await this.ask(provider, "acquire", provider.acquire(task.workspace, task));
-        this.engine.setLease(task.id, lease);
-        // Only now is it known where the task runs. If that place is taken, it waits for a later tick.
-        if (this.workspaceFull(lease.lockKey, slot)) return void this.slots.delete(task.id);
-        slot.lockKey = lease.lockKey;
-      }
-      claim = this.engine.claim(task.id, { adapter: adapter.id, cwd: lease.cwd });
+      const cwd = await this.place(task, provider);
+      claim = this.engine.claim(task.id, { adapter: adapter.id, cwd });
       if (!claim) return void this.slots.delete(task.id);
       const resume = claim.turn.mode === "resume" ? claim.session.nativeId : null;
-      const headless = adapter.headless(config, renderBrief(this.engine.briefData(claim.turn.id)), resume);
-      const argv = await this.ask(provider, "command", provider.command(lease, { agent: adapter.id, command: config.command, args: headless.args, mode: "headless", taskId: task.id, sessionId: claim.session.id }));
+      const headless = adapter.headless(config, renderBrief(this.engine.briefData(claim.turn.id), this.options.checkouts.of(task)), resume);
+      const argv = await this.ask(provider, "command", provider.command(cwd, { agent: adapter.id, command: config.command, args: headless.args, mode: "headless", context: task.context, taskId: task.id, sessionId: claim.session.id }));
       // A stop or take-over that came while the command was being prepared found no process to stop.
       // The turn is settled here, without ever starting the agent.
       if (this.stopping || this.engine.getTurn(claim.turn.id).stopRequested) {
@@ -184,21 +177,19 @@ export class Dispatcher {
   }
 
   /** Waits for a provider's answer, for a limited time: one that hangs must not keep every other task from starting. */
-  private ask<T>(provider: WorkspaceProvider, what: string, answer: Promise<T>): Promise<T> {
-    return within(answer, this.options.providerTimeoutMs ?? 60_000, `the workspace provider "${provider.id}" (${what})`);
+  private ask<T>(provider: ContextProvider, what: string, answer: Promise<T>): Promise<T> {
+    return within(answer, this.options.providerTimeoutMs ?? 60_000, `the context provider "${provider.id}" (${what})`);
   }
 
-  /** Gives the workspace of a finished task back to its provider. */
+  /** Takes the worktrees of a finished task back. */
   private async release(taskId: number): Promise<void> {
-    const lease = this.engine.getLease(taskId);
-    const provider = this.provider(this.engine.getTask(taskId).provider);
-    if (!lease || !provider || this.releasing.has(taskId)) return;
+    const task = this.engine.getTask(taskId);
+    if (this.releasing.has(taskId)) return;
     this.releasing.add(taskId);
     try {
-      await this.ask(provider, "release", provider.release(lease));
-      this.engine.setLease(taskId, null);
+      await within(this.options.checkouts.release(task), this.options.providerTimeoutMs ?? 60_000, "git");
     } catch (err) {
-      this.options.log?.(`workspace of task ${taskId} was not released: ${err instanceof Error ? err.message.trim() : err}`);
+      this.options.log?.(`the worktrees of task ${taskId} stay: ${err instanceof Error ? err.message.trim() : err}`);
     } finally {
       this.releasing.delete(taskId);
     }
@@ -213,15 +204,11 @@ export class Dispatcher {
     const session = this.engine.currentSession(taskId);
     const config = this.options.agents[task.agent];
     const adapter = config ? adapterOf(config) : null;
-    const provider = this.provider(task.provider);
+    const provider = this.provider(task.context.provider);
     if (!session?.nativeId || !config || !adapter?.terminal || !provider) throw new Error(`the session of task ${taskId} cannot be opened in a terminal`);
-    let lease = this.engine.getLease(taskId);
-    if (!lease) {
-      // A task that was done and reopened has given its workspace back.
-      lease = await this.ask(provider, "acquire", provider.acquire(task.workspace, task));
-      this.engine.setLease(taskId, lease);
-    }
-    const argv = await this.ask(provider, "command", provider.command(lease, { agent: adapter.id, command: config.command, args: adapter.terminal(config, session.nativeId), mode: "terminal", taskId, sessionId: session.id }));
+    // The person may work where another task holds the lock: they see what they are doing.
+    const cwd = await this.place(task, provider);
+    const argv = await this.ask(provider, "command", provider.command(cwd, { agent: adapter.id, command: config.command, args: adapter.terminal(config, session.nativeId), mode: "terminal", context: task.context, taskId, sessionId: session.id }));
     // A person at the terminal is not a turn: there is no turn token.
     return { ...argv, env: agentEnvironment(this.options, config.env, argv.env, { TJORCH_URL: this.options.url, TJORCH_TASK: String(taskId) }), sessionId: session.id };
   }

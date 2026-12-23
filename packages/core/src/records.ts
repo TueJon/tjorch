@@ -1,4 +1,3 @@
-import type { Lease } from "@tjorch/plugin-api";
 import { rowToDecision, rowToEvent, rowToMessage, rowToSession, rowToTask, rowToTurn, rowToWait, type Row } from "./rows.js";
 import { Store } from "./store.js";
 import { CommandError, type CheckRef, type Decision, type Message, type Session, type Task, type TaskEvent, type TaskState, type Turn, type Wait, type WaitGroup } from "./types.js";
@@ -130,11 +129,6 @@ export class Records extends Store {
   currentSession(taskId: number): Session | null {
     const row = this.one("select * from sessions where task_id = ? order by id desc limit 1", taskId);
     return row ? rowToSession(row) : null;
-  }
-
-  getLease(taskId: number): Lease | null {
-    const { lease } = this.row("tasks", taskId);
-    return lease ? (JSON.parse(lease as string) as Lease) : null;
   }
 
   /** Turns and tokens used by a task and every task created from it. */

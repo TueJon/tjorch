@@ -176,7 +176,7 @@ async function taskView(id) {
     "div",
     null,
     h("h1", null, `#${task.id} ${task.title}`),
-    h("div", { class: "meta" }, badge(task, wait), h("span", null, `agent ${task.agent}`), h("span", null, task.workspace), task.parentId && h("a", { href: `#/task/${task.parentId}` }, `child of #${task.parentId}`), h("span", null, `updated ${ago(task.updatedAt)}`)),
+    h("div", { class: "meta" }, badge(task, wait), h("span", null, `agent ${task.agent}`), h("span", null, task.context.ref), task.parentId && h("a", { href: `#/task/${task.parentId}` }, `child of #${task.parentId}`), h("span", null, `updated ${ago(task.updatedAt)}`)),
     needs,
     task.result && h("div", { class: "panel box" }, h("strong", null, "Result"), h("div", { class: "text" }, task.result)),
     h(
@@ -249,7 +249,7 @@ function turnBlock(turn, latest) {
 async function newTaskView() {
   const { agents, defaultAgent } = await getMeta();
   const goal = h("textarea", { required: true, placeholder: "What should the agent achieve? Be specific about what done looks like." });
-  const workspace = h("input", { required: true, placeholder: "/path/to/the/project", value: localStorage.getItem("tjorch.workspace") ?? "" });
+  const directory = h("input", { required: true, placeholder: "/path/to/the/project", value: localStorage.getItem("tjorch.directory") ?? "" });
   const agent = h("select", null, agents.map((a) => h("option", { value: a, selected: a === defaultAgent }, a)));
   const title = h("input", { placeholder: "Optional — defaults to the first line of the goal" });
   const error = h("div", { class: "error" });
@@ -260,8 +260,8 @@ async function newTaskView() {
       onsubmit: async (e) => {
         e.preventDefault();
         try {
-          const { task } = await api("POST", "/tasks", { goal: goal.value, workspace: workspace.value, agent: agent.value, title: title.value || undefined });
-          localStorage.setItem("tjorch.workspace", workspace.value);
+          const { task } = await api("POST", "/tasks", { goal: goal.value, context: { ref: directory.value }, agent: agent.value, title: title.value || undefined });
+          localStorage.setItem("tjorch.directory", directory.value);
           location.hash = `#/task/${task.id}`;
         } catch (err) {
           error.textContent = err.message;
@@ -271,8 +271,8 @@ async function newTaskView() {
     h("h1", null, "New task"),
     h("label", null, "Goal"),
     goal,
-    h("label", null, "Workspace (directory the agent works in)"),
-    workspace,
+    h("label", null, "Directory the agent works in"),
+    directory,
     h("label", null, "Agent"),
     agent,
     h("label", null, "Title"),
@@ -290,7 +290,7 @@ async function automationsView() {
   };
   const goal = h("textarea", { required: true, placeholder: "What should the agent do each time?" });
   const schedule = h("input", { required: true, placeholder: "0 7 * * 1-5   (minute hour day month weekday)" });
-  const workspace = h("input", { required: true, placeholder: "/path/to/the/project", value: localStorage.getItem("tjorch.workspace") ?? "" });
+  const directory = h("input", { required: true, placeholder: "/path/to/the/project", value: localStorage.getItem("tjorch.directory") ?? "" });
   const agent = h("select", null, agents.map((a) => h("option", { value: a, selected: a === defaultAgent }, a)));
   const error = h("div", { class: "error" });
   return h(
@@ -325,7 +325,7 @@ async function automationsView() {
         onsubmit: async (e) => {
           e.preventDefault();
           try {
-            await api("POST", "/automations", { goal: goal.value, schedule: schedule.value, workspace: workspace.value, agent: agent.value });
+            await api("POST", "/automations", { goal: goal.value, schedule: schedule.value, context: { ref: directory.value }, agent: agent.value });
             render();
           } catch (err) {
             error.textContent = err.message;
@@ -336,8 +336,8 @@ async function automationsView() {
       goal,
       h("label", null, "Schedule (cron, server local time)"),
       schedule,
-      h("label", null, "Workspace"),
-      workspace,
+      h("label", null, "Directory"),
+      directory,
       h("label", null, "Agent"),
       agent,
       error,

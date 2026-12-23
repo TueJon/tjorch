@@ -1,105 +1,103 @@
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { TjorchClient } from "@tjorch/client";
-import { readEntries } from "@tjorch/core";
-import { serve } from "@tjorch/server";
-import type { PluginApi, Task, WorkspaceProvider } from "@tjorch/plugin-api";
-import plugin, { agentdockProvider, parseDockTree } from "../src/index.js";
+import type { CommandRequest, ContextRef } from "@tjorch/plugin-api";
+import { serve, type Running } from "@tjorch/server";
+import { agentdockProvider } from "../src/index.js";
 
-const TREE = `root         ~/root-dock  inherit=none  (Personal dock)
-├── work         /srv/checkouts/work  inherit=none  attach=full  (Work bench (shared))
-│   └── client-a     /srv/checkouts/client-a  inherit=rules
-└── lab          ~/lab  inherit=none  (Lab)
-`;
-
-/** A stand-in for the agentdock CLI that answers `dock tree`. */
-function fakeDock(output = TREE): string {
-  const dir = mkdtempSync(join(tmpdir(), "tjorch-dock-"));
-  const file = join(dir, "dock");
-  writeFileSync(file, `#!/bin/sh\n[ "$1" = tree ] || { echo "unexpected: $*" >&2; exit 2; }\ncat <<'TREE'\n${output}TREE\n`);
-  chmodSync(file, 0o755);
-  return file;
-}
-
-const task = { id: 7 } as Task;
-const request = { agent: "claude", command: "claude", args: ["-p", "--resume", "abc"], taskId: 7, sessionId: 3 };
+const context = (ref: string, options: Record<string, unknown> = {}): ContextRef => ({ provider: "agentdock", ref, options });
+const request = (extra: Partial<CommandRequest> = {}): CommandRequest => ({ agent: "claude", command: "claude", args: ["-p", "--resume", "abc"], mode: "headless", context: context("work"), taskId: 7, sessionId: 3, ...extra });
 
 describe("agentdock provider", () => {
-  it("reads the dock tree", () => {
-    expect(parseDockTree(TREE)).toEqual([
-      { id: "root", path: join(homedir(), "root-dock"), title: "Personal dock" },
-      { id: "work", path: "/srv/checkouts/work", title: "Work bench (shared)" },
-      { id: "client-a", path: "/srv/checkouts/client-a", title: "client-a" },
-      { id: "lab", path: join(homedir(), "lab"), title: "Lab" },
-    ]);
-    expect(parseDockTree("usage: dock [-h]\n\nno docks registered\n")).toEqual([]);
-  });
+  const provider = agentdockProvider({ dock: "dock", docks: ["work", "lab"] });
 
-  it("lists docks as workspaces and leases a dock's checkout", async () => {
-    const provider = agentdockProvider({ dock: fakeDock() });
-    expect((await provider.list("jo")).map((w) => `${w.provider}:${w.ref} ${w.path}`)).toContain("agentdock:work /srv/checkouts/work");
-    expect(await provider.acquire("work", task)).toEqual({ cwd: "/srv/checkouts/work", lockKey: "/srv/checkouts/work", data: { dock: "work" } });
-    await expect(provider.acquire("nope", task)).rejects.toThrow(/knows no dock "nope"/);
-  });
-
-  it("starts the agent itself, never a wrapper around it, for turns and terminals alike", async () => {
-    const provider = agentdockProvider({ dock: fakeDock() });
-    const lease = await provider.acquire("work", task);
-    expect(await provider.command(lease, { ...request, mode: "headless" })).toEqual({
-      command: "claude",
-      args: ["-p", "--resume", "abc"],
-      cwd: "/srv/checkouts/work",
+  it("starts agents through `dock run`, turns and terminals alike, so that the dock's own rules apply", async () => {
+    expect(await provider.command(null, request())).toEqual({
+      command: "dock",
+      args: ["run", "work", "--agent", "claude", "--", "-p", "--resume", "abc"],
+      cwd: homedir(),
       env: { AGENTDOCK_SESSION_ID: "tjorch-3", AGENTDOCK_TIME_DISABLED: "1" },
     });
-    expect(await provider.command(lease, { ...request, mode: "terminal" })).toMatchObject({ command: "claude", cwd: "/srv/checkouts/work", env: { AGENTDOCK_SESSION_ID: "tjorch-3" } });
+    // A person at the terminal is working time; an unattended turn is not.
+    expect((await provider.command(null, request({ mode: "terminal" }))).env).toEqual({ AGENTDOCK_SESSION_ID: "tjorch-3" });
   });
 
-  it("fails with agentdock's own message when the CLI is missing", async () => {
-    await expect(agentdockProvider({ dock: "/nonexistent/dock" }).list("jo")).rejects.toThrow(/ENOENT/);
+  it("attaches docks and composes their MCP servers", async () => {
+    const args = async (options: object) => (await provider.command(null, request({ context: context("work", { ...options }) }))).args.slice(0, -6);
+    expect(await args({ with: ["lab", "ref"] })).toEqual(["run", "work", "--with", "lab", "--with", "ref", "--with-mcp"]);
+    expect(await args({ with: ["lab"], mcp: false })).toEqual(["run", "work", "--with", "lab"]);
+    await expect(args({ with: "lab" })).rejects.toThrow(/must be a list of dock ids/);
   });
 
-  it("registers itself as a workspace provider through the plugin API", async () => {
-    const registered: WorkspaceProvider[] = [];
-    await plugin.register({ config: { dock: fakeDock() }, workspaces: { register: (p: WorkspaceProvider) => registered.push(p) } } as unknown as PluginApi);
-    expect(registered.map((p) => p.id)).toEqual(["agentdock"]);
-    expect(await registered[0]!.list("jo")).toHaveLength(4);
+  it("refuses to attach docks to an agent agentdock would silently start without them", async () => {
+    await expect(provider.command(null, request({ command: "/opt/claude/bin/claude", context: context("work", { with: ["lab"] }) }))).rejects.toThrow(/only to the commands claude and codex/);
   });
 
-  it("runs a task in a dock through the real server, and opens its terminal there", async () => {
-    const home = mkdtempSync(join(tmpdir(), "tjorch-dock-home-"));
-    const checkout = mkdtempSync(join(tmpdir(), "tjorch-dock-checkout-"));
-    const cli = join(home, "fake-cli");
-    // Headless it names its session and reports where it runs; for a person it would be opened with --resume.
-    writeFileSync(cli, `#!/bin/sh\ncat >/dev/null\nprintf '{"type":"system","subtype":"init","session_id":"s1"}\\n'\necho "in $PWD as $AGENTDOCK_SESSION_ID time-off=$AGENTDOCK_TIME_DISABLED"\n`);
-    chmodSync(cli, 0o755);
-    const server = await serve({
-      dataDir: home,
-      port: 0,
-      agents: { fake: { adapter: "claude", command: cli } },
-      plugins: [resolve(dirname(fileURLToPath(import.meta.url)), "../dist/index.js")],
-      plugin: { agentdock: { dock: fakeDock(`work         ${checkout}  inherit=none  (Work)\n`) } },
-      tickMs: 20,
-      log: () => {},
-    });
-    try {
-      const api = new TjorchClient({ url: server.url, token: server.operatorToken });
-      expect((await api.status()).providers).toEqual(["directory", "agentdock"]);
-      expect((await api.workspaces()).workspaces).toEqual([{ provider: "agentdock", ref: "work", title: "Work", path: checkout }]);
-      const { task } = await api.createTask({ goal: "g", agent: "fake", provider: "agentdock", workspace: "work" });
-      const deadline = Date.now() + 8000;
-      while ((await api.task(task.id)).turns[0]?.endedAt == null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 30));
-      const detail = await api.task(task.id);
-      expect(detail.turns[0]).toMatchObject({ exit: "ok" });
-      expect(readEntries(home, detail.turns[0]!.id).map((e) => ("text" in e ? e.text : ""))).toContain(`in ${checkout} as tjorch-${detail.turns[0]!.sessionId} time-off=1`);
-      // The terminal of the session goes through the same provider.
-      const current = (await api.task(task.id)).session!;
-      expect(await (server as unknown as { terminals: { options: { command(id: number): Promise<unknown> } } }).terminals.options.command(task.id)).toMatchObject({ command: cli, args: ["--resume", "s1"], cwd: checkout, env: { AGENTDOCK_SESSION_ID: `tjorch-${current.id}` } });
-    } finally {
-      await server.close();
+  it("offers the configured docks", async () => {
+    expect(await provider.list("jo")).toEqual([{ provider: "agentdock", ref: "work", title: "work" }, { provider: "agentdock", ref: "lab", title: "lab" }]);
+  });
+});
+
+/** The installed agentdock, if there is one. These tests give it a registry and a state directory of their own. */
+const installed = (() => {
+  try {
+    return execFileSync("dock", ["version"], { encoding: "utf8", env: { ...process.env, AGENTDOCK_DISABLE: "" } }).startsWith("agentdock");
+  } catch {
+    return false;
+  }
+})();
+
+describe.skipIf(!installed)("with the real agentdock", () => {
+  let server: Running | undefined;
+  const saved = { ...process.env };
+  afterEach(async () => {
+    await server?.close();
+    server = undefined;
+    process.env = { ...saved };
+  });
+
+  /** Two docks, one of them in a path with a space, and an agent called `claude` that says how it was started. */
+  function docks() {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "tjorch-agentdock-")));
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "claude"), `#!/bin/sh\ncat >/dev/null\nprintf '{"type":"system","subtype":"init","session_id":"s1"}\\n'\necho "in $PWD as $AGENTDOCK_SESSION_ID: $*"\n`, { mode: 0o755 });
+    Object.assign(process.env, { PATH: `${bin}:${process.env.PATH}`, AGENTDOCK_REGISTRY: join(root, "registry.json"), AGENTDOCK_STATE_DIR: join(root, "state"), AGENTDOCK_DISABLE: "" });
+    delete process.env.AGENTDOCK_SESSION_ID;
+    const paths = { work: join(root, "work bench"), lab: join(root, "lab") };
+    for (const [id, path] of Object.entries(paths)) {
+      mkdirSync(path);
+      execFileSync("git", ["init", "-q"], { cwd: path });
+      execFileSync("dock", ["init", "--id", id, "--dir", path], { stdio: "pipe" });
+      execFileSync("dock", ["link", id, path, "--attach", "full"], { stdio: "pipe" });
     }
+    writeFileSync(join(paths.lab, ".mcp.json"), JSON.stringify({ mcpServers: { search: { command: "search-server" } } }));
+    return { root, paths };
+  }
+
+  it("knows which docks there are, and passes on why one cannot be used", async () => {
+    docks();
+    const provider = agentdockProvider();
+    expect(await provider.open(context("work", { with: ["lab"] }))).toEqual({ directory: null });
+    await expect(provider.open(context("nope"))).rejects.toThrow(/unknown dock 'nope'/);
+  });
+
+  it("runs a task in a dock whose path has a space, with an attached dock and its MCP server", async () => {
+    const { root, paths } = docks();
+    writeFileSync(join(root, "agentdock.mjs"), `export { default } from ${JSON.stringify(join(import.meta.dirname, "../dist/index.js"))};`);
+    server = await serve({ dataDir: root, port: 0, agents: { claude: { adapter: "claude", command: "claude" } }, passEnv: ["AGENTDOCK_*"], plugins: ["./agentdock.mjs"], plugin: { agentdock: { docks: ["work"] } }, tickMs: 20, log: () => {} });
+    const api = new TjorchClient({ url: server.url, token: server.operatorToken });
+    expect((await api.status()).contexts).toEqual(["directory", "agentdock"]);
+    const { task } = await api.createTask({ goal: "g", agent: "claude", context: { provider: "agentdock", ref: "work", options: { with: ["lab"] } }, writes: [] });
+    const deadline = Date.now() + 15_000;
+    while (server.engine.listTurns(task.id)[0]?.endedAt == null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 30));
+    const turn = server.engine.listTurns(task.id)[0]!;
+    expect(turn).toMatchObject({ exit: "ok" });
+    const said = (await api.output(turn.id)).entries.map((e) => ("text" in e ? e.text : "")).join("\n");
+    expect(said).toContain(`in ${paths.work} as tjorch-${turn.sessionId}: --add-dir ${paths.lab} --mcp-config `);
+    expect(said).toContain("-p --output-format stream-json --verbose");
   });
 });

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { API_PREFIX, type Actor, type StatusResponse, type TaskDetail } from "@tjorch/client";
-import { CommandError, adapterOf, readEntries, type AgentConfig, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type TaskEvent, type WorkspaceProvider } from "@tjorch/core";
+import { CommandError, adapterOf, readEntries, type AgentConfig, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type TaskEvent, type ContextProvider } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import type { Authentication } from "./identity.js";
 
@@ -15,7 +15,7 @@ export interface ApiOptions {
   /** Ends the terminal of a session, if one runs. */
   terminals: { end(sessionId: number): Promise<void> };
   hub: OutputHub;
-  providers: () => WorkspaceProvider[];
+  contexts: () => ContextProvider[];
   dataDir: string;
   authentication: Authentication;
   allowed: AllowedHosts;
@@ -110,7 +110,7 @@ export function createApi(options: ApiOptions): Server {
     activeTurns: options.dispatcher().activeTurns,
     agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", account: config.account ?? name, takeOver: !!adapterOf(config)?.terminal })),
     defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
-    providers: options.providers().map((p) => p.id),
+    contexts: options.contexts().map((c) => c.id),
     checks: options.checks.names(),
     plugins: options.plugins(),
   }));
@@ -122,8 +122,8 @@ export function createApi(options: ApiOptions): Server {
     return { tasks: tasks.map((t) => ({ ...t, wait: t.state === "waiting" ? engine.activeWait(t.id) : null })) };
   });
   route("POST", "/tasks", ({ body, by }) => {
-    const provider = body.provider ?? "directory";
-    if (!options.providers().some((p) => p.id === provider)) throw new CommandError("invalid_input", `no workspace provider named "${provider}"; available: ${options.providers().map((p) => p.id).join(", ")}`);
+    const provider = body.context?.provider ?? "directory";
+    if (!options.contexts().some((c) => c.id === provider)) throw new CommandError("invalid_input", `no plugin provides contexts of the kind "${provider}"; available: ${options.contexts().map((c) => c.id).join(", ")}`);
     if (!options.agents[body.agent]) throw new CommandError("invalid_input", `no agent named "${body.agent}"; configured: ${Object.keys(options.agents).join(", ") || "none"}`);
     return detail(engine.createTask({ ...body, automationId: undefined }, by).id);
   });
@@ -195,9 +195,9 @@ export function createApi(options: ApiOptions): Server {
     { external: true },
   );
 
-  route("GET", "/workspaces", async ({ by }) => {
-    const results = await Promise.all(options.providers().map((p) => p.list(by.id).then((list) => ({ list }), (err: Error) => ({ error: { provider: p.id, error: err.message } }))));
-    return { workspaces: results.flatMap((r) => ("list" in r ? r.list : [])), errors: results.flatMap((r) => ("error" in r ? [r.error] : [])) };
+  route("GET", "/contexts", async ({ by }) => {
+    const results = await Promise.all(options.contexts().map((p) => p.list(by.id).then((list) => ({ list }), (err: Error) => ({ error: { provider: p.id, error: err.message } }))));
+    return { contexts: results.flatMap((r) => ("list" in r ? r.list : [])), errors: results.flatMap((r) => ("error" in r ? [r.error] : [])) };
   });
 
   // ---- automations

@@ -10,7 +10,7 @@ import type { Authentication } from "./identity.js";
 
 export interface TerminalsOptions {
   engine: Engine;
-  /** The command line that opens a task's session for a person; comes from the adapter and the workspace provider. */
+  /** The command line that opens a task's session for a person; comes from the adapter and the context provider. */
   command: (taskId: number) => Promise<Argv>;
   /** Output kept for clients that connect later. Default 256 KB. */
   replayBytes?: number;

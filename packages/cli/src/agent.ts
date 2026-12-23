@@ -1,6 +1,5 @@
-import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { EndTurn, RiskLevel } from "@tjorch/client";
+import type { EndTurn, NewTask, RiskLevel } from "@tjorch/client";
 import { client, inTurn, needId, needText, out, parseTime, readArgs, UsageError } from "./context.js";
 
 export const TURN_HELP = `Inside a turn. End it with exactly one of these; the first one counts. All but \`done\` also need
@@ -20,7 +19,8 @@ export const TURN_HELP = `Inside a turn. End it with exactly one of these; the f
 
 While you work:
   tjorch turn checkpoint "<state and next steps>"   saves your notes; does not end the turn
-  tjorch task new "<goal>" [--title <text>] [--agent <name>] [--urgent]   creates a child task
+  tjorch task new "<goal>" [--title <text>] [--agent <name>] [--urgent] [--read-only | --writes <dir> … [--worktree]]
+                                                    creates a child task; it writes where you do unless you say otherwise
 
 Times are ISO 8601 (2026-01-31T09:00:00Z) or from now (+30m, +2h, +1d).
 `;
@@ -104,8 +104,8 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
 }
 
 /** `tjorch task new` inside a turn creates a child of the turn's task. */
-export async function childTask(goal: string | undefined, values: { agent?: string; workspace?: string; title?: string; urgent?: boolean }): Promise<number> {
-  const { task } = await client().turn(inTurn()!).createTask({ goal: needText(goal, "a goal"), agent: values.agent, workspace: values.workspace ? resolve(values.workspace) : undefined, title: values.title, urgent: values.urgent });
+export async function childTask(goal: string | undefined, input: Pick<Partial<NewTask>, "agent" | "title" | "urgent" | "context" | "writes">): Promise<number> {
+  const { task } = await client().turn(inTurn()!).createTask({ goal: needText(goal, "a goal"), ...input });
   out(`task ${task.id} created as a child of task ${task.parentId}: ${task.title}`);
   return 0;
 }

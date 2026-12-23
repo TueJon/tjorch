@@ -15,6 +15,7 @@ import type {
   AnswerResult,
   Automation,
   AutomationRun,
+  ContextInfo,
   Decision,
   DecisionInput,
   EndTurn,
@@ -31,7 +32,6 @@ import type {
   Turn,
   Wait,
   WaitGroup,
-  WorkspaceInfo,
 } from "./types.js";
 
 export const API_VERSION = 1;
@@ -48,7 +48,8 @@ export interface StatusResponse {
   activeTurns: number;
   agents: Array<{ name: string; adapter: string; account: string; takeOver: boolean }>;
   defaultAgent: string | null;
-  providers: string[];
+  /** Kinds of contexts, `directory` and what plugins provide. */
+  contexts: string[];
   /** Conditions a task can wait on, as `<plugin>:<name>`. */
   checks: string[];
   plugins: string[];
@@ -138,9 +139,9 @@ export interface HandBackRequest {
   note: string;
 }
 
-/** GET /workspaces */
-export interface WorkspacesResponse {
-  workspaces: WorkspaceInfo[];
+/** GET /contexts */
+export interface ContextsResponse {
+  contexts: ContextInfo[];
   /** Providers that could not be asked, with the reason. */
   errors: Array<{ provider: string; error: string }>;
 }
@@ -194,7 +195,7 @@ export interface TurnAuth {
 }
 export type TurnEndRequest = TurnAuth & { ending: EndTurn };
 export type TurnCheckpointRequest = TurnAuth & { notes: string };
-export type TurnTaskRequest = TurnAuth & { task: Partial<Pick<NewTask, "goal" | "title" | "agent" | "workspace" | "provider" | "workspaceOptions" | "urgent">> };
+export type TurnTaskRequest = TurnAuth & { task: Partial<Pick<NewTask, "goal" | "title" | "agent" | "context" | "writes" | "urgent">> };
 
 /**
  * GET /sessions/:id/terminal (WebSocket, subprotocol `tjorch-terminal`, and `token.<operator token>` for the operator).

@@ -16,7 +16,7 @@ export interface EnvironmentOptions {
 
 /**
  * The environment of a turn and of a terminal: what is passed on, then the agent's configuration,
- * the workspace provider's additions and the identity, each over the one before.
+ * the context provider's additions and the identity, each over the one before.
  */
 export function agentEnvironment(options: EnvironmentOptions, ...layers: Array<Record<string, string> | undefined>): Record<string, string> {
   const names = [...PASSED, ...(options.passEnv ?? [])];

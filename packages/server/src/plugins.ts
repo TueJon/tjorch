@@ -1,13 +1,13 @@
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { person, service, TJORCH, within, type Checks, type Engine } from "@tjorch/core";
-import { PLUGIN_API_VERSION, type Actor, type PluginApi, type TaskCommands, type TaskEvent, type TjorchPlugin, type WorkspaceProvider } from "@tjorch/plugin-api";
+import { PLUGIN_API_VERSION, type Actor, type PluginApi, type TaskCommands, type TaskEvent, type TjorchPlugin, type ContextProvider } from "@tjorch/plugin-api";
 import type { Authentication } from "./identity.js";
 
 export interface PluginHost {
   names: string[];
-  /** Workspace providers the plugins registered. */
-  providers: WorkspaceProvider[];
+  /** Kinds of contexts the plugins registered. */
+  contexts: ContextProvider[];
   /** Resolves when every plugin has caught up with the events committed so far. */
   idle(): Promise<void>;
   close(): void;
@@ -55,7 +55,7 @@ export async function loadPlugins(options: {
   const retries = new Set<NodeJS.Timeout>();
   let closed = false;
   const names: string[] = [];
-  const providers: WorkspaceProvider[] = [];
+  const contexts: ContextProvider[] = [];
 
   for (const specifier of options.specifiers) {
     const target = specifier.startsWith(".") || isAbsolute(specifier) ? pathToFileURL(resolve(options.baseDir, specifier)).href : specifier;
@@ -76,10 +76,10 @@ export async function loadPlugins(options: {
         register: (name, check) => options.checks.register(`${plugin.name}:${name}`, check),
         signal: (name, args, result) => options.checks.signal(`${plugin.name}:${name}`, args, result),
       },
-      workspaces: {
+      contexts: {
         register: (provider) => {
-          if (provider.id === "directory" || providers.some((p) => p.id === provider.id)) throw new Error(`a workspace provider named "${provider.id}" already exists`);
-          providers.push(provider);
+          if (provider.id === "directory" || contexts.some((p) => p.id === provider.id)) throw new Error(`a context provider named "${provider.id}" already exists`);
+          contexts.push(provider);
         },
       },
       tasks: commands(engine, self),
@@ -132,7 +132,7 @@ export async function loadPlugins(options: {
   pumpAll();
   return {
     names,
-    providers,
+    contexts,
     idle: () => Promise.all(pumps.map((pump) => pump())).then(() => undefined),
     close: () => {
       closed = true;

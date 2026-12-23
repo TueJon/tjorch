@@ -12,10 +12,14 @@ const HELP = `tjorch — run coding agents on tasks
 
   tjorch serve                                   start the server (API, dispatcher, web UI)
   tjorch open                                    print the link to the web UI
-  tjorch status                                  agents, workspace providers, checks, plugins
+  tjorch status                                  agents, kinds of contexts, checks, plugins
 
-  tjorch task new "<goal>" [--agent <name>] [--workspace <dir>] [--worktree] [--title <text>]
-        [--provider <id> --workspace <name>] [--parent <id>] [--urgent] [--turns <n>] [--tokens <n>]
+  tjorch task new "<goal>" [--agent <name>] [--title <text>] [--parent <id>] [--urgent] [--turns <n>] [--tokens <n>]
+        [--context <dir>]                        where its instructions come from; default: this directory
+        [--provider <id> --context <name>]       the same from a plugin
+        [--writes <dir> …] [--worktree [--base <branch>]] [--read-only]
+                                                 the checkouts it changes (default: the context), locked for it until
+                                                 it is finished, or in a git worktree of its own
   tjorch task list [--state queued|running|waiting|done|closed]
   tjorch task show <id>
   tjorch task log <id> [--turn <seq>] [--follow]  output of the latest (or given) turn
@@ -35,15 +39,15 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch decision later <id> […] --until <time> | --for-task <id> | --check <name> [--arg key=value] [--reason <text>]
   tjorch decision now <id> […]                   bring questions back that you put off
   tjorch waits                                   what tasks hang on, and since when
-  tjorch workspaces                              where tasks can run
+  tjorch contexts                                where instructions can come from
   tjorch events [--after <id>] [--follow]        the event log
 
   tjorch session takeover <task id> [--now]      take the agent's session; by default after the running turn
   tjorch session attach <task id>                open the session in this terminal (detach with Ctrl-])
   tjorch session handback <task id> "<note>"     give it back; the note goes into the agent's next brief
 
-  tjorch automation new "<goal>" --schedule "<cron>" [--timezone <zone>] [--agent <name>] [--workspace <dir>]
-        [--title <text>] [--probe <program> --probe <argument> …] [--purpose <text>]
+  tjorch automation new "<goal>" --schedule "<cron>" [--timezone <zone>] [--agent <name>]
+        [--context … --writes … as for a task] [--title <text>] [--probe <program> --probe <argument> …] [--purpose <text>]
         [--scope "<what its tasks may do without asking>"] [--questions <per month>]
   tjorch automation update <id> [the same options, --goal <text>, --no-probe]
   tjorch automation list
@@ -67,7 +71,7 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "automation" && command) return await automationCommand(command, rest);
     if (group === "session" && command) return await sessionCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);
-    if (group && ["waits", "workspaces", "status", "events"].includes(group)) return await overviewCommand(group, argv.slice(1));
+    if (group && ["waits", "contexts", "status", "events"].includes(group)) return await overviewCommand(group, argv.slice(1));
     process.stdout.write(HELP);
     return group === undefined || group === "help" || group === "--help" ? 0 : 2;
   } catch (err) {

@@ -1,14 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import type { Lease } from "@tjorch/plugin-api";
 import { agentOf, describeActor, TJORCH } from "./actors.js";
 import { refillBudget, spentBudget } from "./budgets.js";
+import { canonicalDirectory, normalizeWrites } from "./checkouts.js";
 import { Decisions, normalizeQuestion } from "./decisions.js";
 import { finished, NEEDS_PERSON, Records } from "./records.js";
 import { rowToTask, rowToWait } from "./rows.js";
 import { blank, hash } from "./store.js";
-import { CommandError, type Actor, type CheckEvidence, type CheckRef, type EndTurn, type Ending, type Failure, type Message, type NewTask, type Session, type Task, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause } from "./types.js";
+import { CommandError, type Actor, type CheckEvidence, type CheckRef, type ContextInput, type ContextRef, type EndTurn, type Ending, type Failure, type Message, type NewTask, type Session, type Task, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write, type WriteInput } from "./types.js";
 
 export interface EngineOptions {
   /** The person for whom services and automations work when nobody else is named. Default "operator". */
@@ -104,9 +103,7 @@ export class Engine extends Records {
     if (blank(input.agent)) throw new CommandError("invalid_input", "agent must not be empty");
     return this.tx(() => {
       const parent = input.parentId === undefined ? null : this.getTask(input.parentId);
-      const provider = input.provider ?? "directory";
-      const workspace = provider === "directory" ? canonicalDirectory(input.workspace) : input.workspace;
-      if (blank(workspace)) throw new CommandError("invalid_input", "workspace must not be empty");
+      const { context, writes } = normalizePlace(input);
       const at = this.stamp();
       const title = input.title?.trim() || input.goal.trim().split("\n")[0]!.slice(0, 80);
       const person = input.person?.trim() || parent?.person || (by.kind === "person" ? by.id : this.operator);
@@ -118,10 +115,10 @@ export class Engine extends Records {
       }
       const id = Number(
         this.run(
-          `insert into tasks (title, goal, provider, workspace, workspace_options, agent, person, parent_id, automation_id, state, urgent,
+          `insert into tasks (title, goal, context, writes, agent, person, parent_id, automation_id, state, urgent,
              budget_turns, budget_tokens, created_by, created_at, updated_at, queued_at)
-           values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
-          title, input.goal, provider, workspace, JSON.stringify(input.workspaceOptions ?? {}), input.agent, person,
+           values (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
+          title, input.goal, JSON.stringify(context), JSON.stringify(writes), input.agent, person,
           input.parentId ?? null, input.automationId ?? null, input.urgent ? 1 : 0, turns, tokens, `${by.kind}:${by.id}`, at, at, at,
         ).lastInsertRowid,
       );
@@ -304,7 +301,7 @@ export class Engine extends Records {
    * the queued messages to the turn and takes the task out of the queue, all in one transaction.
    * Returns null when the task is not queued any more or its budget is used up.
    */
-  claim(taskId: number, start: { adapter: string; cwd: string }): ClaimedTurn | null {
+  claim(taskId: number, start: { adapter: string; cwd: string | null }): ClaimedTurn | null {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (task.state !== "queued") return null;
@@ -346,10 +343,12 @@ export class Engine extends Records {
     });
   }
 
-  /** A queued task that cannot start (unknown agent, missing workspace) goes to a person and leaves the queue. */
+  /** A queued task that cannot start (unknown agent, missing context) goes to a person and leaves the queue. */
   failStart(taskId: number, diagnostic: string): void {
     this.tx(() => {
-      if (this.getTask(taskId).state === "queued") this.park(taskId, { kind: "person", reason: `could not start: ${diagnostic}` }, TJORCH);
+      if (this.getTask(taskId).state !== "queued") return;
+      this.park(taskId, { kind: "person", reason: `could not start: ${diagnostic}` }, TJORCH);
+      if (!this.lastTurn(taskId)) this.run("delete from locks where task_id = ?", taskId); // it has changed nothing yet
     });
   }
 
@@ -400,7 +399,7 @@ export class Engine extends Records {
   }
 
   /** Creates a child of the task a running turn belongs to. The only way an agent creates tasks. */
-  createChildTask(turnId: number, token: string, input: Partial<Pick<NewTask, "goal" | "title" | "agent" | "workspace" | "provider" | "workspaceOptions" | "urgent">>): Task {
+  createChildTask(turnId: number, token: string, input: Partial<Pick<NewTask, "goal" | "title" | "agent" | "context" | "writes" | "urgent">>): Task {
     return this.tx(() => {
       const parent = this.getTask(this.authorizeTurn(turnId, token).taskId);
       return this.createTask(
@@ -408,9 +407,9 @@ export class Engine extends Records {
           goal: input.goal ?? "",
           title: input.title,
           agent: input.agent ?? parent.agent,
-          provider: input.provider ?? parent.provider,
-          workspace: input.workspace ?? parent.workspace,
-          workspaceOptions: input.workspaceOptions ?? parent.workspaceOptions,
+          context: input.context ?? parent.context,
+          // In another context the parent's checkouts mean nothing; there the default applies.
+          writes: input.writes ?? (input.context ? undefined : parent.writes),
           urgent: input.urgent ?? parent.urgent,
           parentId: parent.id,
           automationId: parent.automationId ?? undefined,
@@ -558,8 +557,30 @@ export class Engine extends Records {
     return this.all("select marker from turns where ended_at is null union all select terminal_marker from sessions where terminal_marker is not null").map((r) => r.marker as string);
   }
 
-  setLease(taskId: number, lease: Lease | null): void {
-    this.run("update tasks set lease = ? where id = ?", lease ? JSON.stringify(lease) : null, taskId);
+  /**
+   * Locks the checkouts a task works in without a worktree, all or none. The locks stay until the
+   * task is finished, also while it waits: what it has not committed must not become the start of
+   * somebody else's work. Only a task that waits for others lets those in, or neither could go on;
+   * it comes first again as soon as it has been woken. False, with the reason on the task, when
+   * another task is in the way.
+   */
+  lockCheckouts(task: Task): boolean {
+    const taskId = task.id;
+    const paths = task.writes.filter((w) => !w.worktree).map((w) => w.directory);
+    return this.tx(() => {
+      for (const path of paths) {
+        const own = this.one("select id from locks where path = ? and task_id = ?", path, taskId)?.id as number | undefined;
+        for (const row of this.all("select l.id, l.task_id, t.state from locks l join tasks t on t.id = l.task_id where l.path = ? and l.task_id != ? order by l.id", path, taskId)) {
+          const holder = row.task_id as number;
+          const comesFirst = own === undefined || (row.id as number) < own;
+          if (row.state !== "running" && (!comesFirst || this.waitsFor(holder, taskId))) continue;
+          this.setBlocked(taskId, `task ${holder} is working in ${path}`);
+          return false;
+        }
+      }
+      for (const path of paths) this.run("insert or ignore into locks (path, task_id) values (?, ?)", path, taskId);
+      return true;
+    });
   }
 
   /** Who asked to take the task's session over when its running turn ends. */
@@ -575,12 +596,6 @@ export class Engine extends Records {
 
   private setIntent(taskId: number, pending: Intent | null): void {
     this.run("update tasks set pending = ? where id = ?", pending ? JSON.stringify(pending) : null, taskId);
-  }
-
-  /** Lock keys of the workspaces in which a person holds a taken-over session. */
-  takenOverLocks(): string[] {
-    const rows = this.all("select t.lease from waits w join tasks t on t.id = w.task_id where w.closed_at is null and w.kind = 'takeover' and t.lease is not null");
-    return rows.map((r) => (JSON.parse(r.lease as string) as Lease).lockKey);
   }
 
   /**
@@ -743,6 +758,7 @@ export class Engine extends Records {
     const wait = this.activeWait(taskId);
     if (wait) this.closeWait(wait, "closed");
     this.decisions.withdraw(taskId, by, "the task was closed");
+    this.run("delete from locks where task_id = ?", taskId);
     if (end.state === "done") this.run("update tasks set result = ? where id = ?", end.result, taskId);
     else this.run("update tasks set closed = ? where id = ?", JSON.stringify({ cause: end.cause, by: end.by, reason: end.reason }), taskId);
     this.run("update tasks set finished_at = ? where id = ?", this.stamp(), taskId);
@@ -910,13 +926,10 @@ export class Engine extends Records {
   }
 }
 
-/** The canonical path, so two spellings of one directory cannot run two agents in it at once. */
-export function canonicalDirectory(path: string): string {
-  try {
-    const real = realpathSync(path);
-    if (!statSync(real).isDirectory()) throw new Error("not a directory");
-    return real;
-  } catch {
-    throw new CommandError("invalid_input", `workspace "${path}" is not an existing directory`);
-  }
+/** Context and writes as they are stored. A directory that does not exist is refused now, not when the task starts. */
+export function normalizePlace(input: { context: ContextInput; writes?: WriteInput[] }): { context: ContextRef; writes: Write[] } {
+  const { provider = "directory", ref, options = {} } = input.context ?? { ref: "" };
+  if (blank(ref)) throw new CommandError("invalid_input", "a task needs a context: the directory or other place its instructions come from");
+  const directory = provider === "directory" ? canonicalDirectory(ref) : null;
+  return { context: { provider, ref: directory ?? ref, options }, writes: normalizeWrites(input.writes, directory) };
 }

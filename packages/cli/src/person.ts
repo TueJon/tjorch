@@ -1,12 +1,33 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { Actor, AnswerInput, AutomationRun, Decision, Entry, Task, TaskSummary, Turn, Wait } from "@tjorch/client";
+import type { Actor, AnswerInput, AutomationRun, ContextRef, Decision, Entry, NewTask, Task, TaskSummary, Turn, Wait, Write } from "@tjorch/client";
 import { describeActor } from "@tjorch/core";
 import { childTask } from "./agent.js";
 import { loadConfig } from "./config.js";
 import { client, inTurn, needId, needText, out, parseTime, readArgs, UsageError } from "./context.js";
 
 const AGENT_ONLY = "inside a turn you can save checkpoints (tjorch turn checkpoint), create child tasks (tjorch task new) and end the turn (tjorch turn …)";
+
+/** Options that say where a task's instructions come from and what it writes. */
+const PLACE_OPTIONS = {
+  context: { type: "string" },
+  provider: { type: "string" },
+  writes: { type: "string", multiple: true },
+  worktree: { type: "boolean" },
+  base: { type: "string" },
+  "read-only": { type: "boolean" },
+} as const;
+
+/** What the place options say; only what was given. */
+function readPlace(v: { context?: string; provider?: string; writes?: string[]; worktree?: boolean; base?: string; "read-only"?: boolean }): Pick<Partial<NewTask>, "context" | "writes"> {
+  if (v["read-only"] && (v.writes || v.worktree)) throw new UsageError("--read-only does not go together with --writes or --worktree");
+  if (v.provider && !v.context) throw new UsageError(`--provider needs --context with a name "${v.provider}" knows`);
+  const writes = v["read-only"] ? [] : v.writes || v.worktree || v.base ? (v.writes ?? ["."]).map((directory) => ({ directory: directory === "." ? "." : resolve(directory), worktree: v.worktree, base: v.base })) : undefined;
+  return { ...(v.context ? { context: { provider: v.provider, ref: v.provider ? v.context : resolve(v.context) } } : {}), ...(writes ? { writes } : {}) };
+}
+
+const describeContext = (c: ContextRef) => (c.provider === "directory" ? c.ref : `${c.provider}:${c.ref}`);
+const describeWrites = (writes: Write[]) => writes.map((w) => `${w.directory}${w.worktree ? " (own worktree)" : ""}`).join(", ") || "nothing";
 
 function describeState(task: Task, wait: Wait | null): string {
   if (task.state !== "waiting" || !wait) return task.state + (task.urgent && task.state === "queued" ? " (urgent)" : "");
@@ -51,9 +72,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
     allowPositionals: true,
     options: {
       agent: { type: "string" },
-      workspace: { type: "string" },
-      provider: { type: "string" },
-      worktree: { type: "boolean" },
+      ...PLACE_OPTIONS,
       title: { type: "string" },
       parent: { type: "string" },
       urgent: { type: "boolean" },
@@ -67,19 +86,17 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
   });
   const [first, second] = positionals;
   if (inTurn()) {
-    if (command === "new") return childTask(first, values);
+    if (command === "new") return childTask(first, { agent: values.agent, title: values.title, urgent: values.urgent, ...readPlace(values) });
     throw new UsageError(`${AGENT_ONLY}; "task ${command}" is for a person`);
   }
   const api = client();
   switch (command) {
     case "new": {
-      const provider = values.provider ?? "directory";
       const { task } = await api.createTask({
         goal: needText(first, "a goal"),
         agent: values.agent ?? loadConfig().defaultAgent,
-        provider,
-        workspace: provider === "directory" ? resolve(values.workspace ?? process.cwd()) : needText(values.workspace, `--workspace with the name the provider "${provider}" knows`),
-        workspaceOptions: values.worktree ? { worktree: true } : undefined,
+        context: { ref: process.cwd() },
+        ...readPlace(values),
         title: values.title,
         parentId: values.parent ? needId(values.parent) : undefined,
         urgent: values.urgent,
@@ -98,7 +115,8 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       const { task, wait, decision, turns, children, messages, session, usage } = await api.task(needId(first));
       out(`task ${task.id}: ${task.title}`);
       out(`state:     ${describeState(task, wait)}`);
-      out(`agent:     ${task.agent}   workspace: ${task.provider === "directory" ? "" : task.provider + ":"}${task.workspace}`);
+      out(`agent:     ${task.agent}   context: ${describeContext(task.context)}   writes: ${describeWrites(task.writes)}`);
+      if (task.blocked) out(`waits to start: ${task.blocked}`);
       if (task.parentId) out(`parent:    task ${task.parentId}`);
       if (wait) out(`waits for: ${wait.sentence} (since ${wait.createdAt})`);
       out(`used:      ${usage.turns} turns, ${usage.tokens} tokens${task.budget.turns || task.budget.tokens ? ` of ${[task.budget.turns && `${task.budget.turns} turns`, task.budget.tokens && `${task.budget.tokens} tokens`].filter(Boolean).join(", ")}` : ""}`);
@@ -243,8 +261,7 @@ export async function automationCommand(command: string, args: string[]): Promis
       schedule: { type: "string" },
       timezone: { type: "string" },
       agent: { type: "string" },
-      workspace: { type: "string" },
-      provider: { type: "string" },
+      ...PLACE_OPTIONS,
       title: { type: "string" },
       goal: { type: "string" },
       probe: { type: "string", multiple: true },
@@ -262,8 +279,7 @@ export async function automationCommand(command: string, args: string[]): Promis
     schedule: values.schedule,
     timezone: values.timezone,
     agent: values.agent,
-    provider: values.provider,
-    workspace: values.workspace === undefined ? undefined : (values.provider ?? "directory") === "directory" ? resolve(values.workspace) : values.workspace,
+    ...readPlace(values),
     title: values.title,
     probe: values["no-probe"] ? null : values.probe,
     purpose: values.purpose,
@@ -277,7 +293,7 @@ export async function automationCommand(command: string, args: string[]): Promis
         goal: needText(positionals[0], "a goal"),
         schedule: needText(values.schedule, 'a --schedule such as "0 8 * * 1-5"'),
         agent: values.agent ?? loadConfig().defaultAgent,
-        workspace: fields.workspace ?? process.cwd(),
+        context: fields.context ?? { ref: process.cwd() },
       });
       out(`automation ${automation.id} created: ${automation.title} (${automation.schedule})`);
       return 0;
@@ -298,7 +314,7 @@ export async function automationCommand(command: string, args: string[]): Promis
       const { automation: a, runs, questionsThisMonth } = await api.automation(id());
       out(`automation ${a.id}: ${a.title}`);
       out(`schedule:  ${a.schedule}${a.timezone ? ` (${a.timezone})` : " (server time)"}, ${a.enabled ? "on" : "off"}`);
-      out(`runs in:   ${a.provider === "directory" ? "" : a.provider + ":"}${a.workspace} with ${a.agent}`);
+      out(`runs in:   ${describeContext(a.context)} with ${a.agent}, writes ${describeWrites(a.writes)}`);
       if (a.purpose) out(`purpose:   ${a.purpose}`);
       out(`probe:     ${a.probe ? a.probe.join(" ") : "none; every run starts an agent"}`);
       out(`may alone: ${a.scope ?? "nothing stated"}`);
@@ -328,7 +344,7 @@ export async function automationCommand(command: string, args: string[]): Promis
   }
 }
 
-/** `tjorch waits`, `tjorch workspaces`, `tjorch status`, `tjorch events`. */
+/** `tjorch waits`, `tjorch contexts`, `tjorch status`, `tjorch events`. */
 export async function overviewCommand(command: string, args: string[]): Promise<number> {
   if (inTurn()) throw new UsageError(`${AGENT_ONLY}; "${command}" is for a person`);
   const api = client();
@@ -339,18 +355,18 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       for (const w of waits) out(`task${w.tasks.length > 1 ? "s" : ""} ${w.tasks.join(", ")}: ${w.sentence} (since ${w.since})`);
       return 0;
     }
-    case "workspaces": {
-      const { workspaces, errors } = await api.workspaces();
-      for (const w of workspaces) out(`${w.provider.padEnd(10)}  ${w.ref.padEnd(24)}  ${w.title}${w.path && w.path !== w.ref ? `  (${w.path})` : ""}`);
+    case "contexts": {
+      const { contexts, errors } = await api.contexts();
+      for (const c of contexts) out(`${c.provider.padEnd(10)}  ${c.ref.padEnd(24)}  ${c.title}`);
       for (const e of errors) out(`${e.provider}: cannot list — ${e.error}`);
-      if (!workspaces.length && !errors.length) out('no workspaces listed; any existing directory works (add `directories = ["/path"]` to config.toml to list some)');
+      if (!contexts.length && !errors.length) out('no contexts listed; any existing directory works (add `directories = ["/path"]` to config.toml to list some)');
       return 0;
     }
     case "status": {
       const s = await api.status();
       out(`tjorch ${s.version} (API v${s.apiVersion}), running since ${s.startedAt}, ${s.activeTurns} turns running`);
       out(`agents:    ${s.agents.map((a) => `${a.name} (${a.adapter}${a.takeOver ? ", terminal" : ""})`).join(", ") || "(none)"}`);
-      out(`providers: ${s.providers.join(", ")}`);
+      out(`contexts:  ${s.contexts.join(", ")}`);
       out(`checks:    ${s.checks.join(", ") || "(none)"}`);
       out(`plugins:   ${s.plugins.join(", ") || "(none)"}`);
       return 0;

@@ -5,7 +5,7 @@
  * under `plugins` and runs inside the server process, so it is trusted code. Plugins import this
  * package only — never tjorch's internals — which is what keeps the core free to change.
  */
-import type { AnswerInput, AnswerResult, Decision, DecisionInput, Identity, Message, NewTask, Task, TaskEvent, TaskState, Wait, WorkspaceInfo } from "@tjorch/client";
+import type { AnswerInput, AnswerResult, ContextInfo, ContextRef, Decision, DecisionInput, Identity, Message, NewTask, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
 
 export type * from "@tjorch/client";
 
@@ -56,9 +56,9 @@ export interface PluginApi {
      */
     signal(name: string, args?: Record<string, unknown>, result?: { done: boolean; evidence?: unknown }): void;
   };
-  workspaces: {
-    /** Adds a place where tasks can run, next to the built-in `directory`. */
-    register(provider: WorkspaceProvider): void;
+  contexts: {
+    /** Adds a kind of context tasks can have, next to the built-in `directory`. */
+    register(provider: ContextProvider): void;
   };
   /** This plugin's table from `config.toml` (`[plugin.<name>]`), or an empty object. */
   config: Record<string, unknown>;
@@ -107,15 +107,6 @@ export interface CheckProvider {
   intervalSeconds?: number;
 }
 
-/** Where a turn runs. */
-export interface Lease {
-  cwd: string;
-  /** Turns whose leases share a key count against the workspace limit together. */
-  lockKey: string;
-  /** Whatever the provider needs to release the lease again. */
-  data?: Record<string, unknown>;
-}
-
 /** What a provider is asked to start: the agent and its arguments, not a finished command line. */
 export interface CommandRequest {
   /** Id of the agent's adapter: `claude`, `codex`, `generic`. */
@@ -125,6 +116,7 @@ export interface CommandRequest {
   args: string[];
   /** A headless turn, or a terminal a person sits at. */
   mode: "headless" | "terminal";
+  context: ContextRef;
   taskId: number;
   sessionId: number;
 }
@@ -138,16 +130,20 @@ export interface Argv {
 }
 
 /**
- * Where tasks run. tjorch asks a provider for a place (`acquire`), for the command line that
- * starts an agent there (`command`), and gives the place back when the task is done (`release`).
+ * Where agents get their instructions, skills and tools from. tjorch asks a provider which contexts
+ * there are (`list`), where one lies (`open`), and for the command line that starts an agent with it
+ * (`command`). What a task writes, with its locks and worktrees, is not the provider's business.
  */
-export interface WorkspaceProvider {
+export interface ContextProvider {
   id: string;
-  /** The workspaces a person can choose from. */
-  list(person: string): Promise<WorkspaceInfo[]>;
-  /** The place for this task. Called before a turn of a task that holds no lease, so it must be repeatable. */
-  acquire(ref: string, task: Task): Promise<Lease>;
-  /** Headless turns and terminals both go through here, so both get the same rules and environment. */
-  command(lease: Lease, request: CommandRequest): Promise<Argv>;
-  release(lease: Lease): Promise<void>;
+  /** The contexts a person can choose from. */
+  list(person: string): Promise<ContextInfo[]>;
+  /** Refuses a context that does not exist. `directory` is where it lies, or null if only the provider knows. Called before every turn. */
+  open(context: ContextRef): Promise<{ directory: string | null }>;
+  /**
+   * The command line for a headless turn or a terminal; both go through here, so both get the same
+   * rules and environment. `cwd` is where the agent should start: the context's directory, or the
+   * task's worktree of it.
+   */
+  command(cwd: string | null, request: CommandRequest): Promise<Argv>;
 }

@@ -35,7 +35,7 @@ async function start(options: Partial<ServeOptions> = {}) {
   const raw = (method: string, path: string, init: { headers?: Record<string, string>; body?: unknown; token?: string } = {}) =>
     fetch(`${server!.url}/api/v1${path}`, { method, headers: { authorization: `Bearer ${init.token ?? server!.operatorToken}`, ...init.headers }, body: init.body === undefined ? undefined : JSON.stringify(init.body) });
   const go = () => writeFileSync(join(workspace, "go"), "");
-  const create = async (goal = "do it") => (await api.createTask({ goal, agent: "slow", workspace })).task;
+  const create = async (goal = "do it") => (await api.createTask({ goal, agent: "slow", context: { ref: workspace }, writes: [] })).task;
   /** Parks the task of a running turn on a decision, as the agent would through its CLI. */
   const ask = async (taskId: number, question: string) => {
     await until(() => server!.engine.activeTurn(taskId) !== null, "the turn");
@@ -59,7 +59,7 @@ describe("API v1", () => {
 
   it("refuses every write without a request key", async () => {
     const { raw, workspace } = await start();
-    const res = await raw("POST", "/tasks", { body: { goal: "g", agent: "slow", workspace } });
+    const res = await raw("POST", "/tasks", { body: { goal: "g", agent: "slow", context: { ref: workspace } } });
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ code: "invalid_input", error: "every write needs an Idempotency-Key header" });
     expect((await raw("DELETE", "/messages/1")).status).toBe(400);
@@ -68,13 +68,13 @@ describe("API v1", () => {
 
   it("applies a repeated request once and answers it the same way; the same key for another request is a conflict", async () => {
     const { api, server, workspace, go } = await start();
-    const first = await api.createTask({ goal: "only once", agent: "slow", workspace }, { requestKey: "create-1" });
+    const first = await api.createTask({ goal: "only once", agent: "slow", context: { ref: workspace } }, { requestKey: "create-1" });
     go();
     await until(() => server.engine.getTask(first.task.id).state !== "running" && server.engine.listTurns(first.task.id).length > 0, "some progress");
-    const again = await api.createTask({ goal: "only once", agent: "slow", workspace }, { requestKey: "create-1" });
+    const again = await api.createTask({ goal: "only once", agent: "slow", context: { ref: workspace } }, { requestKey: "create-1" });
     expect(again).toEqual(first); // the first answer, although the task has moved on since
     expect(server.engine.listTasks()).toHaveLength(1);
-    await expect(api.createTask({ goal: "something else", agent: "slow", workspace }, { requestKey: "create-1" })).rejects.toMatchObject({ status: 409, code: "conflict" });
+    await expect(api.createTask({ goal: "something else", agent: "slow", context: { ref: workspace } }, { requestKey: "create-1" })).rejects.toMatchObject({ status: 409, code: "conflict" });
   });
 
   it("accepts a message once, also after it has left the queue", async () => {
@@ -90,13 +90,13 @@ describe("API v1", () => {
 
   it("names the configured agents and providers when a task asks for one that does not exist", async () => {
     const { api, workspace } = await start();
-    await expect(api.createTask({ goal: "g", agent: "nope", workspace })).rejects.toThrow('no agent named "nope"; configured: slow');
-    await expect(api.createTask({ goal: "g", agent: "slow", workspace, provider: "dock" })).rejects.toThrow('no workspace provider named "dock"; available: directory');
-    await expect(api.createTask({ goal: "g", agent: "slow", workspace: "/does/not/exist" })).rejects.toBeInstanceOf(TjorchError);
+    await expect(api.createTask({ goal: "g", agent: "nope", context: { ref: workspace } })).rejects.toThrow('no agent named "nope"; configured: slow');
+    await expect(api.createTask({ goal: "g", agent: "slow", context: { provider: "dock", ref: "x" } })).rejects.toThrow('no plugin provides contexts of the kind "dock"; available: directory');
+    await expect(api.createTask({ goal: "g", agent: "slow", context: { ref: "/does/not/exist" } })).rejects.toBeInstanceOf(TjorchError);
   });
 
   it("answers many decisions in one call with a result per item", async () => {
-    const { api, server, create, ask, go } = await start({ maxParallel: 3, limits: { perWorkspace: 3 } });
+    const { api, server, create, ask, go } = await start({ maxParallel: 3 });
     const tasks = [await create("a"), await create("b"), await create("c")];
     for (const t of tasks) await ask(t.id, `Question ${t.title}?`);
     go();
@@ -202,7 +202,7 @@ describe("API v1", () => {
 
   it("reports what is configured", async () => {
     const { api } = await start();
-    expect(await api.status()).toMatchObject({ apiVersion: 1, agents: [{ name: "slow", adapter: "generic", account: "slow", takeOver: false }], providers: ["directory"], checks: [], plugins: [], activeTurns: 0 });
-    expect(await api.workspaces()).toEqual({ workspaces: [], errors: [] });
+    expect(await api.status()).toMatchObject({ apiVersion: 1, agents: [{ name: "slow", adapter: "generic", account: "slow", takeOver: false }], contexts: ["directory"], checks: [], plugins: [], activeTurns: 0 });
+    expect(await api.contexts()).toEqual({ contexts: [], errors: [] });
   });
 });

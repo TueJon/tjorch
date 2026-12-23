@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { assertTimeZone, cronMatches, parseCron } from "./cron.js";
 import { TJORCH } from "./actors.js";
-import { canonicalDirectory, type Engine } from "./engine.js";
+import { normalizePlace, type Engine } from "./engine.js";
 import { rowToAutomation, type Row } from "./rows.js";
 import { CommandError, type Actor, type Automation, type AutomationOutcome, type AutomationRun, type NewAutomation } from "./types.js";
 
@@ -50,9 +50,9 @@ export class Automations {
     return this.change(null, by, "created", () => {
       const a = this.validate(input);
       const res = this.engine.run(
-        `insert into automations (title, schedule, timezone, goal, agent, provider, workspace, probe, purpose, scope, questions_per_month, person, created_at)
+        `insert into automations (title, schedule, timezone, goal, agent, context, writes, probe, purpose, scope, questions_per_month, person, created_at)
          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        a.title, a.schedule, a.timezone, a.goal, a.agent, a.provider, a.workspace, a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.person || by.id, this.engine.stamp(),
+        a.title, a.schedule, a.timezone, a.goal, a.agent, JSON.stringify(a.context), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.person || by.id, this.engine.stamp(),
       );
       return this.get(Number(res.lastInsertRowid));
     });
@@ -66,14 +66,14 @@ export class Automations {
       // Fields the patch does not name keep their value, the time zone included.
       const a = this.validate({ ...current, ...Object.fromEntries(Object.entries(patch).filter(([key, value]) => key !== "revision" && value !== undefined)) });
       this.engine.run(
-        "update automations set title = ?, schedule = ?, timezone = ?, goal = ?, agent = ?, provider = ?, workspace = ?, probe = ?, purpose = ?, scope = ?, questions_per_month = ?, person = ?, revision = revision + 1 where id = ?",
-        a.title, a.schedule, a.timezone, a.goal, a.agent, a.provider, a.workspace, a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.person, id,
+        "update automations set title = ?, schedule = ?, timezone = ?, goal = ?, agent = ?, context = ?, writes = ?, probe = ?, purpose = ?, scope = ?, questions_per_month = ?, person = ?, revision = revision + 1 where id = ?",
+        a.title, a.schedule, a.timezone, a.goal, a.agent, JSON.stringify(a.context), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.person, id,
       );
       return this.get(id);
     });
   }
 
-  private validate(input: NewAutomation): Required<NewAutomation> {
+  private validate(input: NewAutomation) {
     const fail = (message: string): never => {
       throw new CommandError("invalid_input", message);
     };
@@ -89,7 +89,6 @@ export class Automations {
       fail('probe must be a program and its arguments, e.g. ["./check.sh", "--quick"]');
     }
     if (input.questionsPerMonth != null && (!Number.isInteger(input.questionsPerMonth) || input.questionsPerMonth < 0)) fail("questionsPerMonth must be a whole number, 0 or more");
-    const provider = input.provider ?? "directory";
     const text = (value: string | null | undefined) => value?.trim() || null;
     return {
       title: input.title?.trim() || input.goal.trim().split("\n")[0]!.slice(0, 80),
@@ -97,9 +96,7 @@ export class Automations {
       timezone: text(input.timezone),
       goal: input.goal,
       agent: input.agent,
-      provider,
-      // A directory that does not exist is refused now, not at three in the morning.
-      workspace: provider === "directory" ? canonicalDirectory(input.workspace) : input.workspace,
+      ...normalizePlace(input), // a directory that does not exist is refused now, not at three in the morning
       probe: input.probe ?? null,
       purpose: text(input.purpose),
       scope: text(input.scope),
@@ -231,11 +228,11 @@ export class Automations {
     return this.finish(a, runId, by, probe ? "finding" : "task", { exitCode: probe?.code ?? null, output: finding || null, goal: finding ? `${a.goal}\n\n## Finding\nThe probe of this automation reported:\n${finding}` : a.goal });
   }
 
-  /** Runs the probe without a shell, in the workspace when that is a directory. Never rejects. */
+  /** Runs the probe without a shell, in the context when that is a directory. Never rejects. */
   private probe(a: Automation): Promise<ProbeResult> {
     return new Promise((resolve) => {
       const [command, ...args] = a.probe!;
-      execFile(command!, args, { cwd: a.provider === "directory" ? a.workspace : undefined, timeout: (this.options.probeTimeoutSeconds ?? 300) * 1000, maxBuffer: 4_000_000 }, (err, stdout, stderr) => {
+      execFile(command!, args, { cwd: a.context.provider === "directory" ? a.context.ref : undefined, timeout: (this.options.probeTimeoutSeconds ?? 300) * 1000, maxBuffer: 4_000_000 }, (err, stdout, stderr) => {
         if (!err) return resolve({ code: 0, stdout, stderr });
         const code = typeof err.code === "number" ? err.code : null;
         resolve({ code, stdout, stderr: code === null ? `${stderr}\n${err.killed ? "the probe was stopped: it ran too long or printed too much" : err.message}` : stderr });
@@ -251,7 +248,7 @@ export class Automations {
       let output = r.output ?? null;
       if (r.goal !== undefined) {
         try {
-          taskId = engine.createTask({ title: a.title, goal: r.goal, agent: a.agent, provider: a.provider, workspace: a.workspace, automationId: a.id, person: a.person }, by).id;
+          taskId = engine.createTask({ title: a.title, goal: r.goal, agent: a.agent, context: a.context, writes: a.writes, automationId: a.id, person: a.person }, by).id;
         } catch (err) {
           outcome = "error";
           output = `the task could not be created: ${(err as Error).message}`;

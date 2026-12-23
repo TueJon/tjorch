@@ -1,6 +1,6 @@
 import { describeActor } from "./actors.js";
 import type { BriefData } from "./engine.js";
-import type { Task, Turn } from "./types.js";
+import type { Checkout, Task, Turn } from "./types.js";
 
 /**
  * The core instructions: everything an agent has to know to work on a task. Kept below 2 KB; the
@@ -23,13 +23,15 @@ const RESUMED = "## How to end this turn\nAs before: exactly one `tjorch turn` c
 /**
  * The brief of a turn. A fresh agent gets the goal, the saved notes and the instructions. A resumed
  * one already has them in its context and gets only what is new: why it runs and what changed.
+ * `checkouts` says where the task writes.
  */
-export function renderBrief(data: BriefData): string {
+export function renderBrief(data: BriefData, checkouts?: Checkout[]): string {
   const { task, turn, previous } = data;
   const fresh = turn.mode === "fresh";
   const parts: string[] = [`# Task ${task.id}: ${task.title}`, `Turn ${turn.seq}. It is ${data.now}.`];
   if (fresh) {
     parts.push("", "## Goal", task.goal);
+    if (checkouts) parts.push("", "## Where you write", ...places(checkouts));
     if (data.scope) parts.push("", "## What you may do without asking", data.scope, "Ask before anything beyond that.");
   }
 
@@ -40,10 +42,15 @@ export function renderBrief(data: BriefData): string {
   parts.push("", "## State");
   if (!fresh) parts.push("You continue your own session; your notes are as you left them.");
   else if (task.notes) parts.push(previous ? "You start with an empty context. Notes saved by the turn before:" : "Notes:", task.notes);
-  else parts.push(previous ? "You start with an empty context and no notes were saved. Look at the workspace before you continue." : "Nothing has been done yet.");
+  else parts.push(previous ? "You start with an empty context and no notes were saved. Look at what is there before you continue." : "Nothing has been done yet.");
 
   parts.push("", fresh ? PROTOCOL : RESUMED);
   return parts.join("\n");
+}
+
+function places(checkouts: Checkout[]): string[] {
+  if (!checkouts.length) return ["Nowhere: this task only reads. Other tasks may be changing what you see."];
+  return checkouts.map((c) => `- ${c.path}${c.branch ? `, your own worktree of ${c.checkout} on the branch ${c.branch}` : ", reserved for you until this task is finished"}`);
 }
 
 function reasons(data: BriefData): string[] {

@@ -8,7 +8,7 @@ import { jo } from "./helpers.js";
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-runner-"));
   const engine = new Engine(openDb(":memory:"));
-  const task = engine.createTask({ goal: "say hello", workspace: dir, agent: "sh" }, jo);
+  const task = engine.createTask({ goal: "say hello", context: { ref: dir }, agent: "sh" }, jo);
   const hub = new OutputHub();
   const logs: string[] = [];
   const start = (agent: AgentConfig) => {

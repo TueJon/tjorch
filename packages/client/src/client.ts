@@ -4,6 +4,7 @@ import {
   type AutomationDetail,
   type AutomationListResponse,
   type AutomationRunResponse,
+  type ContextsResponse,
   type CreateTaskRequest,
   type DecisionListResponse,
   type EventsResponse,
@@ -18,7 +19,6 @@ import {
   type TaskListResponse,
   type UpdateAutomationRequest,
   type WaitsResponse,
-  type WorkspacesResponse,
 } from "./api.js";
 import type { AnswerInput, Decision, EndTurn, Entry, ErrorCode, NewAutomation, SnoozeInput, TaskEvent, TaskState } from "./types.js";
 
@@ -81,7 +81,7 @@ export class TjorchClient {
     return { url: `${this.options.url.replace(/^http/, "ws")}${API_PREFIX}/sessions/${sessionId}/terminal`, protocols: this.options.token ? ["tjorch-terminal", `token.${this.options.token}`] : ["tjorch-terminal"] };
   }
 
-  workspaces = () => this.get<WorkspacesResponse>("/workspaces");
+  contexts = () => this.get<ContextsResponse>("/contexts");
 
   automations = () => this.get<AutomationListResponse>("/automations");
   automation = (id: number) => this.get<AutomationDetail>(`/automations/${id}`);

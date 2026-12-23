@@ -10,10 +10,8 @@ const MIGRATIONS: string[] = [
     id integer primary key autoincrement,
     title text not null,
     goal text not null,
-    provider text not null default 'directory',
-    workspace text not null,
-    workspace_options text not null default '{}',
-    lease text,
+    context text not null,
+    writes text not null,
     agent text not null,
     person text not null,
     parent_id integer references tasks(id),
@@ -40,12 +38,20 @@ const MIGRATIONS: string[] = [
   create index tasks_parent on tasks(parent_id);
   create index tasks_automation on tasks(automation_id);
 
+  -- Checkouts tasks work in without a worktree of their own, from the first turn to the end of the task.
+  create table locks (
+    id integer primary key autoincrement,
+    path text not null,
+    task_id integer not null references tasks(id),
+    unique (path, task_id)
+  );
+
   create table sessions (
     id integer primary key autoincrement,
     task_id integer not null references tasks(id),
     adapter text not null,
     native_id text,
-    cwd text not null,
+    cwd text,
     held_by text,
     context_tokens integer,
     resume_next integer not null default 0,
@@ -173,8 +179,8 @@ const MIGRATIONS: string[] = [
     timezone text,
     goal text not null,
     agent text not null,
-    provider text not null default 'directory',
-    workspace text not null,
+    context text not null,
+    writes text not null,
     probe text,
     purpose text,
     scope text,

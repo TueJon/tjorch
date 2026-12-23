@@ -5,7 +5,7 @@ import { insist } from "./patience.js";
 import { signalExitCode, supervise, type ProcessEnd } from "./process.js";
 import type { Failure, TurnExit } from "./types.js";
 
-/** The finished command line of a turn, as the adapter and the workspace provider built it. */
+/** The finished command line of a turn, as the adapter and the context provider built it. */
 export interface Launch {
   command: string;
   args: string[];

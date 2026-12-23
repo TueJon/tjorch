@@ -42,7 +42,7 @@ async function start(options: Partial<ServeOptions> = {}, files: Record<string, 
   const server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, agents: {}, tickMs: 20, run: { killGraceMs: 100 }, stopWithinMs: 200, log: (m) => logs.push(m), ...options });
   servers.push(server);
   const api = new TjorchClient({ url: server.url, token: server.operatorToken });
-  const create = async (agent: string) => (await api.createTask({ goal: "g", agent, workspace: folder() })).task.id;
+  const create = async (agent: string) => (await api.createTask({ goal: "g", agent, context: { ref: folder() } })).task.id;
   return { server, api, home, logs, create, engine: server.engine };
 }
 
@@ -143,7 +143,7 @@ describe("agents and the database", () => {
     const id = await create("a");
     await until(() => engine.activeTurn(id) !== null, "the turn");
     engine.run("update turns set ending = ? where task_id = ?", JSON.stringify({ kind: "done", result: "r" }), id);
-    await until(() => engine.getTask(id).state === "done" && engine.getLease(id) === null, "the end and the release");
+    await until(() => engine.getTask(id).state === "done", "the end");
     engine.tx(() => (engine.reopen(id, "one more", jo), engine.takeOver(id, "now", jo)));
     const { url, protocols } = api.terminal(engine.currentSession(id)!.id);
     let screen = "";
@@ -168,7 +168,7 @@ describe("one server per data directory", () => {
 describe("plugins", () => {
   const plugin = (body: string) => `export default { name: "p", apiVersion: 2, register(api) { ${body} } };`;
   const decision = async (s: Awaited<ReturnType<typeof start>>, question: string) => {
-    const task = s.engine.createTask({ goal: question, agent: "a", workspace: folder() }, jo);
+    const task = s.engine.createTask({ goal: question, agent: "a", context: { ref: folder() } }, jo);
     const claim = s.engine.claim(task.id, { adapter: "generic", cwd: "/" })!;
     s.engine.endWith(claim.turn.id, claim.token, { kind: "ask", decision: { question }, notes: "n" });
     s.engine.endTurn(claim.turn.id, { exit: "ok" });
@@ -198,7 +198,7 @@ describe("plugins", () => {
 
   it("that hang keep the server neither from working nor from stopping", async () => {
     const s = await start({ plugins: ["./p.mjs"], maxParallel: 0 }, { "p.mjs": plugin(`api.checks.register("c", { poll: () => new Promise(() => {}) }); api.onEvent(() => new Promise(() => {}));`) });
-    const task = s.engine.createTask({ goal: "g", agent: "a", workspace: folder() }, jo);
+    const task = s.engine.createTask({ goal: "g", agent: "a", context: { ref: folder() } }, jo);
     const claim = s.engine.claim(task.id, { adapter: "generic", cwd: "/" })!;
     s.engine.endWith(claim.turn.id, claim.token, { kind: "wait", reason: "r", check: { name: "p:c" }, until: "2099-01-01T00:00:00Z", notes: "n" });
     s.engine.endTurn(claim.turn.id, { exit: "ok" });
