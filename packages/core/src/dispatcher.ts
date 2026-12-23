@@ -42,6 +42,8 @@ export interface DispatcherOptions {
   answerTimeoutMs?: number;
   /** Called on every tick before tasks are started: checks, automations. */
   onTick?: () => void;
+  /** Why no turn may start now, whatever the tasks are; null if they may. */
+  hold?: () => string | null;
   log?: (message: string) => void;
 }
 
@@ -67,6 +69,8 @@ export class Dispatcher {
   private timer: NodeJS.Timeout | undefined;
   private soon: NodeJS.Immediate | undefined;
   private stopping = false;
+  /** When a tick last went through without an error; null before the first one. */
+  tickedAt: number | null = null;
 
   constructor(private readonly engine: Engine, private readonly options: DispatcherOptions) {
     engine.onEvent((event) => {
@@ -125,6 +129,7 @@ export class Dispatcher {
 
   tick(): void {
     if (this.stopping) return;
+    let broken = false;
     try {
       this.engine.tick();
       try {
@@ -133,7 +138,7 @@ export class Dispatcher {
         // Checks and automations are extras; a broken one must not keep tasks from starting.
         this.failed("tick hook", err);
       }
-      if (this.engine.getPause()) return;
+      if (this.engine.getPause() || this.options.hold?.()) return;
       const queue = this.engine.queue();
       for (const id of this.accounts.keys()) if (!queue.some((t) => t.id === id)) this.accounts.delete(id);
       const known: KnownAccounts = new Map();
@@ -148,7 +153,10 @@ export class Dispatcher {
         }
       }
     } catch (err) {
+      broken = true;
       this.failed("dispatcher tick", err);
+    } finally {
+      if (!broken) this.tickedAt = Date.now();
     }
   }
 

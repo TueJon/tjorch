@@ -14,7 +14,7 @@ import { serve, type Running } from "../src/index.js";
 
 const AS_AGENT = ["setpriv", "--reuid", "2000", "--regid", "2000", "--clear-groups"];
 const NAMESPACE = ["-U", "--map-auto", "--map-root-user"];
-const possible = spawnSync("unshare", [...NAMESPACE, ...AS_AGENT, "true"]).status === 0;
+const possible = spawnSync("unshare", [...NAMESPACE, ...AS_AGENT, "true"], { timeout: 5000, killSignal: "SIGKILL" }).status === 0; // in a container it may wait for ever
 
 /** Like sudo: only for users it knows, another user id, and nothing of the environment but what is named. */
 const sudo = (namespace: number) => `#!/bin/bash
@@ -166,7 +166,8 @@ describe.skipIf(!possible)("an agent that runs as another user", () => {
 
 describe("what the server stores", () => {
   it("is closed to others from its first start on, whatever the umask", async () => {
-    const { home } = await start();
+    process.umask(0);
+    const { home } = await start().finally(() => process.umask(0o022));
     const open = readdirSync(home).filter((name) => name !== "url" && name !== "worktrees" && statSync(join(home, name)).mode & 0o077);
     expect(open).toEqual([]);
   });

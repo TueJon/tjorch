@@ -8,6 +8,7 @@ import { personCommand, pluginCommand } from "./admin.js";
 import { inTurn, out, serverUrl, UsageError } from "./context.js";
 import { automationCommand } from "./automations.js";
 import { decisionCommand } from "./decisions.js";
+import { OPERATE, operateCommand } from "./operate.js";
 import { OVERVIEW, overviewCommand } from "./overview.js";
 import { instructionsCommand } from "./instructions.js";
 import { spaceCommand } from "./spaces.js";
@@ -17,6 +18,10 @@ import { sessionCommand } from "./session.js";
 const HELP = `tjorch — run coding agents on tasks
 
   tjorch serve                                   start the server (API, dispatcher, web UI)
+  tjorch check                                   whether the configuration and the plugins are in order; starts nothing
+  tjorch stop [--when-idle <minutes>]            stop the server; with --when-idle no turn starts any more, and the running
+                                                 ones get that long to end. Those that are cut off go on at the next start
+  tjorch backup <file>                           a copy of the database, also while the server runs
   tjorch open                                    print the link to the web UI
   tjorch status                                  agents, accounts, checks, plugins
   tjorch agents [<name>]                         which agents are installed, logged in and usable, and how to add others;
@@ -124,9 +129,10 @@ export async function main(argv: string[]): Promise<number> {
   }
   try {
     // Starting the server and printing the link that carries the operator token are not for agents.
-    if ((group === "serve" || group === "open") && inTurn()) throw new UsageError(`"tjorch ${group}" is for a person, not for use inside a turn`);
+    if ((group === "serve" || group === "open" || (group && OPERATE.includes(group))) && inTurn()) throw new UsageError(`"tjorch ${group}" is for a person, not for use inside a turn`);
     if (group === "serve") return await serveCommand();
     if (group === "open") return out(`${serverUrl()}/#token=${operatorToken(dataDir())}`), 0;
+    if (group && OPERATE.includes(group)) return await operateCommand(group, argv.slice(1));
     if (group === "task" && command) return await taskCommand(command, rest);
     if (group === "decision" && command) return await decisionCommand(command, rest);
     if (group === "automation" && command) return await automationCommand(command, rest);
@@ -166,11 +172,15 @@ async function serveCommand(): Promise<number> {
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
-  running = await serve({ dataDir: dir, binDir, ...config });
+  running = await serve({ dataDir: dir, binDir, ...config }).catch((err: Error) => {
+    // What is wrong with the machine is said in one line; a mistake of tjorch keeps its stack.
+    throw err.constructor === Error ? new UsageError(err.message) : err;
+  });
   if (stopRequested) return await running.close(), 0;
   out(
     `tjorch is running at ${running.url}\n  data: ${dir}\n  agents: ${Object.keys(config.agents).join(", ") || "(none configured)"}\n  plugins: ${running.plugins.names.join(", ") || "(none)"}\n  web UI: run \`tjorch open\` for the link`,
   );
+  void running.stopRequested.then(shutdown);
   await done;
   return 0;
 }

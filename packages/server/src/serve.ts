@@ -9,7 +9,9 @@ import { Accounts, Agents, Automations, Checkouts, Checks, Dispatcher, Engine, I
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
+import { Backups } from "./backups.js";
 import { firstDock } from "./first-dock.js";
+import { Gate } from "./gate.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
 import { People } from "./people.js";
@@ -54,6 +56,10 @@ export interface ServeOptions {
   passEnv?: string[];
   /** Addresses under which a proxy, tunnel or VPN makes the server reachable, e.g. `https://tjorch.example.com`. */
   publicUrls?: string[];
+  /** Below this much free space on the disk of the data directory no turn starts. Default 0: nobody looks. */
+  minFreeGb?: number;
+  /** How many daily copies of the database are kept in `<dataDir>/backups`. Default 0: none are made. */
+  keepBackups?: number;
   tickMs?: number;
   run?: { killGraceMs?: number };
   /** How long a stopping server waits for probes, checks and plugins. Default 5000. */
@@ -79,10 +85,16 @@ export interface Running {
   operatorToken: string;
   plugins: Plugins;
   terminals: Terminals;
+  /** Resolves when a stop was asked for through the API and the turns it waited for are over. Whoever started the server then closes it. */
+  stopRequested: Promise<void>;
   close(): Promise<void>;
 }
 
-const VERSION = (JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../package.json"), "utf8")) as { version: string }).version;
+const HERE = dirname(fileURLToPath(import.meta.url));
+const VERSION = (JSON.parse(readFileSync(join(HERE, "../package.json"), "utf8")) as { version: string }).version;
+/** `pnpm build` writes the commit beside the compiled files. */
+const COMMIT = existsSync(join(HERE, "commit")) ? readFileSync(join(HERE, "commit"), "utf8").trim() : "";
+const BUILD = COMMIT ? `${VERSION}+${COMMIT}` : VERSION;
 
 /** Reads the operator token of a data directory, creating it on first use (file mode 600). */
 export function operatorToken(dataDir: string): string {
@@ -110,7 +122,7 @@ function protect(dataDir: string, otherUsers: boolean): string[] {
   // SQLite creates what is missing by the umask, and gives the files beside a database its mode. So both databases are there, and closed to others, before they are opened.
   for (const database of files.slice(2)) closeSync(openSync(database, "a", 0o600));
   for (const file of files) if (existsSync(file)) chmodSync(file, 0o600);
-  return [...files, join(dataDir, "turns")];
+  return [...files, join(dataDir, "turns"), join(dataDir, "backups")];
 }
 
 /**
@@ -141,7 +153,14 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const log = options.log ?? ((message: string) => process.stderr.write(message + "\n"));
   const secrets = protect(options.dataDir, Object.values(options.agents).some((agent) => agent.user));
   const unlock = lockDataDir(options.dataDir);
-  const db = openDb(join(options.dataDir, "tjorch.db"));
+  const backups = new Backups({ dataDir: options.dataDir, keep: options.keepBackups ?? 0, minFreeGb: options.minFreeGb ?? 0, log });
+  let db: DatabaseSync;
+  try {
+    db = openDb(join(options.dataDir, "tjorch.db"), backups.beforeMigration);
+  } catch (err) {
+    unlock();
+    throw err;
+  }
   const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   try {
     const mended = engine.mend();
@@ -167,6 +186,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   let dispatcher!: Dispatcher;
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
 
+  const gate = new Gate({ engine, dataDir: options.dataDir, minFreeGb: options.minFreeGb ?? 0, running: () => dispatcher.activeTurns, log });
   const environment = { passEnv: options.passEnv, binDirs: [options.binDir, docks.binDir].filter((dir) => dir !== undefined) };
   const running = (account: string) => dispatcher.running(account);
   const inquiries = new Inquiries({ agents, accounts, running, environment, log });
@@ -188,7 +208,10 @@ export async function serve(options: ServeOptions): Promise<Running> {
     agents,
     known: new Agents({ agents, accounts, running, environment }),
     defaultAgent: options.defaultAgent,
+    gate,
+    backups,
     version: VERSION,
+    build: BUILD,
     log,
   });
   serveTerminals(api, { terminals, authentication, allowed });
@@ -218,7 +241,10 @@ export async function serve(options: ServeOptions): Promise<Running> {
     tickMs: options.tickMs,
     killGraceMs: options.run?.killGraceMs,
     log,
+    hold: () => gate.reason,
     onTick: () => {
+      gate.look();
+      backups.daily(engine);
       if (Date.now() - prunedAt > 3_600_000) {
         prunedAt = Date.now();
         engine.prune(options.keepEventsDays ?? null);
@@ -254,7 +280,10 @@ export async function serve(options: ServeOptions): Promise<Running> {
     operatorToken: token,
     plugins,
     terminals,
+    stopRequested: gate.stopNow,
     async close() {
+      gate.close();
+      await backups.close();
       await Promise.all([dispatcher.stop(), inquiries.close()]);
       await terminals.closeAll();
       // Probes, checks and plugins get a moment to finish; a hanging one must not keep the server from stopping.

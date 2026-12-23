@@ -1,0 +1,4 @@
+contact_links:
+  - name: A weakness that could harm somebody
+    url: https://github.com/TueJon/tjorch/blob/main/SECURITY.md
+    about: Please report it in private.

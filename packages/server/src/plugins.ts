@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { adapterOf, checkAgent, CommandError, person, service, TJORCH, within, type Accounts, type AgentConfig, type Automations, type Checks, type Engine } from "@tjorch/core";
-import { PLUGIN_API_VERSION, type Actor, type OfferedPlugin, type PersonCommands, type PluginApi, type PluginManifest, type PluginPart, type PluginState, type Task, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
+import { PLUGIN_API_VERSION, type Actor, type OfferedPlugin, type PersonCommands, type PluginApi, type PluginPart, type PluginState, type Task, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
 import type { Authentication } from "./identity.js";
 import { copyFolder, digestOf, foldersIn, MANIFEST, missing, readManifest, removeFolder } from "./manifest.js";
 
@@ -65,10 +65,16 @@ export interface PluginsOptions {
   startTimeoutMs?: number;
 }
 
-/** A plugin of the server, running or switched off. */
-interface Loaded extends PluginState {
+/** What can be said of a plugin without running it; `problem` is why it cannot run. */
+export interface Described extends Omit<PluginState, "running" | "note"> {
   /** The folder, or the module if it has none; what the stack of its errors names. */
   place: string;
+  /** The module that is loaded. */
+  main: string;
+}
+
+/** A plugin of the server, running or switched off. */
+interface Loaded extends Described, Pick<PluginState, "running" | "note"> {
   pump?: () => Promise<void>;
   /** Takes back everything it added. */
   stop?: () => Promise<void>;
@@ -112,7 +118,7 @@ export class Plugins {
 
   /** What is in a folder. Runs none of it. */
   async inspect(source: string): Promise<OfferedPlugin> {
-    const { folder } = this.find(source);
+    const folder = findFolder(source, this.options.dataDir);
     try {
       const manifest = readManifest(folder);
       const row = this.options.engine.one("select version, digest from plugins where id = ?", manifest.id);
@@ -135,14 +141,14 @@ export class Plugins {
   /** Allows a plugin as its folder is now, and starts it. A version that was allowed before is replaced. */
   add(source: string, by: Actor): Promise<void> {
     return this.next(async () => {
-      const { engine } = this.options;
-      const { folder } = this.find(source);
+      const { engine, dataDir } = this.options;
+      const folder = findFolder(source, dataDir);
       const manifest = this.input(() => readManifest(folder));
       const { id, version } = manifest;
       const before = this.plugins.find((p) => p.id === id);
       if (before?.origin === "config") throw new CommandError("invalid_state", `config.toml names a plugin "${id}" already`);
       const old = this.folderOf(id);
-      const digest = await copyFolder(folder, join(this.options.dataDir, "plugins"), (digest) => folderName(id, version, digest)).catch((err: Error) => {
+      const digest = await copyFolder(folder, join(dataDir, "plugins"), (digest) => folderName(id, version, digest)).catch((err: Error) => {
         throw new CommandError("invalid_input", err.message);
       });
       await this.unload(id);
@@ -221,46 +227,17 @@ export class Plugins {
 
   /** The folder of a plugin that was added. */
   private folderOf(id: string): string | null {
-    const row = this.options.engine.one("select version, digest from plugins where id = ?", id);
-    return row ? join(this.options.dataDir, "plugins", folderName(id, row.version as string, row.digest as string)) : null;
+    const row = this.options.engine.one("select * from plugins where id = ?", id);
+    return row ? placeOf(row, this.options.dataDir) : null;
   }
 
-  /** The folder a source means: a path, or a package installed beside the server or in the data directory. */
-  private find(source: string): { folder: string } {
-    const { dataDir } = this.options;
-    const places = isPath(source) ? [resolve(dataDir, source)] : [join(dataDir, "x.js"), fileURLToPath(import.meta.url)].flatMap((from) => createRequire(from).resolve.paths(source) ?? []).map((dir) => join(dir, source));
-    const folder = places.find((place) => existsSync(place));
-    if (!folder) throw new CommandError("not_found", isPath(source) ? `there is no folder ${places[0]}` : `there is no package "${source}" in ${join(dataDir, "node_modules")}; install it there, or give the path of the folder`);
-    return { folder: realpathSync(folder) };
-  }
-
-  /** A plugin that config.toml names. A module without a manifest will do there. */
   private named(specifier: string): Loaded {
-    const plugin: Loaded = { id: specifier, title: null, version: null, provides: null, source: specifier, origin: "config", running: false, problem: null, note: null, place: "" };
-    try {
-      const { folder } = this.find(specifier);
-      if (statSync(folder).isDirectory() && existsSync(join(folder, MANIFEST))) return this.described(plugin, folder, readManifest(folder));
-      plugin.place = folder;
-    } catch (err) {
-      plugin.problem = said(err);
-    }
-    return plugin;
+    return { ...namedPlugin(specifier, this.options.dataDir, this.options.config), running: false, note: null };
   }
 
   private async added(id: string): Promise<Loaded> {
     const row = this.options.engine.one("select * from plugins where id = ?", id)!;
-    const plugin: Loaded = { id, title: null, version: row.version as string, provides: null, source: row.source as string, origin: "added", running: false, problem: null, note: null, place: this.folderOf(id)! };
-    try {
-      if ((await digestOf(plugin.place)) !== row.digest) throw new Error("its files are not the ones you allowed; add it again");
-      return this.described(plugin, plugin.place, readManifest(plugin.place));
-    } catch (err) {
-      return { ...plugin, problem: said(err) };
-    }
-  }
-
-  private described(plugin: Loaded, place: string, manifest: PluginManifest): Loaded {
-    const { id, version, title = null, provides } = manifest;
-    return { ...plugin, id, version, title, provides, place, problem: missing(manifest, this.options.config[id]) };
+    return { ...(await addedPlugin(row, this.options.dataDir, this.options.config)), running: false, note: null };
   }
 
   /** Runs a plugin, or notes why it does not. */
@@ -296,11 +273,8 @@ export class Plugins {
 
   private async run(plugin: Loaded): Promise<void> {
     const { engine, authentication, agents, log, startTimeoutMs = 20_000 } = this.options;
-    const folder = statSync(plugin.place).isDirectory();
-    if (!folder && plugin.version === null) plugin.place = realpathSync(plugin.place);
-    const module = folder && plugin.version !== null ? join(plugin.place, readManifest(plugin.place).main) : folder ? createRequire(join(plugin.place, "x.js")).resolve(plugin.place) : plugin.place;
     // Node keeps what it has imported, also what failed. Another address is another try.
-    const address = pathToFileURL(module).href + (this.imports++ ? `?${this.imports}` : "");
+    const address = pathToFileURL(plugin.main).href + (this.imports++ ? `?${this.imports}` : "");
     const loaded = ((await within(import(address), startTimeoutMs, "loading it")) as { default?: TjorchPlugin }).default;
     if (!loaded || typeof loaded.register !== "function" || !loaded.name) throw new Error("its module has no default export with a name and register()");
     if (loaded.apiVersion !== PLUGIN_API_VERSION) throw new Error(`it needs plugin API ${loaded.apiVersion}; this tjorch provides ${PLUGIN_API_VERSION}`);
@@ -411,5 +385,47 @@ export class Plugins {
   }
 }
 
+/** The folder a source means, or a module: a path, or a package installed beside the server or in the data directory. */
+function findFolder(source: string, dataDir: string): string {
+  const places = isPath(source) ? [resolve(dataDir, source)] : [join(dataDir, "x.js"), fileURLToPath(import.meta.url)].flatMap((from) => createRequire(from).resolve.paths(source) ?? []).map((dir) => join(dir, source));
+  const folder = places.find((place) => existsSync(place));
+  if (!folder) throw new CommandError("not_found", isPath(source) ? `there is no folder ${places[0]}` : `there is no package "${source}" in ${join(dataDir, "node_modules")}; install it there, or give the path of the folder`);
+  return realpathSync(folder);
+}
+
+type Settings = Record<string, Record<string, unknown>>;
+
+/** A plugin that config.toml names. A module without a manifest will do there. */
+export function namedPlugin(specifier: string, dataDir: string, settings: Settings): Described {
+  const plugin: Described = { id: specifier, title: null, version: null, provides: null, source: specifier, origin: "config", problem: null, place: "", main: "" };
+  try {
+    const place = findFolder(specifier, dataDir);
+    if (!statSync(place).isDirectory()) return { ...plugin, place, main: place };
+    if (existsSync(join(place, MANIFEST))) return described(plugin, place, settings);
+    return { ...plugin, place, main: createRequire(join(place, "x.js")).resolve(place) };
+  } catch (err) {
+    return { ...plugin, problem: said(err) };
+  }
+}
+
+/** A plugin that was added, from its row in the database. */
+export async function addedPlugin(row: Record<string, unknown>, dataDir: string, settings: Settings): Promise<Described> {
+  const place = placeOf(row, dataDir);
+  const plugin: Described = { id: row.id as string, title: null, version: row.version as string, provides: null, source: row.source as string, origin: "added", problem: null, place, main: "" };
+  try {
+    if ((await digestOf(place)) !== row.digest) throw new Error("its files are not the ones you allowed; add it again");
+    return described(plugin, place, settings);
+  } catch (err) {
+    return { ...plugin, problem: said(err) };
+  }
+}
+
+function described(plugin: Described, place: string, settings: Settings): Described {
+  const manifest = readManifest(place);
+  const { id, version, title = null, provides, main } = manifest;
+  return { ...plugin, id, version, title, provides, place, main: join(place, main), problem: missing(manifest, settings[id]) };
+}
+
 const isPath = (source: string) => source.startsWith(".") || isAbsolute(source);
+const placeOf = ({ id, version, digest }: Record<string, unknown>, dataDir: string) => join(dataDir, "plugins", folderName(id as string, version as string, digest as string));
 const folderName = (id: string, version: string, digest: string) => `${id}@${version}-${digest.slice(0, 16)}`;

@@ -1,64 +1,369 @@
 # Plugins
 
-A plugin is a folder:
+A plugin teaches TJorch what only your surroundings know: when a build is through, whom to tell about a question, what
+should start work. It is a folder with a manifest and one module that runs inside the server. TJorch itself knows no
+chat app, no code host and no company; all of that is a plugin.
 
-```
-ci/
-  tjorch-plugin.json
-  index.mjs
-```
+This guide goes from an empty folder to a running plugin, then through every part of the contract, then to a private
+plugin for one company. Its code is that of [examples/first-plugin](../examples/first-plugin) and
+[examples/company-plugin](../examples/company-plugin), which the tests of TJorch run.
+
+Ask first whether you need one. A program of your own can do a lot from outside with the
+[API](../README.md#api), an automation can start work for a webhook, and a probe is any program that prints lines. A plugin
+is for what has to happen inside: a condition tasks wait for, every event without a gap, the login, the choice of accounts.
+
+## Your first plugin
+
+A folder with two files. `tjorch-plugin.json` is the manifest:
 
 ```json
 {
-  "id": "ci",
+  "id": "website",
   "version": "1.0.0",
-  "title": "Waits for CI",
+  "title": "Waits for a text on a web page",
   "apiVersion": 2,
-  "main": "index.mjs",
-  "provides": ["checks", "events"],
-  "needs": { "programs": ["git"], "settings": ["url"] }
+  "main": "index.ts",
+  "provides": ["checks"]
 }
 ```
 
-`provides` lists the parts of the contract it uses: `events`, `checks`, `automations`, `accounts`,
-`agents`, `login`. It gets no others. `needs` are programs on the server's PATH and settings in `[plugin.<id>]` of
-`config.toml`. The default export of the module has the same name as the manifest; the
-[README](../README.md#plugins) shows one, and `@tjorch/plugin-api` describes every part.
+`index.ts` is the module:
 
-```sh
-tjorch plugin check ./ci      # reads the manifest and says what is missing; runs nothing
-tjorch plugin add ./ci        # or the name of a package installed in ~/.tjorch/node_modules
-tjorch plugin list            # what runs, what is switched off and why, what is offered
-tjorch plugin check           # tries again what is switched off
-tjorch plugin remove ci
+```ts
+import type { TjorchPlugin } from "@tjorch/plugin-api";
+
+export default {
+  name: "website",
+  apiVersion: 2,
+  register(api) {
+    // tjorch turn wait "the release" --check website:shows --arg url=https://example.com --arg text="Version 2" --until +1h
+    api.checks.register("shows", {
+      async poll({ url, text }) {
+        const page = await fetch(String(url), { signal: AbortSignal.timeout(10_000) });
+        const found = (await page.text()).includes(String(text));
+        return { done: page.ok && found, evidence: { status: page.status, found } };
+      },
+    });
+  },
+} satisfies TjorchPlugin;
 ```
 
-Only an operator can do this.
+Node.js runs TypeScript as it is, so there is nothing to build. It leaves the types out without checking them, and cannot
+do that with `enum`, `namespace` and parameter properties. A plugin in JavaScript, `index.mjs`, works the same way.
 
-## What adding means
+Look at it, add it, and see it run:
 
-A plugin runs inside the server and can do whatever the server can. The manifest catches mistakes; it does
-not lock anything in. So nothing runs before you have added it, and what runs is what you added: tjorch copies
-the folder into `~/.tjorch/plugins` and compares the copy before every start. If the folder changes
-afterwards, that is another version, which you add again.
+```sh
+tjorch plugin check ./website   # reads the manifest and says what is missing; runs nothing
+tjorch plugin add ./website
+tjorch plugin list
+tjorch status                   # its check is there: website:shows
+```
 
-The folder has to hold everything the plugin needs, `node_modules` included, and no links.
+Agents can now wait for a text on a page. Tell them when to in the instructions of your space
+(`tjorch instructions edit space`); they do not look for checks by themselves.
 
-A dock can bring plugins along, in `tjorch-plugins/<name>/` of its directory. They appear in `tjorch plugin
-list` and run when you have added them.
+## The manifest
+
+| Field | Meaning |
+|---|---|
+| `id` | Small letters, digits and hyphens, at most 40. It is also the `name` in the module, the table `[plugin.<id>]` in `config.toml`, and the first part of its checks and events. |
+| `version` | A new one with every change, so that `tjorch plugin list` tells you which one runs. |
+| `title` | One line for people. |
+| `apiVersion` | The version of the contract, now 2. |
+| `main` | The module, inside the folder. |
+| `provides` | The parts it uses: `events`, `checks`, `automations`, `accounts`, `agents`, `login`. It gets no others. |
+| `needs` | `programs` that have to be on the server's PATH, and `settings` that have to be in its table. Without them it does not start, and says what is missing. |
+
+A field TJorch does not know is refused.
+
+## What a plugin can do
+
+`register(api)` is called once, when the plugin starts. Everything a plugin adds, it adds there. The code below is from the
+plugin of Larkfield Bikes, an invented company; `ask` is its own small helper that fetches JSON from the company's
+service. `@tjorch/plugin-api` describes every type.
+
+### Checks: what a task can wait for
+
+```ts
+api.checks.register("release", {
+  intervalSeconds: 60,
+  async poll({ version }) {
+    const release = await ask<Release>(`/releases/${version}`);
+    return { done: release.live || release.error !== null, evidence: release };
+  },
+});
+```
+
+TJorch asks once per interval (30 seconds unless you say otherwise), however many tasks wait with the same arguments. `done: true` wakes
+them. The `evidence` goes into the brief of the agent, so put into it what the agent needs to go on, and keep it small.
+A `poll` that throws means "not yet". Think of the end that is not the good one: a release that failed is over as
+well, and the agent should hear of it now and not at its deadline.
+
+If you learn of a change by yourself, say so, and TJorch asks at once instead of at the next interval:
+
+```ts
+for (const version of news.released) api.checks.signal("release", { version });
+```
+
+### Events: what has happened
+
+```ts
+api.onEvent(async (event) => {
+  if (event.kind !== "decision.asked") return;
+  const { title, person } = event.payload.decision as Decision;
+  const res = await fetch(chat, { method: "POST", body: JSON.stringify({ to: person, text: title, key: event.id }) });
+  if (!res.ok) throw new Error(`the chat answered ${res.status}`);
+});
+```
+
+A plugin hears every event of every space, one after the other in the order they happened, from the moment it was added.
+TJorch remembers how far it has come, also while the server is down. An event counts as handled when the
+handler returns. If it throws or takes longer than a minute, the same event comes again after 15 seconds; after five
+tries it is set aside, and `plugin.failed` says so. So throw when something did not work, and expect an event twice: the
+`event.id` stays the same.
+
+`tjorch events --follow` shows what there is. The ones used most:
+
+| Kind | When | `payload` |
+|---|---|---|
+| `decision.asked` | an agent has a question | `decision` |
+| `decision.answered` | an answer has taken effect | `decisionId`, `answer` |
+| `task.waiting` | a task waits; with the kinds `person`, `decision` and `takeover` for a person | `kind`, `reason` |
+| `task.done`, `task.closed` | it is over; the result is in `api.tasks.get(event.taskId)` | for `closed` `cause`, `reason` |
+| `wait.overdue` | somebody has not answered for a week | `person`, `since` |
+| `automation.error` | an automation fails | `title`, `text` |
+| `account.held` | the quota of an account is used up | `account`, `until` |
+| `plugin.off` | a plugin was switched off | `plugin`, `reason` |
+| `server.disk_low`, `server.backup_failed` | see [operation.md](operation.md) | |
+
+### Tasks: the same commands people have
+
+```ts
+api.onEvent((event) => {
+  if (event.kind !== "task.done") return;
+  const { id, title, project, person, space } = api.tasks.get(event.taskId!);
+  if (project !== "website") return;
+  api.once(`translate-${event.id}`, () => {
+    const task = api.tasks.create({ goal: `Task ${id}, "${title}", has changed the website. Bring the German pages up to date.`, person, space, writes: [] });
+    api.tasks.link(task.id, { kind: "larkfield_change", id: String(id), title });
+  });
+});
+```
+
+`api.tasks` creates, reads, messages, stops, reopens and closes tasks, changes open questions, and links tasks to things
+outside of TJorch. What it does is recorded as done by the plugin, a service. A service cannot answer questions.
+
+`api.once(key, …)` makes sure that commands happen once, all or none of them, however often the event comes. Take the key
+from the event. Only TJorch's own commands belong inside; it cannot take back what you have sent somewhere else, and it
+does not wait for anything asynchronous.
+
+Watch out for circles: this handler would answer its own tasks for ever if they had the project it looks for.
+
+### Acting for a person
+
+```ts
+// The chat service has verified who wrote. Only then may a plugin act as a person.
+for (const { person, decision, revision, text } of news.replies) api.as(person).answer([{ decision, revision, text }]);
+```
+
+`api.as(person)` has the commands of `api.tasks` and `answer`, sees what that person sees, and what it does counts as
+done by them. Never take the name from a text that somebody could have written. Pass on the `revision` that was shown,
+or an answer could land on a question that has changed since.
+
+### Automations: what starts work
+
+```ts
+for (const { id, site, text } of news.alerts) api.automations.event("alert", { key: id, payload: { site, text } });
+```
+
+Every automation that listens to `larkfield:alert` starts once per `key`. People make them after the plugin was added:
+`tjorch automation new "Look at the alert" --event larkfield:alert`. The payload, a JSON object of up to 16 kB, goes
+into the brief as data from outside.
+
+### Timers and connections
+
+```ts
+const timer = setInterval(tryToLook, 60_000);
+api.onStop(() => clearInterval(timer));
+```
+
+What you start, end in `api.onStop`: when the plugin is removed, replaced or switched off, and when the server stops. After that
+the API answers it no more. An error in a timer that nobody catches switches the plugin off, so catch it:
+
+```ts
+const tryToLook = () => void look().catch((err: Error) => api.log(`no news: ${err.message}`));
+```
+
+`api.log` writes a line into the log of the server.
+
+### Settings
+
+```ts
+const { url, token, chat, proxySecret } = api.config as { url: string; token: string; chat: string; proxySecret?: string };
+```
+
+`api.config` is the table of the plugin in `config.toml`, which only the server's user can read. That is the place for
+secrets, too. It is read when the server starts.
+
+```toml
+[plugin.larkfield]
+url = "https://intranet.larkfield.example"
+token = "…"
+chat = "https://chat.larkfield.example/hook"
+```
+
+### Agents
+
+```ts
+api.agents.register("larkfield", { command: "larkfield-agent", args: ["--headless"], login: "larkfield-agent login", loginCheck: ["whoami"] });
+```
+
+The same settings as `[agents.<name>]` in `config.toml`. One of that name in `config.toml` stays: the operator
+decides which programs run.
+
+### The choice of accounts
+
+```ts
+api.accounts.register(({ task, candidates }) => (task.space === "workshop" && candidates.includes("workshop") ? { account: "workshop" } : null));
+```
+
+Asked before every turn. `null` leaves the choice to TJorch; `{ refuse: "…", until }` lets the task wait with that reason. Only
+one plugin can choose.
+
+### Login
+
+If `login = "larkfield"` stands in `config.toml`, this plugin says who people are. `api.identity` looks at every
+request, for a proxy that has logged people in already:
+
+```ts
+api.identity.register(({ headers }) => {
+  const user = String(headers["x-larkfield-user"] ?? "");
+  const given = Buffer.from(String(headers["x-larkfield-signature"] ?? ""), "hex");
+  const right = createHmac("sha256", proxySecret).update(user).digest();
+  return given.length === right.length && timingSafeEqual(given, right) ? { kind: "person", id: user } : null;
+});
+```
+
+It has to verify. Agents on the same machine can send any header, so a name alone proves nothing.
+
+`api.login` sends the browser to a login service and takes it back;
+[examples/oidc-login](../examples/oidc-login/index.mjs) is a complete one. [login.md](login.md) has the rest.
+
+## Try it and test it
+
+Test the module without a server. Give `register` an object with what the plugin uses, and call what it has added:
+
+```ts
+test("waits until the page shows the text", async () => {
+  // Only what the plugin uses has to be there.
+  const checks = new Map<string, CheckProvider>();
+  plugin.register({ checks: { register: (name: string, check: CheckProvider) => checks.set(name, check) } } as unknown as PluginApi);
+```
+
+[index.test.ts](../examples/first-plugin/index.test.ts) is the whole test; `node --test` runs it.
+
+Then try it in a second server with a directory of its own, so that nothing happens to your tasks:
+
+```sh
+export TJORCH_HOME=$(mktemp -d)
+cat > $TJORCH_HOME/config.toml <<END
+port = 4590
+plugins = ["$PWD/website"]
+[agents.none]
+command = "true"
+END
+tjorch serve                     # in another terminal, with the same TJORCH_HOME: tjorch status
+```
+
+A plugin that `config.toml` names runs from where it lies, is loaded when the server starts and may be a single module
+without a manifest. That is for writing one; add it when it is done.
+
+If your editor or `tsc` should know the types: `@tjorch/plugin-api` is not on npm yet. Point to a checkout of TJorch that has been built:
+
+```json5
+// tsconfig.json
+{
+  "compilerOptions": {
+    "module": "NodeNext", "target": "ES2024", "strict": true, "noEmit": true, "types": ["node"],
+    "allowImportingTsExtensions": true, "erasableSyntaxOnly": true,
+    "paths": { "@tjorch/plugin-api": ["../tjorch/packages/plugin-api/dist/index.d.ts"] }
+  }
+}
+```
+
+```sh
+npm install --save-dev typescript @types/node && npx tsc
+```
+
+Import only types from it. At run time a plugin has Node.js and what lies in its folder; the internals of TJorch are
+not there for it, and change without notice.
+
+## Adding, updating, removing
+
+Only an operator can do this. A plugin runs inside the server and can do whatever the server can: read its database,
+its files and the operator token, and act as anybody. The manifest catches mistakes; it does not lock anything in. So
+read what you add as you would read a change to TJorch itself, dependencies included.
+
+What runs is what you added: TJorch copies the folder into `plugins/` of the data directory and compares the copy before every start. A
+change in your folder is another version, which you add again with the same command; the old one runs until then. The folder has to hold
+everything the plugin needs, `node_modules` included, and no links.
+
+```sh
+tjorch plugin add ./website     # also the name of a package in node_modules of the data directory
+tjorch plugin check             # tries again what is switched off
+tjorch plugin remove website
+tjorch check                    # looks at all of them without a server and without running them
+```
+
+A dock can bring plugins along, in `tjorch-plugins/<name>/` of its directory. They appear in `tjorch plugin list` and
+run when you have added them.
+
+## What a plugin may read
+
+- Every event and every task, question and result of **every space**, whoever is a member. If it passes something on,
+  it has to decide by itself who may see it; the person a question is addressed to is in the question.
+- Its own table of settings. Others are not kept from it, but none of its business.
+- With `api.as(person)`, what that person sees.
+
+What agents write is text from outside. A goal, a question or a result may hold anything, so never run it, and escape
+it where you show it.
 
 ## When one breaks
 
-A plugin that cannot be loaded, uses what its manifest does not list, lacks what it needs, or throws in a timer
-is switched off, with the reason in `tjorch plugin list`, in the log and as the event `plugin.off`. Everything it
+A plugin that cannot be loaded, takes longer than 20 seconds to start, uses what its manifest does not list, lacks what it needs, or
+throws in a timer is switched off, with the reason in `tjorch plugin list`, in the log and as the event `plugin.off`. Everything it
 had added is taken back. A task that waits for one of its checks keeps its deadline. The server, the tasks and the
 other plugins go on. What no wall inside one process can stop is a plugin that never gives the processor back.
 
-An event a plugin cannot handle is delivered five times and then set aside (`plugin.failed`).
+## A private plugin for one company
 
-End timers and connections in `api.onStop`. After that the API answers the plugin no more.
+What only your company needs, its hosts, names and rules, belongs into a private repository of your own and not into a
+fork of TJorch. One plugin for the whole company is usually enough: it can use every part, and there is one thing
+to review and to update. That of Larkfield Bikes would look like this:
 
-## While you write one
+```
+larkfield-tjorch/            private
+  README.md                  what it does, its settings, how to add it
+  tsconfig.json              as above
+  plugin/                    this folder is added, and nothing else
+    tjorch-plugin.json
+    index.ts
+    index.test.ts
+```
 
-Name the module in `config.toml`: `plugins = ["./ci.mjs"]`. It runs from where it lies, needs no manifest, and
-is loaded when the server starts.
+```sh
+cd larkfield-tjorch && git pull && node --test && npx tsc
+tjorch plugin add ./plugin
+```
+
+- Settings and secrets stay in `config.toml` of the server; the repository names them in `needs` and in its README.
+- If the company has a dock, the plugin can live there as `tjorch-plugins/larkfield/`, and every server with that dock offers it.
+- Let it do little: pass on, ask, compare. Work that needs judgement is a task for an agent.
+- Before an update of TJorch, `tjorch check` says whether it still fits; a new `apiVersion` is the only thing that can break it.
+
+## For an agent that writes a plugin
+
+Read `packages/plugin-api/src/index.ts` for the contract, then the example that is nearest. Write the test first,
+run it with `node --test`, then `tjorch plugin check <folder>` and the second server from above. `tjorch plugin add`
+is for the operator: finish with the folder and the command, and say what the plugin reads, what it sends, and where.

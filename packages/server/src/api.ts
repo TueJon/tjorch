@@ -2,8 +2,10 @@ import { createReadStream, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AccountResponse, Actor, Automation, InstructionsResponse, NewTask, PluginsResponse, SearchHit, Space, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
+import type { AccountResponse, Actor, Automation, HealthResponse, InstructionsResponse, NewTask, PluginsResponse, SearchHit, Space, StatusResponse, StopResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
 import { accountsOf, checkAgent, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, readEntries, renderBrief, usageReport, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
+import type { Backups } from "./backups.js";
+import type { Gate } from "./gate.js";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
@@ -30,7 +32,10 @@ export interface ApiOptions {
   known: Agents;
   defaultAgent?: string;
   plugins: Plugins;
+  gate: Gate;
+  backups: Backups;
   version: string;
+  build: string;
   log: (message: string) => void;
 }
 
@@ -102,13 +107,16 @@ export function createApi(options: ApiOptions): Server {
   route("GET", "/status", ({ by }): StatusResponse => ({
     you: by,
     version: options.version,
+    build: options.build,
     apiVersion: 1,
     startedAt,
     activeTurns: options.dispatcher().activeTurns,
     pause: engine.getPause(),
+    blocked: options.gate.reason,
     agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", model: config.model ?? null, accounts: accountsOf(name, config), takeOver: opensTerminal(config) })),
     accounts: options.accounts.list(running, agentAccounts().flatMap((a) => a.accounts)),
     defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
+    lastBackup: options.backups.latest,
     agentdock: options.agentdock,
     texts: engine.texts,
     checks: options.checks.names(),
@@ -133,6 +141,11 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/plugins/check", async (r) => (await options.plugins.check(r.body.id), plugins()), operator);
   route("POST", "/plugins/inspect", (r) => options.plugins.inspect(String(r.body.source ?? "")), operator);
   route("POST", "/pause", ({ body, by }) => ({ pause: engine.pause(String(body.reason ?? ""), by) }));
+  route("POST", "/stop", ({ body, by }): StopResponse => {
+    if (typeof body.minutes !== "number" || !(body.minutes >= 0 && body.minutes <= 10_080)) throw new CommandError("invalid_input", "minutes must be a number from 0 to 10080, a week");
+    options.gate.stopWhenIdle(body.minutes, by);
+    return { activeTurns: options.dispatcher().activeTurns };
+  }, operator);
   route("POST", "/unpause", ({ body, by }) => (engine.unpause(by, body.of), { pause: engine.getPause() }));
   route("GET", "/search", (r) => lists.search({ text: text(r, "q") ?? "", kind: text(r, "kind") as SearchHit["kind"], person: person(r), spaces: seen(r), finished: r.query.get("finished") === "true" }, paging(r)));
 
@@ -449,6 +462,12 @@ export function createApi(options: ApiOptions): Server {
     if (!options.allowed.host(req.headers.host)) return send(res, 403, { error: "host not allowed", code: "forbidden" });
     const url = URL.parse(req.url ?? "/", "http://local");
     if (!url) return send(res, 400, { error: "this is not an address", code: "invalid_input" });
+    if (req.method === "GET" && url.pathname === "/health") {
+      const { tickedAt } = options.dispatcher();
+      const tickAgeSeconds = tickedAt === null ? null : Math.round((Date.now() - tickedAt) / 1000);
+      const ready = tickAgeSeconds !== null && tickAgeSeconds < 60;
+      return send(res, ready ? 200 : 503, { ready, build: options.build, tickAgeSeconds } satisfies HealthResponse);
+    }
     // The UI itself is static and holds no data; everything it shows comes from the API.
     const ui = req.method === "GET" ? UI_FILES[url.pathname] : undefined;
     if (!ui) return void router.handle(req, res, url);

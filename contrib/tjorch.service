@@ -1,0 +1,30 @@
+# An example for a systemd user service; docs/operation.md says how to install it.
+# As a system service it needs User= as well, and WantedBy=multi-user.target.
+
+[Unit]
+Description=tjorch, an orchestrator for coding agents
+After=network-online.target
+# Without a limit a full disk or a bad update would leave the service down for good after five tries.
+StartLimitIntervalSec=0
+
+[Service]
+# systemd reads no shell profile: name every directory with a program that tjorch or its agents need.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/tjorch serve
+# `tjorch stop` ends with 0 and is meant; everything else is started again.
+Restart=on-failure
+RestartSec=5
+
+# Only the server hears of a stop. It ends the agents itself, so that their tasks go on at the next start.
+KillMode=mixed
+# The server needs up to 45 seconds for that.
+TimeoutStopSec=90
+
+# If one process of an agent takes too much memory, that process ends and not everything else with it.
+OOMPolicy=continue
+# For the server and all agents together. Above the first they get slower, above the second something is killed.
+MemoryHigh=70%
+MemoryMax=85%
+
+[Install]
+WantedBy=default.target

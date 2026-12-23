@@ -1,0 +1,257 @@
+// Running a server for months: what a watchdog sees, a full disk, a planned stop, and the way back after an update.
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TjorchClient } from "@tjorch/client";
+import { copyDbAside, copyDbFile, MIGRATIONS, person } from "@tjorch/core";
+import { directoryDocks } from "../../core/test/docks.js";
+import { serve, type Running, type ServeOptions } from "../src/index.js";
+
+/** Free space in GB, as the server sees it. */
+const disk = vi.hoisted(() => ({ free: 100 }));
+vi.mock("node:fs", async (original) => ({ ...(await original<typeof import("node:fs")>()), statfsSync: () => ({ bavail: disk.free * 1e6, bsize: 1000 }) }));
+
+const jo = person("jo");
+let server: Running | undefined;
+afterEach(async () => {
+  vi.useRealTimers();
+  disk.free = 100;
+  await server?.close();
+  server = undefined;
+});
+
+const folder = () => mkdtempSync(join(tmpdir(), "tjorch-operation-"));
+async function until(check: () => unknown, what: string) {
+  for (const end = Date.now() + 10_000; !(await check()); ) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+/** An agent that works until the file `go` is there. */
+function agent(home: string) {
+  const command = join(home, "agent.sh");
+  writeFileSync(command, `#!/bin/sh\nwhile [ ! -e "${join(home, "go")}" ]; do sleep 0.05; done\n`, { mode: 0o755 });
+  return { a: { command } };
+}
+async function start(options: Partial<ServeOptions> = {}) {
+  const home = options.dataDir ?? folder();
+  const logs: string[] = [];
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: home }), agents: agent(home), tickMs: 20, run: { killGraceMs: 100 }, stopWithinMs: 200, log: (m) => logs.push(m), ...options });
+  const { engine, url } = server;
+  return { home, logs, engine, url, api: new TjorchClient({ url, token: server.operatorToken }), create: () => engine.createTask({ goal: "g", agent: "a", writes: [] }, jo).id };
+}
+const health = async (url: string) => {
+  const res = await fetch(`${url}/health`);
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+};
+const kinds = (engine: Running["engine"]) => engine.events({ after: 0, limit: 1000 }).map((e) => e.kind).filter((k) => k.startsWith("server."));
+
+describe("GET /health", () => {
+  it("answers without a login, with the build and nothing that is anybody's business", async () => {
+    const { url, api } = await start();
+    const { status, body } = await health(url);
+    expect(status).toBe(200);
+    expect(body).toEqual({ ready: true, build: (await api.status()).build, tickAgeSeconds: 0 });
+  });
+
+  it("says 503 once the tasks have not been looked through for a minute, and 200 when they are again", async () => {
+    const { url, engine, logs } = await start();
+    const tick = engine.tick;
+    engine.tick = () => {
+      throw new Error("a record cannot be read");
+    };
+    await until(() => logs.some((l) => l.includes("a record cannot be read")), "a failed tick");
+    expect((await health(url)).status).toBe(200); // that may pass
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 61_000 });
+    const { status, body } = await health(url);
+    expect(status).toBe(503);
+    expect(body).toMatchObject({ ready: false, tickAgeSeconds: expect.any(Number) });
+    engine.tick = tick;
+    await until(async () => (await health(url)).status === 200, "health");
+  });
+
+  it("says 503 while the server is starting", async () => {
+    const home = folder();
+    writeFileSync(join(home, "slow.mjs"), 'export default { name: "slow", apiVersion: 2, register: () => new Promise((go) => { globalThis.goOn = go; }) };');
+    const starting = start({ dataDir: home, plugins: ["./slow.mjs"] });
+    const goOn = () => (globalThis as { goOn?: () => void }).goOn;
+    await until(goOn, "the plugin");
+    const { readFileSync } = await import("node:fs");
+    expect(await health(readFileSync(join(home, "url"), "utf8").trim())).toMatchObject({ status: 503, body: { ready: false, tickAgeSeconds: null } });
+    goOn()!();
+    await starting;
+  });
+});
+
+describe("a disk that is nearly full", () => {
+  it("lets no turn start, says so, and lets them start when there is room again", async () => {
+    disk.free = 1.5;
+    const { engine, api, logs, create, home } = await start({ minFreeGb: 2 });
+    const task = create();
+    await until(async () => (await api.status()).blocked, "the reason");
+    expect((await api.status()).blocked).toBe(`only 1.5 GB are free on the disk of ${home}; turns start again above 2 GB (minFreeGb in config.toml)`);
+    expect(engine.getTask(task).state).toBe("queued");
+    disk.free = 2.1; // so little more is no reason to go back and forth
+    await new Promise((r) => setTimeout(r, 100));
+    expect(engine.getTask(task).state).toBe("queued");
+    disk.free = 3;
+    await until(() => engine.getTask(task).state === "running", "the turn");
+    expect((await api.status()).blocked).toBeNull();
+    disk.free = 1; // whatever runs goes on
+    await until(async () => (await api.status()).blocked, "the reason again");
+    expect(engine.getTask(task).state).toBe("running");
+    expect(kinds(engine)).toEqual(["server.disk_low", "server.disk_ok", "server.disk_low"]);
+    expect(logs.filter((l) => l.includes("1.5 GB"))).toHaveLength(1); // not with every tick
+  });
+});
+
+describe("a planned stop", () => {
+  it("starts nothing any more and waits for the running turns", async () => {
+    const { engine, api, create, home } = await start();
+    const running = create();
+    await until(() => engine.getTask(running).state === "running", "the turn");
+    expect(await api.stop(5)).toEqual({ activeTurns: 1 });
+    const later = create();
+    let stopped = false;
+    void server!.stopRequested.then(() => (stopped = true));
+    await new Promise((r) => setTimeout(r, 400));
+    expect(stopped).toBe(false);
+    expect(engine.getTask(later).state).toBe("queued");
+    expect((await api.status()).blocked).toMatch(/^the server stops as soon as the running turns have ended, at /);
+    writeFileSync(join(home, "go"), "");
+    await server!.stopRequested;
+    expect(engine.getTask(later).state).toBe("queued");
+    expect(engine.listTurns(running)[0]!.exit).toBe("ok");
+  });
+
+  it("waits no longer than it was told, and only an operator can ask for it", async () => {
+    const { engine, api, create, home, url } = await start();
+    const task = create();
+    await until(() => engine.getTask(task).state === "running", "the turn");
+    await expect(api.stop(-1)).rejects.toMatchObject({ status: 400 });
+    await expect(new TjorchClient({ url, token: "wrong" }).stop(0)).rejects.toMatchObject({ status: 401 });
+    await api.stop(5);
+    await api.stop(0); // whoever cannot wait after all
+    await server!.stopRequested;
+    await server!.close();
+    expect((await start({ dataDir: home })).engine.listTurns(task)).toMatchObject([{ exit: "interrupted", failure: { kind: "restart", planned: true } }]);
+  });
+});
+
+describe("copies of the database", () => {
+  it("are whole, however much is written meanwhile, and closed to others", async () => {
+    const { engine, home } = await start();
+    const target = join(home, "copy.db");
+    let copied = false;
+    const copying = copyDbAside(join(home, "tjorch.db"), target, new AbortController().signal).finally(() => (copied = true));
+    // Two rows that only exist together, written again and again.
+    for (let i = 0; !copied; i++) {
+      engine.tx(() => {
+        engine.run("insert into meta (key, value) values (?, 1)", `a${i}`);
+        engine.run("insert into meta (key, value) values (?, 1)", `b${i}`);
+      });
+      if (i % 20 === 0) await new Promise((r) => setImmediate(r));
+    }
+    await copying;
+    const copy = new DatabaseSync(target, { readOnly: true });
+    const count = (letter: string) => copy.prepare("select count(*) n from meta where key glob ?").get(`${letter}[0-9]*`)!.n;
+    expect(count("a")).toBe(count("b"));
+    expect(copy.prepare("pragma integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
+    copy.close();
+    expect(statSync(target).mode & 0o777).toBe(0o600);
+  });
+
+  it("are made once a day, and only the latest are kept", async () => {
+    const home = folder();
+    const backups = join(home, "backups");
+    mkdirSync(backups);
+    for (const day of ["2026-01-01", "2026-01-02", "2026-01-03"]) writeFileSync(join(backups, `daily-${day}.db`), "");
+    writeFileSync(join(backups, "daily-2026-01-04.db.part"), ""); // of a server that was killed
+    const { api } = await start({ dataDir: home, keepBackups: 2 });
+    const today = `daily-${new Date().toISOString().slice(0, 10)}.db`;
+    await until(() => readdirSync(backups).length === 2, "today's copy");
+    expect(readdirSync(backups).sort()).toEqual(["daily-2026-01-03.db", today]);
+    expect((await api.status()).lastBackup).toBe(statSync(join(backups, today)).mtime.toISOString());
+    expect(statSync(backups).mode & 0o077).toBe(0);
+    await server!.close();
+    utimesSync(join(backups, today), 1, 1);
+    await start({ dataDir: home, keepBackups: 2 });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(statSync(join(backups, today)).mtimeMs).toBe(1000); // a restart makes no second one
+  });
+
+  it("do not fill the disk: a copy that has no room is reported", async () => {
+    disk.free = 0.5;
+    const { engine, home, logs } = await start({ keepBackups: 2, minFreeGb: 1 });
+    await until(() => kinds(engine).includes("server.backup_failed"), "the report");
+    expect(readdirSync(join(home, "backups"))).toEqual([]);
+    expect(logs.filter((l) => l.includes("today's copy of the database could not be made"))).toHaveLength(1);
+  });
+
+  it("bring a server back to what it was, as docs/operation.md says", async () => {
+    const { engine, home, create } = await start();
+    const kept = create();
+    await until(() => engine.getTask(kept).state === "running", "the turn");
+    const copy = join(folder(), "copy.db");
+    copyDbFile(join(home, "tjorch.db"), copy);
+    const lost = create();
+    // A server that crashed leaves its log of writes, which must not get into the restored database.
+    const wal = join(folder(), "wal");
+    copyFileSync(join(home, "tjorch.db-wal"), wal);
+    await server!.close();
+    copyFileSync(wal, join(home, "tjorch.db-wal"));
+
+    for (const name of ["tjorch.db", "tjorch.db-wal", "tjorch.db-shm"]) rmSync(join(home, name), { force: true });
+    copyFileSync(copy, join(home, "tjorch.db"));
+
+    writeFileSync(join(home, "go"), "");
+    const again = await start({ dataDir: home });
+    expect(again.engine.db.prepare("pragma integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
+    expect(() => again.engine.getTask(lost)).toThrow();
+    // The turn that ran while the copy was made was cut off, as after a crash.
+    expect(again.engine.listTurns(kept).at(-1)).toMatchObject({ exit: "interrupted" });
+    expect(statSync(join(home, "tjorch.db")).mode & 0o077).toBe(0);
+  });
+});
+
+describe("an update that changes the schema", () => {
+  const old = () => {
+    const home = folder();
+    const db = new DatabaseSync(join(home, "tjorch.db"));
+    db.exec(`${MIGRATIONS[0]}; pragma application_id = 1953132402; pragma user_version = 1`);
+    db.close();
+    return home;
+  };
+  const schema = (file: string) => {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      return db.prepare("pragma user_version").get()!.user_version;
+    } finally {
+      db.close();
+    }
+  };
+  const copy = `before-schema-${MIGRATIONS.length}.db`;
+
+  it("leaves a copy from before", async () => {
+    const home = old();
+    const { logs } = await start({ dataDir: home });
+    expect(schema(join(home, "tjorch.db"))).toBe(MIGRATIONS.length);
+    expect(schema(join(home, "backups", copy))).toBe(1);
+    expect(logs[0]).toContain(join(home, "backups", copy));
+    await server!.close();
+    rmSync(join(home, "backups", copy));
+    await start({ dataDir: home });
+    expect(existsSync(join(home, "backups", copy))).toBe(false); // nothing changes any more
+  });
+
+  it("does not happen without that copy", async () => {
+    const home = old();
+    mkdirSync(join(home, "backups", copy, "in the way"), { recursive: true });
+    await expect(start({ dataDir: home })).rejects.toThrow(/cannot be copied to .*, so it is not changed to the new schema/);
+    expect(schema(join(home, "tjorch.db"))).toBe(1);
+    rmSync(join(home, "backups", copy), { recursive: true });
+    await start({ dataDir: home }); // the lock on the directory is not left behind
+  });
+});

@@ -39,11 +39,13 @@ export async function overviewCommand(command: string, args: string[]): Promise<
     }
     case "status": {
       const s = await api.status();
-      out(`tjorch ${s.version} (API v${s.apiVersion}), running since ${s.startedAt}, ${s.activeTurns} turns running`);
+      out(`tjorch ${s.build} (API v${s.apiVersion}), running since ${s.startedAt}, ${s.activeTurns} turns running`);
       if (s.pause) out(`PAUSED by ${describeActor(s.pause.by)} since ${s.pause.at}: ${s.pause.reason}`);
+      if (s.blocked) out(`NO TURN STARTS: ${s.blocked}`);
       for (const a of s.accounts) out(`account:   ${a.name}: ${a.running}${a.parallel === null ? "" : ` of ${a.parallel}`} turns running${a.quotas.map((q) => `, ${Math.round(q.used * 100)} % of ${q.window} used${q.resetAt ? ` until ${q.resetAt}` : ""}`).join("")}${a.reserve ? `, ${Math.round(a.reserve * 100)} % kept for you` : ""}${a.heldUntil && !a.trouble ? `, used up until ${a.heldUntil}` : ""}`);
       for (const { name, trouble, heldUntil } of s.accounts) if (trouble) out(`           ${name} NEEDS YOU since ${trouble.since}: ${trouble.text}\n           ${heldUntil ? `one turn tries it again at ${heldUntil}` : "one turn tries it now"}; once it works again: tjorch release ${name}`);
       out(`agents:    ${s.agents.map((a) => `${a.name} (${a.adapter}${a.takeOver ? ", terminal" : ""})`).join(", ") || "(none)"}`);
+      out(`backup:    ${s.lastBackup ?? "none yet"}`);
       out(`agentdock: ${s.agentdock}`);
       out(`checks:    ${s.checks.join(", ") || "(none)"}`);
       out(`plugins:   ${s.plugins.join(", ") || "(none)"}`);

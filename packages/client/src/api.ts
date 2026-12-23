@@ -63,6 +63,8 @@ export interface StatusResponse {
   /** Who the server says you are. */
   you: Actor;
   version: string;
+  /** The version with the commit it was built from, `0.1.0+1a2b3c4`; `-dirty` at the end if there were changes beyond that. */
+  build: string;
   apiVersion: 1;
   startedAt: string;
   /** Turns running right now. */
@@ -71,7 +73,11 @@ export interface StatusResponse {
   accounts: AccountState[];
   /** Set while nothing is allowed to start. */
   pause: Pause | null;
+  /** Why no turn starts although nobody has paused anything: the disk is nearly full, or the server is about to stop. */
+  blocked: string | null;
   defaultAgent: string | null;
+  /** When the server last made its daily copy of the database. */
+  lastBackup: string | null;
   /** The version of agentdock that comes with this server. */
   agentdock: string;
   /** How long the texts may be that people read. */
@@ -164,6 +170,23 @@ export interface AgentModelsResponse {
 /** POST /pause { reason }; POST /unpause { of? }: `of` names whose pause it is, unless it is your own → { pause } */
 export interface PauseResponse {
   pause: Pause | null;
+}
+
+/**
+ * GET /health, without the prefix of the API and open to everybody, for whoever watches the server from outside.
+ * The status is 200 when `ready`, otherwise 503: while the server starts, and when tasks have not been looked
+ * through for a minute.
+ */
+export interface HealthResponse {
+  ready: boolean;
+  build: string;
+  /** Seconds since the tasks were last looked through without an error; null before the first time. */
+  tickAgeSeconds: number | null;
+}
+
+/** POST /stop { minutes }, only for operators: no turn starts any more, and the server stops when the running ones have ended, or after `minutes`. */
+export interface StopResponse {
+  activeTurns: number;
 }
 
 /**
