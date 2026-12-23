@@ -94,8 +94,8 @@ function protect(dataDir: string, otherUsers: boolean): string[] {
   chmodSync(dataDir, otherUsers ? 0o711 : 0o700);
   chmodSync(join(dataDir, "turns"), 0o700);
   const files = ["operator-token", "config.toml", "tjorch.db", "server.lock"].map((name) => join(dataDir, name));
-  // SQLite gives its other files the mode of the database, so that is right before it is opened.
-  closeSync(openSync(files[2]!, "a", 0o600));
+  // SQLite creates what is missing by the umask, and gives the files beside a database its mode. So both databases are there, and closed to others, before they are opened.
+  for (const database of files.slice(2)) closeSync(openSync(database, "a", 0o600));
   for (const file of files) if (existsSync(file)) chmodSync(file, 0o600);
   return [...files, join(dataDir, "turns")];
 }
