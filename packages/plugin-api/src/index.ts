@@ -26,13 +26,13 @@ export interface PluginApi {
    * again later. Use `event.id` to make side effects idempotent.
    */
   onEvent(handler: (event: TaskEvent) => void | Promise<void>): void;
-  /** The same task commands the CLI and UI use. They act as the plugin, a service. */
+  /** The same task commands the CLI and UI use. They act as the plugin, a service, which decides nothing. */
   tasks: TaskCommands;
   /**
    * The same commands on behalf of a person. Only for a plugin that has verified who they are, such as
    * a chat bot that knows whose chat a message came from: what is done here counts as done by them.
    */
-  as(person: string): TaskCommands;
+  as(person: string): PersonCommands;
   identity: {
     /**
      * Adds a way to find out whom a request comes from, for example the signed header of a login in
@@ -77,8 +77,6 @@ export interface TaskCommands {
   wait(id: number): Wait | null;
   decision(id: number): Decision;
   message(id: number, text: string): Message;
-  /** Answers one or many decisions; each item gets its own result. */
-  answer(items: AnswerInput[], options?: { holdSeconds?: number }): AnswerResult[];
   /** Changes an open decision, e.g. when what it was about has moved on. */
   reviseDecision(id: number, patch: Partial<DecisionInput> & { person?: string }): Decision;
   resume(id: number): Task;
@@ -91,6 +89,12 @@ export interface TaskCommands {
   link(id: number, reference: ReferenceInput): Reference;
   /** Says what has become of such a thing, for all tasks that are about it. */
   updateReference(reference: ReferenceInput): Reference;
+}
+
+/** What only a person can do: go on for a task that waits for one, and answer the questions addressed to them. */
+export interface PersonCommands extends TaskCommands {
+  /** Answers one or many decisions; each item gets its own result. */
+  answer(items: AnswerInput[], options?: { holdSeconds?: number }): AnswerResult[];
 }
 
 /**

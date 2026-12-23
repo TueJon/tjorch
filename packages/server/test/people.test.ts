@@ -91,6 +91,20 @@ describe("identity", () => {
   });
 });
 
+describe("a question", () => {
+  it("is answered by whom it is addressed to, whoever else is let in", async () => {
+    const { engine, as, directory } = await start();
+    const { task } = await as("kim").createTask({ goal: "g", agent: "a", context: { ref: directory }, writes: [] });
+    await until(() => engine.activeTurn(task.id) !== null, "the turn");
+    const turn = engine.activeTurn(task.id)!;
+    engine.run("update turns set ending = ? where id = ?", JSON.stringify({ kind: "ask", decision: { question: "Deploy?" } }), turn.id);
+    engine.endTurn(turn.id, { exit: "ok" });
+    const answers = [{ decision: 1, revision: 1, text: "yes" }];
+    for (const who of ["lee", "bot-ci"]) await expect(as(who).answer(answers)).rejects.toMatchObject({ status: 403, message: expect.stringContaining("addressed to kim") });
+    expect((await as("kim").answer(answers)).results[0]).toMatchObject({ result: "answered" });
+  });
+});
+
 describe("a taken-over session", () => {
   it("belongs to one person: others watch, only the holder types and hands back", async () => {
     const { engine, as, terminal, directory } = await start();

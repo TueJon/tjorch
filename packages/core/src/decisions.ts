@@ -66,6 +66,7 @@ export class Decisions {
       // up where the answer can still apply; for a revised decision the result is `changed`, not an error.
       for (const item of items) {
         const d = engine.getDecision(Number(item.decision));
+        this.mayDecide(d, by);
         if (blank(item.option) && blank(item.text) && item.reject !== true) throw new CommandError("invalid_input", `decision ${d.id}: an answer needs an option, a text or a rejection`);
         if (!blank(item.option) && item.reject) throw new CommandError("invalid_input", `decision ${d.id}: a rejection chooses no option`);
         const applies = d.closedAt === null && d.revision === Number(item.revision);
@@ -83,6 +84,14 @@ export class Decisions {
       this.applyDue();
       return results.map((r) => ({ ...r, current: engine.getDecision(r.decision) }));
     });
+  }
+
+  /**
+   * Only the person a question is addressed to decides about it. Somebody else can after it has been
+   * handed to them; a program that passes an answer on acts as the person it has verified.
+   */
+  private mayDecide(d: Decision, by: Actor): void {
+    if (by.kind !== "person" || by.id !== d.person) throw new CommandError("forbidden", `decision ${d.id} is addressed to ${d.person}, who alone can decide about it or hand it to somebody else`);
   }
 
   private hold(d: Decision, given: Omit<Answer, "at" | "effectiveAt">, seconds: number): void {
@@ -160,11 +169,19 @@ export class Decisions {
     this.engine.emit(d.taskId, null, TJORCH, byRule ? "decision.asked" : "decision.changed", { decision: this.forEvent(d.id) });
   }
 
-  /** Changes a question that has no answer yet, or hands it to another person. Answers to the earlier revision come back as `changed`. */
+  /**
+   * Changes a question that has no answer yet, or hands it to another person. Answers to the earlier
+   * revision come back as `changed`. A service may say that what a question is about has moved on; to
+   * whom it is addressed is up to that person, or to the operator when they are not there.
+   */
   revise(id: number, patch: Partial<DecisionInput> & { person?: string }, by: Actor): Decision {
     const { engine } = this;
     return engine.tx(() => {
       const d = engine.getDecision(id);
+      const { person, ...question } = given(patch);
+      const isOperator = by.kind === "person" && by.id === engine.operator;
+      if (person !== undefined && person !== d.person && !isOperator) this.mayDecide(d, by);
+      if (Object.keys(question).length && by.kind !== "service") this.mayDecide(d, by);
       if (d.closedAt !== null) throw new CommandError("invalid_state", `decision ${id} is no longer open`);
       if (d.answer) throw new CommandError("invalid_state", `decision ${id} has just been answered`);
       const q = normalizeQuestion({ ...d, ...given(patch) });
@@ -191,8 +208,8 @@ export class Decisions {
   /** Puts questions off until a time, or until something has happened, whichever comes first. */
   snooze(ids: number[], input: SnoozeInput, by: Actor): Decision[] {
     const { engine } = this;
-    if (by.kind !== "person") throw new CommandError("forbidden", "only a person can put a question off");
     return engine.tx(() => {
+      ids.forEach((id) => this.mayDecide(engine.getDecision(Number(id)), by));
       if (input.forTask === undefined && !input.check && input.until === undefined) throw new CommandError("invalid_input", "put a question off until a time, a task or a check");
       if (input.forTask !== undefined && finished(engine.getTask(input.forTask))) throw new CommandError("invalid_input", `task ${input.forTask} is already finished`);
       const until = input.until === undefined ? engine.hoursFromNow(this.limits.personWaitHours) : engine.future(input.until);
@@ -219,6 +236,7 @@ export class Decisions {
   unsnooze(id: number, by: Actor, why: string): Decision {
     return this.engine.tx(() => {
       const d = this.engine.getDecision(id);
+      if (by !== TJORCH) this.mayDecide(d, by);
       if (d.state === "snoozed") {
         this.engine.run("update decisions set snooze = null where id = ?", id);
         this.engine.emit(d.taskId, null, by, "decision.returned", { decisionId: id, why });

@@ -37,10 +37,16 @@ export class Automations {
     this.findings = new Findings(engine);
   }
 
-  /** Automations are managed by people: a probe is a program that runs with the server's rights. */
+  /**
+   * Automations are managed by people: a probe is a program that runs with the server's rights. What
+   * one may do without asking, by its scope or by rules, has been allowed by the person it works for;
+   * so nobody else but the operator changes what it does.
+   */
   private change<T>(id: number | null, by: Actor, what: string, command: () => T): T {
     if (by.kind !== "person") throw new CommandError("forbidden", "only a person can change automations");
     return this.engine.tx(() => {
+      const owner = id === null ? by.id : this.get(id).person;
+      if (owner !== by.id && by.id !== this.engine.operator) throw new CommandError("forbidden", `automation ${id} works for ${owner}, who alone can change it, or the operator`);
       const result = command();
       this.engine.emit(null, null, by, "automation.changed", { automationId: id ?? (result as Automation).id, change: what });
       return result;

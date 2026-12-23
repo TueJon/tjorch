@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Automations, cronMatches, Engine, fieldsOf, openDb, parseCron, parseReports, renderBrief, type EndTurn, type TaskEvent } from "../src/index.js";
-import { jo } from "./helpers.js";
+import { jo, kim } from "./helpers.js";
 
 describe("cron", () => {
   const at = (iso: string) => new Date(iso); // local time
@@ -114,6 +114,9 @@ describe("automations", () => {
     expect(() => automations.update(a.id, { schedule: "0 9 * * *", revision: 1 }, jo)).toThrow(/changed meanwhile/);
     expect(() => automations.update(a.id, { timezone: "Mars/Base", revision: 2 }, jo)).toThrow(/is not a time zone/);
     expect(automations.get(a.id).schedule).toBe("30 7 * * *");
+    // What it may do was allowed by jo; somebody else does not change what it does.
+    expect(() => automations.update(a.id, { goal: "delete the old builds", revision: 2 }, kim)).toThrow(/works for jo, who alone can change it, or the operator/);
+    expect(() => automations.setEnabled(a.id, false, kim)).toThrow(/works for jo/);
     expect(events.filter((e) => e.kind === "automation.changed").map((e) => [e.payload.change, e.actor.id])).toEqual([["created", "jo"], ["updated", "jo"]]);
   });
 });

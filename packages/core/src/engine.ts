@@ -171,6 +171,7 @@ export class Engine extends Records {
   cancelMessage(messageId: number, by: Actor): Message {
     return this.tx(() => {
       const message = this.getMessage(messageId);
+      if (message.from.kind !== by.kind || message.from.id !== by.id) throw new CommandError("forbidden", `message ${messageId} is from ${describeActor(message.from)}, who alone can take it back`);
       if (message.state === "cancelled") return message;
       if (message.state === "delivered") throw new CommandError("invalid_state", `message ${messageId} was already delivered to turn ${message.turnId}`);
       this.run("update messages set state = 'cancelled' where id = ?", messageId);
@@ -187,6 +188,7 @@ export class Engine extends Records {
       if (task.state !== "waiting" || !wait) throw new CommandError("invalid_state", `task is ${task.state}, not waiting`);
       if (wait.kind === "decision") throw new CommandError("invalid_state", "the task waits for a decision; answer it, or take the session over");
       if (wait.kind === "takeover") throw new CommandError("invalid_state", "the session is taken over; hand it back to continue");
+      if (wait.kind === "person") this.requirePerson(by, "send a task on that waits for a person");
       this.refillStoppedBudget(wait, by);
       const { replaces } = this.row("waits", wait.id);
       if (replaces !== null) {
@@ -225,6 +227,7 @@ export class Engine extends Records {
       if (finished(task)) throw new CommandError("invalid_state", `task is ${task.state}; reopen it`);
       const wait = this.activeWait(taskId);
       if (wait?.kind === "takeover") throw new CommandError("invalid_state", "the session is taken over; hand it back first");
+      if (wait && NEEDS_PERSON.includes(wait.kind)) this.requirePerson(by, "restart a task that waits for a person");
       this.run("update tasks set fresh_next = 1 where id = ?", taskId);
       if (task.state === "running") {
         if (this.intent(taskId)) throw new CommandError("invalid_state", "the task is already being taken over or closed");
@@ -274,6 +277,7 @@ export class Engine extends Records {
       const task = this.getTask(taskId);
       if (!finished(task)) throw new CommandError("invalid_state", `task is ${task.state}, not finished`);
       if (blank(instructions)) throw new CommandError("invalid_input", "instructions must not be empty");
+      if (task.closed?.by.kind === "person") this.requirePerson(by, "reopen what a person has closed");
       this.queueMessage(taskId, instructions, by, 0);
       if (by.kind === "person" && spentBudget(this, taskId)?.of === taskId) refillBudget(this, taskId);
       this.run("update tasks set result = null, closed = null, finished_at = null where id = ?", taskId);
@@ -927,11 +931,11 @@ export class Engine extends Records {
     if (owner !== null && by.kind === "person") refillBudget(this, owner as number);
   }
 
-  /** Messages whose hold is over wake the task if it waits for a person. */
+  /** Messages of people whose hold is over wake the task if it waits for a person. What programs say is read in the next turn; it is not the go-ahead that was waited for. */
   private settleMessages(): void {
     const due = this.all(
       `select m.id message, w.id wait from messages m join waits w on w.task_id = m.task_id and w.closed_at is null and w.kind = 'person'
-       where m.state = 'queued' and m.effective_at <= ? order by m.id`,
+       where m.state = 'queued' and m.effective_at <= ? and m.actor like 'person:%' order by m.id`,
       this.stamp(),
     );
     for (const row of due) {

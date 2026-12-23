@@ -1,7 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { person, service, TJORCH, within, type Accounts, type Checks, type Engine } from "@tjorch/core";
-import { PLUGIN_API_VERSION, type Actor, type PluginApi, type TaskCommands, type TaskEvent, type TjorchPlugin, type ContextProvider } from "@tjorch/plugin-api";
+import { PLUGIN_API_VERSION, type Actor, type PluginApi, type PersonCommands, type TaskEvent, type TjorchPlugin, type ContextProvider } from "@tjorch/plugin-api";
 import type { Authentication } from "./identity.js";
 
 export interface PluginHost {
@@ -14,7 +14,7 @@ export interface PluginHost {
 }
 
 /** The task commands a plugin gets, all done in the name of `by`. */
-const commands = (engine: Engine, by: Actor): TaskCommands => ({
+const commands = (engine: Engine, by: Actor): PersonCommands => ({
   create: (input) => engine.createTask(input, by),
   get: (id) => engine.getTask(id),
   list: (filter) => engine.listTasks(filter),

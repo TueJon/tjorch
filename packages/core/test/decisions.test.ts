@@ -73,7 +73,7 @@ describe("questions", () => {
 
   it("can be changed, or handed to somebody else, while they have no answer", () => {
     const { engine, decisions } = asked([["Merge now?"]]);
-    const revised = engine.decisions.revise(decisions[0]!.id, { question: "Merge after the freeze?", person: "kim" }, ci);
+    const revised = engine.decisions.revise(decisions[0]!.id, { question: "Merge after the freeze?", person: "kim" }, jo);
     expect(revised).toMatchObject({ question: "Merge after the freeze?", person: "kim", revision: 2, options: decisions[0]!.options });
     engine.decisions.answer([{ decision: revised.id, revision: 2, option: "1" }], kim);
     expect(() => engine.decisions.revise(revised.id, { question: "again?" }, ci)).toThrow(/no longer open/);
@@ -99,6 +99,46 @@ describe("questions", () => {
   });
 });
 
+describe("who decides", () => {
+  it("is the person the question is addressed to, not another one and not a program", () => {
+    const { engine, decisions, state } = asked([["Merge now?"]], { operator: "ann" });
+    const { id } = decisions[0]!;
+    const ann = { kind: "person", id: "ann" } as const;
+    for (const by of [kim, ci, ann, { kind: "agent", id: "1" } as const]) {
+      expect(() => engine.decisions.answer([{ decision: id, revision: 1, option: "1" }], by)).toThrow(/addressed to jo, who alone/);
+      expect(() => engine.decisions.answer([{ decision: id, revision: 1, reject: true }], by)).toThrow(/addressed to jo/);
+      expect(() => engine.decisions.snooze([id], { until: "2027-01-01T00:00:00Z" }, by)).toThrow(/addressed to jo/);
+    }
+    engine.decisions.snooze([id], { until: "2027-01-01T00:00:00Z" }, jo);
+    expect(() => engine.decisions.unsnooze(id, kim, "now")).toThrow(/addressed to jo/);
+    expect(() => engine.decisions.revise(id, { effect: "nothing much" }, kim)).toThrow(/addressed to jo/);
+    expect(() => engine.decisions.revise(id, { person: "kim" }, kim)).toThrow(/addressed to jo/);
+    expect(() => engine.decisions.revise(id, { person: "kim" }, ci)).toThrow(/addressed to jo/); // a program may say that things have moved on, not who decides
+    // The operator can hand it over when jo is away, and only that.
+    expect(() => engine.decisions.revise(id, { person: "kim", effect: "nothing much" }, ann)).toThrow(/addressed to jo/);
+    expect(engine.decisions.revise(id, { person: "kim" }, ann)).toMatchObject({ person: "kim", revision: 2 });
+    expect(() => engine.decisions.answer([{ decision: id, revision: 2, option: "1" }], jo)).toThrow(/addressed to kim/);
+    engine.decisions.answer([{ decision: id, revision: 2, option: "1" }], kim);
+    expect(state(0)).toBe("queued");
+  });
+
+  it("is a person also where a task waits for one without a question", () => {
+    const { engine, create, turn } = setup();
+    const task = create();
+    turn(task.id, { kind: "stuck", reason: "no access" });
+    expect(() => engine.resume(task.id, ci)).toThrow(/only a person/);
+    expect(() => engine.restart(task.id, ci)).toThrow(/only a person/);
+    engine.message(task.id, "the build is red", ci);
+    expect(engine.getTask(task.id).state).toBe("waiting"); // it will be read, but it is no go-ahead
+    const mine = engine.message(task.id, "you have access now", jo, 60);
+    expect(() => engine.cancelMessage(mine.id, kim)).toThrow(/from jo, who alone/);
+    engine.message(task.id, "you have access now", jo);
+    expect(engine.getTask(task.id).state).toBe("queued");
+    engine.close(task.id, "not needed", jo);
+    expect(() => engine.reopen(task.id, "but it is", ci)).toThrow(/only a person/);
+  });
+});
+
 describe("answers", () => {
   it("come many in one call with a result each, and wake each task in the same transaction", () => {
     const { engine, decisions, state } = asked([["a"], ["b"], ["c"], ["d"]]);
@@ -112,13 +152,13 @@ describe("answers", () => {
         { decision: c!, revision: 1, option: "2" },
         { decision: d!, revision: 1, option: "1" },
       ],
-      kim,
+      jo,
     );
     expect(results.map((r) => r.result)).toEqual(["answered", "answered", "already_answered", "changed"]);
     expect(results[3]!.current).toMatchObject({ revision: 2, effect: "now deploys to staging only" });
     expect([0, 1, 2, 3].map(state)).toEqual(["queued", "queued", "queued", "waiting"]);
     expect(engine.getDecision(c!)).toMatchObject({ answer: { option: "1", by: jo }, question: "c", state: "answered" }); // the first answer stands
-    expect(engine.getDecision(a!).answer).toMatchObject({ option: "2", text: "after lunch", by: kim });
+    expect(engine.getDecision(a!).answer).toMatchObject({ option: "2", text: "after lunch", by: jo });
   });
 
   it("are refused as a whole when one of them is malformed", () => {
@@ -290,7 +330,7 @@ describe("putting a question off", () => {
 
   it("ends with an answer or by hand, moves the deadline along, and is for people only", () => {
     const { engine, clock, later } = asked([["a"], ["b"]], { personWaitHours: 1 });
-    expect(() => engine.decisions.snooze([1], { until: later(1000) }, ci)).toThrow(/only a person/);
+    expect(() => engine.decisions.snooze([1], { until: later(1000) }, ci)).toThrow(/addressed to jo, who alone/);
     expect(() => engine.decisions.snooze([1], {}, jo)).toThrow(/a time, a task or a check/);
     engine.decisions.snooze([1, 2], { until: later(3 * 3_600_000) }, jo);
     engine.decisions.answer([{ decision: 1, revision: 1, option: "1" }], jo);

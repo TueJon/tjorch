@@ -60,7 +60,7 @@ export default {
       appendFileSync(api.config.file, event.id + " " + event.kind + "\\n");
       if (event.kind === "task.waiting" && event.payload.kind === "decision") {
         const decision = api.tasks.decision(api.tasks.wait(event.taskId).decisionId);
-        api.tasks.answer([{ decision: decision.id, revision: decision.revision, text: "blue" }]);
+        api.as("jo").answer([{ decision: decision.id, revision: decision.revision, text: "blue" }]);
       }
     });
   },
