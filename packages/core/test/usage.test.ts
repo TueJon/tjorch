@@ -74,7 +74,7 @@ describe("quotas", () => {
     clock.advance(6 * 3_600_000);
     const { agents, accounts: said } = accounts.quotas([{ name: "a", accounts: ["main", "old"] }, { name: "c", accounts: ["c"] }], () => 0);
     expect(agents).toEqual([{ name: "a", accounts: ["main", "old"], next: "main" }, { name: "c", accounts: ["c"], next: "c" }]);
-    const nothing = { reserve: 0, used: null, credits: null, creditsDownTo: null, heldUntil: null, problem: null };
+    const nothing = { reserve: 0, used: null, credits: null, creditsDownTo: null, heldUntil: null, trouble: null, problem: null };
     expect(said).toEqual([
       { ...nothing, account: "c", state: "unknown", windows: [] },
       { ...nothing, account: "main", reserve: 0.2, state: "current", used: 0.3, windows: [{ window: "7d", state: "current", used: 0.3, resetAt: at(100), measuredAt: at(0) }, { window: "5h", state: "expired", used: null, resetAt: at(5), measuredAt: at(0) }] },

@@ -89,7 +89,8 @@ An agent can split its work: `tjorch task new …` inside a turn creates a child
 
 An agent that ends without choosing gets one reminder. A turn cut off by a restart of the server, a
 used-up quota or trouble at the provider goes on by itself, a limited number of times. Every other failure
-comes to you with the reason.
+comes to you with the reason. If it is the account that does not work, because its login was revoked or a bill
+was refused, you hear of that once, and all its tasks wait in the queue until it works again.
 
 ## Agents and accounts
 
@@ -152,6 +153,7 @@ budget is a question to you; it never ends a task. `tjorch pause "<reason>"` let
 `model` or `space` tells them apart, `--by day,project` for each day. `tjorch quotas` shows how much of each
 account's quota is used, when it starts anew, when that was measured, and which account a new task gets. The numbers
 come from the agents themselves, with each turn; an idle Codex account is asked through Codex now and then.
+`tjorch release <account>` lifts what holds an account: you have logged in again, paid, or bought more quota.
 
 ## Spaces and docks
 

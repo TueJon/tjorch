@@ -515,6 +515,13 @@ export const MIGRATIONS: string[] = [
     credits text
   ) without rowid;
   `,
+
+  // Accounts that do not work.
+  `
+  alter table accounts add column trouble text; -- why it is held, if not for its quota: {text, since}
+  alter table accounts add column failures integer not null default 0; -- in a row, at the provider
+  alter table accounts add column failed_at text;
+  `,
 ];
 
 /** Opens (and migrates) a tjorch database. Use ":memory:" in tests. */

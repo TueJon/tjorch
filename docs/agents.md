@@ -79,6 +79,13 @@ for half an hour if the program does not say when. The task goes on with the nex
 and it does not count as a failed try, only as a turn of the budget. When no account is left, the task says so and
 starts by itself at the earliest of these times.
 
+**When an account does not work** (its login was revoked, a bill was refused, or the provider fails three times in a
+row), it is held as well, and you hear of it once: `tjorch status` and the web UI show the account and what the
+provider said. Its tasks stay in the queue or go on with the next account. One turn an hour tries it again. Once you
+have logged in or paid, `tjorch release <account>` starts its tasks at once. That also lifts a used-up quota, for
+instance after you have bought more. A provider's refusal is recognised for Claude Code, Codex, OpenCode and, for the
+login only, agents of the `acp` adapter.
+
 **What the agent notices.** On another account it starts with an empty context: with the goal, the notes that were
 saved, and the hint that the turn before was cut off and may have left something behind. So it is worth saving notes
 during a long turn (`tjorch turn checkpoint`). If the homes share their sessions, for Codex by making `sessions` of
@@ -108,6 +115,7 @@ unknown until the next turn. `tjorch quotas` shows all of it.
 | tokens | every request, cached and reasoning tokens included | unknown: some agents send a number with their answer, but the protocol leaves open whether it is that of the turn or a running total. So `turnBudget` limits such an agent, `tokenBudget` does not |
 | context | the last request | `usage_update`, if the agent sends it |
 | quota used up | known; when it starts anew is not | an error for a person |
+| login or bill refused | known: the account is held | the login: the account is held |
 | terminal | `opencode --standalone --session <id>` | none, unless `terminalArgs` contains `{session}` |
 
 `--standalone` keeps OpenCode from handing the work to its background service. That service is shared, does not

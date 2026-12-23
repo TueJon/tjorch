@@ -110,6 +110,9 @@ export interface AgentAdapter {
 /** `--model <name>`, understood by both Claude Code and Codex. */
 export const modelArgs = (model: string | null): string[] => (model === null ? [] : ["--model", model]);
 
+/** HTTP statuses with which a provider refuses an account: the login, the bill, the permission. */
+export const REFUSED = [401, 402, 403];
+
 /** Parses a line of JSON output; null for anything that is not a JSON object. */
 export function jsonLine(text: string): Record<string, any> | null {
   if (!text.startsWith("{")) return null;

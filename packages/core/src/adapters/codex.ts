@@ -33,6 +33,7 @@ export const codexAdapter: AgentAdapter = {
 
 // `exec --json` gives an error as a sentence only. These are the CLI's own fixed sentences.
 const QUOTA = /hit your usage limit/i;
+const REFUSED = /refresh token|401 unauthorized|402 payment required/i;
 const TRANSIENT = /stream disconnected|at capacity|high demand|exceeded retry limit|error sending request|unexpected status 5\d\d/i;
 
 class CodexParser implements OutputParser {
@@ -96,6 +97,7 @@ class CodexParser implements OutputParser {
 
   private failed(message: string): EntryBody[] {
     if (QUOTA.test(message)) this.failure = { kind: "quota", resetAt: null };
+    else if (REFUSED.test(message)) this.failure = { kind: "account" };
     else if (TRANSIENT.test(message)) this.failure ??= { kind: "transient" };
     return [{ type: "error", text: message }];
   }

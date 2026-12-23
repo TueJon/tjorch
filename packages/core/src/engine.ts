@@ -8,6 +8,7 @@ import { outOfBudget, refillBudget, spentBudget } from "./budgets.js";
 import { normalizeWrites, overlap } from "./checkouts.js";
 import { Decisions, normalizeQuestion } from "./decisions.js";
 import { noDocks, type Docks } from "./docks.js";
+import { Holds } from "./holds.js";
 import { Instructions } from "./instructions.js";
 import { Lists } from "./lists.js";
 import { newMarker } from "./process.js";
@@ -103,8 +104,6 @@ type NewWait = { kind: WaitKind; reason: string; until?: string; forTask?: numbe
 
 /** How long to wait before trying again after trouble at the provider; after the last one a person is asked. */
 const RETRY_MINUTES = [1, 5, 15];
-/** How long an account is held whose quota is used up, if nobody knows when it starts anew. */
-const HOLD_MINUTES = 30;
 
 /**
  * The task state machine. Every change to a task goes through one of these commands, each in one
@@ -118,6 +117,8 @@ export class Engine extends Records {
   readonly references: References;
   readonly attachments: Attachments;
   readonly lists: Lists;
+  /** Accounts on which no turn starts for now. */
+  readonly holds: Holds;
   readonly operator: string;
   readonly holdSeconds: number;
   /** How long the texts may be that people read about a task. */
@@ -138,6 +139,7 @@ export class Engine extends Records {
     this.references = new References(this);
     this.attachments = new Attachments(this, options.attachmentsDir ?? join(tmpdir(), "tjorch-attachments"));
     this.lists = new Lists(this);
+    this.holds = new Holds(this);
     this.decisions = new Decisions(this, { holdSeconds: this.holdSeconds, holdLimitSeconds: this.holdLimitSeconds, personWaitHours: options.personWaitHours ?? 168 });
   }
 
@@ -671,6 +673,7 @@ export class Engine extends Records {
       const turn = this.getTurn(turnId);
       if (turn.endedAt !== null) return { overBudget: null };
       this.storeFacts(turn, facts);
+      if (facts.usage?.outputTokens) this.holds.works(turn);
       // An agent that has already chosen how the turn ends is not kept from finishing it.
       const spent = turn.ending === null && facts.usage ? spentBudget(this, turn.taskId, "tokens") : null;
       return { overBudget: spent?.text ?? null };
@@ -713,27 +716,18 @@ export class Engine extends Records {
       this.run("update turns set ended_at = ?, exit = ?, diagnostic = ?, failure = ?, silent_since = null where id = ?", at, exit, outcome.diagnostic ?? null, failure ? JSON.stringify(failure) : null, turnId);
       if (turn.sessionId !== null) this.run("update sessions set last_used_at = ? where id = ?", at, turn.sessionId);
       this.leaveCheckouts(taskId);
-      if (outcome.failure?.kind === "quota") this.holdAccount(turn, outcome.failure.resetAt);
+      const held = this.holds.turnEnded(turn, exit, outcome.failure ?? null, outcome.diagnostic ?? null);
       this.emit(taskId, turnId, TJORCH, "turn.ended", { exit, diagnostic: outcome.diagnostic ?? null, failure, usage: this.getTurn(turnId).usage });
       // A turn that did not end cleanly may not have read its brief: its messages are delivered again.
       if (exit !== "ok") this.run("update messages set state = 'queued', turn_id = null, delivered_at = null where turn_id = ?", turnId);
-      this.afterTurn(turn, exit, failure, outcome.diagnostic ?? null);
+      this.afterTurn(turn, exit, failure, outcome.diagnostic ?? null, held);
       this.settleWaits();
       return this.getTask(taskId);
     });
   }
 
-  /** Lets no turn start on an account whose quota is used up until it starts anew. Stored with the end of the turn, so that a restart forgets neither. */
-  private holdAccount(turn: Turn, resetAt: string | null): void {
-    const inMinutes = (n: number) => this.hoursFromNow(n / 60);
-    // A time that has passed says nothing, and the clocks of two machines differ.
-    const until = resetAt === null || resetAt <= this.stamp() ? inMinutes(HOLD_MINUTES) : resetAt < inMinutes(1) ? inMinutes(1) : resetAt;
-    this.run("insert into accounts (account, held_until) values (?, ?) on conflict (account) do update set held_until = max(coalesce(held_until, ''), excluded.held_until)", turn.account, until);
-    this.emit(turn.taskId, turn.id, TJORCH, "account.held", { account: turn.account, until });
-  }
-
   /** The one place that decides how a task goes on when a turn is over. The first case that fits applies. */
-  private afterTurn(turn: Turn, exit: TurnExit, failure: Failure | null, diagnostic: string | null): void {
+  private afterTurn(turn: Turn, exit: TurnExit, failure: Failure | null, diagnostic: string | null, accountHeld: boolean): void {
     const { taskId, ending } = turn;
     const session = turn.sessionId === null ? null : this.getSession(turn.sessionId);
     const pending = this.intent(taskId);
@@ -756,8 +750,8 @@ export class Engine extends Records {
     }
     // One follow-up turn that only asks for the missing ending.
     if (exit === "ok" && !turn.reminder) return this.setState(taskId, "queued");
-    if (failure?.kind === "quota") {
-      // Neither the task's fault nor a person's business. The account is held; the next turn starts on another one, or on this one when its quota does.
+    if (failure && accountHeld) {
+      // Not the task's fault, and what a person has to do about it concerns the account. The next turn starts on another one, or on this one when it is free again.
       this.run("update turns set auto_resumed = 1 where id = ?", turn.id);
       if (session?.nativeId) this.run("update sessions set resume_next = 1 where id = ?", session.id);
       this.emit(taskId, turn.id, TJORCH, "turn.auto_resume", { failure });

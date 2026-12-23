@@ -1,5 +1,6 @@
 import {
   API_PREFIX,
+  type AccountResponse,
   type AgentModelsResponse,
   type AgentsResponse,
   type AnswersResponse,
@@ -115,6 +116,9 @@ export class TjorchClient {
   usage = (query: { from?: string; to?: string; by?: UsageBy[]; space?: string; limit?: number } = {}) => this.get<UsageResponse>("/usage", { ...query, by: query.by?.join(",") });
   /** What is known about the quota of every account. */
   quotas = () => this.get<QuotasResponse>("/quotas");
+
+  /** Lifts what holds an account: it works again, or there is more quota. */
+  releaseAccount = (account: string, o?: WriteOptions) => this.post<AccountResponse>("/accounts/release", { account }, o);
 
   /** How people log in here, and who you are. */
   login = () => this.get<LoginResponse>("/login");

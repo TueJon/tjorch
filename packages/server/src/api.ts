@@ -2,7 +2,7 @@ import { createReadStream, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Actor, Automation, InstructionsResponse, NewTask, PluginsResponse, SearchHit, Space, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
+import type { AccountResponse, Actor, Automation, InstructionsResponse, NewTask, PluginsResponse, SearchHit, Space, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
 import { accountsOf, adapterOf, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, readEntries, renderBrief, usageReport, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
@@ -122,6 +122,11 @@ export function createApi(options: ApiOptions): Server {
   }));
   route("GET", "/usage", (r) => usageReport(engine, { from: text(r, "from"), to: text(r, "to"), by: text(r, "by")?.split(","), spaces: seen(r), limit: number(r, "limit") }));
   route("GET", "/quotas", () => options.accounts.quotas(agentAccounts(), running));
+  route("POST", "/accounts/release", ({ body, by }): AccountResponse => {
+    const account = String(body.account ?? "");
+    engine.holds.release(account, by);
+    return { account: options.accounts.list(running).find((a) => a.name === account)! };
+  });
   loginRoutes(route, options);
   route("GET", "/agents", async (r) => ({ agents: await options.known.list(r.query.get("fresh") === "true"), offered: await options.known.offered() }));
   route("GET", "/agents/models", async (r) => ({ models: await options.known.models(text(r, "agent") ?? "") }));

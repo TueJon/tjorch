@@ -112,7 +112,7 @@ describe("an agent that speaks the Agent Client Protocol", () => {
       const { exit, diagnostic } = (await run(act)).turn;
       return [exit, diagnostic];
     };
-    expect(await failed({ auth: true })).toEqual(["failed", "the agent is not logged in (Authentication required); log in with its own program, `tjorch agents` says how"]);
+    expect(await failed({ auth: true })).toEqual(["failed", "the provider refused the login or the bill: the agent is not logged in (Authentication required); log in with its own program, `tjorch agents` says how"]);
     expect(await failed({ stopReason: "max_tokens" })).toEqual(["failed", "the agent stopped early: max_tokens"]);
     expect((await failed({ leave: true }))[1]).toContain("left in the middle of the conversation");
     expect((await failed({ version: 2 }))[1]).toContain("speaks version 2");

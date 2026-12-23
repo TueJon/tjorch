@@ -139,11 +139,11 @@ export class Records extends Store {
     return row ? rowToSession(row) : null;
   }
 
-  /** Turns and tokens used by a task and every task created from it. */
+  /** Turns and tokens used by a task and every task created from it. A turn whose account was refused has done nothing and is not counted. */
   subtreeUsage(taskId: number): { turns: number; tokens: number } {
     return this.one(
       `with recursive tree(id) as (select ? union all select t.id from tasks t join tree on t.parent_id = tree.id)
-       select count(*) turns, coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0) tokens from turns where task_id in (select id from tree)`,
+       select coalesce(sum(coalesce(failure ->> '$.kind', '') != 'account'), 0) turns, coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0) tokens from turns where task_id in (select id from tree)`,
       taskId,
     ) as { turns: number; tokens: number };
   }

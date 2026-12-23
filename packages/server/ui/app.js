@@ -78,7 +78,7 @@ async function getMeta() {
 }
 
 async function tasksView() {
-  const [{ items: tasks, next }, { items: finished }, { pause }, { you, kind }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status"), api("GET", "/login")]);
+  const [{ items: tasks, next }, { items: finished }, { pause, accounts }, { you, kind }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status"), api("GET", "/login")]);
   const groups = [
     ["Needs you", tasks.filter((t) => t.state === "waiting" && t.wait && t.wait.kind in NEEDS)],
     ["Running", tasks.filter((t) => t.state === "running")],
@@ -88,12 +88,13 @@ async function tasksView() {
   ].filter(([, list]) => list.length);
   const me = h("div", { class: "actions" }, h("span", { class: "meta" }, `You are ${you.id}`), kind === "password" && h("a", { class: "button", href: "#/password" }, "Change password"), h("button", { onclick: () => signOut(false) }, "Sign out"), h("button", { onclick: () => signOut(true) }, "Sign out everywhere"));
   if (!groups.length && !pause) {
-    return h("div", null, h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
+    return h("div", null, accounts.map(accountBar), h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
   }
   return h(
     "div",
     null,
     pauseBar(pause),
+    accounts.map(accountBar),
     next && h("div", { class: "meta" }, "Only the latest 200 unfinished tasks are shown."),
     groups.map(([title, list]) => [
       h("h2", null, `${title} · ${list.length}`),
@@ -111,6 +112,18 @@ function pauseBar(pause) {
   } }, "Pause everything"));
   return h("div", { class: "needs-box" }, h("strong", null, `Paused by ${pause.by.id}: ${pause.reason}`), h("div", { class: "text" }, "Running turns go on, no new one starts."),
     h("div", { class: "options" }, h("button", { class: "primary", onclick: async () => (await api("POST", "/unpause", { of: pause.by.id }), render()) }, "Let turns start again")));
+}
+
+/** What holds an account holds every task on it. One that does not work needs a person; a used-up quota starts anew by itself. */
+function accountBar({ name, trouble, heldUntil, quotas }) {
+  const full = quotas.find((q) => q.used >= 1);
+  if (!trouble && !heldUntil && !full) return null;
+  const release = h("button", { class: trouble ? "primary" : "", onclick: async () => (await api("POST", "/accounts/release", { account: name }), render()) }, trouble ? "Try again" : "There is more quota: use it again");
+  const end = heldUntil ?? full?.resetAt;
+  const until = end && new Date(end).toLocaleString();
+  return h("div", { class: trouble ? "needs-box" : "panel box" }, h("strong", null, trouble ? `The account ${name} does not work` : `The quota of the account ${name} is used up${until ? ` until ${until}` : ""}`),
+    trouble && h("div", { class: "text" }, `${trouble.text}\nSince ${ago(trouble.since)}. Its tasks stay in the queue; ${until ? `one turn tries again at ${until}` : "one turn tries it now"}.`),
+    h("div", { class: "options" }, release));
 }
 
 function taskRow(task, wait) {

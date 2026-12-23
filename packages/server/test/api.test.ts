@@ -95,6 +95,20 @@ describe("API v1", () => {
     await expect(api.createTask({ goal: "g", agent: "slow", writes: [{ directory: "/does/not/exist" }] })).rejects.toBeInstanceOf(TjorchError);
   });
 
+  it("shows an account that does not work, and lets a person open it again", async () => {
+    const { api, server, create, go } = await start();
+    const task = await create();
+    await until(() => server.engine.activeTurn(task.id) !== null, "the turn");
+    const turn = server.engine.activeTurn(task.id)!;
+    server.engine.endTurn(turn.id, { exit: "failed", failure: { kind: "account" }, diagnostic: "token revoked" });
+    expect((await api.status()).accounts).toMatchObject([{ name: "slow", trouble: { text: "token revoked" } }]);
+    go();
+    await until(() => !!server.engine.getTask(task.id).blocked, "the reason why it does not start");
+    expect((await api.releaseAccount("slow")).account).toMatchObject({ name: "slow", trouble: null, heldUntil: null });
+    await until(() => server.engine.listTurns(task.id).length === 2, "the next turn");
+    await expect(api.releaseAccount("slow")).rejects.toMatchObject({ code: "invalid_state" });
+  });
+
   it("answers many decisions in one call with a result per item", async () => {
     const { api, server, create, ask, go } = await start({ maxParallel: 3 });
     const tasks = [await create("a"), await create("b"), await create("c")];

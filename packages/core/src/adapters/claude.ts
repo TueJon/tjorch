@@ -1,9 +1,11 @@
 import type { Failure, Quota, Usage } from "../types.js";
-import { fromSeconds, jsonLine, modelArgs, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
+import { fromSeconds, jsonLine, modelArgs, plain, REFUSED, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
 
 const EDITING = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
 type Tokens = Record<string, number> | undefined;
+/** A refusal without a status of its own, or by the CLI itself when nobody is logged in. */
+const REFUSED_TEXT = /credit balance is too low|run \/login/i;
 /** Input tokens of one request as Claude reports them: uncached, written to the cache and read from it. */
 const inputOf = (u: Tokens) => (u?.input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0);
 
@@ -70,7 +72,9 @@ class ClaudeParser implements OutputParser {
           return usage;
         }
         // A status of 5xx, or a 429 without a spent quota, is the provider's trouble and passes.
-        if (!this.failure && typeof msg.api_error_status === "number" && (msg.api_error_status >= 500 || msg.api_error_status === 429)) this.failure = { kind: "transient" };
+        const { api_error_status: status } = msg;
+        if (REFUSED.includes(status) || REFUSED_TEXT.test(String(msg.result))) this.failure ??= { kind: "account" };
+        else if (typeof status === "number" && (status >= 500 || status === 429)) this.failure ??= { kind: "transient" };
         return [{ type: "error", text: String(msg.result || msg.subtype || "the agent reported an error") }, ...usage];
       }
       default:

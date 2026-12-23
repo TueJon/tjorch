@@ -158,6 +158,7 @@ class Conversation implements OutputParser {
   private explain({ code, message, data }: Json): string {
     const detail = typeof data === "string" ? data : (data?.details ?? data?.message);
     const text = `${message ?? "the agent reported an error"}${detail ? `: ${detail}` : ""}`;
+    if (code === AUTH_REQUIRED) this.failure = { kind: "account" };
     return code === AUTH_REQUIRED ? `the agent is not logged in (${text}); log in with its own program, \`tjorch agents\` says how` : text;
   }
 }

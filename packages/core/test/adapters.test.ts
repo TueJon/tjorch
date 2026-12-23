@@ -86,6 +86,7 @@ describe("claude adapter, output of real sessions", () => {
   it("tells trouble at the provider from an error of the task", () => {
     expect(parse(result({ is_error: true, api_error_status: 529, result: "API Error: 529 Overloaded" })).failure).toEqual({ kind: "transient" });
     expect(parse(result({ is_error: true, api_error_status: 400 })).failure).toBeUndefined();
+    for (const said of [{ api_error_status: 401 }, { api_error_status: 402 }, { api_error_status: 403 }, { api_error_status: 400, result: "Credit balance is too low" }, { result: "Invalid API key · Please run /login" }]) expect(parse(result({ is_error: true, ...said })).failure).toEqual({ kind: "account" });
     expect(parse(result({ is_error: true, subtype: "error_max_turns" })).failure).toBeUndefined();
   });
 
@@ -198,6 +199,7 @@ describe("codex adapter", () => {
     expect(failure("You've hit your usage limit.", { CODEX_HOME: "/nonexistent" })).toEqual({ kind: "quota", resetAt: null });
     expect(failure("stream disconnected before completion: response.completed not received")).toEqual({ kind: "transient" });
     expect(failure("Selected model is at capacity. Please try a different model.")).toEqual({ kind: "transient" });
+    for (const said of ["Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.", "unexpected status 401 Unauthorized: Missing bearer", "exceeded retry limit, last status: 401 Unauthorized", "unexpected status 402 Payment Required"]) expect(failure(said)).toEqual({ kind: "account" });
     expect(failure("The model `gpt-0` does not exist")).toBeUndefined();
   });
 
@@ -251,7 +253,7 @@ describe("opencode adapter", () => {
       const entries = feed(parser, [{ ...at, type: "error", error }, ...then]);
       return [parser.failure, entries[0]];
     };
-    expect(failure({ type: "provider.go-access", message: "Your OpenCode Go subscription has ended.", status: 403 })).toEqual([undefined, { type: "error", text: "Your OpenCode Go subscription has ended." }]);
+    expect(failure({ type: "provider.go-access", message: "Your OpenCode Go subscription has ended.", status: 403 })).toEqual([{ kind: "account" }, { type: "error", text: "Your OpenCode Go subscription has ended." }]);
     for (const type of ["provider.quota", "provider.go-limit", "provider.free-limit", "provider.chatgpt-limit"]) expect(failure({ type, status: 429 })[0]).toEqual({ kind: "quota", resetAt: null });
     for (const error of [{ type: "provider.transport" }, { type: "provider.rate-limit", status: 429 }, { type: "provider.unknown", status: 503 }]) expect(failure(error)[0]).toEqual({ kind: "transient" });
     expect(failure({ type: "provider.transport" }, step(1, 1, 0, 0))[0]).toBeUndefined(); // it went on

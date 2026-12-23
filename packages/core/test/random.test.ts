@@ -265,7 +265,7 @@ class World {
     if (r.chance(0.1)) return; // it goes on for a while
     const outcome = r.chance(0.75)
       ? { exit: "ok" as const }
-      : { exit: "failed" as const, failure: r.pick([{ kind: "error" }, { kind: "transient" }, { kind: "killed", signal: "SIGKILL" }, { kind: "quota", resetAt: new Date(Date.now() + HOUR).toISOString() }, { kind: "quota", resetAt: null }] as const) };
+      : { exit: "failed" as const, failure: r.pick([{ kind: "error" }, { kind: "transient" }, { kind: "account" }, { kind: "killed", signal: "SIGKILL" }, { kind: "quota", resetAt: new Date(Date.now() + HOUR).toISOString() }, { kind: "quota", resetAt: null }] as const) };
     this.note(`agent ${agent.taskId} exits: ${outcome.exit} ${"failure" in outcome ? outcome.failure!.kind : ""}`);
     agent.exit(outcome);
   }

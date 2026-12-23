@@ -154,6 +154,8 @@ export interface TaskCommands {
 export interface PersonCommands extends TaskCommands {
   /** Answers one or many decisions; each item gets its own result. */
   answer(items: AnswerInput[], options?: { holdSeconds?: number }): AnswerResult[];
+  /** Lifts what holds an account (event `account.held`): it works again, or there is more quota. */
+  releaseAccount(account: string): void;
 }
 
 /**

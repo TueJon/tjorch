@@ -63,15 +63,15 @@ the task gets another turn with the message.
 | What happened instead | Result |
 |---|---|
 | clean exit without an ending | one reminder turn; after that a person |
-| quota used up | continues at once on another account, or on the same one when its quota starts anew, however often |
-| trouble at the provider | continues after 1, 5 and 15 minutes |
+| quota used up; login or bill refused; the provider down for longer | the account is held, not the task: it continues at once on another account, or on the same one when that is free again, however often |
+| passing trouble at the provider | continues after 1, 5 and 15 minutes |
 | killed from outside, or the server crashed | continues at once; one time |
 | the server was stopped on purpose | continues at the next start, however often |
 | error exit, 30 minutes of silence, 24 hours of running time, stopped by a person | a person, with the reason and what the agent had chosen |
 
 The limits count since the last clean turn. To continue by itself a task needs a session the CLI can resume,
-because a fresh agent would repeat work it knows nothing about. Only a used-up quota is no reason to wait for a
-person: the next agent is told that the turn before was cut off, and looks at what is there. An ending of a turn that did not end cleanly
+because a fresh agent would repeat work it knows nothing about. Only an account that is held is no reason to wait for
+a person: the next agent is told that the turn before was cut off, and looks at what is there. An ending of a turn that did not end cleanly
 does not take effect; the next brief names it.
 
 Each process gets a random marker in its environment, stored before the start. A turn is settled only when no
@@ -140,7 +140,7 @@ A plain message never answers a question. Where a task waits for a person withou
 A turn continues the task's session if agent, account and model are the same (or the account shares its sessions
 with the one before), the last turn ended less than 30 minutes ago, and the context is known to be below 60,000
 tokens. Otherwise it starts fresh. After a hand-back and when a task continues by itself, the session is always
-resumed, unless the quota of its account is used up and another account takes over.
+resumed, unless its account is held and another one takes over.
 
 The brief is made from stored state only. A fresh agent gets the goal, the saved notes, the docks it has, the
 instructions of the installation and of the space, the scope of its automation, and the protocol: how a turn
@@ -219,6 +219,12 @@ it at once, with an empty context and the brief of a new agent that also names w
 the accounts share theirs (`sharedSessions`). If all accounts are used up, the task says so, with the earliest time, and
 starts by itself then. A session that has to go on, after a hand-back or a turn that was cut off, waits for a place on
 its account rather than begin anew, but not for its quota.
+
+An account that **does not work** is held the same way: its login was revoked, a bill was refused, or its provider has
+failed three times in a row (turns side by side count as one). That needs a person, but once and not on every task: one
+event (`account.held`), one entry before the tasks that need somebody, and all its tasks stay in the queue. One turn an
+hour tries it, and the first answer of the provider opens it. `tjorch release <account>` ("try again") opens it at
+once. The same command lifts a used-up quota after somebody has bought more, and forgets what was said of it.
 
 Prepaid **credits** are never spent unless `credits` says down to which number. A turn that goes on with them all the
 same is ended, and its task moves on. Credits without an end are a bill: they are never used beyond a quota, and an

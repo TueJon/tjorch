@@ -128,7 +128,9 @@ export type TurnExit = "ok" | "failed" | "stopped" | "interrupted";
 export type Failure =
   /** The account's quota is used up. The account is held until `resetAt`, or for half an hour if that is unknown, and the task goes on with another one, or on this one then. */
   | { kind: "quota"; resetAt: string | null }
-  /** The provider was overloaded or the connection broke. */
+  /** The provider refused the login or the bill. The account is held, and the task goes on with another one, or on this one once it works again. */
+  | { kind: "account" }
+  /** The provider was overloaded or the connection broke. After the third time in a row on an account that is held as well. */
   | { kind: "transient" }
   /** The server stopped during the turn: `planned` when it was asked to, otherwise it crashed. */
   | { kind: "restart"; planned: boolean }
@@ -899,8 +901,15 @@ export interface AccountState {
   /** What the provider last said about each window of the quota that is not over. */
   quotas: Quota[];
   credits: Credits | null;
-  /** A turn found its quota used up; none starts on it before. */
+  /** No turn starts on it before: its quota is used up, or it does not work. */
   heldUntil: string | null;
+  trouble: AccountTrouble | null;
+}
+
+/** An account that does not work: its login or a bill was refused, or its provider is down. One turn an hour tries it, and a person can say that it works again. */
+export interface AccountTrouble {
+  text: string;
+  since: string;
 }
 
 /** What somebody has paid for beyond the quota of a plan, as the provider last said it. */
@@ -926,6 +935,7 @@ export interface AccountQuotas {
   /** Turns may go beyond the quota while more credits than this are left. Null: never. */
   creditsDownTo: number | null;
   heldUntil: string | null;
+  trouble: AccountTrouble | null;
   /** Why no turn can start on it now. */
   problem: string | null;
 }

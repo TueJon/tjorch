@@ -1,5 +1,5 @@
 import type { Failure, Usage } from "../types.js";
-import { jsonLine, modelArgs, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
+import { jsonLine, modelArgs, plain, REFUSED, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
 
 /** `--standalone`: OpenCode otherwise hands the work to a background service, which outlives the turn and whose shell knows nothing of it. */
 const ALONE = "--standalone";
@@ -48,6 +48,7 @@ class OpencodeParser implements OutputParser {
         const { type = "", status = 0, message } = event.error ?? {};
         if (TRANSIENT.test(type) || status >= 500) this.failure = { kind: "transient" };
         else if (QUOTA.test(type)) this.failure = { kind: "quota", resetAt: null };
+        else if (REFUSED.includes(status)) this.failure = { kind: "account" };
         return [{ type: "error", text: String(message ?? (type || "the agent reported an error")) }];
       }
       default:

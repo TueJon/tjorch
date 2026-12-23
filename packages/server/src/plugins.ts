@@ -20,6 +20,7 @@ const commands = (engine: Engine, by: Actor): PersonCommands => {
     decision: (id) => engine.getDecision(decision(id)),
     message: (id, text) => engine.message(task(id), text, by),
     answer: (items, options) => (items.forEach((item) => decision(item.decision)), engine.decisions.answer(items, by, options?.holdSeconds)),
+    releaseAccount: (account) => engine.holds.release(account, by),
     reviseDecision: (id, patch) => engine.decisions.revise(decision(id), patch, by),
     resume: (id) => engine.resume(task(id), by),
     stop: (id) => engine.stop(task(id), by),

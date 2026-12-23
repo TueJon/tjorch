@@ -94,6 +94,14 @@ export interface QuotasResponse {
   chosenByPlugin: boolean;
 }
 
+/**
+ * POST /accounts/release { account }: lets turns start on it again, because somebody has logged in or paid, or because there
+ * is more quota than the provider last said → { account }
+ */
+export interface AccountResponse {
+  account: AccountState;
+}
+
 /** GET /login, open to everybody */
 export type LoginResponse = LoginInfo;
 /** POST /login { person, password }. The answer sets the cookie of the login. POST /login/password { old, new } ends all other logins of whoever asks. */

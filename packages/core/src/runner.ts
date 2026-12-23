@@ -159,7 +159,7 @@ function outcome(end: ProcessEnd, stop: Stop | null, parser: OutputParser, comma
   if (stop) return { exit: stop.exit, diagnostic: stop.why, failure: stop.failure };
   if (end.error !== undefined) return { exit: "failed", diagnostic: `could not start "${command}": ${end.error}` };
   // What the agent itself reported (a spent quota) explains the end better than the exit code.
-  if (parser.failure) return { exit: "failed", diagnostic: parser.failure.kind === "quota" ? "the account's quota is used up" : `the provider had trouble: ${lastLine.slice(0, 300)}`, failure: parser.failure };
+  if (parser.failure) return { exit: "failed", diagnostic: parser.failure.kind === "quota" ? "the account's quota is used up" : `${parser.failure.kind === "account" ? "the provider refused the login or the bill" : "the provider had trouble"}: ${lastLine.slice(0, 300)}`, failure: parser.failure };
   if (parser.over) return parser.over.error === null ? { exit: "ok" } : { exit: "failed", diagnostic: parser.over.error };
   if (end.code === 0) return parser.talk ? { exit: "failed", diagnostic: `the agent left in the middle of the conversation${lastLine ? ` — ${lastLine.slice(0, 300)}` : ""}` } : { exit: "ok" };
   // A signal nobody here sent is a kill from outside: not the task's fault.
