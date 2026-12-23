@@ -421,7 +421,9 @@ describe("push", () => {
     // The browser has a new address, and stays the device it was, unless it was removed.
     const next = new Phone("https://push.example.com/next");
     const change = { endpoint: next.endpoint, keys: next.keys, label: "now mine", replaces: phone.endpoint };
-    expect(await operator.subscribePush(change)).toEqual({ device });
+    expect(await operator.subscribePush({ ...change, label: undefined })).toEqual({ device });
+    expect(await operator.subscribePush(change)).toEqual({ device }); // the page says it once more after the service worker
+    await expect(operator.subscribePush({ endpoint: "https://push.example.com/other", keys: next.keys })).rejects.toThrow("label is missing");
     await expect(kim.subscribePush({ ...change, replaces: "https://push.example.com/next" })).rejects.toMatchObject({ status: 404 });
     await operator.removePush(device);
     await expect(operator.subscribePush({ ...change, replaces: next.endpoint })).rejects.toMatchObject({ status: 404 });

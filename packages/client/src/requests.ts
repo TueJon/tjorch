@@ -206,8 +206,8 @@ const nothing = object({});
 const pushSubscription = object({
   /** Where to send: an address of the push service of the browser. */
   endpoint: text,
-  /** What the person knows the device by. */
-  label: name,
+  /** What the person knows the device by. Only a device that is there already can do without; it keeps the one it has. */
+  label: maybe(name),
   /** The address this browser had before. Then it stays the same device; 404 if that was removed. */
   replaces: maybe(text),
   keys: object({ p256dh: text, auth: text }),

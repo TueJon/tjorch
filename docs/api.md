@@ -94,7 +94,7 @@ What the fields mean, and what every route returns, stands in
 ```
 {
   endpoint: text
-  label: name
+  label?: name
   replaces?: text
   keys: { p256dh: text; auth: text }
 }

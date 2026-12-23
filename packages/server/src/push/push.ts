@@ -100,12 +100,14 @@ export class Push {
     this.serverKey(); // a new one would make the devices there are useless, so it is there first
     return engine.tx(() => {
       const before = this.devices(person);
-      const same = before.find((d) => d.endpoint === (replaces ?? endpoint));
+      const same = before.find((d) => d.endpoint === replaces) ?? before.find((d) => d.endpoint === endpoint);
       if (replaces !== undefined && !same) throw new CommandError("not_found", "this device was removed");
+      const called = label?.trim() ? cut(label.trim(), 100) : same?.label;
+      if (!called) throw new CommandError("invalid_input", "label is missing: what the person knows this device by");
       if (!same && before.length >= DEVICES) throw new CommandError("invalid_state", `there are ${DEVICES} devices already; remove one first`);
       if (!engine.one("select 1 from push_devices limit 1")) this.readUpTo(engine.lastEventId()); // the first one hears what happens from now on
       engine.run("delete from push_devices where endpoint = ? and id <> ?", endpoint, same?.id ?? 0);
-      const values = [endpoint, keys.p256dh, keys.auth, cut(label.trim(), 100), login];
+      const values = [endpoint, keys.p256dh, keys.auth, called, login];
       const { id } = same
         ? engine.one("update push_devices set endpoint = ?, p256dh = ?, auth = ?, label = ?, login = ? where id = ? returning id", ...values, same.id)!
         : engine.one("insert into push_devices (endpoint, p256dh, auth, label, login, person, created_at) values (?, ?, ?, ?, ?, ?, ?) returning id", ...values, person, engine.stamp())!;

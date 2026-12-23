@@ -67,7 +67,7 @@ device has to be added again.
 
 1. `GET /push` has `key`, what `PushManager.subscribe` takes as `applicationServerKey`.
 2. Send what `subscribe` gives you to `POST /push/subscribe`, with a label the person knows the device by. If the browser
-   changes its address later, send it with `replaces: <the old one>`; a 404 means that the person has removed the device.
+   changes its address later, send it with `replaces: <the old one>` (the service worker hears of it in `pushsubscriptionchange`); a 404 means that the person has removed the device.
 3. The service worker gets a `PushMessage` ([types.ts](../packages/client/src/types.ts)) as JSON: what it is about, by number, and the words of the
    person's own question. Everything else that is shown is up to the web UI, and so is its language. Give the
    notification a `tag` made of `kind` and number; `gone: true` closes it.
