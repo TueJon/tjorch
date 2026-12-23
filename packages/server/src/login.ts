@@ -16,7 +16,7 @@ const PATIENCE_MS = 20_000;
  */
 export function loginRoutes(route: Router["add"], { authentication, allowed, log }: { authentication: Authentication; allowed: AllowedHosts; log: (message: string) => void }): void {
   const { people } = authentication;
-  const anybody = { external: true, open: true };
+  const anybody = { external: true, open: true, maxBody: 50_000 };
   const operator = { external: true, operator: true };
   const origin = (r: Request) => allowed.origin(r.req.headers.host)!;
 
@@ -25,8 +25,10 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
   /** Logs this browser in, and the login it had before out. How long it lasts is for the server to say, not for the cookie. */
   const enter = (r: Request, token: string): LoggedInResponse => {
     if (r.login) people.end(r.login);
+    const { identity } = people.find(token)!;
     cookie(r, "login", token, 400 * 86_400);
-    return { you: people.find(token)!.identity };
+    if (authentication.kind === "password") cookie(r, "known", people.mark(identity.id), 400 * 86_400);
+    return { you: identity };
   };
   const provider = () => {
     if (!authentication.provider) throw new CommandError("invalid_state", problem() ?? "there is no login service to go to here");
@@ -45,7 +47,7 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
   // ---- with a password
   route("POST", "/login", async (r) => {
     const id = String(r.body.person ?? "").trim();
-    await people.verify(id, String(r.body.password ?? ""));
+    await people.verify(id, String(r.body.password ?? ""), people.marked(id, cookieOf(r.req, "known")));
     return enter(r, people.begin(id));
   }, anybody);
   route("POST", "/login/invitation", async (r): Promise<InvitationResponse> => {
@@ -55,7 +57,7 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
     return { person: id, name, ...enter(r, people.begin(await people.accept(token, r.body.password, r.body.name))) };
   }, anybody);
   route("POST", "/login/password", async (r) => {
-    await people.changePassword(r.by.id, String(r.body.old ?? ""), r.body.new);
+    await people.changePassword(r.by.id, String(r.body.old ?? ""), r.body.new, r.login ?? "operator token");
     return enter(r, people.begin(r.by.id));
   }, { external: true });
 

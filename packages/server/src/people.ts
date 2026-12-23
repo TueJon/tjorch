@@ -1,13 +1,15 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import type { Identity, Person } from "@tjorch/client";
 import { CommandError, person as asPerson, type Actor, type Engine } from "@tjorch/core";
 import type { LoggedIn } from "@tjorch/plugin-api";
+import { sameSecret } from "./identity.js";
 
 /** A login that is not used for so long ends. */
 const LOGIN_DAYS = 30;
 const INVITATION_DAYS = 7;
 const SHORTEST_PASSWORD = 10;
 const DAY = 86_400_000;
+const WRONG = "the name or the password is wrong";
 
 /** Tokens are long and random, so a plain hash is enough to make a stolen database useless for logging in. */
 const hashed = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -41,9 +43,10 @@ export interface Login {
 export class People {
   /** Hashed for somebody who does not exist, so that the time an answer takes does not tell. */
   private readonly nobody = hashPassword(newToken());
+  /** Wrong passwords. All strangers together have one count per person; a browser that person has used has its own. */
   private readonly failures = new Map<string, { count: number; until: number }>();
-  private queue: Promise<unknown> = Promise.resolve();
-  private queued = 0;
+  /** Who waits for a password to be hashed. A crowd of strangers fills its own lane, not that of the people here. */
+  private readonly lanes = { strangers: { last: Promise.resolve() as Promise<unknown>, length: 0 }, known: { last: Promise.resolve() as Promise<unknown>, length: 0 } };
   /** What is open for a login and has to end with it: streams, terminals. */
   private readonly open = new Map<string, Set<() => void>>();
 
@@ -86,7 +89,7 @@ export class People {
 
   async accept(token: string, password: unknown, name: unknown): Promise<string> {
     this.invited(token);
-    const stored = await this.turn(() => hashPassword(this.goodPassword(password)));
+    const stored = await this.turn("known", () => hashPassword(this.goodPassword(password)));
     return this.engine.tx(() => {
       const { id } = this.invited(token); // still, after the time that took
       this.engine.run("delete from invitations where person = ?", id);
@@ -98,26 +101,53 @@ export class People {
     });
   }
 
-  /** Checks a password. Wrong ones make the next try for that person wait, longer each time. */
-  async verify(id: string, password: string): Promise<void> {
-    if (this.active !== "password") throw new CommandError("invalid_state", `people log in through "${this.active}" here`);
-    const now = this.engine.now().getTime();
-    const failed = this.failures.get(id);
-    if (failed && failed.until > now) throw new CommandError("forbidden", `too many wrong passwords; try again in ${Math.ceil((failed.until - now) / 1000)} seconds`);
-    // Counted before it is known to be wrong, or a hundred tries at the same time would count as one.
-    const count = (failed?.count ?? 0) + 1;
-    this.failures.delete(id);
-    this.failures.set(id, { count, until: count < 5 ? 0 : now + Math.min(2 ** (count - 5), 60) * 1000 });
-    if (this.failures.size > 10_000) this.failures.delete(this.failures.keys().next().value!);
-    const stored = this.engine.one("select password from people where id = ?", id)?.password as string | null | undefined;
-    const right = await this.turn(async () => checkPassword(password.slice(0, 1000), stored ?? (await this.nobody)));
-    if (!stored || !right) throw new CommandError("unauthorized", "the name or the password is wrong");
-    this.failures.delete(id);
+  /**
+   * What a browser keeps once somebody has logged in with it. It lets nobody in. It says that this is no
+   * stranger, so that strangers who guess do not make that person wait there. A new password ends it.
+   */
+  mark(id: string): string {
+    const mark = randomBytes(16).toString("base64url");
+    return `${mark}.${this.seal(mark, id, this.passwordOf(id)!)}`;
   }
 
-  async changePassword(id: string, old: string, password: unknown): Promise<void> {
-    await this.verify(id, old);
-    const stored = await this.turn(() => hashPassword(this.goodPassword(password)));
+  /** The mark a browser presents, if it was made for this person. */
+  marked(id: string, given = ""): string | null {
+    const [mark = "", seal = ""] = given.split(".");
+    const stored = this.passwordOf(id);
+    return stored && sameSecret(seal, this.seal(mark, id, stored)) ? mark : null;
+  }
+
+  private seal(mark: string, id: string, stored: string): string {
+    return createHmac("sha256", stored).update(`${mark} ${id}`).digest("base64url");
+  }
+
+  private passwordOf(id: string): string | null {
+    return (this.engine.one("select password from people where id = ?", id)?.password as string | null | undefined) ?? null;
+  }
+
+  /** Checks a password. Wrong ones make the next try wait, longer each time. `known` names a browser, or a login, that is no stranger. */
+  async verify(id: string, password: string, known: string | null = null): Promise<void> {
+    if (this.active !== "password") throw new CommandError("invalid_state", `people log in through "${this.active}" here`);
+    const now = this.engine.now().getTime();
+    if (id.length > 100) throw new CommandError("unauthorized", WRONG); // nobody has such an id, and what was tried is remembered
+    const who = known ? `${known} ${id}` : id;
+    const failed = this.failures.get(who);
+    if (failed && failed.until > now) throw new CommandError("forbidden", `too many wrong passwords; try again in ${Math.ceil((failed.until - now) / 1000)} seconds`);
+    const stored = this.passwordOf(id);
+    const right = this.turn(known ? "known" : "strangers", async () => checkPassword(password.slice(0, 1000), stored ?? (await this.nobody)));
+    // Counted before it is known to be wrong, or a hundred tries at the same time would count as one. Not counted if
+    // the lane was full: a try that costs nothing could push the counts of others out of the list.
+    const count = (failed?.count ?? 0) + 1;
+    this.failures.delete(who);
+    this.failures.set(who, { count, until: count < 5 ? 0 : now + Math.min(2 ** (count - 5), 60) * 1000 });
+    if (this.failures.size > 10_000) this.failures.delete(this.failures.keys().next().value!);
+    if (!(await right) || !stored) throw new CommandError("unauthorized", WRONG);
+    this.failures.delete(who);
+  }
+
+  async changePassword(id: string, old: string, password: unknown, login: string): Promise<void> {
+    await this.verify(id, old, login);
+    const stored = await this.turn("known", () => hashPassword(this.goodPassword(password)));
     this.engine.tx(() => {
       this.engine.run("update people set password = ? where id = ?", stored, id);
       this.endAll(id);
@@ -200,12 +230,13 @@ export class People {
     return password;
   }
 
-  /** One password at a time: each costs memory and a tenth of a second, and anybody can ask. */
-  private turn<T>(work: () => Promise<T>): Promise<T> {
-    if (this.queued >= 20) throw new CommandError("conflict", "too many people are logging in; try again in a moment");
-    this.queued++;
-    const result = this.queue.then(work);
-    this.queue = result.catch(() => {}).finally(() => this.queued--);
+  /** One password at a time in each lane: each costs memory and a tenth of a second, and anybody can ask. */
+  private turn<T>(name: keyof typeof this.lanes, work: () => Promise<T>): Promise<T> {
+    const lane = this.lanes[name];
+    if (lane.length >= 20) throw new CommandError("conflict", "too many people are logging in; try again in a moment");
+    lane.length++;
+    const result = lane.last.then(work);
+    lane.last = result.catch(() => {}).finally(() => lane.length--);
     return result;
   }
 }

@@ -125,6 +125,43 @@ describe("people with a password", () => {
     expect(tries.find((t) => t.status === 403)!.error).toMatch(/^too many wrong passwords; try again in \d+ seconds$/);
   });
 
+  it("are not locked out by strangers who guess or crowd the door", async () => {
+    const { url, operator } = await start();
+    const kim = await joined(url, operator, "kim");
+    const lee = await joined(url, operator, "lee");
+    await kim.post("/logout");
+    const stranger = new Browser(url);
+    // More than fit in the queue, under names nobody has, and enough for kim that a stranger has to wait.
+    const crowd = Array.from({ length: 40 }, (_, i) => stranger.post("/login", { person: i < 6 ? "kim" : `x${i}`, password: "a wrong guess" }));
+    await Promise.race(crowd); // the first refusal: the queue is full
+    expect(await kim.post("/login", { person: "kim", password: PASSWORD })).toMatchObject({ status: 200 });
+    expect(await kim.post("/login/password", { old: PASSWORD, new: "another password" })).toMatchObject({ status: 200 });
+    await Promise.all(crowd);
+    await Promise.all(Array.from({ length: 6 }, () => stranger.post("/login", { person: "kim", password: "a wrong guess" })));
+    const login = { person: "kim", password: "another password" };
+    expect(await stranger.post("/login", login)).toMatchObject({ status: 403 });
+    expect(await lee.post("/login", login)).toMatchObject({ status: 403 }); // what lee's browser keeps is good for lee only
+    expect(await kim.post("/login", login)).toMatchObject({ status: 200 });
+    // Guessing in a known browser has its own limit.
+    const tries = await Promise.all(Array.from({ length: 8 }, () => kim.post("/login", { person: "kim", password: "a wrong guess" })));
+    expect(tries.map((t) => t.status)).toEqual([401, 401, 401, 401, 401, 403, 403, 403]);
+  });
+
+  it("cannot have the count of wrong passwords pushed out by a flood of names", async () => {
+    const { url, operator } = await start();
+    await joined(url, operator, "kim");
+    const { People } = await import("../src/people.js");
+    const people = new People(server!.engine, "password");
+    const guess = (id: string) => people.verify(id, "a wrong guess").catch((err: Error) => err.message);
+    await Promise.all(Array.from({ length: 6 }, () => guess("kim")));
+    const flood = await Promise.all(Array.from({ length: 10_050 }, (_, i) => guess(`x${i}`)));
+    expect(flood.filter((m) => m.startsWith("too many people"))).toHaveLength(10_030);
+    const { failures } = people as unknown as { failures: Map<string, unknown> };
+    expect([failures.has("kim"), failures.size]).toEqual([true, 21]);
+    expect(await guess("x".repeat(101))).toBe("the name or the password is wrong");
+    expect(failures.size).toBe(21);
+  });
+
   it("change their password with the old one, which signs every other browser out", async () => {
     const { url, operator } = await start();
     const [here, there] = [await joined(url, operator, "kim"), new Browser(url)];
@@ -170,7 +207,7 @@ describe("a login", () => {
     const stolen = one.cookie;
     expect(await one.post("/logout")).toMatchObject({ status: 200, redirect: null });
     expect(await streams[0]!.stream).toBe("over");
-    expect(one.cookies.size).toBe(0);
+    expect([...one.cookies.keys()]).toEqual([expect.stringContaining("known")]);
     expect((await fetch(`${url}${API_PREFIX}/tasks`, { headers: { cookie: stolen } })).status).toBe(401);
     expect(await Promise.race([streams[1]!.stream, new Promise((r) => setTimeout(() => r("still open"), 100))])).toBe("still open");
     expect((await two.post("/logout", { everywhere: true })).status).toBe(200);
@@ -242,7 +279,7 @@ describe("a login", () => {
     const accept = async (headers: Record<string, string>) => {
       const { request } = await import("node:http"); // fetch does not let one say the host
       return new Promise<string>((resolve) => {
-        const req = request(`${url}${API_PREFIX}/login`, { method: "POST", headers: { "idempotency-key": "k", ...headers } }, (res) => (res.resume(), resolve(String(res.headers["set-cookie"]))));
+        const req = request(`${url}${API_PREFIX}/login`, { method: "POST", headers: { "idempotency-key": "k", ...headers } }, (res) => (res.resume(), resolve(res.headers["set-cookie"]![0]!)));
         req.end(JSON.stringify({ person: "kim", password: PASSWORD }));
       });
     };

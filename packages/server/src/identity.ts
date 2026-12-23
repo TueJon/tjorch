@@ -6,7 +6,7 @@ import type { Authenticate, LoginProvider } from "@tjorch/plugin-api";
 import type { People } from "./people.js";
 
 /** Compares secrets without telling by timing how much of one was right. */
-const sameSecret = (a: string, b: string): boolean => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
+export const sameSecret = (a: string, b: string): boolean => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
 /** Cookies are shared by all ports of a host, so two servers on one machine need two names. */
 export const cookieName = (host = "", what = "login") => `tjorch_${what}${/:(\d+)$/.exec(host)?.[1] ?? ""}`;
