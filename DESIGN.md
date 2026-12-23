@@ -73,7 +73,8 @@ process has exited cleanly. A `done` or `stuck` is set aside when a message arri
 The limits count since the last clean turn. To continue by itself a task needs a session the CLI can resume,
 because a fresh agent would repeat work it knows nothing about. Only an account that is held is no reason to wait for
 a person: the next agent is told that the turn before was cut off, and looks at what is there. An ending of a turn that did not end cleanly
-does not take effect; the next brief names it.
+does not take effect; the next brief names it. Why a turn failed is told in one sentence, also where the CLI wraps it in
+JSON; what it printed is kept beside it (`raw`) and shown on request.
 
 Each process gets a random marker in its environment, stored before the start. A turn is settled only when no
 process carries its marker any more, whatever became of the parents. A starting server first ends what the

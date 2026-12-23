@@ -516,7 +516,7 @@ export const MIGRATIONS: string[] = [
   ) without rowid;
   `,
 
-  // Accounts that do not work, notes, questions asked again, worktrees as a default, and since when a checkout is locked.
+  // Accounts that do not work, notes, failures in words, questions asked again, worktrees as a default, and since when a checkout is locked.
   `
   alter table accounts add column trouble text; -- why it is held, if not for its quota: {text, since}
   alter table accounts add column failures integer not null default 0; -- in a row, at the provider
@@ -524,6 +524,7 @@ export const MIGRATIONS: string[] = [
 
   alter table messages add column wake integer not null default 1; -- 0: a note that starts no turn
 
+  alter table turns add column raw text; -- what the agent printed about its failure, where the diagnostic says it in words
   alter table decisions add column earlier text; -- what was answered when the same was asked before
 
   alter table spaces add column worktree integer not null default 0; -- tasks get a worktree unless they say otherwise

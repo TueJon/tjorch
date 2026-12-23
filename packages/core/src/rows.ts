@@ -59,6 +59,7 @@ export function rowToTurn(r: Row): Turn {
     failure: json<Failure>(r.failure),
     ending: withoutEvidence(json<Ending>(r.ending)),
     diagnostic: text(r.diagnostic),
+    raw: text(r.raw),
     reminder: r.reminder === 1,
     stopRequested: r.stop_requested === 1,
     autoResumed: r.auto_resumed === 1,

@@ -112,6 +112,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       if (!turn) throw new UsageError("this task has no such turn");
       if (values.follow) for await (const entry of api.followOutput(turn.id)) out(entryText(entry));
       else for (const entry of (await api.output(turn.id)).entries) out(entryText(entry));
+      if (turn.raw) out(`\nIt failed: ${turn.diagnostic}. What it printed about that:\n${turn.raw}`);
       return 0;
     }
     case "message": {

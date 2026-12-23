@@ -64,7 +64,10 @@ export interface ClaimedTurn {
 
 export interface TurnOutcome {
   exit: TurnExit;
+  /** One sentence for people. */
   diagnostic?: string;
+  /** What the agent printed about it, if that is more or other than the sentence. */
+  raw?: string;
   failure?: Failure;
   /** Null or absent when the agent reported none. */
   usage?: Usage | null;
@@ -772,7 +775,7 @@ export class Engine extends Records {
       const failure = exit === "ok" || exit === "stopped" ? null : (outcome.failure ?? { kind: "error" as const });
       this.storeFacts(turn, outcome);
       const at = this.stamp();
-      this.run("update turns set ended_at = ?, exit = ?, diagnostic = ?, failure = ?, silent_since = null where id = ?", at, exit, outcome.diagnostic ?? null, failure ? JSON.stringify(failure) : null, turnId);
+      this.run("update turns set ended_at = ?, exit = ?, diagnostic = ?, raw = ?, failure = ?, silent_since = null where id = ?", at, exit, outcome.diagnostic ?? null, outcome.raw ?? null, failure ? JSON.stringify(failure) : null, turnId);
       if (turn.sessionId !== null) this.run("update sessions set last_used_at = ? where id = ?", at, turn.sessionId);
       this.leaveCheckouts(taskId);
       const held = this.holds.turnEnded(turn, exit, outcome.failure ?? null, outcome.diagnostic ?? null);

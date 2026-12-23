@@ -4,6 +4,7 @@ import { Recorder, type OutputHub } from "./output.js";
 import { insist } from "./patience.js";
 import { signalExitCode, supervise, type endMarked, type ProcessEnd } from "./process.js";
 import type { Failure, TurnExit } from "./types.js";
+import { inWords } from "./words.js";
 
 /** The finished command line of a turn, as the adapter and the docks built it. */
 export interface Launch {
@@ -35,6 +36,7 @@ export interface RunContext {
 export interface Stop {
   exit: TurnExit;
   why: string;
+  raw?: string;
   failure?: Failure;
 }
 
@@ -102,6 +104,8 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
           if (entry.type === "error") (errorsSince++, (lastError = entry.text));
           recorder.write(entry);
         }
+        // What it got over is not what it fails of later.
+        if (sign && !entries.some((e) => e.type === "error")) lastError = "";
         if (entries.length && entries.every((e) => e.type === "error")) sign = false;
       } catch (err) {
         recorder.write({ type: "text", text: line.slice(0, 2000), stream: "stderr" });
@@ -131,7 +135,7 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
     () => {
       const silent = Date.now() - lastSign;
       if (Date.now() - startedAt >= timeout) interrupt({ exit: "failed", why: `timed out after ${timeout / MINUTE} minutes`, failure: { kind: "timeout" } });
-      else if (silent >= stopAfter && errorsSince > 1) interrupt({ exit: "failed", why: `nothing but errors for ${stopAfter / MINUTE} minutes: ${lastError.slice(0, 300)}`, failure: { kind: "transient" } });
+      else if (silent >= stopAfter && errorsSince > 1) interrupt({ exit: "failed", ...because(`nothing but errors for ${stopAfter / MINUTE} minutes`, lastError), failure: { kind: "transient" } });
       else if (silent >= stopAfter) interrupt({ exit: "failed", why: `the agent printed nothing for ${stopAfter / MINUTE} minutes`, failure: { kind: "silence" } });
       if (silent >= warnAfter !== warned) attempt(() => engine.noteSilence(turn.id, new Date(lastSign).toISOString(), (warned = silent >= warnAfter)));
       attempt(() => parser.refresh?.());
@@ -161,17 +165,29 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
 }
 
 /** What an ended process means for its turn. */
-function outcome(end: ProcessEnd, stop: Stop | null, parser: OutputParser, command: string, lastLine: string): Pick<TurnOutcome, "exit" | "diagnostic" | "failure"> {
-  if (stop) return { exit: stop.exit, diagnostic: stop.why, failure: stop.failure };
+function outcome(end: ProcessEnd, stop: Stop | null, parser: OutputParser, command: string, said: string): Pick<TurnOutcome, "exit" | "diagnostic" | "raw" | "failure"> {
+  const failed = (what: string, failure?: Failure) => {
+    const { why, raw } = because(what, said);
+    return { exit: "failed" as const, diagnostic: why, raw, failure };
+  };
+  if (stop) return { exit: stop.exit, diagnostic: stop.why, raw: stop.raw, failure: stop.failure };
   if (end.error !== undefined) return { exit: "failed", diagnostic: `could not start "${command}": ${end.error}` };
   // What the agent itself reported (a spent quota) explains the end better than the exit code.
-  if (parser.failure) return { exit: "failed", diagnostic: parser.failure.kind === "quota" ? "the account's quota is used up" : `${parser.failure.kind === "account" ? "the provider refused the login or the bill" : "the provider had trouble"}: ${lastLine.slice(0, 300)}`, failure: parser.failure };
-  if (parser.over) return parser.over.error === null ? { exit: "ok" } : { exit: "failed", diagnostic: parser.over.error };
-  if (end.code === 0) return parser.talk ? { exit: "failed", diagnostic: `the agent left in the middle of the conversation${lastLine ? ` — ${lastLine.slice(0, 300)}` : ""}` } : { exit: "ok" };
+  if (parser.failure?.kind === "quota") return { exit: "failed", diagnostic: "the account's quota is used up", failure: parser.failure };
+  if (parser.failure) return failed(parser.failure.kind === "account" ? "the provider refused the login or the bill" : "the provider had trouble", parser.failure);
+  if (parser.over) return parser.over.error === null ? { exit: "ok" } : { exit: "failed", diagnostic: inWords(parser.over.error) || "the agent reported an error", raw: rawOf(parser.over.error) };
+  if (end.code === 0) return parser.talk ? failed("the agent left in the middle of the conversation") : { exit: "ok" };
   // A signal nobody here sent is a kill from outside: not the task's fault.
   if (end.signal) return { exit: "failed", diagnostic: `killed from outside by ${end.signal} (exit ${signalExitCode(end.signal)})`, failure: { kind: "killed", signal: end.signal } };
-  return { exit: "failed", diagnostic: `exit code ${end.code}${lastLine ? ` — ${lastLine.slice(0, 300)}` : ""}` };
+  return failed(`the agent ended with exit code ${end.code}`);
 }
+
+/** What happened, with the reason that was said, in one sentence, and what was said as it was if that is something else. */
+function because(what: string, said: string): { why: string; raw?: string } {
+  const words = inWords(said);
+  return { why: words ? `${what}: ${words}` : what, raw: rawOf(said) };
+}
+const rawOf = (said: string): string | undefined => (said.trim() && said.trim() !== inWords(said) ? said.trim().slice(0, 4000) : undefined);
 
 /** Ends a turn in the engine. Until that is stored the turn keeps its place among the running ones. */
 export const settle = (engine: Engine, turnId: number, outcome: TurnOutcome, log?: (message: string) => void): Promise<void> =>

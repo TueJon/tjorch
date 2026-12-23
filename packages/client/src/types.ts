@@ -581,7 +581,10 @@ export interface Turn {
   exit: TurnExit | null;
   failure: Failure | null;
   ending: Ending | null;
+  /** Why it did not end well, in one sentence. */
   diagnostic: string | null;
+  /** What the agent itself printed about that, if it is not the sentence: JSON, or many lines. */
+  raw: string | null;
   /** True when this turn exists only because the previous one ended without an ending. */
   reminder: boolean;
   stopRequested: boolean;

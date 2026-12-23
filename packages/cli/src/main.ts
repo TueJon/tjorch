@@ -114,8 +114,15 @@ A key the probe stops reporting is forgotten. Exit codes other than 0 are failed
 ${TURN_HELP}`;
 
 export async function main(argv: string[]): Promise<number> {
+  const [group, command, ...rest] = argv;
+  // Whoever reads the output may have seen enough, such as `head`. That ends a command, but never a server.
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code !== "EPIPE") throw err;
+      if (group !== "serve") process.exit(0);
+    });
+  }
   try {
-    const [group, command, ...rest] = argv;
     // Starting the server and printing the link that carries the operator token are not for agents.
     if ((group === "serve" || group === "open") && inTurn()) throw new UsageError(`"tjorch ${group}" is for a person, not for use inside a turn`);
     if (group === "serve") return await serveCommand();

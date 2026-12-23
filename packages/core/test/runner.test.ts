@@ -66,9 +66,20 @@ describe("runTurn", () => {
   it("records a failing exit with the last output line", async () => {
     const { run, engine, task } = setup();
     const { turn, entries } = await run(sh("echo boom >&2; exit 3"));
-    expect(turn).toMatchObject({ exit: "failed", diagnostic: "exit code 3 — boom", failure: { kind: "error" } });
+    expect(turn).toMatchObject({ exit: "failed", diagnostic: "the agent ended with exit code 3: boom", raw: null, failure: { kind: "error" } });
     expect(entries).toMatchObject([{ seq: 1, type: "text", text: "boom", stream: "stderr" }]);
     expect(engine.activeWait(task.id)!.kind).toBe("person");
+  });
+
+  it("says why a turn failed in a sentence, and keeps what the agent printed", async () => {
+    const said = (line: string, adapter: string) => setup().run({ adapter, command: "sh" }, undefined, ["-c", `cat >/dev/null; echo '${line}'; exit 1`]).then(({ turn }) => [turn.diagnostic, turn.raw]);
+    const inner = JSON.stringify({ type: "error", status: 400, error: { type: "invalid_request_error", message: "The model x is not supported." } });
+    const codex = JSON.stringify({ type: "turn.failed", error: { message: inner } });
+    expect(await said(codex, "codex")).toEqual(["the agent ended with exit code 1: The model x is not supported.", inner]);
+    const claude = JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, result: `API Error: 400 ${inner}` });
+    expect(await said(claude, "claude")).toEqual(["the agent ended with exit code 1: API Error: 400: The model x is not supported.", `API Error: 400 ${inner}`]);
+    const event = JSON.stringify({ type: "system", subtype: "init", tools: ["a"] });
+    expect(await said(event, "claude")).toEqual(["the agent ended with exit code 1", event]);
   });
 
   it("turns a program that cannot be started into a failed turn", async () => {

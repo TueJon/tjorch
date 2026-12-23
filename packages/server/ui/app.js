@@ -209,6 +209,7 @@ async function taskView(id) {
       { class: "needs-box" },
       h("strong", null, "This task is waiting for you"),
       h("div", { class: "text" }, wait.reason),
+      rawOf(turns[0]),
       textForm("Tell the agent what to do next", "Send and resume", (text) => api("POST", `/tasks/${id}/messages`, { text })),
     );
   } else if (task.state === "waiting" && wait) {
@@ -285,6 +286,9 @@ const unfolded = new Set();
 const fold = (key, title, text) =>
   h("details", { class: "turn", open: unfolded.has(key), ontoggle: (e) => (e.target.open ? unfolded.add(key) : unfolded.delete(key)) }, h("summary", null, title), h("div", { class: "text" }, text));
 
+/** What an agent printed about its failure; the sentence made of it stands elsewhere. */
+const rawOf = (turn) => turn?.raw && fold(`raw ${turn.id}`, "What the agent printed", turn.raw);
+
 function turnBlock(turn, latest) {
   const running = turn.endedAt === null;
   const pre = h("pre", { class: "log" }, "…");
@@ -313,6 +317,7 @@ function turnBlock(turn, latest) {
       turn.ending && h("span", { class: "badge" }, `→ ${turn.ending.kind}`),
       h("span", { class: `badge ${running ? "running" : turn.exit === "ok" ? "done" : "failed"}` }, running ? "running" : turn.exit),
     ),
+    rawOf(turn),
     pre,
   );
   if (open) load();
