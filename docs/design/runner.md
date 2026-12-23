@@ -60,10 +60,11 @@ there.
 | Plugins that docks offer (`Plugins.offered`) | goes: the docks are on another machine, and must not bring code to the server | nothing |
 | Agents that plugins add (`agents.register`), `env` in `AccountChoice` | goes: which programs run is said on the machine where they run | nothing |
 
-**Where writes are read.** A write is stored as it was given, with `checkout: null` until a runner has looked. When a person
-or a program creates a task through the API and the runner is connected, the server asks it first, so a wrong directory is
-refused at once, as today. If the runner is offline, or a plugin creates the task inside of `once`, which cannot wait, the
-task is stored, and looked at before it can start. For a child task the runner looks before it passes the call on.
+**Where writes are read.** A write is stored as it was given, with `git: null` until a runner has looked; then it names the
+checkout, and says whether that is git. When a person or a program creates a task through the API and the runner is
+connected, the server asks it first, so a wrong directory is refused at once, as today. If the runner is offline, or a
+plugin creates the task inside of `once`, which cannot wait, the task is stored, and looked at before it can start. For a
+child task the runner looks before it passes the call on.
 
 **A start in three steps.** *Prepare*: the runner opens the docks and makes the worktree, and says where the agent will
 stand. *Claim*: the server begins the turn in one transaction if nothing has changed, as today, and only in the connection
@@ -343,9 +344,9 @@ lines, without what is only moved.
 
 | | Step | Files | New | Gone | Tests |
 |---|---|---|---|---|---|
-| 1 | Writes stored as given and looked at apart; locks without a look at the disk; `key` of tasks | 9 | 350 | 200 | 250 |
+| 1 | Writes stored as given and looked at apart; locks without a look at the disk (built) | 9 | 350 | 200 | 250 |
 | 2 | `packages/runner`: move what starts programs there (about 2,300 lines), no change in what it does; a test refuses `child_process` and `node-pty` in `core`, except where the database is copied | 25 | 100 | 50 | 50 |
-| 3 | Turns through records: the runner's tables, names, boots, the channel in memory that passes JSON, comparing after a connect, refused starts, places per runner. The simulator, grown out of the model, comes with it | 12 | 1,050 | 500 | 750 |
+| 3 | Turns through records: the runner's tables, names, `key` of tasks, boots, the channel in memory that passes JSON, comparing after a connect, refused starts, places per runner. The simulator, grown out of the model, comes with it | 12 | 1,050 | 500 | 750 |
 | 4 | Worktrees through the runner: prepare, release, `locks` in the order | 6 | 350 | 150 | 250 |
 | 5 | The agents' listener, kept ends, ids of calls, tokens out of the server | 9 | 450 | 200 | 400 |
 | 6 | Terminals, probes, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go | 17 | 800 | 650 | 500 |

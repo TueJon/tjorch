@@ -1,3 +1,4 @@
+import { createTask } from "./docks.js";
 import { describe, expect, it } from "vitest";
 import { checkText, cut, TEXT_LIMITS } from "../src/index.js";
 import { ci, setup } from "./helpers.js";
@@ -88,7 +89,7 @@ describe("what a task shows", () => {
     expect(child({ title: "Fix src/login.ts" })).toThrow(/^the title contains a path/);
     expect(child({ title: "x".repeat(91) })).toThrow(/the title has 91 characters/);
     expect(child({ title: "Repair the login" })().title).toBe("Repair the login");
-    expect(() => engine.createTask({ goal: "g", title: "Deploy 3f2a9bc1" }, ci)).toThrow(/contains a hash/);
+    expect(() => createTask(engine, { goal: "g", title: "Deploy 3f2a9bc1" }, ci)).toThrow(/contains a hash/);
   });
 
   it("may be left to the goal by a person, and is cut then", () => {

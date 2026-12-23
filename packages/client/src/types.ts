@@ -340,6 +340,8 @@ export interface Write {
   worktree: boolean;
   /** What the worktree's branch starts from. Default: the parent task's branch, else the default branch. */
   base: string | null;
+  /** Whether it is a git checkout. Null while nobody has looked at the directory on the machine it is on; that happens before the task starts. */
+  git: boolean | null;
 }
 
 /** A checkout a task keeps for itself until it is finished. */

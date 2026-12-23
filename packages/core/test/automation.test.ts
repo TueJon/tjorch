@@ -139,7 +139,6 @@ describe("automations", () => {
     expect(create({ timezone: "Europe/Vienne" })).toThrow(/is not a time zone/);
     expect(create({ probe: [] })).toThrow(/probe must be a program/);
     expect(create({ probe: "check.sh" })).toThrow(/probe must be a program/);
-    expect(create({ writes: [{ directory: "/does/not/exist" }] })).toThrow(/not an existing directory/);
     expect(create({ remindAfterHours: -1 })).toThrow(/remindAfterHours/);
   });
 

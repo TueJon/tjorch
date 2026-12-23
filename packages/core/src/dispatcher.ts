@@ -5,7 +5,7 @@ import { adapterOf, opensTerminal, type AccountReading, type AgentAdapter, type 
 import { renderBrief } from "./brief.js";
 import type { AccountState, Argv } from "@tjorch/plugin-api";
 import { spentBudgets, type Spent } from "./budgets.js";
-import { PerCheckout, startDirectory, type Checkouts } from "./checkouts.js";
+import { lookAt, startDirectory, type Checkouts } from "./checkouts.js";
 import type { ClaimedTurn, Engine, Queued } from "./engine.js";
 import { Locks } from "./locks.js";
 import { turnOutputFile, type OutputHub } from "./output.js";
@@ -18,6 +18,7 @@ import { runTurn, settle, type RunningTurn } from "./runner.js";
 import type { LeftWorktree, Task } from "./types.js";
 import { insist, untilStored, within } from "./patience.js";
 import { checkUser } from "./user.js";
+import { PerCheckout, unlooked } from "./writes.js";
 
 export interface DispatcherOptions {
   agents: Record<string, AgentConfig>;
@@ -81,6 +82,8 @@ interface Round {
 export class Dispatcher {
   private slots = new Map<number, Slot>();
   private releasing = new Set<number>();
+  /** Tasks whose directories are being looked at. */
+  private looking = new Set<number>();
   /** What the plugin that chooses accounts said about a queued task; without `choice` while it is being asked. */
   private accounts = new Map<number, { choice?: ChosenAccount | Refusal; until: number }>();
   private users = new Map<string, Promise<{ home: string }>>();
@@ -125,6 +128,8 @@ export class Dispatcher {
       this.options.log?.(`recovery failed: ${err instanceof Error ? err.message : err}`);
     }
     if (left.length) void this.keepCleaning(left);
+    // From before that was written down. A checkout somebody keeps must not be taken for a plain directory.
+    for (const { id } of this.engine.all("select t.id from tasks t where finished_at is null and exists (select 1 from json_each(iif(json_valid(t.writes), t.writes, '[]')) w where w.value ->> '$.git' is null)")) await this.look(id as number).catch(() => {}); // said when it is to start
     if (this.stopping) return;
     this.timer = setInterval(() => this.tick(), this.options.tickMs ?? 1000);
     this.tick();
@@ -192,7 +197,7 @@ export class Dispatcher {
     const round: Round = { spent: spentBudgets(engine, "queued"), locks: new Locks(engine), accounts: new Map(), choices: new Map(), states: new Map(), promised: new PerCheckout(), blocked: new Map() };
     for (const task of queue) {
       if (this.isFull()) break;
-      if (this.slots.has(task.id) || this.releasing.has(task.id)) continue;
+      if (this.slots.has(task.id) || this.releasing.has(task.id) || this.looking.has(task.id)) continue;
       try {
         this.consider(task, round);
       } catch (err) {
@@ -212,12 +217,19 @@ export class Dispatcher {
     // Whatever keeps the task from starting is found out before it takes a place or a checkout from others.
     const spent = round.spent.get(task.id);
     if (spent) return engine.stopForBudget(task.id, spent);
+    if (task.unlooked.length) {
+      this.looking.add(task.id);
+      return void this.look(task.id)
+        .catch((err: unknown) => untilStored(`why task ${task.id} does not start could not be stored`, () => databaseFails(err) || engine.failStart(task.id, err instanceof Error ? err.message : String(err)), this.options.log))
+        .catch((err: unknown) => this.failed(`the directories of task ${task.id}`, err))
+        .finally(() => (this.looking.delete(task.id), this.tickSoon()));
+    }
     // Whoever is in a checkout already is who the others wait for.
-    const [promise] = round.locks.isIn(task.id) ? [] : task.paths.flatMap((path) => round.promised.near(path));
-    const obstacle = promise ? { reason: `task ${promise.task} has waited longer for ${promise.path}`, soon: false } : round.locks.inTheWay(task.id, task.paths);
+    const [promise] = round.locks.isIn(task.id) ? [] : task.places.flatMap((place) => round.promised.near(place));
+    const obstacle = promise ? { reason: `task ${promise.task} has waited longer for ${promise.path}`, soon: false } : round.locks.inTheWay(task.id, task.places);
     if (obstacle) {
       // A task that needs several checkouts would wait for ever if others always took one of them meanwhile.
-      if (obstacle.soon && engine.now().getTime() - Date.parse(task.since) > PATIENCE_MS) for (const path of task.paths) round.promised.add(path, { task: task.id, path });
+      if (obstacle.soon && engine.now().getTime() - Date.parse(task.since) > PATIENCE_MS) for (const place of task.places) round.promised.add(place, { task: task.id, path: place.path });
       return waits(obstacle.reason);
     }
     const account = this.account(task, config, adapter, round, waits);
@@ -231,6 +243,12 @@ export class Dispatcher {
     round.locks = new Locks(engine);
     round.choices.clear();
     slot.started = this.begin(now, slot, account, config, adapter);
+  }
+
+  /** Finds out which checkouts a task writes in, where whoever created it could not wait for that. */
+  private async look(taskId: number): Promise<void> {
+    const looked = await this.answer(lookAt(unlooked(this.engine.getTask(taskId).writes)), "looking at its directories");
+    if (!this.stopping) this.engine.setWrites(taskId, looked);
   }
 
   /** Logs what never should have happened, and mends records if they are to blame, so that it does not happen with every tick. */

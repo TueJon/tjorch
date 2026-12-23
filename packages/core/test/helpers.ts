@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { directoryDocks, spaceAt } from "./docks.js";
+import { createTask, directoryDocks, spaceAt } from "./docks.js";
 import { Engine, openDb, person, service, turnOutputFile, type ClaimedTurn, type EndTurn, type EngineOptions, type Entry, type NewTask, type TurnOutcome } from "../src/index.js";
 
 export const jo = person("jo");
@@ -20,7 +20,7 @@ export function setup(options: EngineOptions = {}) {
   const ws = (name = "ws") => (mkdirSync(join(root, name), { recursive: true }), join(root, name));
   /** All tasks live in one space, named "ws"; `directory` is the one they write in. */
   const space = spaceAt(engine, ws());
-  const create = (goal = "do the thing", { directory, ...extra }: Partial<NewTask> & { directory?: string } = {}) => engine.createTask({ goal, agent: "fake", ...(extra.parentId === undefined ? { space } : {}), ...(directory ? { writes: [{ directory: ws(directory) }] } : {}), ...extra }, jo);
+  const create = (goal = "do the thing", { directory, ...extra }: Partial<NewTask> & { directory?: string } = {}) => createTask(engine, { goal, agent: "fake", ...(extra.parentId === undefined ? { space } : {}), ...(directory ? { writes: [{ directory: ws(directory) }] } : {}), ...extra }, jo);
   /** Opens a turn the way the dispatcher does; `native` gives the session an id, as a real adapter would. */
   const claim = (taskId: number, native: string | null = "native-1"): ClaimedTurn => {
     const claimed = engine.claim(taskId, { adapter: "fake", account: "acc", cwd: engine.getTask(taskId).dock });
