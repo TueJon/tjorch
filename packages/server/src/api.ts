@@ -262,7 +262,7 @@ export function createApi(options: ApiOptions): Server {
   route("GET", "/decisions", (r) => {
     const state = text(r, "state") ?? "open";
     if (!["open", "snoozed", "answered", "withdrawn"].includes(state)) throw new CommandError("invalid_input", 'state must be "open", "snoozed", "answered" or "withdrawn"');
-    return lists.decisions({ state: state as "open", person: person(r), spaces: seen(r), project: text(r, "project"), text: text(r, "q") }, paging(r));
+    return lists.decisions({ state: state as "open", task: number(r, "task"), person: person(r), spaces: seen(r), project: text(r, "project"), text: text(r, "q") }, paging(r));
   });
   route("GET", "/decisions/:id", (r) => ({ decision: engine.getDecision(id(r)), task: engine.getTask(engine.getDecision(id(r)).taskId) }));
   route("POST", "/decisions/answers", ({ body, by }) => {

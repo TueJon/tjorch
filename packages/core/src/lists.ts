@@ -120,7 +120,7 @@ export class Lists {
   }
 
   /** `open` includes answers that are still held; they can be taken back. */
-  decisions(filter: { state?: "open" | "snoozed" | "answered" | "withdrawn"; person?: string; spaces?: string[]; project?: string; text?: string }, request: PageRequest): Page<DecisionSummary> {
+  decisions(filter: { state?: "open" | "snoozed" | "answered" | "withdrawn"; task?: number; person?: string; spaces?: string[]; project?: string; text?: string }, request: PageRequest): Page<DecisionSummary> {
     const past = filter.state === "answered" || filter.state === "withdrawn";
     return page(
       this.engine,
@@ -128,6 +128,7 @@ export class Lists {
         select: "select d.*, t.title task_title, t.project task_project, t.state task_state from decisions d join tasks t on t.id = d.task_id",
         where: [
           { open: ["d.closed_at is null and d.snooze is null"], snoozed: ["d.closed_at is null and d.snooze is not null"], answered: ["d.closed_at is not null and d.answer is not null"], withdrawn: ["d.closed_at is not null and d.answer is null"] }[filter.state ?? "open"] as [string],
+          filter.task !== undefined && ["d.task_id = ?", filter.task],
           filter.person !== undefined && ["d.person = ?", filter.person],
           inSpaces("t.space_id", filter.spaces),
           filter.project !== undefined && ["t.project = ?", filter.project],

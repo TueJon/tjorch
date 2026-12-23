@@ -196,7 +196,7 @@ export interface StopResponse {
  * |---|---|---|
  * | GET /tasks | TaskSummary | state (comma-separated; default: unfinished ones), person, project, parent, automation, needs=person, kind and ref, ids |
  * | GET /tasks/:id/turns, /messages, /waits | Turn, Message, Wait | |
- * | GET /decisions | DecisionSummary | state: open (default), snoozed, answered, withdrawn; person, project, q |
+ * | GET /decisions | DecisionSummary | state: open (default), snoozed, answered, withdrawn; task, person, project, q |
  * | GET /automations, /automations/:id/runs | AutomationSummary, AutomationRun | person |
  * | GET /references | ReferenceGroup | kind, state, finished=true |
  * | GET /automations/:id/findings | Finding | |
@@ -230,6 +230,7 @@ export interface PageQuery {
 
 export interface DecisionQuery extends PageQuery {
   state?: "open" | "snoozed" | "answered" | "withdrawn";
+  task?: number;
   person?: string;
   space?: string;
   project?: string;

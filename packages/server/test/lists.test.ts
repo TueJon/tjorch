@@ -108,6 +108,7 @@ describe("lists", () => {
     engine.decisions.answer([1, 2, 3].map((decision) => ({ decision, revision: 1, text: `answer ${decision}` })), jo);
     expect((await api.decisions()).items).toEqual([]);
     expect((await api.decisions({ state: "answered" })).items.map((d) => d.answer!.text)).toEqual(["answer 3", "answer 2", "answer 1"]);
+    expect((await api.decisions({ state: "answered", task: 2 })).items.map((d) => d.title)).toEqual(["Deploy the blog?"]);
     expect((await api.decisions({ state: "answered", q: "deploy sho" })).items).toMatchObject([{ title: "Deploy the shop?", answer: { by: jo }, task: { project: "web" } }]);
   });
 
