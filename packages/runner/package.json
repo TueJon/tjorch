@@ -1,0 +1,32 @@
+{
+  "name": "@tjorch/runner",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "NOTICE",
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "prepack": "cp ../../LICENSE ../../NOTICE ."
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TueJon/tjorch.git",
+    "directory": "packages/runner"
+  },
+  "homepage": "https://github.com/TueJon/tjorch#readme",
+  "author": "Jonas Tüchler",
+  "engines": {
+    "node": ">=24"
+  },
+  "description": "tjorch runner: starts agents and probes, reads what they print, looks after worktrees.",
+  "dependencies": {
+    "@tjorch/client": "workspace:*",
+    "@tjorch/core": "workspace:*",
+    "@tjorch/plugin-api": "workspace:*"
+  }
+}

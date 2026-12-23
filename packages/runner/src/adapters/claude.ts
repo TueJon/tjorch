@@ -1,4 +1,4 @@
-import type { Failure, Quota, Usage } from "../types.js";
+import type { Failure, Quota, Usage } from "@tjorch/core";
 import { fromSeconds, jsonLine, modelArgs, plain, REFUSED, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
 
 const EDITING = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);

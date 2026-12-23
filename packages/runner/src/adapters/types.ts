@@ -1,4 +1,4 @@
-import type { Credits, Entry, Failure, Quota, Usage } from "../types.js";
+import type { AccountReading, Credits, Entry, Failure, Quota, Usage } from "@tjorch/core";
 
 /** How an agent is configured. `adapter` chooses who builds its command line and reads its output. */
 export interface AgentConfig {
@@ -79,12 +79,6 @@ export interface Headless {
   args: string[];
   /** Text for the agent's stdin, or null when the brief is part of `args`. */
   stdin: string | null;
-}
-
-/** What a provider says about an account. */
-export interface AccountReading {
-  quotas: Quota[];
-  credits?: Credits | null;
 }
 
 /** A conversation in which a program says how much of its account is used, without a turn. It is over when `line` returns that, or throws. */

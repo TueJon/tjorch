@@ -23,7 +23,7 @@
   "engines": {
     "node": ">=24"
   },
-  "description": "tjorch task engine: state machine, SQLite store, dispatcher and agent runner.",
+  "description": "tjorch task engine: state machine, SQLite store and dispatcher.",
   "dependencies": {
     "@tjorch/client": "workspace:*",
     "@tjorch/plugin-api": "workspace:*"

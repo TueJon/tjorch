@@ -1,4 +1,4 @@
-import type { Failure, Usage } from "../types.js";
+import type { Failure, Usage } from "@tjorch/core";
 import { jsonLine, modelArgs, plain, REFUSED, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
 
 /** `--standalone`: OpenCode otherwise hands the work to a background service, which outlives the turn and whose shell knows nothing of it. */

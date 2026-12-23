@@ -1,7 +1,7 @@
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Credits, Failure, Quota, Usage } from "../types.js";
+import type { Credits, Failure, Quota, Usage } from "@tjorch/core";
 import { fromSeconds, jsonLine, modelArgs, plain, toolText, type AccountInquiry, type AccountReading, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
 
 interface Tokens {

@@ -1,11 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import type { Row } from "./rows.js";
-import type { Store } from "./store.js";
+import { CommandError, type Checkout, type Looked, type Place, type Row, type Store, type Task } from "@tjorch/core";
 import { outputOf } from "./user.js";
-import { CommandError, type Checkout, type Task } from "./types.js";
-import type { Looked, Place } from "./writes.js";
 
 /** Git in a directory, run by the user the agent runs as: what it creates belongs to them. */
 type Git = (dir: string, ...args: string[]) => Promise<string>;
