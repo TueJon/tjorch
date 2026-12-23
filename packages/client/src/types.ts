@@ -19,6 +19,88 @@ export interface Identity {
   id: string;
   /** For display; `id` is what is stored. */
   name?: string;
+  /** May manage people and plugins. Everybody else is a member. */
+  operator?: boolean;
+}
+
+/** The parts of the plugin contract a plugin can use, as its manifest names them. */
+export type PluginPart = "events" | "checks" | "automations" | "accounts" | "agents" | "login";
+
+/** `tjorch-plugin.json` in the folder of a plugin. */
+export interface PluginManifest {
+  /** Small letters, digits and hyphens. Also its `name`, its table `[plugin.<id>]` and the prefix of its checks. */
+  id: string;
+  version: string;
+  title?: string;
+  /** The version of the plugin contract. */
+  apiVersion: number;
+  /** The module, relative to the folder. */
+  main: string;
+  /** What it adds to tjorch. It gets no more than that. */
+  provides: PluginPart[];
+  /** What has to be there before it can run. */
+  needs?: {
+    /** Programs on the PATH of the server. */
+    programs?: string[];
+    /** Settings in `[plugin.<id>]`. */
+    settings?: string[];
+  };
+}
+
+export interface PluginState {
+  id: string;
+  title: string | null;
+  /** Null for a module that config.toml names and that has no manifest. */
+  version: string | null;
+  /** Null: not known, so everything. */
+  provides: PluginPart[] | null;
+  /** Where it came from. */
+  source: string;
+  /** `config`: named in config.toml, runs from where it lies. `added`: allowed in one version, runs from the server's own copy. */
+  origin: "config" | "added";
+  running: boolean;
+  /** Why it is switched off. */
+  problem: string | null;
+  /** Something about it that keeps nothing from working. */
+  note: string | null;
+}
+
+/** A plugin that was found and does not run. */
+export interface OfferedPlugin {
+  source: string;
+  /** Null if the manifest cannot be read. */
+  manifest: PluginManifest | null;
+  /** What keeps it from running, apart from nobody having added it. */
+  problem: string | null;
+  /** The version that was added; what is offered here is another one, or has other files. */
+  added: string | null;
+}
+
+/** Somebody who may log in. */
+export interface Person {
+  id: string;
+  name: string | null;
+  operator: boolean;
+  /** False while an invitation has not been accepted. */
+  joined: boolean;
+  /** Browsers they are logged in with. */
+  logins: number;
+  invitedUntil: string | null;
+}
+
+/** How people log in to this server. Exactly one way is active. */
+export interface LoginInfo {
+  /** `password`, or the id of the plugin that does it. */
+  login: string;
+  /**
+   * `password`: send name and password to `POST /login`. `redirect`: send the browser to `GET /login/start`.
+   * `request`: something in front of the server signs every request; there is nothing to do here.
+   */
+  kind: "password" | "redirect" | "request";
+  title: string | null;
+  /** Why nobody can log in this way now. The operator token always works. */
+  problem: string | null;
+  you: Identity | null;
 }
 
 /**
@@ -697,6 +779,65 @@ export interface AutomationRun {
   tasks: Array<Pick<Task, "id" | "title" | "state" | "result">>;
   /** Turns and tokens of those tasks and the tasks created from them. */
   cost: { turns: number; tokens: number };
+}
+
+/** What can be written about an agent in the configuration; `AgentConfig` of the core has all of it. */
+export interface AgentDefinition {
+  /** `claude`, `codex`, `opencode`, `acp` or `generic`. */
+  adapter?: string;
+  command: string;
+  args?: string[];
+  terminalArgs?: string[];
+  permissions?: "allow" | "reject";
+  model?: string;
+  account?: string;
+  env?: Record<string, string>;
+  login?: string;
+  loginCheck?: string[];
+  listModels?: string[];
+}
+
+/** An agent tjorch knows how to run. */
+export interface KnownAgent {
+  name: string;
+  title: string;
+  /** What to write into config.toml. */
+  config: AgentDefinition & { adapter: string };
+  /** What a person types to log in, at the provider and with the provider's own program. */
+  login: string;
+  /** Arguments with which the program exits with 0, and names something, if somebody is logged in. Absent if it cannot be asked. */
+  loginCheck?: string[];
+  listModels?: string[];
+  /** The environment variable that selects another login; set it in `[accounts.<name>] env`. */
+  homeVariable?: string;
+  docs: string;
+}
+export type OfferedAgent = KnownAgent & { installed: boolean };
+
+/** A configured agent and whether it can work now. */
+export interface AgentState {
+  name: string;
+  /** Null for one the catalogue does not know. */
+  title: string | null;
+  adapter: string;
+  command: string;
+  model: string | null;
+  account: string;
+  /** The OS user it runs as, if not the server's. */
+  user: string | null;
+  /** Whether a person can open its sessions in a terminal. */
+  takeOver: boolean;
+  /** Whether `GET /agents/models` can be asked. */
+  listsModels: boolean;
+  /** Where the program is; null if it is not installed. */
+  path: string | null;
+  /** Null if the program cannot be asked. */
+  loggedIn: boolean | null;
+  /** The command a person logs in with. */
+  login: string | null;
+  usable: boolean;
+  /** Why it is not usable. */
+  problem: string | null;
 }
 
 /** An account at a provider that agents run on. */

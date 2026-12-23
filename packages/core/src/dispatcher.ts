@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { Accounts, Refusal } from "./accounts.js";
-import { adapterOf, type AgentAdapter, type AgentConfig } from "./adapters/index.js";
+import { adapterOf, opensTerminal, type AgentAdapter, type AgentConfig } from "./adapters/index.js";
 import { renderBrief } from "./brief.js";
 import type { Argv } from "@tjorch/plugin-api";
 import { overlap, startDirectory, type Checkouts } from "./checkouts.js";
@@ -150,7 +150,6 @@ export class Dispatcher {
         const config = this.options.agents[task.agent];
         const adapter = config ? adapterOf(config) : null;
         if (!config || !adapter) this.engine.failStart(task.id, config ? `agent "${task.agent}" names an unknown adapter "${config.adapter}"` : `no agent named "${task.agent}" is configured`);
-
         else {
           // Whatever keeps the task from starting is found out before it takes a place or a checkout from others.
           if (!this.engine.withinBudget(task.id)) continue;
@@ -176,7 +175,6 @@ export class Dispatcher {
       this.options.log?.(`dispatcher tick failed: ${err instanceof Error ? err.message : err}`);
     }
   }
-
 
   /** Turns running on an account. */
   running(account: string): number {
@@ -248,7 +246,7 @@ export class Dispatcher {
   }
 
   /** Where the agent of a task starts, with the task's worktrees there. */
-  private async place(task: Task, user: string | null): Promise<string | null> {
+  private async place(task: Task, user: string | null): Promise<string> {
     this.engine.spaces.check(task);
     const { directory } = await this.answer(this.engine.docks.open(task.dock, task.docks), "agentdock (open)");
     await this.answer(this.options.checkouts.prepare(task, user), "git");
@@ -270,7 +268,8 @@ export class Dispatcher {
         return void this.slots.delete(task.id);
       }
       const resume = claim.turn.mode === "resume" ? claim.session.nativeId : null;
-      const headless = adapter.headless(config, { brief: renderBrief(this.engine.briefData(claim.turn.id), this.options.checkouts.of(task), { binDir: this.options.binDir, user }), resume, model });
+      const brief = renderBrief(this.engine.briefData(claim.turn.id), this.options.checkouts.of(task), { binDir: this.options.binDir, user });
+      const headless = adapter.headless(config, { brief, resume, model });
       const argv = await this.command(task, cwd, { command: config.command, args: headless.args, mode: "headless", sessionId: claim.session.id });
       // A stop or take-over that came while the command was being prepared found no process to stop.
       // The turn is settled here, without ever starting the agent.
@@ -283,7 +282,7 @@ export class Dispatcher {
       slot.run = (this.options.runTurn ?? runTurn)(
         this.engine,
         claim,
-        { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env } }), limits: config },
+        { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env }, config, brief, model, cwd }), limits: config },
         { hub: this.options.hub, onQuotas: (quotas) => this.options.accounts.noteQuotas(account.account, quotas), killGraceMs: this.options.killGraceMs, endProcesses: this.options.endProcesses, outputFile: turnOutputFile(this.options.dataDir, claim.turn.id), log: this.options.log },
       );
       void slot.run.done.finally(() => {
@@ -302,7 +301,7 @@ export class Dispatcher {
     }
   }
 
-  private command(task: Task, cwd: string | null, start: Omit<DockRequest, "dock" | "docks">): Promise<Argv> {
+  private command(task: Task, cwd: string, start: Omit<DockRequest, "dock" | "docks">): Promise<Argv> {
     return this.answer(this.engine.docks.command(cwd, { ...start, dock: task.dock, docks: task.docks }), "agentdock (command)");
   }
 
@@ -338,12 +337,13 @@ export class Dispatcher {
     const session = this.engine.currentSession(taskId);
     const config = this.options.agents[task.agent];
     const adapter = config ? adapterOf(config) : null;
-    if (!session?.nativeId || !config || !adapter?.terminal) throw new Error(`the session of task ${taskId} cannot be opened in a terminal`);
+    const args = session?.nativeId && config ? adapter?.terminal?.(config, { nativeId: session.nativeId, model: session.model }) : null;
+    if (!session || !config || !args) throw new Error(`the session of task ${taskId} cannot be opened in a terminal`);
     // The person may work where another task holds the lock: they see what they are doing.
     const user = config.user ?? null;
     await this.homeOf(user);
     const cwd = await this.place(task, user);
-    const argv = await this.command(task, cwd, { command: config.command, args: adapter.terminal(config, { nativeId: session.nativeId, model: session.model }), mode: "terminal", sessionId: session.id });
+    const argv = await this.command(task, cwd, { command: config.command, args, mode: "terminal", sessionId: session.id });
     // A person at the terminal is not a turn: there is no turn token.
     return { ...argv, user, env: agentEnvironment(this.environment(user), config.env, this.options.accounts.env(session.account), argv.env, { TJORCH_URL: this.options.url, TJORCH_TASK: String(taskId) }), sessionId: session.id };
   }
@@ -351,7 +351,7 @@ export class Dispatcher {
   /** Whether the agent of a task has a CLI session a person could open. */
   canTakeOver(task: Task): boolean {
     const config = this.options.agents[task.agent];
-    return !!config && !!adapterOf(config)?.terminal;
+    return !!config && opensTerminal(config);
   }
 
   /**

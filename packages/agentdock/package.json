@@ -16,8 +16,7 @@
     "prepack": "cp ../../LICENSE ../../NOTICE . && find agentdock -name __pycache__ -prune -exec rm -rf {} +"
   },
   "dependencies": {
-    "@tjorch/core": "workspace:*",
-    "@tjorch/plugin-api": "workspace:*"
+    "@tjorch/core": "workspace:*"
   },
   "repository": {
     "type": "git",

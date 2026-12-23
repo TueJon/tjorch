@@ -2,11 +2,11 @@
 
 Run coding agents on tasks. One server, one SQLite file, any agent CLI.
 
-You give tjorch a task with a goal. It starts an agent (Claude Code, Codex, or any other CLI) in a *dock*, a
-directory with the instructions and tools for this kind of work. The agent works in *turns*, and **every
-turn must end with an explicit ending**: done, a question to you, a wait for a condition, stuck, or a fresh
-start. If an agent crashes or forgets, the task comes to you with the reason. tjorch never guesses what an
-agent meant.
+You give tjorch a task with a goal. It starts an agent (Claude Code, Codex, OpenCode, or any other CLI) in a
+*dock*, a directory with the instructions and tools for this kind of work. The agent works in *turns*, and
+**every turn must end with an explicit ending**: done, a question to you, a wait for a condition, stuck, or a
+fresh start. If an agent crashes or forgets, the task comes to you with the reason. tjorch never guesses what
+an agent meant.
 
 > Status: early. Expect changes before 1.0. [DESIGN.md](DESIGN.md) describes the model and the
 > reasoning, [docs/requirements.md](docs/requirements.md) what is tested and why.
@@ -115,10 +115,15 @@ parallel = 2                  # turns running on it at the same time
 reserve = 0.2                 # agents leave this share of its quota to you
 ```
 
-With the `claude` and `codex` adapters tjorch continues a session while it is warm and small (under 30
-minutes and 60,000 tokens of context by default) and starts fresh otherwise, shows the output as it
-happens, and records tokens and quota. Any other CLI that can run shell commands works with the generic
-adapter.
+With the `claude`, `codex` and `opencode` adapters tjorch continues a session while it is warm and small
+(under 30 minutes and 60,000 tokens of context by default) and starts fresh otherwise, shows the output as it
+happens, and records tokens and what is known of the quota. The adapter `acp` runs every agent that speaks the
+[Agent Client Protocol](https://agentclientprotocol.com). Any other CLI that can run shell commands works with
+the generic adapter.
+
+`tjorch agents` says which agents are installed, logged in and usable, and what to write for others. tjorch
+never logs in for you: subscriptions are used through the program their provider allows.
+[docs/agents.md](docs/agents.md) says which that is.
 
 Agents get a short list of environment variables (`PATH`, `HOME` and the like). If yours needs more, for
 example an API key, name it: `passEnv = ["ANTHROPIC_API_KEY"]`.
@@ -255,10 +260,13 @@ url = "https://ci.example.com"
 webhook = "https://example.com/hook"
 ```
 
-A plugin can provide checks, start automations (`api.automations.event`), choose the account a turn runs on,
-tell the server who somebody is, and use the task commands, also on behalf of a person it has verified. It
-depends on `@tjorch/plugin-api` only. The server refuses a plugin written for another version of that
-contract.
+A plugin can provide checks and agents, start automations (`api.automations.event`), choose the account a turn
+runs on, log people in, and use the task commands, also on behalf of a person it has verified. It depends on
+`@tjorch/plugin-api` only.
+
+To use one somewhere else, put it in a folder with a manifest and add it: `tjorch plugin add ./ci`. It runs
+inside the server, so it runs only after you added it, and only in the version you added. One that breaks is
+switched off with a reason and stops nothing else. See [docs/plugins.md](docs/plugins.md).
 
 ## API
 
@@ -279,18 +287,22 @@ a request repeated after a lost connection has its effect once.
 
 ## Access
 
-tjorch listens on `127.0.0.1` and has no login of its own. The CLI and the web UI use the operator token in
-`~/.tjorch/operator-token`; whoever has it is you. To reach tjorch from elsewhere, put your login, VPN or
-tunnel in front and name the address: `publicUrls = ["https://tjorch.example.com"]`. If that login says who
-somebody is, a plugin can verify it (`api.identity.register`). Then several people work with one server:
-questions go to the person a task works for, who alone can answer them or hand them on, and only who took
-over a session can type in it. Programs answer nothing.
+tjorch listens on `127.0.0.1`. The CLI uses the operator token in `~/.tjorch/operator-token`; whoever has it is
+you. To reach tjorch from elsewhere, put a proxy, VPN or tunnel with HTTPS in front and name the address:
+`publicUrls = ["https://tjorch.example.com"]`.
+
+Other people, and you without the token, log in with a password. `tjorch person invite kim` prints a link with
+which Kim sets hers. If you have a central login already, a plugin takes its place; there is one for OpenID
+Connect in [examples/oidc-login](examples/oidc-login/index.mjs). See [docs/login.md](docs/login.md).
+
+Questions go to the person a task works for, who alone can answer them or hand them on, and only who took over
+a session can type in it. Programs answer nothing.
 
 ## Data
 
 Everything lives in `~/.tjorch` (or `$TJORCH_HOME`): `tjorch.db`, `config.toml`, `operator-token`, the output
-of the turns, attachments and worktrees, and the first dock if tjorch made it. agentdock keeps the list of
-docks in `~/.config/agentdock`. Back up the directory while the server is stopped.
+of the turns, attachments, worktrees, the plugins you added, and the first dock if tjorch made it. agentdock
+keeps the list of docks in `~/.config/agentdock`. Back up the directory while the server is stopped.
 
 ## Development
 

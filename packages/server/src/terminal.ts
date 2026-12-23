@@ -79,6 +79,7 @@ export class Terminals {
       }
     };
     const receive = (data: unknown) => {
+      if (socket.readyState !== socket.OPEN) return; // it was closed here, for example by signing out, and the other side goes on sending
       try {
         handle(JSON.parse(String(data)) as TerminalClientMessage);
       } catch {
@@ -222,15 +223,16 @@ export function serveTerminals(server: Server, options: { terminals: Terminals; 
     socket.on("error", () => socket.destroy());
     const refuse = (status: string) => void socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
     // Only pages the server itself or a configured public address serves may open the socket; clients that are no browser send no Origin.
-    if (!options.allowed.host(req.headers.host) || !options.allowed.origin(req.headers.origin)) return refuse("403 Forbidden");
+    if (!options.allowed.host(req.headers.host) || !options.allowed.page(req.headers.origin)) return refuse("403 Forbidden");
     const match = path.exec((req.url ?? "").split("?")[0]!);
     if (!match) return refuse("404 Not Found");
-    const identity = await options.authentication.identify(req);
-    if (!identity) return refuse("401 Unauthorized");
+    const caller = await options.authentication.identify(req);
+    if (!caller) return refuse("401 Unauthorized");
     if (socket.destroyed) return;
     wss.handleUpgrade(req, socket, head, (ws) => {
       ws.on("error", () => ws.terminate());
-      options.terminals.attach(Number(match[1]), ws, identity).catch(() => ws.terminate());
+      if (caller.login) ws.once("close", options.authentication.people.hold(caller.login, () => ws.close(4401, "you are signed out")));
+      options.terminals.attach(Number(match[1]), ws, caller.identity).catch(() => ws.terminate());
     });
   });
 }

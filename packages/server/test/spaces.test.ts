@@ -18,7 +18,7 @@ async function start() {
   const home = mkdtempSync(join(tmpdir(), "tjorch-spaces-"));
   const [first, team, lab] = ["first", "team", "lab"].map((name) => mkdtempSync(join(tmpdir(), `tjorch-spaces-${name}-`))) as [string, string, string];
   writeFileSync(join(home, "login.mjs"), `export default { name: "login", apiVersion: 2, register(api) { api.identity.register(({ headers }) => (headers["x-login"] ? { kind: "person", id: String(headers["x-login"]) } : null)); } };`);
-  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, maxParallel: 0, plugins: ["./login.mjs"], docks: directoryDocks({ first, list: () => [first, team, lab].map((id) => ({ id, title: id, directory: id, attachable: true })) }), agents: { a: { command: "true" } }, log: () => {} });
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, maxParallel: 0, login: "login", plugins: ["./login.mjs"], docks: directoryDocks({ first, list: () => [first, team, lab].map((id) => ({ id, title: id, directory: id, attachable: true })) }), agents: { a: { command: "true" } }, log: () => {} });
   const { url, engine } = server;
   const as = (who: string) => new TjorchClient({ url, fetch: (input, init) => fetch(input, { ...init, headers: { ...(init!.headers as Record<string, string>), "x-login": who } }) });
   await as("jo").createSpace({ id: "team", title: "Team", dock: team, docks: [{ id: lab, attach: "on_request" }], members: ["kim"] });

@@ -129,8 +129,7 @@ export class Checkouts {
 }
 
 /** Where the agent starts: the directory of its dock, or the same place in the worktree if that directory is one the task gets a worktree of. */
-export function startDirectory(directory: string | null, checkouts: Checkout[]): string | null {
-  if (directory === null) return null;
+export function startDirectory(directory: string, checkouts: Checkout[]): string {
   const own = checkouts.find((c) => c.branch !== null && !relative(c.checkout, directory).startsWith(".."));
   return own ? join(own.path, relative(own.checkout, directory)) : directory;
 }

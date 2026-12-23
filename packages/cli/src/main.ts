@@ -4,6 +4,7 @@ import { TjorchError } from "@tjorch/client";
 import { operatorToken, serve, type Running } from "@tjorch/server";
 import { TURN_HELP, turnCommand } from "./agent.js";
 import { dataDir, loadConfig } from "./config.js";
+import { personCommand, pluginCommand } from "./admin.js";
 import { inTurn, out, serverUrl, UsageError } from "./context.js";
 import { automationCommand } from "./automations.js";
 import { decisionCommand } from "./decisions.js";
@@ -18,6 +19,12 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch serve                                   start the server (API, dispatcher, web UI)
   tjorch open                                    print the link to the web UI
   tjorch status                                  agents, accounts, checks, plugins
+  tjorch agents [<name>]                         which agents are installed, logged in and usable, and how to add others;
+                                                 with a name: the models it can be told to use
+  tjorch person list | invite <id> [--name <name>] [--operator] | remove <id>
+                                                 who may log in; the invitation is a link with which they set a password
+  tjorch plugin list | add <folder|package> | check [<id>|<folder>] | remove <id>
+                                                 plugins run inside the server; adding one allows the version it has now
   tjorch pause "<reason>"                        let no turn start; running ones go on
   tjorch unpause [<whose>]                       somebody else's pause is lifted by naming them
 
@@ -107,6 +114,8 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "instructions" && command) return await instructionsCommand(command, rest);
     if (group === "space" && command) return await spaceCommand(command, rest);
     if (group === "session" && command) return await sessionCommand(command, rest);
+    if (group === "person" && command) return await personCommand(command, rest);
+    if (group === "plugin" && command) return await pluginCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);
     if (group && OVERVIEW.includes(group)) return await overviewCommand(group, argv.slice(1));
     process.stdout.write(HELP);

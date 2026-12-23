@@ -2,7 +2,7 @@ import type { Entry, Failure, Quota, Usage } from "../types.js";
 
 /** How an agent is configured. `adapter` chooses who builds its command line and reads its output. */
 export interface AgentConfig {
-  /** `claude`, `codex`, or `generic` (default) for any other CLI. */
+  /** `claude`, `codex`, `opencode`, `acp` for any agent that speaks the Agent Client Protocol, or `generic` (default) for any other CLI. */
   adapter?: string;
   command: string;
   /** The OS user the agent runs as. Without one it is the server's own user and can read all the server can, the operator token included. See docs/separate-user.md. */
@@ -11,8 +11,14 @@ export interface AgentConfig {
   args?: string[];
   /** The model, unless a task names another. Belongs here, not into the arguments. */
   model?: string;
-  /** Extra arguments when a person opens the session in a terminal. */
+  /** Extra arguments when a person opens the session in a terminal. With the `acp` adapter all of them; `{session}` stands for the id of the session. */
   terminalArgs?: string[];
+  /** What an agent of the `acp` adapter hears when it asks whether it may do something. Nobody is there to ask, so it is `reject` unless you say `allow`. */
+  permissions?: "allow" | "reject";
+  /** What tjorch cannot know about an agent that is not in its catalogue: what a person types to log in, and the arguments with which the program exits with 0 if somebody has, and with which it lists its models, one per line. */
+  login?: string;
+  loginCheck?: string[];
+  listModels?: string[];
   /** Extra environment for the agent process. */
   env?: Record<string, string>;
   /** The account at the provider, whose limits and quota the agent shares with others. Default: the agent's name. */
@@ -40,6 +46,26 @@ export interface OutputParser {
   quotas?: Quota[];
   /** Why the turn failed, in the agent CLI's own terms. */
   failure?: Failure;
+  /**
+   * For an agent that is talked to instead of given one text. Called when it has started; what is sent
+   * goes to its stdin as a line, and `line` gets what it says.
+   */
+  talk?(send: (line: string) => void): void;
+  /** Such an agent does not end by itself. This says that the conversation is over, and with which error; then the exit code has no meaning. */
+  over?: { error: string | null } | null;
+}
+
+/** The turn whose output is read. */
+export interface ParsedTurn {
+  /** The native session id that is continued. */
+  resume: string | null;
+  /** The environment the agent gets; it says where the CLI keeps its files. */
+  env: Record<string, string>;
+  config?: AgentConfig;
+  brief?: string;
+  model?: string | null;
+  /** Where the agent works. */
+  cwd?: string;
 }
 
 export interface Headless {
@@ -55,10 +81,9 @@ export interface AgentAdapter {
   models: boolean;
   /** Arguments of a headless turn. `resume` is the native session id to continue, or null for a fresh start. */
   headless(config: AgentConfig, turn: { brief: string; resume: string | null; model: string | null }): Headless;
-  /** `env` is the environment the agent gets; it says where the CLI keeps its files. */
-  parser(turn: { resume: string | null; env: Record<string, string> }): OutputParser;
-  /** Arguments that open the session for a person. Absent when the CLI has no such thing. */
-  terminal?(config: AgentConfig, session: { nativeId: string; model: string | null }): string[];
+  parser(turn: ParsedTurn): OutputParser;
+  /** Arguments that open the session for a person. Absent, or null, when the CLI has no such thing. */
+  terminal?(config: AgentConfig, session: { nativeId: string; model: string | null }): string[] | null;
 }
 
 /** `--model <name>`, understood by both Claude Code and Codex. */

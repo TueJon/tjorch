@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { API_PREFIX, type Actor, type ErrorCode } from "@tjorch/client";
+import { API_PREFIX, type Actor, type ErrorCode, type Identity } from "@tjorch/client";
 import { CommandError, type Engine } from "@tjorch/core";
+import type { AllowedHosts } from "./hosts.js";
 import type { Authentication } from "./identity.js";
 
 export interface Request {
@@ -10,8 +11,12 @@ export interface Request {
   body: any;
   /** The body as it was sent, for a signature. */
   text: string;
-  /** Who asks: verified by the server, never claimed by the caller. */
+  /** Who asks: verified by the server, never claimed by the caller. Where nobody has to be known it may be `NOBODY`. */
   by: Actor;
+  /** The same with name and rights; null for `NOBODY` and for agents. */
+  identity: Identity | null;
+  /** The login of the browser, if it has one. */
+  login: string | null;
   /** The request key and what identifies the request, for writes. */
   key: string;
   fingerprint: string;
@@ -32,11 +37,21 @@ interface Route {
    * second effect.
    */
   external?: boolean;
-  /** Asked by anybody: the handler itself finds out whether the caller may, from the body as it was sent, and what a repeated request does. */
-  open?: boolean;
+  /** For somebody who is not logged in, too: logging in itself. Everything else holds as for any other route. */
+  anybody?: boolean;
+  /**
+   * Called by another service, by its own rules: nobody is identified, no page or request key is asked for,
+   * and `text` is all there is of the body. The handler itself finds out whether the caller may, and what a repeat does.
+   */
+  webhook?: boolean;
+  /** Only for operators. */
+  operator?: boolean;
   /** Largest body in bytes. Default 1 MB. */
   maxBody?: number;
 }
+
+/** Somebody who is not known. A person without a name is a member of no space, so whatever forgets to ask shows them nothing. */
+const NOBODY: Actor = { kind: "person", id: "" };
 
 const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthorized: 401, forbidden: 403, not_found: 404, invalid_state: 409, conflict: 409 };
 
@@ -44,10 +59,10 @@ const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthorized: 40
 export class Router {
   private readonly routes: Route[] = [];
 
-  constructor(private readonly engine: Engine, private readonly authentication: Authentication) {}
+  constructor(private readonly engine: Engine, private readonly authentication: Authentication, private readonly allowed: AllowedHosts) {}
 
   /** `:id` stands for a number, `:command` for a word, `:name` for a word or the id of a space. The first route that matches is taken. */
-  add(method: string, path: string, handler: Route["handler"], options: Pick<Route, "agent" | "external" | "open" | "maxBody"> = {}): void {
+  add(method: string, path: string, handler: Route["handler"], options: Omit<Route, "method" | "pattern" | "keys" | "handler"> = {}): void {
     const keys: string[] = [];
     const pattern = new RegExp(`^${API_PREFIX}${path.replace(/:(\w+)/g, (_, key: string) => (keys.push(key), ({ command: "([a-z-]+)", name: "([a-z0-9_-]+)" })[key] ?? "(\\d+)"))}$`);
     this.routes.push({ method, pattern, keys, handler, ...options });
@@ -58,28 +73,37 @@ export class Router {
       const found = this.routes.map((route) => ({ route, match: route.method === req.method ? route.pattern.exec(url.pathname) : null })).find((f) => f.match);
       if (!found) throw new CommandError("not_found", "there is no such route");
       const { route, match } = found;
-      const identity = route.agent || route.open ? null : await this.authentication.identify(req);
-      if (!route.agent && !route.open && !identity) throw new CommandError("unauthorized", "the server does not know who you are; present the operator token or log in");
-      if (identity?.kind === "person") this.engine.spaces.own(identity.id); // everybody has a space of their own from the first login
       const write = req.method !== "GET";
+      // A browser sends the cookie of a login with whatever another page makes it do.
+      if (write && !route.webhook && !this.allowed.page(req.headers.origin)) throw new CommandError("forbidden", "a page of another site cannot do this");
+      const caller = route.agent || route.webhook ? null : await this.authentication.identify(req);
+      const { identity = null, login = null } = caller ?? {};
+      if (!identity && !route.agent && !route.webhook && !route.anybody) throw new CommandError("unauthorized", "the server does not know who you are; present the operator token or log in");
+      if (route.operator && !identity?.operator) throw new CommandError("forbidden", "only an operator can do this");
+      if (identity?.kind === "person") this.engine.spaces.own(identity.id); // everybody has a space of their own from the first login
       const text = write ? await readText(req, route.maxBody ?? 1_000_000) : "";
-      const body = route.open ? {} : parseBody(text);
+      // Whoever sends slowly may have been signed out or removed in between.
+      if (login && !this.authentication.people.has(login)) throw new CommandError("unauthorized", "you are signed out");
+      const body = route.webhook ? {} : asJson(text);
       const key = req.headers["idempotency-key"];
-      if (write && !route.open && (typeof key !== "string" || !key.trim())) throw new CommandError("invalid_input", "every write needs an Idempotency-Key header");
+      if (write && !route.webhook && (typeof key !== "string" || !key.trim())) throw new CommandError("invalid_input", "every write needs an Idempotency-Key header");
       const request: Request = {
         params: Object.fromEntries(route.keys.map((k, i) => [k, match![i + 1]!])),
         query: url.searchParams,
         body,
         text,
         // An agent is known by its turn; the token is checked by the command itself.
-        by: identity ? { kind: identity.kind, id: identity.id } : route.open ? { kind: "service", id: "webhook" } : { kind: "agent", id: `turn ${Number(body.turn)}` },
+        by: identity ? { kind: identity.kind, id: identity.id } : route.agent ? { kind: "agent", id: `turn ${Number(body.turn)}` } : NOBODY,
+        identity,
+        login,
         key: String(key ?? ""),
         fingerprint: `${req.method} ${url.pathname} ${JSON.stringify(body)}`,
         req,
         res,
       };
+      if (login && wantsStream(req)) res.once("close", this.authentication.people.hold(login, () => res.destroy()));
       // A write and its receipt are one transaction: a repeat returns the first answer and changes nothing.
-      const result = write && !route.external && !route.open ? this.engine.once(request.by, request.key, request.fingerprint, () => route.handler(request)) : await route.handler(request);
+      const result = write && !route.external && !route.webhook ? this.engine.once(request.by, request.key, request.fingerprint, () => route.handler(request)) : await route.handler(request);
       if (result !== undefined) send(res, 200, result);
     } catch (err) {
       if (err instanceof CommandError) return send(res, STATUS[err.code], { error: err.message, code: err.code });
@@ -91,7 +115,7 @@ export class Router {
 
 export function send(res: ServerResponse, status: number, body: unknown): void {
   if (res.headersSent) return void res.destroy(); // a stream had begun; the client connects again
-  res.writeHead(status, { "content-type": "application/json" });
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
   res.end(JSON.stringify(body));
 }
 
@@ -106,7 +130,7 @@ async function readText(req: IncomingMessage, max: number): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function parseBody(text: string): any {
+function asJson(text: string): any {
   const body = text ? JSON.parse(text) : {};
   if (body === null || typeof body !== "object" || Array.isArray(body)) throw new CommandError("invalid_input", "the request body must be a JSON object");
   return body;
@@ -129,7 +153,11 @@ export function openStream({ req, res }: Pick<Request, "req" | "res">) {
     send: (data: unknown, id: number) => void res.write(`id: ${id}\ndata: ${JSON.stringify(data)}\n\n`),
     open: () => !res.destroyed && !res.writableEnded,
     /** Resolves when the client has taken what was sent so far, or is gone; never in the same moment. */
-    drained: () => new Promise<void>((resolve) => (res.writableNeedDrain && !res.destroyed ? (res.once("drain", resolve), res.once("close", resolve)) : setImmediate(resolve))),
+    drained: () => new Promise<void>((resolve) => {
+      if (!res.writableNeedDrain || res.destroyed) return void setImmediate(resolve);
+      const done = () => (res.off("drain", done), res.off("close", done), resolve());
+      res.on("drain", done).on("close", done);
+    }),
     end: () => void res.end("event: end\ndata: {}\n\n"),
     onClose: (fn: () => void) => void cleanups.push(fn),
   };

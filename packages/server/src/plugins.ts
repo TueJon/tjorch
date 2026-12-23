@@ -1,15 +1,11 @@
-import { isAbsolute, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { person, service, TJORCH, within, type Accounts, type Checks, type Automations, type Engine } from "@tjorch/core";
-import { PLUGIN_API_VERSION, type Actor, type PluginApi, type PersonCommands, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { adapterOf, CommandError, person, service, TJORCH, within, type Accounts, type AgentConfig, type Automations, type Checks, type Engine } from "@tjorch/core";
+import { PLUGIN_API_VERSION, type Actor, type OfferedPlugin, type PersonCommands, type PluginApi, type PluginManifest, type PluginPart, type PluginState, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
 import type { Authentication } from "./identity.js";
-
-export interface PluginHost {
-  names: string[];
-  /** Resolves when every plugin has caught up with the events committed so far. */
-  idle(): Promise<void>;
-  close(): void;
-}
+import { copyFolder, digestOf, foldersIn, MANIFEST, missing, readManifest, removeFolder } from "./manifest.js";
 
 /** The task commands a plugin gets, all done in the name of `by`. */
 const commands = (engine: Engine, by: Actor): PersonCommands => {
@@ -38,107 +34,371 @@ const commands = (engine: Engine, by: Actor): PersonCommands => {
 /** How often an event is delivered to a plugin that fails on it. */
 const MAX_TRIES = 5;
 
-/**
- * Loads the configured plugins and feeds each one the event log from its own cursor. One plugin
- * failing never affects tasks or other plugins: its cursor simply stays where it is.
- */
-export async function loadPlugins(options: {
+/** What a plugin needs of the server, and what the server needs to load it. */
+export interface PluginsOptions {
   engine: Engine;
   checks: Checks;
   automations: Automations;
   accounts: Accounts;
   authentication: Authentication;
+  /** The configured agents, for plugins to add to. */
+  agents: Record<string, AgentConfig>;
+  /** Named in config.toml: package names, or paths relative to the data directory. */
   specifiers: string[];
-  baseDir: string;
+  dataDir: string;
   config: Record<string, Record<string, unknown>>;
   log: (message: string) => void;
   /** How long to wait before delivering again to a plugin that failed. Default 15 s. */
   retryMs?: number;
   /** A handler that takes longer has failed. Default 60 s. */
   handlerTimeoutMs?: number;
-}): Promise<PluginHost> {
-  const { engine, log } = options;
-  const pumps: Array<() => Promise<void>> = [];
-  const retries = new Set<NodeJS.Timeout>();
-  let closed = false;
-  const names: string[] = [];
+  /** A plugin that takes longer to start is switched off. Default 20 s. */
+  startTimeoutMs?: number;
+}
 
-  for (const specifier of options.specifiers) {
-    const target = specifier.startsWith(".") || isAbsolute(specifier) ? pathToFileURL(resolve(options.baseDir, specifier)).href : specifier;
-    const plugin = ((await import(target)) as { default?: TjorchPlugin }).default;
-    if (!plugin || typeof plugin.register !== "function" || !plugin.name) throw new Error(`plugin "${specifier}" has no default export with a name and register()`);
-    if (plugin.apiVersion !== PLUGIN_API_VERSION) throw new Error(`plugin "${plugin.name}" needs plugin API ${plugin.apiVersion}; this tjorch provides ${PLUGIN_API_VERSION}`);
-    if (names.includes(plugin.name)) throw new Error(`two plugins are named "${plugin.name}"`);
-    names.push(plugin.name);
+/** A plugin of the server, running or switched off. */
+interface Loaded extends PluginState {
+  /** The folder, or the module if it has none; what the stack of its errors names. */
+  place: string;
+  pump?: () => Promise<void>;
+  /** Takes back everything it added. */
+  stop?: () => Promise<void>;
+}
 
-    const self = service(plugin.name);
+const said = (err: unknown) => String((err as Error | undefined)?.message ?? err);
+
+/**
+ * The plugins of the server. Whatever goes wrong with one switches that one off, with a reason, and stops
+ * nothing else: not the server, not a task, not another plugin.
+ *
+ * Plugins that were added run from a copy in the data directory, made the moment the operator allowed them.
+ * What changes in the folder they came from is another version, and is offered again.
+ */
+export class Plugins {
+  private plugins: Loaded[] = [];
+  private readonly retries = new Set<NodeJS.Timeout>();
+  private closed = false;
+  private imports = 0;
+  /** Adding, removing and checking happen one after another. */
+  private work: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly options: PluginsOptions) {}
+
+  /** The plugins that run. */
+  get names(): string[] {
+    return this.plugins.filter((p) => p.running).map((p) => p.id);
+  }
+
+  start(): Promise<void> {
+    return this.next(async () => {
+      for (const specifier of this.options.specifiers) await this.load(this.named(specifier));
+      for (const row of this.options.engine.all("select id from plugins order by allowed_at")) await this.load(await this.added(row.id as string));
+      this.options.engine.onEvent(() => this.pump());
+    });
+  }
+
+  list(): PluginState[] {
+    return this.plugins.map(({ id, title, version, provides, source, origin, running, problem, note }) => ({ id, title, version, provides, source, origin, running, problem, note }));
+  }
+
+  /** What is in a folder. Runs none of it. */
+  async inspect(source: string): Promise<OfferedPlugin> {
+    const { folder } = this.find(source);
+    try {
+      const manifest = readManifest(folder);
+      const row = this.options.engine.one("select version, digest from plugins where id = ?", manifest.id);
+      const same = row && row.digest === (await digestOf(folder));
+      return { source, manifest, problem: missing(manifest, this.options.config[manifest.id]), added: row && !same ? (row.version as string) : null };
+    } catch (err) {
+      return { source, manifest: null, problem: said(err), added: null };
+    }
+  }
+
+  /** The plugins the docks of this machine bring along, without those that were added as they are. */
+  async offered(): Promise<OfferedPlugin[]> {
+    const places = new Set(this.options.engine.docks.list().map((dock) => dock.directory));
+    const folders = [...places].flatMap((place) => foldersIn(join(place, "tjorch-plugins")));
+    const found = await Promise.all(folders.map((folder) => this.inspect(folder)));
+    const known = new Set(this.plugins.map((p) => p.id));
+    return found.filter((o) => !o.manifest || o.added !== null || !known.has(o.manifest.id));
+  }
+
+  /** Allows a plugin as its folder is now, and starts it. A version that was allowed before is replaced. */
+  add(source: string, by: Actor): Promise<void> {
+    return this.next(async () => {
+      const { engine } = this.options;
+      const { folder } = this.find(source);
+      const manifest = this.input(() => readManifest(folder));
+      const { id, version } = manifest;
+      const before = this.plugins.find((p) => p.id === id);
+      if (before?.origin === "config") throw new CommandError("invalid_state", `config.toml names a plugin "${id}" already`);
+      const old = this.folderOf(id);
+      const digest = await copyFolder(folder, join(this.options.dataDir, "plugins"), (digest) => folderName(id, version, digest)).catch((err: Error) => {
+        throw new CommandError("invalid_input", err.message);
+      });
+      await this.unload(id);
+      engine.tx(() => {
+        engine.run("insert into plugins (id, version, digest, source, allowed_by, allowed_at) values (?, ?, ?, ?, ?, ?) on conflict (id) do update set version = excluded.version, digest = excluded.digest, source = excluded.source, allowed_by = excluded.allowed_by, allowed_at = excluded.allowed_at", id, version, digest, source, by.id, engine.stamp());
+        engine.emit(null, null, by, "plugin.added", { plugin: id, version });
+      });
+      if (old && old !== this.folderOf(id)) removeFolder(old);
+      await this.load(await this.added(id));
+    });
+  }
+
+  remove(id: string, by: Actor): Promise<void> {
+    return this.next(async () => {
+      const { engine } = this.options;
+      const folder = this.folderOf(id);
+      if (!folder) throw new CommandError("not_found", this.plugins.some((p) => p.id === id) ? `config.toml names the plugin "${id}"; take it out there` : `there is no plugin "${id}"`);
+      await this.unload(id);
+      engine.tx(() => {
+        engine.run("delete from plugins where id = ?", id);
+        engine.run("delete from plugin_cursors where plugin = ?", id); // added again, it hears what happens from then on
+        engine.emit(null, null, by, "plugin.removed", { plugin: id });
+      });
+      removeFolder(folder);
+    });
+  }
+
+  /** Starts again what is switched off: one plugin, or all of them. */
+  check(id?: string): Promise<void> {
+    return this.next(async () => {
+      if (id !== undefined && !this.plugins.some((p) => p.id === id)) throw new CommandError("not_found", `there is no plugin "${id}"`);
+      for (const plugin of this.plugins.filter((p) => !p.running && (id === undefined || p.id === id))) {
+        await this.unload(plugin.id);
+        await this.load(plugin.origin === "added" ? await this.added(plugin.id) : this.named(plugin.source));
+      }
+    });
+  }
+
+  /** Switches off the plugin an error that nobody caught came from. False if it was none. */
+  blame(err: unknown): boolean {
+    const stack = err instanceof Error ? (err.stack ?? "") : "";
+    const plugin = this.plugins.find((p) => stack.includes(pathToFileURL(p.place).href));
+    if (plugin?.running) void this.off(plugin, `it failed where nobody could catch it: ${said(err)}`);
+    return plugin !== undefined;
+  }
+
+  /** Resolves when every plugin has caught up with the events committed so far. */
+  async idle(): Promise<void> {
+    await this.work;
+    await Promise.all(this.plugins.map((p) => p.pump?.()));
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    this.retries.forEach(clearTimeout);
+    await Promise.all(this.plugins.map((p) => p.stop?.()));
+  }
+
+  private pump(): void {
+    for (const plugin of this.plugins) void plugin.pump?.();
+  }
+
+  private next<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.work.then(work);
+    this.work = result.catch(() => {});
+    return result;
+  }
+
+  private input<T>(read: () => T): T {
+    try {
+      return read();
+    } catch (err) {
+      throw new CommandError("invalid_input", said(err));
+    }
+  }
+
+  /** The folder of a plugin that was added. */
+  private folderOf(id: string): string | null {
+    const row = this.options.engine.one("select version, digest from plugins where id = ?", id);
+    return row ? join(this.options.dataDir, "plugins", folderName(id, row.version as string, row.digest as string)) : null;
+  }
+
+  /** The folder a source means: a path, or a package installed beside the server or in the data directory. */
+  private find(source: string): { folder: string } {
+    const { dataDir } = this.options;
+    const places = isPath(source) ? [resolve(dataDir, source)] : [join(dataDir, "x.js"), fileURLToPath(import.meta.url)].flatMap((from) => createRequire(from).resolve.paths(source) ?? []).map((dir) => join(dir, source));
+    const folder = places.find((place) => existsSync(place));
+    if (!folder) throw new CommandError("not_found", isPath(source) ? `there is no folder ${places[0]}` : `there is no package "${source}" in ${join(dataDir, "node_modules")}; install it there, or give the path of the folder`);
+    return { folder: realpathSync(folder) };
+  }
+
+  /** A plugin that config.toml names. A module without a manifest will do there. */
+  private named(specifier: string): Loaded {
+    const plugin: Loaded = { id: specifier, title: null, version: null, provides: null, source: specifier, origin: "config", running: false, problem: null, note: null, place: "" };
+    try {
+      const { folder } = this.find(specifier);
+      if (statSync(folder).isDirectory() && existsSync(join(folder, MANIFEST))) return this.described(plugin, folder, readManifest(folder));
+      plugin.place = folder;
+    } catch (err) {
+      plugin.problem = said(err);
+    }
+    return plugin;
+  }
+
+  private async added(id: string): Promise<Loaded> {
+    const row = this.options.engine.one("select * from plugins where id = ?", id)!;
+    const plugin: Loaded = { id, title: null, version: row.version as string, provides: null, source: row.source as string, origin: "added", running: false, problem: null, note: null, place: this.folderOf(id)! };
+    try {
+      if ((await digestOf(plugin.place)) !== row.digest) throw new Error("its files are not the ones you allowed; add it again");
+      return this.described(plugin, plugin.place, readManifest(plugin.place));
+    } catch (err) {
+      return { ...plugin, problem: said(err) };
+    }
+  }
+
+  private described(plugin: Loaded, place: string, manifest: PluginManifest): Loaded {
+    const { id, version, title = null, provides } = manifest;
+    return { ...plugin, id, version, title, provides, place, problem: missing(manifest, this.options.config[id]) };
+  }
+
+  /** Runs a plugin, or notes why it does not. */
+  private async load(plugin: Loaded): Promise<void> {
+    if (this.plugins.some((p) => p.id === plugin.id)) plugin.problem = `another plugin is named "${plugin.id}"`;
+    this.plugins.push(plugin);
+    try {
+      if (plugin.problem) throw new Error(plugin.problem);
+      await this.run(plugin);
+      if (plugin.problem) throw new Error(plugin.problem); // it broke while it was starting
+      plugin.running = true;
+      void plugin.pump!();
+    } catch (err) {
+      await this.off(plugin, said(err));
+    }
+  }
+
+  private async off(plugin: Loaded, reason: string): Promise<void> {
+    const { engine, log } = this.options;
+    plugin.running = false;
+    plugin.problem = reason;
+    log(`the plugin "${plugin.id}" is switched off: ${reason}`);
+    engine.tx(() => engine.emit(null, null, TJORCH, "plugin.off", { plugin: plugin.id, reason }));
+    await plugin.stop?.();
+  }
+
+  private async unload(id: string): Promise<void> {
+    const plugin = this.plugins.find((p) => p.id === id);
+    this.plugins = this.plugins.filter((p) => p !== plugin);
+    if (plugin) plugin.running = false;
+    await plugin?.stop?.();
+  }
+
+  private async run(plugin: Loaded): Promise<void> {
+    const { engine, authentication, agents, log, startTimeoutMs = 20_000 } = this.options;
+    const folder = statSync(plugin.place).isDirectory();
+    if (!folder && plugin.version === null) plugin.place = realpathSync(plugin.place);
+    const module = folder && plugin.version !== null ? join(plugin.place, readManifest(plugin.place).main) : folder ? createRequire(join(plugin.place, "x.js")).resolve(plugin.place) : plugin.place;
+    // Node keeps what it has imported, also what failed. Another address is another try.
+    const address = pathToFileURL(module).href + (this.imports++ ? `?${this.imports}` : "");
+    const loaded = ((await within(import(address), startTimeoutMs, "loading it")) as { default?: TjorchPlugin }).default;
+    if (!loaded || typeof loaded.register !== "function" || !loaded.name) throw new Error("its module has no default export with a name and register()");
+    if (loaded.apiVersion !== PLUGIN_API_VERSION) throw new Error(`it needs plugin API ${loaded.apiVersion}; this tjorch provides ${PLUGIN_API_VERSION}`);
+    if (plugin.version !== null && loaded.name !== plugin.id) throw new Error(`its module is named "${loaded.name}", its manifest says "${plugin.id}"`);
+    if (this.plugins.some((p) => p !== plugin && p.id === loaded.name)) throw new Error(`another plugin is named "${loaded.name}"`);
+    const name = (plugin.id = loaded.name);
+
+    const undo: Array<() => void | Promise<void>> = [];
+    let gone = false;
+    let broken: Error | null = null;
+    plugin.stop = async () => {
+      gone = true;
+      plugin.stop = plugin.pump = undefined;
+      for (const take of undo.reverse()) await Promise.resolve().then(() => within(Promise.resolve(take()), 5000, "stopping it")).catch((err: Error) => log(`[${name}] ${err.message}`));
+    };
+    /** Everything a plugin does goes through here: not after it was switched off, and nothing its manifest is silent about. */
+    const may = (part?: PluginPart) => {
+      if (gone) throw new Error(`the plugin "${name}" is switched off`);
+      if (part && plugin.provides && !plugin.provides.includes(part)) throw (broken = new Error(`it uses "${part}", which its manifest does not list under provides`));
+    };
+    const guarded = (c: PersonCommands) => Object.fromEntries(Object.entries(c).map(([key, run]) => [key, (...args: unknown[]) => (may(), (run as (...a: unknown[]) => unknown)(...args))])) as unknown as PersonCommands;
+    /** Only the plugin config.toml names logs people in. */
+    const asLogin = (register: () => () => void) => {
+      may("login");
+      if (authentication.active === name) undo.push(register());
+      else plugin.note = `nobody logs in with it: config.toml says login = "${authentication.active}"`;
+    };
+
+    const self = service(name);
     const handlers: Array<(event: TaskEvent) => void | Promise<void>> = [];
     const api: PluginApi = {
-      onEvent: (handler) => void handlers.push(handler),
-      config: options.config[plugin.name] ?? {},
-      log: (message) => log(`[${plugin.name}] ${message}`),
-      once: (key, commands) => engine.once(self, key, "plugin", commands),
+      onEvent: (handler) => (may("events"), void handlers.push(handler)),
+      onStop: (handler) => (may(), void undo.push(handler)),
+      config: this.options.config[name] ?? {},
+      log: (message) => log(`[${name}] ${message}`),
+      once: (key, commands) => (may(), engine.once(self, key, "plugin", commands)),
       checks: {
-        register: (name, check) => options.checks.register(`${plugin.name}:${name}`, check),
-        signal: (name, args, result) => options.checks.signal(`${plugin.name}:${name}`, args, result),
+        register: (check, provider) => (may("checks"), void undo.push(this.options.checks.register(`${name}:${check}`, provider))),
+        signal: (check, args, result) => (may("checks"), this.options.checks.signal(`${name}:${check}`, args, result)),
       },
-      automations: { event: (name, event) => void options.automations.raise(`${plugin.name}:${name}`, event) },
-      accounts: { register: (choose) => options.accounts.register(choose) },
-
-      tasks: commands(engine, self),
-      as: (id) => commands(engine, person(id)),
-      identity: { register: (authenticate) => options.authentication.register(authenticate) },
+      automations: { event: (event, about) => (may("automations"), void this.options.automations.raise(`${name}:${event}`, about)) },
+      accounts: { register: (choose) => (may("accounts"), void undo.push(this.options.accounts.register(choose))) },
+      agents: {
+        register: (agentName, { adapter, command, args, terminalArgs, permissions, model, account, env, login, loginCheck, listModels }) => {
+          may("agents");
+          const agent: AgentConfig = { adapter, command, args, terminalArgs, permissions, model, account, env, login, loginCheck, listModels };
+          if (!command || !adapterOf(agent)) throw new Error(`its agent "${agentName}" has no command or an adapter tjorch does not know`);
+          if (agents[agentName]) return void (plugin.note = `there is an agent "${agentName}" already, which stays`);
+          agents[agentName] = agent;
+          undo.push(() => void delete agents[agentName]);
+        },
+      },
+      tasks: guarded(commands(engine, self)),
+      as: (id) => guarded(commands(engine, person(id))),
+      identity: { register: (authenticate) => asLogin(() => authentication.register(authenticate)) },
+      login: { register: (login) => asLogin(() => authentication.setProvider(login)) },
     };
-    await plugin.register(api);
+    await within(Promise.resolve(loaded.register(api)), startTimeoutMs, "starting it");
+    if (broken) throw broken; // it may have caught that itself
+    plugin.pump = this.deliverTo(name, handlers, () => gone);
+  }
 
-    // One pump per plugin: strictly in order, one event at a time, the cursor moves only when an
-    // event is dealt with. An event the plugin cannot handle is tried again a few times and then set
-    // aside, for a person to see; it must not keep every later one from the plugin.
-    if (engine.pluginCursor(plugin.name) === null) engine.setPluginCursor(plugin.name, engine.lastEventId()); // a new plugin hears what happens from now on
+  /**
+   * One pump per plugin: strictly in order, one event at a time, the cursor moves only when an event is
+   * dealt with. An event the plugin cannot handle is tried again a few times and then set aside, for a
+   * person to see; it must not keep every later one from the plugin.
+   */
+  private deliverTo(name: string, handlers: Array<(event: TaskEvent) => void | Promise<void>>, gone: () => boolean): () => Promise<void> {
+    const { engine, log } = this.options;
+    if (engine.pluginCursor(name) === null) engine.setPluginCursor(name, engine.lastEventId()); // a new plugin hears what happens from now on
     let failures = 0;
     let chain = Promise.resolve();
     const deliver = async () => {
-      for (;;) {
-        const batch = engine.events({ after: engine.pluginCursor(plugin.name) ?? 0, limit: 100 });
+      while (!gone()) {
+        const batch = engine.events({ after: engine.pluginCursor(name) ?? 0, limit: 100 });
         if (!batch.length) return;
         for (const event of batch) {
           try {
-            for (const handler of handlers) await within(Promise.resolve(handler(event)), options.handlerTimeoutMs ?? 60_000, "the event handler");
+            for (const handler of handlers) await within(Promise.resolve(handler(event)), this.options.handlerTimeoutMs ?? 60_000, "the event handler");
           } catch (err) {
-            const reason = `${event.kind}, event ${event.id}: ${err instanceof Error ? err.message : err}`;
+            if (gone()) return;
+            const reason = `${event.kind}, event ${event.id}: ${said(err)}`;
             if (++failures < MAX_TRIES) {
-              log(`[${plugin.name}] failed on ${reason}. It will be delivered again.`);
+              log(`[${name}] failed on ${reason}. It will be delivered again.`);
               return retry();
             }
-            log(`[${plugin.name}] failed ${failures} times on ${reason}. The event is set aside.`);
+            log(`[${name}] failed ${failures} times on ${reason}. The event is set aside.`);
             // The plugin itself is not told about its own failure, or it would fail on that as well.
-            if (event.kind !== "plugin.failed") engine.tx(() => engine.emit(event.taskId, null, TJORCH, "plugin.failed", { plugin: plugin.name, eventId: event.id, error: String(err) }));
+            if (event.kind !== "plugin.failed") engine.tx(() => engine.emit(event.taskId, null, TJORCH, "plugin.failed", { plugin: name, eventId: event.id, error: String(err) }));
           }
+          if (gone()) return;
           failures = 0;
-          engine.setPluginCursor(plugin.name, event.id);
+          engine.setPluginCursor(name, event.id);
         }
       }
     };
     const retry = () => {
-      if (closed) return;
-      const timer = setTimeout(() => (retries.delete(timer), void pump()), options.retryMs ?? 15_000);
+      if (this.closed || gone()) return;
+      const timer = setTimeout(() => (this.retries.delete(timer), void pump()), this.options.retryMs ?? 15_000);
       timer.unref();
-      retries.add(timer);
+      this.retries.add(timer);
     };
     // The database may not answer for a moment; that is no reason to stop the server or the plugin.
-    const pump = () => (chain = chain.then(deliver).catch((err: Error) => (log(`[${plugin.name}] events could not be read: ${err.message}`), retry())));
-    pumps.push(pump);
+    const pump = () => (chain = chain.then(deliver).catch((err: Error) => (log(`[${name}] events could not be read: ${err.message}`), retry())));
+    return pump;
   }
-
-  const pumpAll = () => void pumps.forEach((pump) => pump());
-  engine.onEvent(pumpAll);
-  pumpAll();
-  return {
-    names,
-    idle: () => Promise.all(pumps.map((pump) => pump())).then(() => undefined),
-    close: () => {
-      closed = true;
-      retries.forEach(clearTimeout);
-    },
-  };
 }
+
+const isPath = (source: string) => source.startsWith(".") || isAbsolute(source);
+const folderName = (id: string, version: string, digest: string) => `${id}@${version}-${digest.slice(0, 16)}`;

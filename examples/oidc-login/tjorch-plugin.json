@@ -1,0 +1,16 @@
+{
+  "id": "oidc-login",
+  "version": "1.0.0",
+  "title": "Log in at an OpenID Connect provider",
+  "apiVersion": 2,
+  "main": "index.mjs",
+  "provides": [
+    "login"
+  ],
+  "needs": {
+    "settings": [
+      "issuer",
+      "clientId"
+    ]
+  }
+}

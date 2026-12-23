@@ -12,6 +12,7 @@
 import type {
   AccountState,
   Actor,
+  AgentState,
   AnswerInput,
   AnswerResult,
   Attachment,
@@ -27,9 +28,15 @@ import type {
   InstructionsText,
   Message,
   NewAutomation,
+  Identity,
+  LoginInfo,
   NewTask,
+  OfferedAgent,
+  OfferedPlugin,
   Page,
   Pause,
+  Person,
+  PluginState,
   Reference,
   ReferenceInput,
   Session,
@@ -68,6 +75,58 @@ export interface StatusResponse {
   /** Conditions a task can wait on, as `<plugin>:<name>`. */
   checks: string[];
   plugins: string[];
+}
+
+/** GET /login, open to everybody */
+export type LoginResponse = LoginInfo;
+/** POST /login { person, password } and POST /login/password { old, new }. The answer sets the cookie of the login. */
+export interface LoggedInResponse {
+  you: Identity;
+}
+/** POST /login/invitation { token }: whom it is for. With `password` (and `name`) it accepts it, and the answer sets the cookie. */
+export interface InvitationResponse {
+  person: string;
+  name: string | null;
+  you: Identity | null;
+}
+/** POST /logout { everywhere? } */
+export interface LogoutResponse {
+  /** Where the browser has to go to be logged out at the login service as well. */
+  redirect: string | null;
+}
+/** GET /people */
+export interface PeopleResponse {
+  people: Person[];
+}
+/** POST /people/invite { id, name?, operator? }. For somebody who is there already it is the way to a new password. */
+export interface InviteResponse {
+  person: Person;
+  /** Secret; it lets whoever has it set the password. Shown once. */
+  link: string;
+}
+
+/**
+ * GET /plugins, POST /plugins/add { source }, POST /plugins/remove { id } and POST /plugins/check { id? },
+ * which tries again what is switched off. Only for operators. `source` is a folder on the server's machine
+ * or a package installed in the data directory.
+ */
+export interface PluginsResponse {
+  plugins: PluginState[];
+  /** Found in the folder `tjorch-plugins` of the docks of this machine. */
+  offered: OfferedPlugin[];
+}
+/** POST /plugins/inspect { source }: what is in a folder, without running any of it. */
+export type InspectPluginResponse = OfferedPlugin;
+
+/** GET /agents?fresh=true: asks every program anew instead of using what is known since a minute ago. */
+export interface AgentsResponse {
+  agents: AgentState[];
+  /** Agents of the catalogue that are not configured. */
+  offered: OfferedAgent[];
+}
+/** GET /agents/models?agent=<name> */
+export interface AgentModelsResponse {
+  models: string[];
 }
 
 /** POST /pause { reason }; POST /unpause { of? }: `of` names whose pause it is, unless it is your own → { pause } */

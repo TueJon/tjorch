@@ -2,11 +2,13 @@ import { createReadStream, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Actor, Automation, InstructionsResponse, NewTask, SearchHit, Space, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
-import { adapterOf, CommandError, MAX_EVENT, pageLimit, protocol, readEntries, renderBrief, type Accounts, type AgentConfig, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
+import type { Actor, Automation, InstructionsResponse, NewTask, PluginsResponse, SearchHit, Space, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
+import { adapterOf, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, readEntries, renderBrief, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
+import { loginRoutes } from "./login.js";
+import type { Plugins } from "./plugins.js";
 
 export interface ApiOptions {
   engine: Engine;
@@ -24,9 +26,12 @@ export interface ApiOptions {
   authentication: Authentication;
   allowed: AllowedHosts;
   agents: Record<string, AgentConfig>;
+  /** What is known about them. */
+  known: Agents;
   defaultAgent?: string;
-  plugins: () => string[];
+  plugins: Plugins;
   version: string;
+  log: (message: string) => void;
 }
 
 const UI_DIR = join(dirname(fileURLToPath(import.meta.url)), "../ui");
@@ -47,7 +52,7 @@ export function createApi(options: ApiOptions): Server {
   const { engine, automations } = options;
   const { decisions, references, attachments, lists, spaces } = engine;
   const startedAt = new Date().toISOString();
-  const router = new Router(engine, options.authentication);
+  const router = new Router(engine, options.authentication, options.allowed);
 
   const id = (r: Request) => Number(r.params.id);
   /** Adds a route. Whatever its path names by a number has to be in a space the caller sees; one place looks, so that no route can forget it. */
@@ -96,7 +101,6 @@ export function createApi(options: ApiOptions): Server {
     if (model && !adapterOf(config)?.models) throw new CommandError("invalid_input", `the agent "${agent}" cannot be told which model to use`);
   };
 
-
   // ---- the server
   route("GET", "/status", ({ by }): StatusResponse => ({
     you: by,
@@ -105,14 +109,25 @@ export function createApi(options: ApiOptions): Server {
     startedAt,
     activeTurns: options.dispatcher().activeTurns,
     pause: engine.getPause(),
-    agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", model: config.model ?? null, account: config.account ?? name, takeOver: !!adapterOf(config)?.terminal })),
+    agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", model: config.model ?? null, account: config.account ?? name, takeOver: opensTerminal(config) })),
     accounts: options.accounts.list((account) => options.dispatcher().running(account), Object.entries(options.agents).map(([name, config]) => config.account ?? name)),
     defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
     agentdock: options.agentdock,
     texts: engine.texts,
     checks: options.checks.names(),
-    plugins: options.plugins(),
+    plugins: options.plugins.names,
   }));
+  loginRoutes(route, options);
+  route("GET", "/agents", async (r) => ({ agents: await options.known.list(r.query.get("fresh") === "true"), offered: await options.known.offered() }));
+  route("GET", "/agents/models", async (r) => ({ models: await options.known.models(text(r, "agent") ?? "") }));
+  // Receipts are for the database; what these do is done to files and to the running server. Each can be repeated without harm.
+  const plugins = async (): Promise<PluginsResponse> => ({ plugins: options.plugins.list(), offered: await options.plugins.offered() });
+  const operator = { external: true, operator: true };
+  route("GET", "/plugins", plugins, operator);
+  route("POST", "/plugins/add", async (r) => (await options.plugins.add(String(r.body.source ?? ""), r.by), plugins()), operator);
+  route("POST", "/plugins/remove", async (r) => (await options.plugins.remove(String(r.body.id ?? ""), r.by), plugins()), operator);
+  route("POST", "/plugins/check", async (r) => (await options.plugins.check(r.body.id), plugins()), operator);
+  route("POST", "/plugins/inspect", (r) => options.plugins.inspect(String(r.body.source ?? "")), operator);
   route("POST", "/pause", ({ body, by }) => ({ pause: engine.pause(String(body.reason ?? ""), by) }));
   route("POST", "/unpause", ({ body, by }) => (engine.unpause(by, body.of), { pause: engine.getPause() }));
   route("GET", "/search", (r) => lists.search({ text: text(r, "q") ?? "", kind: text(r, "kind") as SearchHit["kind"], person: person(r), spaces: seen(r), finished: r.query.get("finished") === "true" }, paging(r)));
@@ -287,7 +302,7 @@ export function createApi(options: ApiOptions): Server {
   const checked = (automation: Automation) => {
     checkAgent(automation.agent);
     const plugin = automation.event?.split(":")[0];
-    if (plugin !== undefined && !options.plugins().includes(plugin)) throw new CommandError("invalid_input", `there is no plugin "${plugin}" here that could send the event "${automation.event}"; there are: ${options.plugins().join(", ") || "none"}`);
+    if (plugin !== undefined && !options.plugins.names.includes(plugin)) throw new CommandError("invalid_input", `there is no plugin "${plugin}" here that could send the event "${automation.event}"; there are: ${options.plugins.names.join(", ") || "none"}`);
     return automation;
   };
   router.add("POST", "/webhooks/:id", (r) => {
@@ -295,7 +310,7 @@ export function createApi(options: ApiOptions): Server {
     const header = (name: string) => r.req.headers[name] as string | undefined;
     const run = automations.webhook(Number(r.params.id), { body: r.text, bearer, signature: header("x-hub-signature-256"), key: header("idempotency-key") ?? header("webhook-id") ?? header("x-github-delivery") });
     return { run: run.id, outcome: run.outcome }; // whoever sends events is told no more about what comes of them
-  }, { open: true, maxBody: MAX_EVENT });
+  }, { webhook: true, maxBody: MAX_EVENT });
   route("GET", "/automations", (r) => automations.page({ person: person(r), spaces: seen(r) }, paging(r)));
   route("POST", "/automations", ({ body, by }) => {
     return withSecret(checked(automations.create(body, by)));
@@ -425,7 +440,7 @@ export function createApi(options: ApiOptions): Server {
     // The UI itself is static and holds no data; everything it shows comes from the API.
     const ui = req.method === "GET" ? UI_FILES[url.pathname] : undefined;
     if (!ui) return void router.handle(req, res, url);
-    res.writeHead(200, { "content-type": ui[1], "cache-control": "no-cache", "content-security-policy": "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'", "x-content-type-options": "nosniff" });
+    res.writeHead(200, { "content-type": ui[1], "cache-control": "no-cache", "content-security-policy": "default-src 'self'; img-src 'self' blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", "x-content-type-options": "nosniff", "referrer-policy": "same-origin" });
     createReadStream(join(UI_DIR, ui[0])).on("error", () => res.end()).pipe(res);
   });
   // Above the idle timeout of common reverse proxies, so the proxy never reuses a connection the server just closed.

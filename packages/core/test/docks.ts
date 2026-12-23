@@ -7,7 +7,7 @@ export const directoryDocks = <T extends Partial<Docks> & { first?: string }>(ot
   list: () => [],
   find: (id: string) => (existsSync(id) ? { id, title: basename(id), directory: canonicalDirectory(id), attachable: true } : undefined),
   open: async (dock: string) => ({ directory: canonicalDirectory(dock) }),
-  command: async (cwd: string | null, { command, args }: { command: string; args: string[] }) => ({ command, args, cwd: cwd!, env: {} }),
+  command: async (cwd: string, { command, args }: { command: string; args: string[] }) => ({ command, args, cwd, env: {} }),
   ...other,
 });
 

@@ -14,7 +14,7 @@ export { Engine, type BriefData, type ClaimedTurn, type EngineOptions, type Turn
 export { protocol, renderBrief, describeTurn } from "./brief.js";
 export { describeCheck, describeWait, waitKey, checkKey, canonical } from "./waits.js";
 export { Automations, MAX_EVENT } from "./automations.js";
-export { adapterOf, claudeAdapter, codexAdapter, genericAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
+export { acpAdapter, adapterOf, opensTerminal, claudeAdapter, codexAdapter, genericAdapter, opencodeAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
 export { runTurn, settle, type Launch, type RunContext, type RunningTurn, type Stop } from "./runner.js";
 export { MARKER, endMarked, insistEnded, newMarker, signalMarked, supervise, type Ended } from "./process.js";
 export { insist, within } from "./patience.js";
@@ -25,6 +25,8 @@ export { Checks, type CheckResult, type ChecksOptions } from "./checks.js";
 export type { Argv, CheckProvider } from "@tjorch/plugin-api";
 export { Accounts, type AccountConfig, type Refusal } from "./accounts.js";
 export { Dispatcher, type DispatcherOptions } from "./dispatcher.js";
+export { Agents } from "./agents.js";
+export { CATALOGUE } from "./catalogue.js";
 export { gitCommitCheck } from "./git-check.js";
 export { asUser, checkUser, type Program } from "./user.js";
 export { cronMatches, fieldsOf, isDue, parseCron } from "./cron.js";

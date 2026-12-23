@@ -472,7 +472,7 @@ export class Engine extends Records {
    * Returns null when the task is not queued any more, its budget is used up, or somebody else works
    * in its checkouts.
    */
-  claim(taskId: number, start: { adapter: string; account: string; model?: string | null; cwd: string | null; user?: string | null }): ClaimedTurn | null {
+  claim(taskId: number, start: { adapter: string; account: string; model?: string | null; cwd: string; user?: string | null }): ClaimedTurn | null {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (task.state !== "queued") return null;

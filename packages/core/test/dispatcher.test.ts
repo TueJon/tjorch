@@ -219,14 +219,13 @@ describe("locks", () => {
   });
 });
 
-
 describe("one writer per checkout", () => {
   it("holds from the moment a start is prepared: a parent whose deadline passes does not start beside its child", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const started: number[] = [];
     const { engine, ws, make, create } = setup({}, {
-      open: async () => (await gate, { directory: null }),
+      open: async () => (await gate, { directory: "/" }),
       command: async (_cwd, r) => (started.push(r.sessionId), { command: "sleep", args: ["30"], cwd: "/", env: {} }),
     });
     const parent = create("repo");

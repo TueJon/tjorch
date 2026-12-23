@@ -471,6 +471,40 @@ export const MIGRATIONS: string[] = [
   insert into search (rowid, kind, title, body) select id * 3 + 1, 'decision', title, background || ' ' || coalesce(details, '') from decisions;
   insert into search (rowid, kind, title, body) select id * 3 + 2, 'automation', title, goal || ' ' || coalesce(purpose, '') from automations;
   `,
+  // Who may log in, who is, and the plugins the operator allowed.
+  `
+  create table people (
+    id text primary key,
+    name text,
+    operator integer not null default 0,
+    password text,
+    created_at text not null
+  );
+  create table invitations (
+    person text primary key references people(id) on delete cascade,
+    token text not null unique,
+    expires_at text not null
+  );
+  create table logins (
+    token text primary key,
+    person text not null references people(id) on delete cascade,
+    source text not null,
+    session text,
+    keep text,
+    seen_at text not null,
+    ends_at text
+  );
+  create index logins_person on logins(person);
+
+  create table plugins (
+    id text primary key,
+    version text not null,
+    digest text not null,
+    source text not null,
+    allowed_by text not null,
+    allowed_at text not null
+  );
+  `,
 ];
 
 /** Opens (and migrates) a tjorch database. Use ":memory:" in tests. */

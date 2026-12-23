@@ -3,23 +3,36 @@
  * machine, or open a socket to it; both show in the Host and Origin headers a browser sends.
  */
 export class AllowedHosts {
-  private hosts = new Set<string>();
+  /** From the host to the address a browser uses for it. */
+  private origins = new Map<string, string>();
+  /** The addresses themselves: http and https of the same host are two, and only one of them may be ours. */
+  private readonly pages = new Set<string>();
 
   /** `publicUrls`: under which addresses a proxy, a tunnel or a VPN makes the server reachable. */
-  constructor(publicUrls: string[] = []) {
-    for (const url of publicUrls) this.add(new URL(url).host);
+  constructor(private readonly publicUrls: string[] = []) {
+    for (const { host, origin } of publicUrls.map((url) => new URL(url))) this.origins.set(host, origin), this.pages.add(origin);
   }
 
   add(...hosts: string[]): void {
-    for (const host of hosts) this.hosts.add(host);
+    for (const host of hosts) if (!this.origins.has(host)) this.origins.set(host, `http://${host}`), this.pages.add(`http://${host}`);
   }
 
   host(header: string | undefined): boolean {
-    return header !== undefined && this.hosts.has(header);
+    return header !== undefined && this.origins.has(header);
   }
 
-  /** No Origin at all is fine: the caller is no browser page. */
-  origin(header: string | undefined): boolean {
-    return header === undefined || this.hosts.has(URL.parse(header)?.host ?? "");
+  /** The address under which a request with this Host header came in. */
+  origin(host: string | undefined): string | undefined {
+    return this.origins.get(host ?? "");
+  }
+
+  /** The address for a link that somebody else opens: the first public one, if there is any. */
+  best(host: string | undefined): string {
+    return this.publicUrls[0] ? new URL(this.publicUrls[0]).origin : this.origin(host)!;
+  }
+
+  /** Whether a page may send this. No Origin at all is fine: the caller is no browser page. */
+  page(origin: string | undefined): boolean {
+    return origin === undefined || this.pages.has(origin);
   }
 }

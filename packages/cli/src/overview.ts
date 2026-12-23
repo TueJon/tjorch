@@ -1,9 +1,10 @@
 import { parseArgs } from "node:util";
 import type { Actor } from "@tjorch/client";
+import { stringify } from "smol-toml";
 import { describeActor } from "@tjorch/core";
 import { AGENT_ONLY, client, inTurn, needText, out, UsageError } from "./context.js";
 
-export const OVERVIEW = ["waits", "docks", "status", "events", "pause", "unpause", "search", "references"];
+export const OVERVIEW = ["agents", "waits", "docks", "status", "events", "pause", "unpause", "search", "references"];
 
 /** Commands of one word: what is going on, all in all. */
 export async function overviewCommand(command: string, args: string[]): Promise<number> {
@@ -31,6 +32,19 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       out(`agentdock: ${s.agentdock}`);
       out(`checks:    ${s.checks.join(", ") || "(none)"}`);
       out(`plugins:   ${s.plugins.join(", ") || "(none)"}`);
+      return 0;
+    }
+    case "agents": {
+      if (args[0]) {
+        const { models } = await api.agentModels(args[0]);
+        for (const model of models) out(model);
+        return 0;
+      }
+      const { agents, offered } = await api.agents(true);
+      for (const a of agents) out(`${a.name}: ${a.usable ? "ready" : a.problem}${a.usable && a.loggedIn === null ? " (whether somebody is logged in cannot be asked)" : ""}\n    ${a.title ?? a.command}, adapter ${a.adapter}, account ${a.account}${a.user ? `, runs as ${a.user}` : ""}${a.model ? `, model ${a.model}` : ""}${a.listsModels && a.usable ? `; models: tjorch agents ${a.name}` : ""}`);
+      for (const { name, title, config, login, installed, docs } of offered) {
+        out(installed ? `\n${title} is installed. To use it, log in with \`${login}\` and add to config.toml:\n${stringify({ agents: { [name]: config } }).replace(/^/gm, "    ")}` : `\n${title} is not installed: ${docs}`);
+      }
       return 0;
     }
     case "search": {

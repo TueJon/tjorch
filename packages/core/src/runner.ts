@@ -5,7 +5,7 @@ import { insist } from "./patience.js";
 import { signalExitCode, supervise, type endMarked, type ProcessEnd } from "./process.js";
 import type { Failure, Quota, TurnExit } from "./types.js";
 
-/** The finished command line of a turn, as the adapter and the context provider built it. */
+/** The finished command line of a turn, as the adapter and the docks built it. */
 export interface Launch {
   command: string;
   args: string[];
@@ -60,8 +60,11 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
   const startedAt = Date.now();
   let lastOutput = startedAt;
   let lastLine = "";
+  let lastError = "";
   let warned = false;
   let stop: Stop | null = null;
+  let leaving: NodeJS.Timeout | undefined;
+  const killGraceMs = ctx.killGraceMs ?? 10_000;
   let known = ""; // what the engine has been told about session and usage
 
   /** Passes on what the parser has learned. If the database does not take it now, it is told again later. */
@@ -81,7 +84,8 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
   const agent = supervise({
     ...launch,
     marker,
-    killGraceMs: ctx.killGraceMs ?? 10_000,
+    talk: !!parser.talk,
+    killGraceMs,
     endProcesses: ctx.endProcesses,
     onLeft: (why) => {
       attempt(() => engine.setBlocked(claim.task.id, `the agent has ended, but not all it started: ${why}`));
@@ -91,14 +95,24 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
       lastOutput = Date.now();
       if (line.trim()) lastLine = line.trim();
       try {
-        for (const entry of parser.line(line, stream)) recorder.write(entry);
+        for (const entry of parser.line(line, stream)) {
+          if (entry.type === "error") lastError = entry.text;
+          recorder.write(entry);
+        }
       } catch (err) {
         recorder.write({ type: "text", text: line.slice(0, 2000), stream: "stderr" });
         log(`turn ${turn.id}: a line of the agent could not be read: ${(err as Error).message}`);
       }
       report();
+      if (parser.over && !leaving) {
+        // It has nothing left to say. One that does not leave by itself is shown out; its work is done.
+        agent.hangUp();
+        leaving = setTimeout(() => agent.stop(), killGraceMs).unref();
+      }
     },
   });
+  // Later than this function returns, so that nothing the agent says meets a turn that is not there yet.
+  if (parser.talk) queueMicrotask(() => attempt(() => parser.talk!((line) => agent.send(line))));
   const interrupt = (reason: Stop) => {
     if (stop) return;
     stop = reason;
@@ -129,11 +143,12 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
 
   const done = agent.ended.then(async (end) => {
     clearInterval(watch);
+    clearTimeout(leaving);
     attempt(() => parser.refresh?.());
     report();
     // The turn counts as ended only once its output is on disk, so whoever reads it next sees all of it.
     await recorder.close();
-    await settle(engine, turn.id, { ...outcome(end, stop, parser, launch.command, lastLine), nativeId: parser.nativeId, usage: parser.usage }, log);
+    await settle(engine, turn.id, { ...outcome(end, stop, parser, launch.command, lastError || lastLine), nativeId: parser.nativeId, usage: parser.usage }, log);
     ctx.hub?.publish(turn.id, null);
   });
   return { done, interrupt };
@@ -145,7 +160,8 @@ function outcome(end: ProcessEnd, stop: Stop | null, parser: OutputParser, comma
   if (end.error !== undefined) return { exit: "failed", diagnostic: `could not start "${command}": ${end.error}` };
   // What the agent itself reported (a spent quota) explains the end better than the exit code.
   if (parser.failure) return { exit: "failed", diagnostic: parser.failure.kind === "quota" ? "the account's quota is used up" : `the provider had trouble: ${lastLine.slice(0, 300)}`, failure: parser.failure };
-  if (end.code === 0) return { exit: "ok" };
+  if (parser.over) return parser.over.error === null ? { exit: "ok" } : { exit: "failed", diagnostic: parser.over.error };
+  if (end.code === 0) return parser.talk ? { exit: "failed", diagnostic: `the agent left in the middle of the conversation${lastLine ? ` — ${lastLine.slice(0, 300)}` : ""}` } : { exit: "ok" };
   // A signal nobody here sent is a kill from outside: not the task's fault.
   if (end.signal) return { exit: "failed", diagnostic: `killed from outside by ${end.signal} (exit ${signalExitCode(end.signal)})`, failure: { kind: "killed", signal: end.signal } };
   return { exit: "failed", diagnostic: `exit code ${end.code}${lastLine ? ` — ${lastLine.slice(0, 300)}` : ""}` };

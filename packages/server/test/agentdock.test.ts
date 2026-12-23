@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { TjorchClient } from "@tjorch/client";
 import type { DockRequest } from "@tjorch/core";
-import { serve, type Running } from "@tjorch/server";
-import { AGENTDOCK_VERSION, agentdock } from "../src/index.js";
+import { AGENTDOCK_VERSION, agentdock } from "@tjorch/agentdock";
+import { serve, type Running } from "../src/index.js";
 
 const saved = { ...process.env };
 let server: Running | undefined;
@@ -51,16 +51,16 @@ describe("agentdock", () => {
 
   it("starts agents through `dock run`, turns and terminals alike, so that the dock's own rules apply", async () => {
     const { docks, registry } = machine();
-    const start = await docks.command(null, request());
+    const start = await docks.command("/", request());
     expect(start).toMatchObject({ command: "python3", env: { AGENTDOCK_REGISTRY: registry, AGENTDOCK_SESSION_ID: "tjorch-3", AGENTDOCK_TIME_DISABLED: "1" } });
     expect(start.args.slice(2)).toEqual(["run", "work", "--agent", "claude", "--", "-p", "--resume", "abc"]);
     // A person at the terminal is working time; an unattended turn is not.
-    expect((await docks.command(null, request({ mode: "terminal" }))).env).toEqual({ AGENTDOCK_REGISTRY: registry, AGENTDOCK_SESSION_ID: "tjorch-3" });
+    expect((await docks.command("/", request({ mode: "terminal" }))).env).toEqual({ AGENTDOCK_REGISTRY: registry, AGENTDOCK_SESSION_ID: "tjorch-3" });
   });
 
   it("attaches docks to the agents it can do that for, and does not claim to for others", async () => {
     const { docks } = machine();
-    const args = async (command: string) => (await docks.command(null, request({ command, docks: ["lab"] }))).args.slice(2, -6);
+    const args = async (command: string) => (await docks.command("/", request({ command, docks: ["lab"] }))).args.slice(2, -6);
     expect(await args("claude")).toEqual(["run", "work", "--with", "lab", "--with-mcp"]);
     expect(await args("other-agent")).toEqual(["run", "work"]); // it reads in its brief where they are
   });
@@ -72,7 +72,7 @@ describe("agentdock", () => {
       { id: "lab", title: "The lab", directory: paths.lab, attachable: true },
       { id: "shut", title: "The shut", directory: paths.shut, attachable: false },
     ]);
-    expect(await docks.open("work", ["lab"])).toEqual({ directory: null });
+    expect(await docks.open("work", ["lab"])).toEqual({ directory: paths.work });
     await expect(docks.open("nope", [])).rejects.toThrow(/unknown dock 'nope'/);
     await expect(docks.open("work", ["shut"])).rejects.toThrow(/shut/);
   });

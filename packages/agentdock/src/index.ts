@@ -75,13 +75,13 @@ export function agentdock({ registry = registryPath(), python = PYTHON }: { regi
     /** `dock run --dry-run` starts nothing; its exit code says whether the docks can be used here, and stderr why not. */
     async open(id, docks) {
       await dock(...runArgs(id, docks), "--dry-run");
-      return { directory: null }; // `dock run` changes into the dock itself
+      return { directory: list().find((d) => d.id === id)!.directory };
     },
     async command(_cwd, { dock: id, docks, command, args, mode, sessionId }) {
       return {
         command: python,
         args: ["-B", join(BIN, "dock"), ...runArgs(id, COMPOSED.includes(command) ? docks : []), "--agent", command, "--", ...args],
-        cwd: "/",
+        cwd: "/", // `dock run` changes into the dock itself
         // One agentdock session per agent session, for turns and terminals alike. Unattended turns are nobody's working time.
         env: { ...env, AGENTDOCK_SESSION_ID: `tjorch-${sessionId}`, ...(mode === "headless" ? { AGENTDOCK_TIME_DISABLED: "1" } : {}) },
       };

@@ -5,14 +5,15 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type Docks } from "@tjorch/core";
+import { Accounts, Agents, Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type Docks } from "@tjorch/core";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
 import { firstDock } from "./first-dock.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
-import { loadPlugins, type PluginHost } from "./plugins.js";
+import { People } from "./people.js";
+import { Plugins } from "./plugins.js";
 import { serveTerminals, Terminals } from "./terminal.js";
 
 export interface ServeOptions {
@@ -57,6 +58,8 @@ export interface ServeOptions {
   stopWithinMs?: number;
   /** Seconds between polls of a check that names no interval. Default 30. */
   checkIntervalSeconds?: number;
+  /** How people log in: `password`, which is built in, or the id of a plugin. Default `password`. */
+  login?: string;
   /** Plugin modules: npm package names, or paths relative to the data directory. */
   plugins?: string[];
   /** Per-plugin configuration, keyed by plugin name. */
@@ -72,7 +75,7 @@ export interface Running {
   automations: Automations;
   checks: Checks;
   operatorToken: string;
-  plugins: PluginHost;
+  plugins: Plugins;
   terminals: Terminals;
   close(): Promise<void>;
 }
@@ -87,7 +90,10 @@ export function operatorToken(dataDir: string): string {
     writeFileSync(file, randomBytes(24).toString("base64url") + "\n", { mode: 0o600 });
   }
   chmodSync(file, 0o600);
-  return readFileSync(file, "utf8").trim();
+  const token = readFileSync(file, "utf8").trim();
+  // Left empty by a full disk, it would let in whoever presents nothing.
+  if (token.length < 20) throw new Error(`${file} is empty or too short to be safe; delete it, and the next start makes a new one`);
+  return token;
 }
 
 /**
@@ -143,19 +149,20 @@ export async function serve(options: ServeOptions): Promise<Running> {
     throw err;
   }
   const token = operatorToken(options.dataDir);
-  const authentication = new Authentication({ token, person: engine.operator }, log);
+  const login = options.login ?? "password";
+  const allowed = new AllowedHosts(options.publicUrls);
+  const authentication = new Authentication(new People(engine, login), login, { token, person: engine.operator }, allowed, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
   checks.register("git:commit", gitCommitCheck);
   const automations = new Automations(engine);
   const accounts = new Accounts(engine, options.accounts);
+  const agents = { ...options.agents }; // plugins may add some
   const hub = new OutputHub();
   const checkouts = new Checkouts(join(options.dataDir, "worktrees"));
-
-  const pluginNames: string[] = [];
+  const plugins = new Plugins({ engine, checks, automations, accounts, authentication, agents, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   let dispatcher!: Dispatcher;
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
 
-  const allowed = new AllowedHosts(options.publicUrls);
   const api: Server = createApi({
     engine,
     automations,
@@ -166,13 +173,15 @@ export async function serve(options: ServeOptions): Promise<Running> {
     dispatcher: () => dispatcher,
     terminals,
     agentdock: AGENTDOCK_VERSION,
-    plugins: () => pluginNames,
+    plugins,
     dataDir: options.dataDir,
     authentication,
     allowed,
-    agents: options.agents,
+    agents,
+    known: new Agents({ agents, accounts, running: (account) => dispatcher.running(account), environment: { passEnv: options.passEnv, binDirs: [options.binDir, docks.binDir].filter((dir) => dir !== undefined) } }),
     defaultAgent: options.defaultAgent,
     version: VERSION,
+    log,
   });
   serveTerminals(api, { terminals, authentication, allowed });
   await new Promise<void>((resolve, reject) => {
@@ -186,8 +195,9 @@ export async function serve(options: ServeOptions): Promise<Running> {
   writeFileSync(join(options.dataDir, "url"), url + "\n");
 
   let prunedAt = 0;
+  let sweptAt = 0;
   dispatcher = new Dispatcher(engine, {
-    agents: options.agents,
+    agents,
     checkouts,
     maxParallel: options.maxParallel,
     accounts,
@@ -202,13 +212,22 @@ export async function serve(options: ServeOptions): Promise<Running> {
     log,
     onTick: () => {
       if (Date.now() - prunedAt > 3_600_000) (prunedAt = Date.now()), engine.prune(options.keepEventsDays ?? null);
+      if (Date.now() - sweptAt > 60_000) (sweptAt = Date.now()), authentication.people.sweep();
       checks.poll();
       automations.runDue();
     },
   });
-  const plugins = await loadPlugins({ engine, checks, automations, accounts, authentication, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
-
-  pluginNames.push(...plugins.names);
+  // What a plugin throws in a timer reaches nobody and would end the server. Anything else that nobody caught still does.
+  const uncaught = (err: unknown) => {
+    if (plugins.blame(err) || process.listenerCount("uncaughtException") > 1) return;
+    process.off("uncaughtException", uncaught);
+    setImmediate(() => {
+      throw err;
+    });
+  };
+  process.on("uncaughtException", uncaught);
+  await plugins.start();
+  if (!authentication.kind) log(`nobody but the operator can log in: config.toml names "${login}" as the login, and no plugin of that name provides one`);
   await dispatcher.start();
   terminals.ready();
 
@@ -225,7 +244,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
       await terminals.closeAll();
       // Probes, checks and plugins get a moment to finish; a hanging one must not keep the server from stopping.
       await within(Promise.all([automations.idle(), checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));
-      plugins.close();
+      await plugins.close();
+      process.off("uncaughtException", uncaught);
       api.closeAllConnections();
       await new Promise<void>((resolve) => api.close(() => resolve()));
       db.close();

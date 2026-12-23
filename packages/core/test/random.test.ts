@@ -118,7 +118,7 @@ class World {
   async start(): Promise<void> {
     const { r } = this;
     let begun = false; // a server that cannot even begin does not start
-    const docks = directoryDocks({ open: () => new Promise((resolve, reject) => this.open.push({ what: "dock", answer: (well) => (well || r.chance(0.7) ? resolve({ directory: null }) : reject(new Error("no such dock"))) })) });
+    const docks = directoryDocks({ open: () => new Promise((resolve, reject) => this.open.push({ what: "dock", answer: (well) => (well || r.chance(0.7) ? resolve({ directory: this.root }) : reject(new Error("no such dock"))) })) });
     const engine = (this.engine = new MortalEngine(this.db, { docks, operator: "ann", holdSeconds: 8, waitHours: 12, personWaitHours: 72 }, () => begun && this.chaos > 0 && r.chance(this.chaos)));
     engine.spaces.begin(this.root);
     begun = true;

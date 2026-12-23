@@ -14,7 +14,7 @@ function insert(db: DatabaseSync, table: string, row: Record<string, string | nu
   db.prepare(`insert into ${table} (${Object.keys(row).join(", ")}) values (${values.map(() => "?").join(", ")})`).run(...values);
 }
 
-it("a database of the first version is brought up to date with all that is in it", () => {
+it("a database of the first version goes through every migration with all that is in it", () => {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-migration-"));
   const path = join(dir, "tjorch.db");
   const old = new DatabaseSync(path);
@@ -44,6 +44,8 @@ it("a database of the first version is brought up to date with all that is in it
   const found = (text: string) => engine.lists.search({ text, finished: true }, {}).items.map((h) => `${h.kind} ${h.id}`).sort();
   expect(found("login")).toEqual(["decision 1", "task 1", "task 2"]);
   expect(found("nightly")).toEqual(["automation 1"]);
+  for (const table of ["people", "invitations", "logins", "plugins"]) expect(db.prepare(`select count(*) as n from ${table}`).get()).toEqual({ n: 0 });
+  expect(db.prepare("pragma user_version").get()).toEqual({ user_version: MIGRATIONS.length });
   // Nothing is left that nobody uses.
   const schema = JSON.stringify(db.prepare("select name, sql from sqlite_master where name not like 'search_%'").all());
   for (const gone of ["rule", "group_key", "action text", "context text", "questions_per_month"]) expect(schema).not.toContain(gone);
