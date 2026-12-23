@@ -1,7 +1,7 @@
 import type { AccountQuotas, AccountState, AccountTrouble, ChooseAccount, Credits, Quota, QuotaWindow } from "@tjorch/plugin-api";
-import type { AccountReading, AgentConfig } from "./adapters/types.js";
 import type { Engine } from "./engine.js";
 import { within } from "./patience.js";
+import type { AccountReading } from "./services.js";
 
 export interface AccountConfig {
   /** Turns that may run at the same time. Default: no limit of its own. */
@@ -52,11 +52,14 @@ export type KnownAccounts = Map<string, Known>;
 /** What an adapter reported about a quota without naming its reset counts for this long. */
 const UNDATED_MINUTES = 30;
 
+/** The accounts an agent is configured with, if it names some. */
+type Uses = { accounts?: string[] };
+
 /** The accounts an agent can run on. */
-export const accountsOf = (name: string, agent: Pick<AgentConfig, "accounts">): string[] => agent.accounts ?? [name];
+export const accountsOf = (name: string, agent: Uses): string[] => agent.accounts ?? [name];
 
 /** What is wrong with the accounts an agent names, or null. */
-export function accountsProblem(agent: Pick<AgentConfig, "accounts">, config: Record<string, AccountConfig>): string | null {
+export function accountsProblem(agent: Uses, config: Record<string, AccountConfig>): string | null {
   const names = agent.accounts as unknown;
   if (names === undefined) return null;
   if (!Array.isArray(names) || !names.length || names.some((name) => typeof name !== "string") || new Set(names).size !== names.length) return 'accounts must be a list of different names, as in accounts = ["work", "second"]';
@@ -99,7 +102,7 @@ export class Accounts {
   }
 
   /** What is wrong with the accounts an agent names, or null. */
-  problem(agent: Pick<AgentConfig, "accounts">): string | null {
+  problem(agent: Uses): string | null {
     return accountsProblem(agent, this.config);
   }
 

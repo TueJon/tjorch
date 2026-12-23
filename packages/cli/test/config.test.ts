@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CATALOGUE } from "@tjorch/core";
+import { CATALOGUE } from "@tjorch/runner";
 import { parse, stringify } from "smol-toml";
 import { describe, expect, it } from "vitest";
 import { TEXT_LIMITS } from "@tjorch/core";

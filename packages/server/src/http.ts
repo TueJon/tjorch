@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { API_PREFIX, BODIES, type Actor, type Body, type ErrorCode, type Identity, type Schema } from "@tjorch/client";
-import { CommandError, lookAt, type Engine, type Looked } from "@tjorch/core";
+import { CommandError, type Engine, type Looked } from "@tjorch/core";
+import { lookAt } from "@tjorch/runner";
 import type { AllowedHosts } from "./hosts.js";
 import type { Authentication } from "./identity.js";
 import { wantsStream } from "./stream.js";

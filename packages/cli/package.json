@@ -20,6 +20,7 @@
   "dependencies": {
     "@tjorch/client": "workspace:*",
     "@tjorch/core": "workspace:*",
+    "@tjorch/runner": "workspace:*",
     "@tjorch/server": "workspace:*",
     "smol-toml": "^1.3.0"
   },

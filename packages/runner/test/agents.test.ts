@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Accounts, Agents, CATALOGUE, Engine, openDb, type AccountConfig, type AgentConfig } from "../src/index.js";
+import { Accounts, Engine, openDb, type AccountConfig } from "@tjorch/core";
+import { Agents, CATALOGUE, type AgentConfig } from "../src/index.js";
 
 function setup(agents: Record<string, AgentConfig>, accounts: Record<string, AccountConfig> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-agents-"));

@@ -3,9 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AccountChoice, ChooseAccount } from "@tjorch/plugin-api";
-import { createTask, directoryDocks, spaceAt } from "./docks.js";
-import { Accounts, Checkouts, Dispatcher, Engine, openDb, type AccountConfig, type AgentConfig } from "../src/index.js";
-import { ci, jo, kim, setup as engineSetup, usage } from "./helpers.js";
+import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
+import { Accounts, Dispatcher, Engine, openDb, type AccountConfig } from "@tjorch/core";
+import { Checkouts, type AgentConfig } from "../src/index.js";
+import { ci, jo, kim, setup as engineSetup, usage } from "../../core/test/helpers.js";
+import { dispatcherOf } from "./helpers.js";
 
 async function until(check: () => boolean, what: string, ms = 8000) {
   const end = Date.now() + ms;
@@ -29,7 +31,7 @@ function setup(accounts: Record<string, AccountConfig> = {}, agents: Record<stri
   writeFileSync(script, `#!/bin/sh\necho "$TJORCH_TASK on $ACCOUNT" >> ${root}/order\nwhile [ ! -e ${root}/go-$TJORCH_TASK ] && [ ! -e ${root}/go ]; do sleep 0.02; done\n`, { mode: 0o755 });
   const registry = new Accounts(engine, accounts);
   const configured = Object.fromEntries(Object.entries({ a: {}, ...agents }).map(([name, config]) => [name, { command: script, ...config }]));
-  const dispatcher = new Dispatcher(engine, { agents: configured, checkouts: new Checkouts(engine, join(root, "worktrees")), accounts: registry, dataDir: root, url: "http://x", tickMs: 20, killGraceMs: 100, maxParallel: 10 });
+  const dispatcher = dispatcherOf(engine, { agents: configured, accounts: registry, dataDir: root, tickMs: 20, killGraceMs: 100, maxParallel: 10 });
   dispatchers.push(dispatcher);
   mkdirSync(join(root, "ws"));
   const create = (agent = "a") => createTask(engine, { goal: "g", agent, space: spaceAt(engine, join(root, "ws")), writes: [] }, jo);

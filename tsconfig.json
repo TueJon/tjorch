@@ -4,6 +4,7 @@
     { "path": "packages/client" },
     { "path": "packages/plugin-api" },
     { "path": "packages/core" },
+    { "path": "packages/runner" },
     { "path": "packages/server" },
     { "path": "packages/cli" },
     { "path": "packages/agentdock" }

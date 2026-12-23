@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { protocol, renderBrief, TEXT_LIMITS } from "../src/index.js";
+import { protocol, renderBrief, TEXT_LIMITS } from "@tjorch/core";
 import { ci, jo, kim, setup } from "./helpers.js";
 
 describe("instructions", () => {

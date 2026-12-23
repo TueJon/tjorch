@@ -13,7 +13,7 @@ import { Instructions } from "./instructions.js";
 import { inSpaces, Lists } from "./lists.js";
 import { IS_GIT, Locks } from "./locks.js";
 import { databaseFails, mend } from "./mend.js";
-import { newMarker } from "./process.js";
+import { newMarker } from "./marker.js";
 import { finished, NEEDS_PERSON, Records, type OpenCheck } from "./records.js";
 import { References } from "./references.js";
 import { rowToTask, toWrites } from "./rows.js";

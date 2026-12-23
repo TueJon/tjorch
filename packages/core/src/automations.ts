@@ -3,12 +3,12 @@ import type { Spaces } from "@tjorch/plugin-api";
 import { assertTimeZone, lastDue, nextDue, parseCron } from "./cron.js";
 import { TJORCH } from "./actors.js";
 import type { Engine } from "./engine.js";
-import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { Findings, parseReports, type Report } from "./findings.js";
 import { inSpaces, page, type PageRequest } from "./lists.js";
 import { databaseFails } from "./mend.js";
 import { insist, untilStored } from "./patience.js";
-import { newMarker, supervise, type Supervised } from "./process.js";
+import { newMarker } from "./marker.js";
+import { noProbes, type Probes } from "./services.js";
 import { covers } from "./spaces.js";
 import { checkText, cut } from "./texts.js";
 import { rowToAutomation, rowToTask, type Row } from "./rows.js";
@@ -19,8 +19,8 @@ export interface AutomationsOptions {
   now?: () => Date;
   /** A probe that runs longer than this counts as failed. Default 300. */
   probeTimeoutSeconds?: number;
-  /** The user and the environment of an agent; a probe gets the same as the agent of its automation. */
-  environmentOf?: (agent: string) => Promise<EnvironmentOptions>;
+  /** Starts the program of a probe, with the user and the environment of the agent of its automation. */
+  probes?: Probes;
   /** Tasks one run may create; further findings wait for the next run. Default 10. */
   tasksPerRun?: number;
 }
@@ -50,7 +50,7 @@ const same = (a: string, b: string): boolean => timingSafeEqual(createHash("sha2
 export class Automations {
   private readonly now: () => Date;
   /** The run in progress, per automation. */
-  private active = new Map<number, { id: number; slot: string; done: Promise<void>; probe?: Supervised }>();
+  private active = new Map<number, { id: number; slot: string; done: Promise<void>; probe?: { stop(): void } }>();
   private stopping = false;
 
   readonly findings: Findings;
@@ -446,19 +446,19 @@ export class Automations {
    * started is gone. Null when the server stops meanwhile.
    */
   private async probe(a: Automation, runId: number, event: AutomationEvent | null): Promise<{ stdout: string; error: string | null } | null> {
-    const environment = (await this.options.environmentOf?.(a.agent)) ?? {};
+    const { user, start } = await (this.options.probes ?? noProbes).as(a.agent);
     if (this.stopping) return null;
     const [command, ...args] = a.probe!;
-    const marker = newMarker(environment.user ?? null);
+    const marker = newMarker(user);
     const said = { stdout: [] as string[], stderr: [] as string[] };
     let printed = 0;
     let stopped: string | null = null;
     // Stored before it starts, so that a later server finds and ends it.
     await untilStored("the start of a probe could not be stored", () => void this.engine.run("update automation_runs set marker = ? where id = ?", marker, runId));
-    const probe = supervise({
-      command: command!, args, marker, stdin: null, killGraceMs: PROBE_GRACE_MS,
+    const probe = start({
+      command: command!, args, marker, killGraceMs: PROBE_GRACE_MS,
       cwd: this.engine.docks.find(this.engine.spaces.get(a.space).dock)?.directory ?? null,
-      env: agentEnvironment(environment, event ? { TJORCH_EVENT: JSON.stringify(event.payload) } : {}),
+      env: event ? { TJORCH_EVENT: JSON.stringify(event.payload) } : {},
       onLine: (line, stream) => {
         if ((printed += line.length + 1) <= MAX_PRINTED) said[stream].push(line);
         else stop("it printed too much");

@@ -3,9 +3,11 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createTask, move, directoryDocks, spaceAt } from "./docks.js";
-import { Accounts, Checkouts, CommandError, Dispatcher, Engine, MARKER, endMarked, openDb, renderBrief, type AgentConfig, type DispatcherOptions, type Ended, type Task, type Docks } from "../src/index.js";
-import { jo, readEntries } from "./helpers.js";
+import { createTask, move, directoryDocks, spaceAt } from "../../core/test/docks.js";
+import { Accounts, CommandError, Dispatcher, Engine, MARKER, openDb, renderBrief, type DispatcherOptions, type Ended, type Task, type Docks } from "@tjorch/core";
+import { Checkouts, endMarked, type AgentConfig } from "../src/index.js";
+import { jo } from "../../core/test/helpers.js";
+import { dispatcherOf, readEntries, type Together } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(check: () => boolean, what: string, ms = 5000) {
@@ -22,7 +24,7 @@ afterEach(async () => {
   dispatchers = [];
 });
 
-function setup(options: Partial<DispatcherOptions> = {}, docks: Partial<Docks> = {}) {
+function setup(options: Partial<Together> = {}, docks: Partial<Docks> = {}) {
   const root = mkdtempSync(join(tmpdir(), "tjorch-dispatch-"));
   const engine = new Engine(openDb(join(root, "tjorch.db")), { docks: directoryDocks(docks), defaultAgent: "a", holdSeconds: 0 });
   const ws = (name: string) => (mkdirSync(join(root, name), { recursive: true }), join(root, name));
@@ -31,8 +33,8 @@ function setup(options: Partial<DispatcherOptions> = {}, docks: Partial<Docks> =
   writeFileSync(script, `#!/bin/sh\necho "start $TJORCH_TASK" >> ${root}/order\nwhile [ ! -e ${root}/go-$TJORCH_TASK ] && [ ! -e ${root}/go-all ]; do sleep 0.02; done\necho "end $TJORCH_TASK" >> ${root}/order\n`);
   chmodSync(script, 0o755);
   const agents: Record<string, AgentConfig> = { a: { command: script }, b: { command: script, accounts: ["shared"] }, c: { command: script, accounts: ["shared"] } };
-  const make = (extra: Partial<DispatcherOptions> = {}) => {
-    const d = new Dispatcher(engine, { agents, checkouts: new Checkouts(engine, join(root, "worktrees")), accounts: new Accounts(engine), dataDir: root, url: "http://127.0.0.1:0", tickMs: 20, killGraceMs: 100, maxParallel: 10, ...options, ...extra });
+  const make = (extra: Partial<Together> = {}) => {
+    const d = dispatcherOf(engine, { agents, accounts: new Accounts(engine), dataDir: root, tickMs: 20, killGraceMs: 100, maxParallel: 10, ...options, ...extra });
     dispatchers.push(d);
     return d;
   };

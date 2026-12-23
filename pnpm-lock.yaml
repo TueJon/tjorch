@@ -32,6 +32,9 @@ importers:
       '@tjorch/core':
         specifier: workspace:*
         version: link:../core
+      '@tjorch/runner':
+        specifier: workspace:*
+        version: link:../runner
       '@tjorch/server':
         specifier: workspace:*
         version: link:../server
@@ -56,6 +59,18 @@ importers:
         specifier: workspace:*
         version: link:../client
 
+  packages/runner:
+    dependencies:
+      '@tjorch/client':
+        specifier: workspace:*
+        version: link:../client
+      '@tjorch/core':
+        specifier: workspace:*
+        version: link:../core
+      '@tjorch/plugin-api':
+        specifier: workspace:*
+        version: link:../plugin-api
+
   packages/server:
     dependencies:
       '@tjorch/agentdock':
@@ -70,6 +85,9 @@ importers:
       '@tjorch/plugin-api':
         specifier: workspace:*
         version: link:../plugin-api
+      '@tjorch/runner':
+        specifier: workspace:*
+        version: link:../runner
       node-pty:
         specifier: ^1.1.0
         version: 1.1.0

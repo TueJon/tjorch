@@ -3,9 +3,11 @@ import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createTask, directoryDocks, spaceAt } from "./docks.js";
-import { Engine, OutputHub, adapterOf, agentEnvironment, endMarked, openDb, renderBrief, runTurn, type AgentConfig, type Entry, type RunContext, type RunningTurn } from "../src/index.js";
-import { jo, readEntries } from "./helpers.js";
+import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
+import { Engine, openDb, renderBrief, type Entry, type RunningTurn } from "@tjorch/core";
+import { OutputHub, adapterOf, agentEnvironment, endMarked, runTurn, type AgentConfig, type RunContext } from "../src/index.js";
+import { jo } from "../../core/test/helpers.js";
+import { readEntries } from "./helpers.js";
 
 function setup(options: Partial<RunContext> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-runner-"));
