@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describeActor } from "./actors.js";
 import type { BriefData } from "./engine.js";
 import type { Checkout, Task, Turn } from "./types.js";
@@ -23,9 +24,9 @@ const RESUMED = "## How to end this turn\nAs before: exactly one `tjorch turn` c
 /**
  * The brief of a turn. A fresh agent gets the goal, the saved notes and the instructions. A resumed
  * one already has them in its context and gets only what is new: why it runs and what changed.
- * `checkouts` says where the task writes.
+ * `checkouts` says where the task writes, `binDir` where the `tjorch` command is.
  */
-export function renderBrief(data: BriefData, checkouts?: Checkout[]): string {
+export function renderBrief(data: BriefData, checkouts?: Checkout[], binDir?: string): string {
   const { task, turn, previous } = data;
   const fresh = turn.mode === "fresh";
   const parts: string[] = [`# Task ${task.id}: ${task.title}`, `Turn ${turn.seq}. It is ${data.now}.`];
@@ -38,6 +39,8 @@ export function renderBrief(data: BriefData, checkouts?: Checkout[]): string {
   }
 
   const why = reasons(data);
+  // The likeliest cause besides forgetting it: a login shell that sets its own PATH.
+  if (turn.reminder && binDir) why.push(`If your shell does not find \`tjorch\`, run ${join(binDir, "tjorch")}.`);
   if (why.length) parts.push("", "## Why you are running", ...why);
   if (data.messages.length) parts.push("", "## New messages", ...data.messages.map((m) => [`- ${describeActor(m.from)}, ${m.createdAt}: ${m.text}`, ...data.files.filter((f) => f.messageId === m.id).map((f) => `  with the file ${f.path}`)].join("\n")));
 

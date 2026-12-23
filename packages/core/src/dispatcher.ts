@@ -173,7 +173,7 @@ export class Dispatcher {
       claim = this.engine.claim(task.id, { adapter: adapter.id, account: account.account, model, cwd });
       if (!claim) return void this.slots.delete(task.id);
       const resume = claim.turn.mode === "resume" ? claim.session.nativeId : null;
-      const headless = adapter.headless(config, { brief: renderBrief(this.engine.briefData(claim.turn.id), this.options.checkouts.of(task)), resume, model });
+      const headless = adapter.headless(config, { brief: renderBrief(this.engine.briefData(claim.turn.id), this.options.checkouts.of(task), this.options.binDir), resume, model });
       const argv = await this.ask(provider, "command", provider.command(cwd, { agent: adapter.id, command: config.command, args: headless.args, mode: "headless", context: task.context, taskId: task.id, sessionId: claim.session.id }));
       // A stop or take-over that came while the command was being prepared found no process to stop.
       // The turn is settled here, without ever starting the agent.
