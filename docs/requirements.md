@@ -226,21 +226,21 @@ that every test named here exists.
 
 ## Notifications
 
-The core sends nothing. A notification plugin owns this; it gets every event at least once and in order
-(`e2e › feeds plugins every event in order`), and an event it cannot handle does not hold up the later
-ones (`robust › that cannot handle one event`).
+The server tells people on their own devices by web push ([push.md](push.md)). Everything else, such as a chat app, is a plugin; it
+gets every event at least once and in order (`e2e › feeds plugins every event in order`), and an event it
+cannot handle does not hold up the later ones (`robust › that cannot handle one event`).
 
 | # | Requirement | Answer |
 |---|---|---|
-| 67 | Claim, send, confirm; a passing failure releases the claim | **Plugin**: it throws, and the same event comes again; `once` makes an effect happen once |
-| 68 | One question is one notification | **Plugin**: the core emits `decision.asked` once per question `decisions › are structured data` |
-| 69 | What was handled meanwhile is not sent; a backlog is one message | **Plugin**: it can ask for the state as it is now |
-| 70 | Texts are shortened before they are escaped | **Plugin** |
+| 67 | Claim, send, confirm; a passing failure releases the claim | **Yes** `push › loses nothing with a restart`, `push › tries again what did not get through`. A plugin throws, and the same event comes again; `once` makes an effect happen once |
+| 68 | One question is one notification | **Yes** `push › tells a person of their question`. For plugins the core emits `decision.asked` once per question `decisions › are structured data` |
+| 69 | What was handled meanwhile is not sent; a backlog is one message | **Differently**: what was handled is not sent, or taken back `push › takes a question back`; each question is a message of its own. A plugin can ask for the state as it is now |
+| 70 | Texts are shortened before they are escaped | **Yes**: titles are cut before they are encrypted |
 | 71 | One consumer per bot, and what comes in is stored before it is confirmed | **Plugin**: request keys make a repeated answer harmless |
 | 161 | Buttons only where a press is heard; an option that needs input links to the app | **Plugin** |
 | 162 | A press counts only from the chat it was sent to | **Plugin**: the core gives it `as(person)` for people it has verified |
-| 163 | A rate limit pauses all sends | **Plugin** |
-| 164 | A send that can never succeed is not repeated | **Plugin**: after five tries the core sets the event aside and says so `robust › a person can see what was set aside` |
+| 163 | A rate limit pauses all sends | **Yes**, all to that device `push › tries again what did not get through` |
+| 164 | A send that can never succeed is not repeated | **Yes** `push › tries again what did not get through, not what was refused`. For plugins: after five tries the core sets the event aside and says so `robust › a person can see what was set aside` |
 | 165 | A question to somebody who cannot be reached raises an alarm | **Plugin**: every question names its person `decisions › addressed to the person the task works for` |
 
 ## The terminal

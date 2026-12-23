@@ -480,10 +480,16 @@ examples/
 - **No standing permissions.** Answers given in advance to classes of actions need the agent to name its action
   in a fixed form, and the server to judge whether it fits. A text says the same with less, and the agent reads
   it before it asks.
-- **Questions are not collected.** Each one arrives when it is asked. What notifies people can wait or
+- **Questions are not collected.** Each one arrives when it is asked, on every device, once. A plugin can wait or
   bundle; the core does not.
+- **Push is part of the server, not a plugin.** A device belongs to a login and ends with it, and only the server knows
+  logins. It follows the events with a cursor of its own, like a plugin, and nothing else in the server depends on it.
+  It says that something waits and what it is called. The only reminder is the one a person asks for by putting a question
+  off; there are no summaries and no other channels.
+- **A notification has no buttons for the answers.** Some phones let them be pressed without unlocking, so whoever is near
+  could answer, and the person would answer without what the question is based on.
 
 ## Not in the core
 
-Chat apps and push, dashboards, time tracking, moving work to another provider, a second opinion on decisions,
+Chat apps, dashboards, time tracking, moving work to another provider, a second opinion on decisions,
 pull request workflows, a dependency graph beside waits. Each can be a plugin or a client.

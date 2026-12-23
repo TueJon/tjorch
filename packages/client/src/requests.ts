@@ -203,6 +203,17 @@ export type UpdateAutomationRequest = Infer<typeof updateAutomation>;
 
 const nothing = object({});
 
+const pushSubscription = object({
+  /** Where to send: an address of the push service of the browser. */
+  endpoint: text,
+  /** What the person knows the device by. Only a device that is there already can do without; it keeps the one it has. */
+  label: maybe(name),
+  /** The address this browser had before. Then it stays the same device; 404 if that was removed. */
+  replaces: maybe(text),
+  keys: object({ p256dh: text, auth: text }),
+});
+export type PushSubscription = Infer<typeof pushSubscription>;
+
 /** What the body of every write holds. The server has no other writes than these, and refuses what does not fit. */
 export const BODIES = {
   "POST /accounts/release": object({ account: name }),
@@ -213,6 +224,10 @@ export const BODIES = {
   "POST /people/invite": object({ id: name, name: maybe(name), operator: maybe(flag) }),
   "POST /people/name": object({ name: text }),
   "POST /people/remove": object({ id: name }),
+  "POST /push/settings": object({ waiting: maybe(flag), finished: maybe(flag), content: maybe(flag) }),
+  "POST /push/subscribe": pushSubscription,
+  "POST /push/remove": object({ device: whole }),
+  "POST /push/test": object({ device: whole }),
   "POST /plugins/add": object({ source: text }),
   "POST /plugins/remove": object({
     id: name,

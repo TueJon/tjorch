@@ -189,6 +189,8 @@ export class People {
     if (id === this.engine.operator) throw new CommandError("invalid_state", `"${id}" holds the operator token of this server and stays`);
     return this.engine.tx(() => {
       this.endAll(id);
+      this.engine.run("delete from push_devices where person = ?", id);
+      this.engine.run("delete from push_settings where person = ?", id);
       const known = this.engine.one("delete from people where id = ? returning id", id);
       // A login in front of the server leaves no person here, only a space.
       if (!known && !this.engine.spaces.list(asPerson(id)).length) throw new CommandError("not_found", `there is no person "${id}"`);
@@ -249,7 +251,7 @@ export class People {
   signOut(id: string, login: string | null, everywhere: boolean): unknown {
     return this.engine.tx(() => {
       const keep = login === null ? undefined : this.end(login);
-      if (everywhere) this.endAll(id);
+      if (everywhere) this.endAll(id), this.engine.run("delete from push_devices where person = ?", id); // also those that came without a login
       return keep;
     });
   }

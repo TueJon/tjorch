@@ -78,7 +78,7 @@ export interface PluginsOptions {
 }
 
 /** What can be said of a plugin without running it; `problem` is why it cannot run. */
-export interface Described extends Omit<PluginState, "running" | "note"> {
+export interface Described extends Omit<PluginState, "page" | "running" | "note"> {
   /** The folder, or the module if it has none; what the stack of its errors names. */
   place: string;
   /** The module that is loaded. */
@@ -128,7 +128,7 @@ export class Plugins {
   }
 
   list(): PluginState[] {
-    return this.plugins.map(({ id, title, version, provides, source, origin, running, problem, note }) => ({ id, title, version, provides, source, origin, running, problem, note }));
+    return this.plugins.map(({ id, title, version, provides, source, origin, running, problem, note }) => ({ id, title, version, provides, source, origin, running, page: this.options.http.hasPage(id), problem, note }));
   }
 
   /** What is in a folder. Runs none of it. */

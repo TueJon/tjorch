@@ -331,7 +331,8 @@ again for everything else; a new build is there with the next visit. A page may 
 
 TJorch listens on `127.0.0.1`. The CLI uses the operator token in `~/.tjorch/operator-token`; whoever has it is
 you. To reach TJorch from elsewhere, put a proxy, VPN or tunnel with HTTPS in front and name the address:
-`publicUrls = ["https://tjorch.example.com"]`.
+`publicUrls = ["https://tjorch.example.com"]`. With such an address TJorch can also tell people on their devices when something
+waits for them ([docs/push.md](docs/push.md)).
 
 Other people, and you without the token, log in with a password. `tjorch person invite kim` prints a link with
 which Kim sets hers. If you have a central login already, a plugin takes its place; there is one for OpenID
@@ -357,6 +358,7 @@ keeps the list of docks in `~/.config/agentdock`. What tasks leave behind is kep
 | [docs/operation.md](docs/operation.md) | run it as a service, update, copy and restore, limits |
 | [docs/agents.md](docs/agents.md) | agents, logins, several accounts |
 | [docs/login.md](docs/login.md), [docs/separate-user.md](docs/separate-user.md) | other people, and a wall between agents and the server |
+| [docs/push.md](docs/push.md) | tell people on their phones |
 | [docs/plugins.md](docs/plugins.md) | write a plugin |
 | [docs/agentdock.md](docs/agentdock.md) | how docks are used |
 | [DESIGN.md](DESIGN.md) | the model and the reasons; [docs/requirements.md](docs/requirements.md) says what is tested |

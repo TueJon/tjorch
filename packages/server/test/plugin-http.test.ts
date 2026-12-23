@@ -48,7 +48,7 @@ const ECHO = `
 describe("the pages of a plugin", () => {
   it("are for people who are logged in, whom the server has identified, and only below its own name", async () => {
     const { at, api } = await start();
-    await api.addPlugin(plugin("echo", ECHO));
+    expect((await api.addPlugin(plugin("echo", ECHO))).plugins).toMatchObject([{ id: "login", page: false }, { id: "echo", page: true }]);
     expect(JSON.parse((await at("/plugins/echo/a/b?q=1", { ...kim, cookie: "a=b" })).text)).toEqual(["GET", "/a/b", "1", "", { kind: "person", id: "kim" }, null, null]);
     expect(JSON.parse((await at("/plugins/echo", { ...kim })).text).slice(0, 2)).toEqual(["GET", "/"]);
     expect(JSON.parse((await at("/plugins/echo/", kim, { method: "POST", body: "x=1" })).text)).toEqual(["POST", "/", null, "x=1", { kind: "person", id: "kim" }, null, null]);

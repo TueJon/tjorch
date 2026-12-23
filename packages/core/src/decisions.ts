@@ -252,7 +252,7 @@ export class Decisions {
       if (by !== TJORCH) this.mayDecide(d, by);
       if (d.state === "snoozed") {
         this.engine.run("update decisions set snooze = null where id = ?", id);
-        this.engine.emit(d.taskId, null, by, "decision.returned", { decisionId: id, why });
+        this.engine.emit(d.taskId, null, by, "decision.returned", { decisionId: id, why, snooze: d.snooze });
       }
       return this.engine.getDecision(id);
     });

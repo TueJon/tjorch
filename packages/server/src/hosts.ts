@@ -31,6 +31,11 @@ export class AllowedHosts {
     return this.publicUrls[0] ? new URL(this.publicUrls[0]).origin : null;
   }
 
+  /** The first public address with https, the only kind on which a browser offers everything. */
+  get secure(): string | null {
+    return this.publicUrls.map((url) => new URL(url)).find((url) => url.protocol === "https:")?.origin ?? null;
+  }
+
   /** The address for a link that somebody else opens. */
   best(host: string | undefined): string {
     return this.public ?? this.origin(host)!;

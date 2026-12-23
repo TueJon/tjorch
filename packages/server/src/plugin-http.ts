@@ -48,6 +48,10 @@ export class PluginHttp {
     return this.add(this.pages, plugin, answer);
   }
 
+  hasPage(plugin: string): boolean {
+    return this.pages.has(plugin);
+  }
+
   webhook(plugin: string, path: string, answer: Answer<HttpRequest>): () => void {
     if (!/^[\w-]+(\/[\w-]+)*$/.test(path)) throw new Error(`the path of a webhook is made of letters, digits and hyphens, not "${path}"`);
     return this.add(this.webhooks, `${plugin}/${path}`, answer);

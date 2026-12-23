@@ -10,6 +10,8 @@ import type { Authentication } from "./identity.js";
 import { loginRoutes } from "./login.js";
 import type { PluginHttp } from "./plugin-http.js";
 import type { Plugins } from "./plugins.js";
+import type { Push } from "./push/push.js";
+import { pushRoutes } from "./push/routes.js";
 import type { createUi } from "./ui.js";
 import { LogStream, OutputReader, wantsStream } from "./stream.js";
 
@@ -34,6 +36,7 @@ export interface ApiOptions {
   defaultAgent?: string;
   plugins: Plugins;
   pluginHttp: PluginHttp;
+  push: Push;
   ui: ReturnType<typeof createUi>;
   gate: Gate;
   backups: Backups;
@@ -160,6 +163,7 @@ export function createApi(options: ApiOptions): Server {
     return { account: options.accounts.list(running).find((a) => a.name === account)! };
   });
   loginRoutes(route, options);
+  pushRoutes(route, options.push);
   route("GET", "/agents", async (r) => ({ agents: await options.known.list(flag(r, "fresh")), offered: await options.known.offered() }));
   route("GET", "/agents/models", async (r) => ({ models: await options.known.models(text(r, "agent") ?? "") }));
   // Receipts are for the database; what these do is done to files and to the running server. Each can be repeated without harm.

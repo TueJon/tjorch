@@ -24,6 +24,8 @@ What TJorch protects:
   question or act as a person.
 - An agent with an operating system `user` of its own cannot read the server's files. TJorch checks that
   before it starts one. [docs/separate-user.md](docs/separate-user.md)
+- The server sends push messages only to public addresses, although browsers name them, and encrypts them for the
+  one device. [docs/push.md](docs/push.md)
 - A plugin runs only after an operator has added it, and only in that version.
 
 What it does not protect:

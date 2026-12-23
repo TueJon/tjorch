@@ -597,6 +597,46 @@ export const MIGRATIONS: string[] = [
 
   // What stands between a thing outside and its end.
   "alter table refs add column details text",
+
+  // Web push: the browsers people want to be told on, what they want to be told, and what each browser was told.
+  `
+  create table push_devices (
+    id integer primary key autoincrement,
+    person text not null,
+    login text references logins(token) on delete cascade, -- null for who came without one, with the operator token
+    endpoint text not null unique,
+    p256dh text not null,
+    auth text not null,
+    label text not null,
+    created_at text not null,
+    sent_at text,
+    problem text,
+    failures integer not null default 0,
+    quiet_until text
+  );
+  create index push_devices_person on push_devices(person);
+  create index push_devices_login on push_devices(login);
+  create table push_settings (
+    person text primary key,
+    waiting integer not null,
+    finished integer not null,
+    content integer not null
+  );
+  create table push_notes (
+    id integer primary key,
+    device integer not null references push_devices(id) on delete cascade,
+    kind text not null,
+    about integer not null,
+    round integer not null, -- the same thing can come up anew: a question that was put off, a task that is done again. The event it came with, or 0
+    task_id integer not null references tasks(id),
+    state text not null,
+    tries integer not null default 0,
+    at text not null,
+    unique (device, kind, about, round)
+  );
+  create index push_notes_task on push_notes(task_id) where state in ('queued', 'sent');
+  create index push_notes_due on push_notes(device) where state in ('queued', 'clearing');
+  `,
 ];
 
 /** Why this version cannot work with a database, null if it can. */
