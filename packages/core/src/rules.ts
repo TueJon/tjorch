@@ -24,7 +24,8 @@ export class Rules {
   draft({ fromDecision, ...input }: NewRule, by: Actor): RuleDraft {
     checkFields(input);
     if (by.kind !== "person") throw new CommandError("forbidden", "only a person can allow something by a rule");
-    return { ...this.validate({ ...(fromDecision === undefined ? {} : this.asAnswered(fromDecision, by)), ...defined(input) }), person: by.id };
+    const given = { ...(fromDecision === undefined ? {} : this.asAnswered(fromDecision, by)), ...defined(input) };
+    return { ...this.validate(given, this.engine.spaceFor(given.space, by).id), person: by.id };
   }
 
   create(input: NewRule, by: Actor): Rule {
@@ -33,11 +34,11 @@ export class Rules {
       const rule = this.draft(input, by);
       const id = Number(
         engine.run(
-          "insert into rules (title, person, automation_id, project, task_id, class, targets, conditions, premise, expires_at, max_uses, from_decision, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          rule.title, rule.person, rule.for.automation, rule.for.project, rule.for.task, rule.class, JSON.stringify(rule.targets), JSON.stringify(rule.conditions), rule.premise && JSON.stringify(rule.premise), rule.expiresAt, rule.maxUses, input.fromDecision ?? null, engine.stamp(),
+          "insert into rules (title, person, space_id, automation_id, project, task_id, class, targets, conditions, premise, expires_at, max_uses, from_decision, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          rule.title, rule.person, rule.space, rule.for.automation, rule.for.project, rule.for.task, rule.class, JSON.stringify(rule.targets), JSON.stringify(rule.conditions), rule.premise && JSON.stringify(rule.premise), rule.expiresAt, rule.maxUses, input.fromDecision ?? null, engine.stamp(),
         ).lastInsertRowid,
       );
-      engine.emit(rule.for.task, null, by, "rule.changed", { change: "created", rule: this.get(id) });
+      engine.emit(rule.for.task, null, by, "rule.changed", { space: rule.space, change: "created", rule: this.get(id) });
       return this.get(id);
     });
   }
@@ -52,6 +53,7 @@ export class Rules {
     if (d.answer.option !== d.action.option) throw new CommandError("invalid_state", `decision ${d.id} was not answered with the option that allows its action`);
     const task = engine.getTask(d.taskId);
     return {
+      space: task.space,
       title: d.rule ?? `${d.action.class}: ${d.action.targets.join(", ")}`,
       for: task.automationId !== null ? { automation: task.automationId } : task.project !== null ? { project: task.project } : { task: task.id },
       class: d.action.class,
@@ -68,7 +70,7 @@ export class Rules {
       const { revision: _revision, ...fields } = patch;
       checkFields(fields);
       const { fromDecision: _, ...rule } = current;
-      const r = this.validate({ ...rule, ...defined(patch) });
+      const r = this.validate({ ...rule, ...defined(patch) }, current.space);
       this.engine.run(
         "update rules set title = ?, automation_id = ?, project = ?, task_id = ?, class = ?, targets = ?, conditions = ?, premise = ?, expires_at = ?, max_uses = ? where id = ?",
         r.title, r.for.automation, r.for.project, r.for.task, r.class, JSON.stringify(r.targets), JSON.stringify(r.conditions), r.premise && JSON.stringify(r.premise), r.expiresAt, r.maxUses, id,
@@ -97,12 +99,12 @@ export class Rules {
       if (current.state === "revoked") throw new CommandError("invalid_state", `rule ${id} has been revoked; allow it anew if you want it back`);
       command(current);
       engine.run("update rules set revision = revision + 1 where id = ?", id);
-      engine.emit(current.for.task, null, by, "rule.changed", { change: what, rule: this.get(id) });
+      engine.emit(current.for.task, null, by, "rule.changed", { space: current.space, change: what, rule: this.get(id) });
       return this.get(id);
     });
   }
 
-  private validate(input: NewRule): Omit<RuleDraft, "person"> {
+  private validate(input: NewRule, space: string): Omit<RuleDraft, "person"> {
     const fail = (message: string): never => {
       throw new CommandError("invalid_input", message);
     };
@@ -110,8 +112,9 @@ export class Rules {
     if (this.never.includes(action.class)) fail(`"${action.class}" never goes by rule here (neverByRule in the configuration)`);
     const scope = { automation: input.for?.automation ?? null, project: input.for?.project ?? null, task: input.for?.task ?? null };
     if (!input.for) fail("say what the rule is for: an automation, a project, a task, or {} for everything");
-    if (scope.task !== null) this.engine.getTask(scope.task);
-    if (scope.automation !== null && !this.engine.one("select 1 from automations where id = ?", scope.automation)) fail(`automation ${scope.automation} does not exist`);
+    for (const [table, id] of [["tasks", scope.task], ["automations", scope.automation]] as const) {
+      if (id !== null && !this.engine.one(`select 1 from ${table} where id = ? and space_id = ?`, id, space)) fail(`${table.slice(0, -1)} ${id} does not exist in the space "${space}"`);
+    }
     for (const key of Object.keys(input.for!)) if (!(key in scope)) fail(`a rule is not for a "${key}"; it is for an automation, a project or a task`);
     const conditions: unknown = input.conditions ?? {};
     if (typeof conditions !== "object" || Array.isArray(conditions)) fail("conditions must name facts, each with what it has to be");
@@ -120,6 +123,7 @@ export class Rules {
     if (input.maxUses != null && (!Number.isInteger(input.maxUses) || input.maxUses < 1)) fail("maxUses must be a whole number, 1 or more");
     return {
       title: input.title?.trim() || `${action.class}: ${action.targets.join(", ")}`,
+      space,
       for: scope,
       class: action.class,
       targets: action.targets,
@@ -172,7 +176,8 @@ export class Rules {
     return { rule: null, note: notes.join("; ") || null };
   }
 
-  private isFor({ for: scope }: Rule, task: Task): boolean {
+  private isFor({ space, for: scope }: Rule, task: Task): boolean {
+    if (space !== task.space) return false;
     if (scope.automation !== null && scope.automation !== task.automationId) return false;
     if (scope.project !== null && scope.project !== task.project) return false;
     if (scope.task === null) return true;
@@ -214,7 +219,7 @@ export class Rules {
 
 const SELECT = "select r.*, (select count(*) from rule_uses u where u.rule_id = r.id) uses, (select max(at) from rule_uses u where u.rule_id = r.id) last_used_at from rules r";
 
-const FIELDS = ["title", "for", "class", "targets", "conditions", "premise", "expiresAt", "maxUses"];
+const FIELDS = ["space", "title", "for", "class", "targets", "conditions", "premise", "expiresAt", "maxUses"];
 
 /** A field nobody knows was meant to say something, most likely what the rule does not allow. */
 function checkFields(input: object): void {

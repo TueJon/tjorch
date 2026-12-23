@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import WS from "ws";
 import { API_PREFIX, TjorchClient, type TerminalServerMessage } from "@tjorch/client";
 import { person } from "@tjorch/core";
+import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
 
 let server: Running | undefined;
@@ -52,8 +53,9 @@ async function start() {
   writeFileSync(join(home, "login.mjs"), LOGIN);
   const cli = join(home, "cli");
   writeFileSync(cli, `#!/bin/sh\ncase " $* " in *" -p "*) cat >/dev/null; echo '{"type":"system","session_id":"s"}'; sleep 30;; *) echo ready; while read -r l; do echo "said $l"; done;; esac\n`, { mode: 0o755 });
-  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, plugins: ["./login.mjs"], agents: { a: { adapter: "claude", command: cli } }, tickMs: 20, run: { killGraceMs: 100 }, log: () => {} });
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: directory }), plugins: ["./login.mjs"], agents: { a: { adapter: "claude", command: cli } }, tickMs: 20, run: { killGraceMs: 100 }, log: () => {} });
   const { url, engine } = server;
+  engine.spaces.create({ title: "team", dock: directory, members: ["kim", "lee"] }, person("jo"));
   /** The client of somebody who came through the login. */
   const as = (who: string, header = sign(who)) => new TjorchClient({ url, fetch: (input, init) => fetch(input, { ...init, headers: { ...(init!.headers as Record<string, string>), "x-login": header } }) });
   const terminal = async (sessionId: number, who: string) => {
@@ -78,13 +80,13 @@ describe("identity", () => {
 
   it("is not taken from a header the caller sets", async () => {
     const { url, directory } = await start();
-    const res = await fetch(`${url}${API_PREFIX}/tasks`, { method: "POST", headers: { authorization: `Bearer ${server!.operatorToken}`, "idempotency-key": "k", "x-tjorch-actor": "kim" }, body: JSON.stringify({ goal: "g", agent: "a", context: { ref: directory } }) });
+    const res = await fetch(`${url}${API_PREFIX}/tasks`, { method: "POST", headers: { authorization: `Bearer ${server!.operatorToken}`, "idempotency-key": "k", "x-tjorch-actor": "kim" }, body: JSON.stringify({ goal: "g", agent: "a" }) });
     expect(await res.json()).toMatchObject({ task: { createdBy: { kind: "person", id: "jo" }, person: "jo" } });
   });
 
   it("decides whom a task works for: its creator, whoever is named, or the operator for a service", async () => {
     const { as, directory } = await start();
-    const create = async (who: string, extra: object = {}) => (await as(who).createTask({ goal: "g", agent: "a", context: { ref: directory }, ...extra })).task;
+    const create = async (who: string, extra: object = {}) => (await as(who).createTask({ goal: "g", agent: "a", space: "team", ...extra })).task;
     expect(await create("kim")).toMatchObject({ person: "kim", createdBy: person("kim") });
     expect(await create("kim", { person: "lee" })).toMatchObject({ person: "lee", createdBy: person("kim") });
     expect(await create("bot-ci")).toMatchObject({ person: "jo", createdBy: { kind: "service", id: "bot-ci" } });
@@ -94,7 +96,7 @@ describe("identity", () => {
 describe("a question", () => {
   it("is answered by whom it is addressed to, whoever else is let in", async () => {
     const { engine, as, directory } = await start();
-    const { task } = await as("kim").createTask({ goal: "g", agent: "a", context: { ref: directory }, writes: [] });
+    const { task } = await as("kim").createTask({ goal: "g", agent: "a", space: "team", writes: [] });
     await until(() => engine.activeTurn(task.id) !== null, "the turn");
     const turn = engine.activeTurn(task.id)!;
     engine.run("update turns set ending = ? where id = ?", JSON.stringify({ kind: "ask", decision: { question: "Deploy?" } }), turn.id);
@@ -108,7 +110,7 @@ describe("a question", () => {
 describe("a taken-over session", () => {
   it("belongs to one person: others watch, only the holder types and hands back", async () => {
     const { engine, as, terminal, directory } = await start();
-    const { task } = await as("kim").createTask({ goal: "g", agent: "a", context: { ref: directory } });
+    const { task } = await as("kim").createTask({ goal: "g", agent: "a", space: "team" });
     await until(() => !!engine.currentSession(task.id)?.nativeId, "the session");
     const { id } = engine.currentSession(task.id)!;
     await expect(as("bot-ci").takeOver(id, "now")).rejects.toMatchObject({ status: 403 });

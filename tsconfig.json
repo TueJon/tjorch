@@ -6,6 +6,6 @@
     { "path": "packages/core" },
     { "path": "packages/server" },
     { "path": "packages/cli" },
-    { "path": "packages/plugin-agentdock" }
+    { "path": "packages/agentdock" }
   ]
 }

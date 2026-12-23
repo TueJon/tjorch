@@ -90,7 +90,7 @@ function setup() {
     join(home, "config.toml"),
     `port = 0\nperson = "jo"\nholdSeconds = 0\nmaxParallel = 3\ndefaultAgent = "fake"\nplugins = ["./ci.mjs"]\n[agents.fake]\nadapter = "claude"\ncommand = "${join(home, "fake-claude")}"\n[plugin.ci]\ndir = "${home}"\n`,
   );
-  const env = { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "", TJORCH_TURN: "", TJORCH_TOKEN: "" };
+  const env = { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "", TJORCH_TURN: "", TJORCH_TOKEN: "", AGENTDOCK_REGISTRY: join(home, "docks.json") };
   const tjorch = async (...args: string[]) => (await run(bin, args, { cwd: directory, env })).stdout;
   /** Starts `tjorch serve` as its own process and waits until it answers. */
   const serve = async () => {
@@ -105,7 +105,9 @@ function setup() {
       return false;
     }
   };
-  const mergingPids = () => (existsSync(join(directory, "merging.pids")) ? readFileSync(join(directory, "merging.pids"), "utf8").trim().split("\n").map(Number) : []);
+  // The agent starts in the first dock, which the server made by itself.
+  const pids = join(home, "dock/merging.pids");
+  const mergingPids = () => (existsSync(pids) ? readFileSync(pids, "utf8").trim().split("\n").map(Number) : []);
   return { home, directory, tjorch, serve, api, alive, mergingPids };
 }
 

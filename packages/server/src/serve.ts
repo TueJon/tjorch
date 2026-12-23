@@ -5,7 +5,8 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, directoryContext, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type ContextProvider } from "@tjorch/core";
+import { Accounts, Automations, Checkouts, Checks, Dispatcher, Engine, OutputHub, gitCommitCheck, openDb, within, type AccountConfig, type AgentConfig, type Docks } from "@tjorch/core";
+import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
@@ -38,8 +39,8 @@ export interface ServeOptions {
   /** Deadline of a wait that names none: 24 hours, and a week where a person has to act. */
   waitHours?: number;
   personWaitHours?: number;
-  /** Directories offered as contexts. Any existing directory can be used, listed or not. */
-  directories?: string[];
+  /** Directories in the place of docks. For tests; a server always uses agentdock. */
+  docks?: Docks & { first: string };
   /** Directory with the `tjorch` executable, put on every agent's PATH. */
   binDir?: string;
   /** Names of further environment variables of the server that agents and terminals get; `NAME_*` for all with that beginning. */
@@ -120,12 +121,18 @@ function lockDataDir(dataDir: string): () => void {
  * get answers while leftovers of a previous process are cleaned up; no turn starts before that is done.
  */
 export async function serve(options: ServeOptions): Promise<Running> {
+  // Before anything is created: without agentdock no task could ever start. The first start makes a dock and the operator's space on it; every later one finds them.
+  const ownDocks = options.docks ? null : agentdock();
+  await ownDocks?.check();
+  const docks: Docks = options.docks ?? ownDocks!;
+  const firstDock = options.docks?.first ?? (await ownDocks!.ensure(join(options.dataDir, "dock")));
   const host = options.host ?? "127.0.0.1";
   const log = options.log ?? ((message: string) => process.stderr.write(message + "\n"));
   const secrets = protect(options.dataDir, Object.values(options.agents).some((agent) => agent.user));
   const unlock = lockDataDir(options.dataDir);
   const db = openDb(join(options.dataDir, "tjorch.db"));
-  const engine = new Engine(db, { attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, neverByRule: options.neverByRule, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: join(options.dataDir, "attachments"), operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, neverByRule: options.neverByRule, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  engine.spaces.begin(firstDock);
   const token = operatorToken(options.dataDir);
   const authentication = new Authentication({ token, person: engine.operator }, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
@@ -134,7 +141,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const accounts = new Accounts(engine, options.accounts);
   const hub = new OutputHub();
   const checkouts = new Checkouts(join(options.dataDir, "worktrees"));
-  const contexts: ContextProvider[] = [directoryContext(options.directories)];
+
   const pluginNames: string[] = [];
   let dispatcher!: Dispatcher;
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
@@ -149,7 +156,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     hub,
     dispatcher: () => dispatcher,
     terminals,
-    contexts: () => contexts,
+    agentdock: AGENTDOCK_VERSION,
     plugins: () => pluginNames,
     dataDir: options.dataDir,
     authentication,
@@ -172,7 +179,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
   let prunedAt = 0;
   dispatcher = new Dispatcher(engine, {
     agents: options.agents,
-    contexts,
     checkouts,
     maxParallel: options.maxParallel,
     accounts,
@@ -192,7 +198,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     },
   });
   const plugins = await loadPlugins({ engine, checks, accounts, authentication, specifiers: options.plugins ?? [], baseDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
-  contexts.push(...plugins.contexts);
+
   pluginNames.push(...plugins.names);
   await dispatcher.start();
   terminals.ready();

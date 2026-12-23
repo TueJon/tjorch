@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { serve, type Running } from "@tjorch/server";
+import { directoryDocks } from "../../core/test/docks.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const binDir = join(root, "packages/cli/bin");
@@ -79,6 +80,7 @@ async function start(withPlugin = false) {
     port: 0,
     person: "jo",
     holdSeconds: 0,
+    docks: directoryDocks({ first: directory }),
     binDir,
     agents: { fake: { command: agent } },
     maxParallel: 3,
@@ -155,7 +157,7 @@ describe("tjorch end to end", () => {
 
   it("lets a parent create children and resumes it when they are done", async () => {
     await start();
-    await tjorch("task", "new", "PARENT job", "--agent", "fake", "--context", directory);
+    await tjorch("task", "new", "PARENT job", "--agent", "fake");
     await until(() => state(1) === "done", "parent done");
     const children = server.engine.listTasks({ parentId: 1 });
     expect(children.map((c) => c.state)).toEqual(["done", "done"]);

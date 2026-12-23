@@ -2,8 +2,8 @@ import { createReadStream, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { NewTask, SearchHit, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
-import { adapterOf, CommandError, pageLimit, readEntries, type Accounts, type AgentConfig, type Automations, type Checkouts, type Checks, type ContextProvider, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
+import type { Actor, NewTask, SearchHit, Space, StatusResponse, TaskDetail, TaskResponse, TaskState } from "@tjorch/client";
+import { adapterOf, CommandError, pageLimit, readEntries, type Accounts, type AgentConfig, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
 import type { Authentication } from "./identity.js";
@@ -18,7 +18,8 @@ export interface ApiOptions {
   /** Ends the terminal of a session, if one runs. */
   terminals: { end(sessionId: number): Promise<void> };
   hub: OutputHub;
-  contexts: () => ContextProvider[];
+  /** The version of agentdock that comes along. */
+  agentdock: string;
   dataDir: string;
   authentication: Authentication;
   allowed: AllowedHosts;
@@ -44,12 +45,16 @@ const INLINE = /^image\/(png|jpeg|gif|webp)$/;
  */
 export function createApi(options: ApiOptions): Server {
   const { engine, automations } = options;
-  const { decisions, rules, references, attachments, lists } = engine;
+  const { decisions, rules, references, attachments, lists, spaces } = engine;
   const startedAt = new Date().toISOString();
   const router = new Router(engine, options.authentication);
-  const route = router.add.bind(router);
 
   const id = (r: Request) => Number(r.params.id);
+  /** Adds a route. Whatever its path names by a number has to be in a space the caller sees; one place looks, so that no route can forget it. */
+  const route: Router["add"] = (method, path, handler, more) => {
+    const kind = path.split("/")[1] as Parameters<typeof spaces.require>[1];
+    router.add(method, path, path.includes("/:id") ? (r) => (spaces.require(r.by, kind, id(r)), handler(r)) : handler, more);
+  };
   const paging = (r: Request): PageRequest => ({ cursor: r.query.get("cursor") ?? undefined, limit: r.query.has("limit") ? Number(r.query.get("limit")) : undefined });
   const text = (r: Request, name: string) => r.query.get(name) || undefined;
   const number = (r: Request, name: string) => (r.query.has(name) ? Number(r.query.get(name)) : undefined);
@@ -57,6 +62,11 @@ export function createApi(options: ApiOptions): Server {
   const person = (r: Request) => {
     const named = text(r, "person") ?? (r.by.kind === "person" ? r.by.id : "*");
     return named === "*" ? undefined : named;
+  };
+  /** `space=` names a space. Without it people see what is in theirs, and services everything. */
+  const seen = (r: Request) => {
+    const named = text(r, "space");
+    return named !== undefined ? [spaces.seenBy(r.by, named).id] : r.by.kind === "person" ? spaces.list(r.by).map((s) => s.id) : undefined;
   };
 
   /** What every command on a task answers: the task and what it waits for. */
@@ -85,10 +95,7 @@ export function createApi(options: ApiOptions): Server {
     if (!config) throw new CommandError("invalid_input", `no agent named "${agent}"; configured: ${Object.keys(options.agents).join(", ") || "none"}`);
     if (model && !adapterOf(config)?.models) throw new CommandError("invalid_input", `the agent "${agent}" cannot be told which model to use`);
   };
-  const checkContext = (provider = "directory") => {
-    const known = options.contexts().map((c) => c.id);
-    if (!known.includes(provider)) throw new CommandError("invalid_input", `no plugin provides contexts of the kind "${provider}"; available: ${known.join(", ")}`);
-  };
+
 
   // ---- the server
   route("GET", "/status", ({ by }): StatusResponse => ({
@@ -101,17 +108,25 @@ export function createApi(options: ApiOptions): Server {
     agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", model: config.model ?? null, account: config.account ?? name, takeOver: !!adapterOf(config)?.terminal })),
     accounts: options.accounts.list((account) => options.dispatcher().running(account), Object.entries(options.agents).map(([name, config]) => config.account ?? name)),
     defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
-    contexts: options.contexts().map((c) => c.id),
+    agentdock: options.agentdock,
     checks: options.checks.names(),
     plugins: options.plugins(),
   }));
   route("POST", "/pause", ({ body, by }) => ({ pause: engine.pause(String(body.reason ?? ""), by) }));
   route("POST", "/unpause", ({ body, by }) => (engine.unpause(by, body.of), { pause: engine.getPause() }));
-  route("GET", "/contexts", async ({ by }) => {
-    const results = await Promise.all(options.contexts().map((c) => c.list(by.id).then((list) => ({ list }), (err: Error) => ({ error: { provider: c.id, error: err.message } }))));
-    return { contexts: results.flatMap((r) => ("list" in r ? r.list : [])), errors: results.flatMap((r) => ("error" in r ? [r.error] : [])) };
+  route("GET", "/search", (r) => lists.search({ text: text(r, "q") ?? "", kind: text(r, "kind") as SearchHit["kind"], person: person(r), spaces: seen(r), finished: r.query.get("finished") === "true" }, paging(r)));
+
+  // ---- spaces and docks
+  const checkSpaceAgent = (space: Space) => (space.agent !== null && checkAgent(space.agent, space.model), { space });
+  route("GET", "/spaces", ({ by }) => ({ spaces: spaces.list(by) }));
+  route("POST", "/spaces", ({ body, by }) => checkSpaceAgent(spaces.create(body, by)));
+  route("GET", "/spaces/:name", (r) => ({ space: spaces.seenBy(r.by, r.params.name!) }));
+  route("POST", "/spaces/:name/update", (r) => checkSpaceAgent(spaces.update(r.params.name!, r.body, r.by)));
+  /** The operator, who gives docks to spaces, sees all of them. */
+  route("GET", "/docks", ({ by }) => {
+    const reached = by.kind !== "person" || by.id === engine.operator ? null : spaces.list(by).flatMap((s) => [s.dock, ...s.docks.map((d) => d.id)]);
+    return { docks: engine.docks.list().filter((d) => reached === null || reached.includes(d.id)) };
   });
-  route("GET", "/search", (r) => lists.search({ text: text(r, "q") ?? "", kind: text(r, "kind") as SearchHit["kind"], person: person(r), finished: r.query.get("finished") === "true" }, paging(r)));
 
   // ---- tasks
   route("GET", "/tasks", (r) =>
@@ -120,6 +135,7 @@ export function createApi(options: ApiOptions): Server {
         states: text(r, "state")?.split(",") as TaskState[] | undefined,
         // The children of a task are listed whomever they work for.
         person: r.query.has("parent") && !r.query.has("person") ? undefined : person(r),
+        spaces: seen(r),
         project: text(r, "project"),
         parent: number(r, "parent"),
         automation: number(r, "automation"),
@@ -130,11 +146,11 @@ export function createApi(options: ApiOptions): Server {
     ),
   );
   route("POST", "/tasks", ({ body, by }) => {
-    checkContext(body.context?.provider);
-    checkAgent(body.agent, body.model);
     // Only what a caller may say; which run of an automation a task belongs to is not among it.
-    const { goal, agent, model, context, writes, title, parentId, urgent, budget, project, person } = body as NewTask;
-    return answer(engine.createTask({ goal, agent, model, context, writes, title, parentId, urgent, budget, project, person }, by).id);
+    const { goal, agent, model, space, docks, writes, title, parentId, urgent, budget, project, person } = body as NewTask;
+    const task = engine.createTask({ goal, agent, model, space, docks, writes, title, parentId, urgent, budget, project, person }, by);
+    checkAgent(task.agent, task.model); // which one it is follows from the space; a refusal takes the task back
+    return answer(task.id);
   });
   route("GET", "/tasks/:id", (r) => detail(id(r)));
   route("GET", "/tasks/:id/turns", (r) => lists.turns(id(r), paging(r)));
@@ -164,6 +180,7 @@ export function createApi(options: ApiOptions): Server {
       stop: () => engine.stop(id(r), by),
       restart: () => engine.restart(id(r), by),
       close: () => engine.close(id(r), body.reason ?? null, by),
+      move: () => engine.move(id(r), { space: String(body.space ?? ""), docks: body.docks }, by),
       reopen: () => engine.reopen(id(r), String(body.instructions ?? ""), by),
       urgent: () => engine.setUrgent(id(r), body.urgent !== false, by),
       assign: () => {
@@ -175,37 +192,43 @@ export function createApi(options: ApiOptions): Server {
     commands[r.params.command!]!();
     return answer(id(r));
   });
-  route("GET", "/references", (r) => references.groups({ kind: text(r, "kind"), state: text(r, "state"), finished: r.query.get("finished") === "true" }, paging(r)));
+  route("GET", "/references", (r) => references.groups({ kind: text(r, "kind"), state: text(r, "state"), finished: r.query.get("finished") === "true", spaces: seen(r) }, paging(r)));
   route("POST", "/references", ({ body, by }) => ({ reference: references.update(body, by) }));
 
   // ---- decisions and waits
   /** The decisions a request names. */
-  const named = (body: { decisions?: unknown }): number[] => {
+  const named = ({ body, by }: Request): number[] => {
     if (!Array.isArray(body.decisions) || body.decisions.length === 0) throw new CommandError("invalid_input", "decisions must be a list with at least one id");
-    return body.decisions.map(Number);
+    return seenDecisions(body.decisions.map(Number), by);
   };
+  const seenDecisions = (ids: number[], by: Actor) => (ids.forEach((d) => spaces.require(by, "decisions", d)), ids);
   route("GET", "/decisions", (r) => {
     const state = text(r, "state") ?? "open";
     if (!["open", "snoozed", "answered", "withdrawn"].includes(state)) throw new CommandError("invalid_input", 'state must be "open", "snoozed", "answered" or "withdrawn"');
-    return lists.decisions({ state: state as "open", person: person(r), project: text(r, "project"), text: text(r, "q") }, paging(r));
+    return lists.decisions({ state: state as "open", person: person(r), spaces: seen(r), project: text(r, "project"), text: text(r, "q") }, paging(r));
   });
   route("GET", "/decisions/:id", (r) => ({ decision: engine.getDecision(id(r)), task: engine.getTask(engine.getDecision(id(r)).taskId) }));
   route("POST", "/decisions/answers", ({ body, by }) => {
     if (!Array.isArray(body.answers) || body.answers.length === 0) throw new CommandError("invalid_input", "answers must be a list with at least one answer");
+    seenDecisions(body.answers.map((a: { decision?: unknown }) => Number(a?.decision)), by);
     return { results: decisions.answer(body.answers, by, body.holdSeconds) };
   });
   route("POST", "/decisions/answers/take-back", ({ body, by }) => {
     if (!Array.isArray(body.answers) || body.answers.length === 0) throw new CommandError("invalid_input", "answers must be a list with at least one decision and its revision");
+    seenDecisions(body.answers.map((a: { decision?: unknown }) => Number(a?.decision)), by);
     return { results: decisions.takeBack(body.answers, by) };
   });
-  route("POST", "/decisions/snooze", ({ body, by }) => ({ decisions: decisions.snooze(named(body), body, by) }));
-  route("POST", "/decisions/unsnooze", ({ body, by }) => ({ decisions: named(body).map((d) => decisions.unsnooze(d, by, "brought back")) }));
+  route("POST", "/decisions/snooze", (r) => {
+    if (r.body.forTask !== undefined) spaces.require(r.by, "tasks", Number(r.body.forTask));
+    return { decisions: decisions.snooze(named(r), r.body, r.by) };
+  });
+  route("POST", "/decisions/unsnooze", (r) => ({ decisions: named(r).map((d) => decisions.unsnooze(d, r.by, "brought back")) }));
   route("POST", "/decisions/:id/revise", (r) => ({ decision: decisions.revise(id(r), r.body, r.by) }));
-  route("GET", "/waits", (r) => lists.waitGroups({ person: person(r) }, paging(r)));
+  route("GET", "/waits", (r) => lists.waitGroups({ person: person(r), spaces: seen(r) }, paging(r)));
 
   // ---- rules
   const rule = (ruleId: number) => ({ rule: rules.get(ruleId), uses: rules.uses(ruleId).items });
-  route("GET", "/rules", (r) => lists.rules({ person: person(r), revoked: r.query.get("revoked") === "true" }, paging(r)));
+  route("GET", "/rules", (r) => lists.rules({ person: person(r), spaces: seen(r), revoked: r.query.get("revoked") === "true" }, paging(r)));
   route("GET", "/rules/:id", (r) => rule(id(r)));
   route("GET", "/rules/:id/uses", (r) => rules.uses(id(r), paging(r)));
   route("POST", "/rules/draft", ({ body, by }) => ({ draft: rules.draft(body, by) }));
@@ -249,11 +272,11 @@ export function createApi(options: ApiOptions): Server {
   );
 
   // ---- automations
-  route("GET", "/automations", (r) => automations.page({ person: person(r) }, paging(r)));
+  route("GET", "/automations", (r) => automations.page({ person: person(r), spaces: seen(r) }, paging(r)));
   route("POST", "/automations", ({ body, by }) => {
-    checkContext(body.context?.provider);
-    checkAgent(body.agent);
-    return automations.detail(automations.create(body, by).id);
+    const automation = automations.create(body, by);
+    checkAgent(automation.agent);
+    return automations.detail(automation.id);
   });
   route("GET", "/automations/:id", (r) => automations.detail(id(r)));
   route("GET", "/automations/:id/runs", (r) => automations.runs(id(r), paging(r)));
@@ -264,7 +287,7 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/automations/:id/:command", (r) => {
     const { command } = r.params;
     if (command === "remove") return automations.remove(id(r), r.by), { ok: true };
-    if (command === "update") automations.update(id(r), r.body, r.by);
+    if (command === "update") checkAgent(automations.update(id(r), r.body, r.by).agent);
     else if (command === "enable" || command === "disable") automations.setEnabled(id(r), command === "enable", r.by);
     else throw new CommandError("not_found", `unknown automation command "${command}"`);
     return automations.detail(id(r));
@@ -273,10 +296,11 @@ export function createApi(options: ApiOptions): Server {
   // ---- streams
   route("GET", "/events", (r) => {
     const taskId = number(r, "task");
+    if (taskId !== undefined) spaces.require(r.by, "tasks", taskId);
     const given = r.req.headers["last-event-id"] ?? r.query.get("after");
     if (!wantsStream(r.req)) {
       const after = Number(given ?? 0);
-      const events = engine.events({ after, taskId, limit: pageLimit(number(r, "limit"), 500, 2000) });
+      const events = engine.events({ after, taskId, spaces: seen(r), limit: pageLimit(number(r, "limit"), 500, 2000) });
       return { events, cursor: events.at(-1)?.id ?? after };
     }
     const stream = openStream(r);
@@ -290,8 +314,12 @@ export function createApi(options: ApiOptions): Server {
       pumping = true;
       try {
         while (stream.open()) {
-          const batch = engine.events({ after: cursor, taskId, limit: 200 });
-          if (!batch.length) break;
+          const last = engine.lastEventId();
+          const batch = engine.events({ after: cursor, taskId, spaces: seen(r), limit: 200 });
+          if (!batch.length) {
+            cursor = Math.max(cursor, last); // the rest is not for this reader, and need not be looked through again
+            break;
+          }
           for (const event of batch) stream.send(event, event.id);
           cursor = batch.at(-1)!.id;
           await stream.drained();
@@ -344,14 +372,13 @@ export function createApi(options: ApiOptions): Server {
   turn("end", ({ turnId, token, body }) => (engine.endWith(turnId, token, body.ending), { ok: true }));
   turn("checkpoint", ({ turnId, token, body }) => (engine.checkpoint(turnId, token, String(body.notes ?? "")), { ok: true }));
   turn("tasks", ({ turnId, token, body }) => {
-    const { goal, title, agent, model, context, writes, urgent } = (body.task ?? {}) as NewTask;
-    if (context) checkContext(context.provider);
+    const { goal, title, agent, model, space, docks, writes, urgent } = (body.task ?? {}) as NewTask;
     const own = engine.getTask(engine.authorizeTurn(turnId, token).taskId).agent;
     if (agent || model) checkAgent(agent ?? own, model);
     // Or an agent that is kept from the server's files would ask one that is not to read them.
     const { user } = options.agents[own] ?? {};
     if (user && options.agents[agent ?? own]!.user !== user) throw new CommandError("forbidden", `this agent runs as the user "${user}"; its child tasks need an agent that does so too`);
-    return answer(engine.createChildTask(turnId, token, { goal, title, agent, model, context, writes, urgent }).id);
+    return answer(engine.createChildTask(turnId, token, { goal, title, agent, model, space, docks, writes, urgent }).id);
   });
   turn("references", (r) => ({ reference: references.link(own(r).taskId, r.body.reference, own(r).by) }));
   turn("attachments", (r) => ({ attachment: attachments.add(own(r).taskId, readFile(r.body), own(r).by) }), 35_000_000);

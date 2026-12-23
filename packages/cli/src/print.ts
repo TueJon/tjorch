@@ -1,8 +1,8 @@
-import type { ContextRef, Decision, Entry, Task, Turn, Wait, Write } from "@tjorch/client";
+import type { Decision, Entry, Task, Turn, Wait, Write } from "@tjorch/client";
 import { describeActor } from "@tjorch/core";
 import { out } from "./context.js";
 
-export const describeContext = (c: ContextRef) => (c.provider === "directory" ? c.ref : `${c.provider}:${c.ref}`);
+
 export const describeWrites = (writes: Write[]) => writes.map((w) => `${w.directory}${w.worktree ? " (own worktree)" : ""}`).join(", ") || "nothing";
 
 export function describeState(task: Pick<Task, "state" | "urgent">, wait: Wait | null): string {

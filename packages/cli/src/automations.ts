@@ -1,8 +1,8 @@
 import type { AutomationRun } from "@tjorch/client";
-import { loadConfig } from "./config.js";
+
 import { client, inTurn, needCount, needId, needText, out, readOptions, UsageError } from "./context.js";
 import { PLACE_NAMES, PLACE_OPTIONS, readPlace } from "./place.js";
-import { describeContext, describeWrites } from "./print.js";
+import { describeWrites } from "./print.js";
 
 const describeRun = (r: AutomationRun) =>
   `  ${r.at}  ${r.outcome.padEnd(8)}${r.missedBefore ? `  ${r.missedBefore} missed before` : ""}${r.reported === null ? "" : `  ${r.reported} reported`}${r.tasks.map((t) => `  task ${t.id} (${t.state})`).join("")}${r.tasks.length ? `  ${r.cost.turns} turns, ${r.cost.tokens} tokens` : ""}${r.output ? `  ${r.output.split("\n")[0]}` : ""}`;
@@ -56,8 +56,7 @@ export async function automationCommand(command: string, args: string[]): Promis
         ...fields,
         goal: needText(positionals[0], "a goal"),
         schedule: needText(values.schedule, 'a --schedule such as "0 8 * * 1-5"'),
-        agent: values.agent ?? loadConfig().defaultAgent,
-        context: fields.context ?? { ref: process.cwd() },
+        writes: fields.writes ?? [{ directory: process.cwd() }],
       });
       out(`automation ${automation.id} created: ${automation.title} (${automation.schedule})`);
       return 0;
@@ -78,7 +77,7 @@ export async function automationCommand(command: string, args: string[]): Promis
       const { automation: a, runs, findings, questionsThisMonth } = await api.automation(id());
       out(`automation ${a.id}: ${a.title}`);
       out(`schedule:  ${a.schedule}${a.timezone ? ` (${a.timezone})` : " (server time)"}, ${a.enabled ? "on" : "off"}`);
-      out(`runs in:   ${describeContext(a.context)} with ${a.agent}, writes ${describeWrites(a.writes)}`);
+      out(`runs in:   the space ${a.space}${a.docks.length ? ` with the docks ${a.docks.join(", ")}` : ""}, with ${a.agent}, writes ${describeWrites(a.writes)}`);
       if (a.purpose) out(`purpose:   ${a.purpose}`);
       out(`probe:     ${a.probe ? a.probe.join(" ") : "none; every run starts an agent"}`);
       out(`may alone: ${a.scope ?? "nothing stated"}`);

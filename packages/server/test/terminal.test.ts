@@ -7,6 +7,7 @@ import { TjorchClient, type TerminalClientMessage, type TerminalServerMessage } 
 import { readEntries } from "@tjorch/core";
 import { EventEmitter } from "node:events";
 import WS from "ws";
+import { directoryDocks } from "../../core/test/docks.js";
 import { serve, Terminals, type Running } from "../src/index.js";
 
 
@@ -55,9 +56,9 @@ async function start() {
   const cli = join(home, "fake-cli");
   writeFileSync(cli, FAKE_CLI);
   chmodSync(cli, 0o755);
-  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, agents: { fake: { adapter: "claude", command: cli, terminalArgs: ["--fast"] } }, tickMs: 20, run: { killGraceMs: 200 }, log: () => {} });
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: directory }), agents: { fake: { adapter: "claude", command: cli, terminalArgs: ["--fast"] } }, tickMs: 20, run: { killGraceMs: 200 }, log: () => {} });
   const api = new TjorchClient({ url: server.url, token: server.operatorToken });
-  const { task } = await api.createTask({ goal: "fix it", agent: "fake", context: { ref: directory } });
+  const { task } = await api.createTask({ goal: "fix it", agent: "fake" });
   const engine = server.engine;
   await until(() => !!engine.currentSession(task.id)?.nativeId, "the session to be named");
   const session = engine.currentSession(task.id)!;

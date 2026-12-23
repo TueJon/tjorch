@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { TjorchClient, type EndTurn, type NewTask, type Page, type PageQuery } from "@tjorch/client";
 import { person, renderBrief, service } from "@tjorch/core";
+import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
 
 const jo = person("jo");
@@ -17,10 +18,11 @@ afterEach(async () => {
 /** A server that starts no agents; the tests play them through the engine. */
 async function start() {
   const home = mkdtempSync(join(tmpdir(), "tjorch-lists-"));
-  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, maxParallel: 0, agents: { a: { command: "true" } }, log: () => {} });
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: home }), maxParallel: 0, agents: { a: { command: "true" } }, log: () => {} });
   const { engine, automations } = server;
+  engine.spaces.update("jo", { revision: 1, members: ["jo", "kim"] }, jo);
   const api = new TjorchClient({ url: server.url, token: server.operatorToken });
-  const create = (goal: string, extra: Partial<NewTask> = {}) => engine.createTask({ goal, agent: "a", context: { ref: home }, writes: [], ...extra }, jo);
+  const create = (goal: string, extra: Partial<NewTask> = {}) => engine.createTask({ goal, agent: "a", writes: [], ...extra }, jo);
   /** One clean turn. */
   const turn = (id: number, ending: EndTurn) => {
     const c = engine.claim(id, { adapter: "generic", account: "a", cwd: home })!;
@@ -106,7 +108,7 @@ describe("lists", () => {
     engine.rules.setState(1, "revoke", jo);
     expect((await api.rules()).items.map((r) => r.id)).toEqual([2]);
     expect((await api.rules({ revoked: true })).items.map((r) => r.id)).toEqual([2, 1]);
-    const a = automations.create({ schedule: "0 0 1 1 *", goal: "look", agent: "a", context: { ref: home }, writes: [] }, jo);
+    const a = automations.create({ schedule: "0 0 1 1 *", goal: "look", agent: "a", writes: [] }, jo);
     await automations.run(a.id, jo);
     expect((await api.automations()).items).toMatchObject([{ id: a.id, lastRun: { outcome: "task" }, questionsThisMonth: 0 }]);
     expect((await api.automationRuns(a.id)).items).toHaveLength(1);
@@ -138,7 +140,7 @@ describe("commands", () => {
     const { api, create } = await start();
     const task = create("t");
     expect(Object.keys(await api.taskCommand(task.id, { command: "stop" }))).toEqual(["task", "wait", "decision"]);
-    expect(Object.keys(await api.createTask({ goal: "g", agent: "a", context: { ref: task.context.ref } }))).toEqual(["task", "wait", "decision"]);
+    expect(Object.keys(await api.createTask({ goal: "g", agent: "a" }))).toEqual(["task", "wait", "decision"]);
   });
 });
 
@@ -149,7 +151,7 @@ describe("search", () => {
     const mention = create("Something else\nmentions the Rechnungslauf only in passing");
     done(create("Old task").id, "the rechnungslauf was moved");
     turn(invoice.id, { kind: "ask", decision: { question: "Rechnungslauf einschalten?" } });
-    automations.create({ schedule: "0 0 1 1 *", goal: "watch", title: "Rechnungslauf nightly", agent: "a", context: { ref: home }, writes: [] }, jo);
+    automations.create({ schedule: "0 0 1 1 *", goal: "watch", title: "Rechnungslauf nightly", agent: "a", writes: [] }, jo);
     engine.rules.create({ title: "Rechnungslauf neu starten", for: {}, class: "restart", targets: ["billing"] }, jo);
     const hits = (await api.search("rechn", { finished: true })).items;
     expect(new Set(hits.map((h) => h.kind))).toEqual(new Set(["task", "decision", "automation", "rule"]));

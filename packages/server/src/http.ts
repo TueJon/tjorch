@@ -42,10 +42,10 @@ export class Router {
 
   constructor(private readonly engine: Engine, private readonly authentication: Authentication) {}
 
-  /** `:id` stands for a number, `:command` for a word. The first route that matches is taken. */
+  /** `:id` stands for a number, `:command` for a word, `:name` for the id of a space. The first route that matches is taken. */
   add(method: string, path: string, handler: Route["handler"], options: Pick<Route, "agent" | "external" | "maxBody"> = {}): void {
     const keys: string[] = [];
-    const pattern = new RegExp(`^${API_PREFIX}${path.replace(/:(\w+)/g, (_, key: string) => (keys.push(key), key === "command" ? "([a-z-]+)" : "(\\d+)"))}$`);
+    const pattern = new RegExp(`^${API_PREFIX}${path.replace(/:(\w+)/g, (_, key: string) => (keys.push(key), ({ command: "([a-z-]+)", name: "([a-z0-9_-]+)" })[key] ?? "(\\d+)"))}$`);
     this.routes.push({ method, pattern, keys, handler, ...options });
   }
 
@@ -56,6 +56,7 @@ export class Router {
       const { route, match } = found;
       const identity = route.agent ? null : await this.authentication.identify(req);
       if (!route.agent && !identity) throw new CommandError("unauthorized", "the server does not know who you are; present the operator token or log in");
+      if (identity?.kind === "person") this.engine.spaces.own(identity.id); // everybody has a space of their own from the first login
       const write = req.method !== "GET";
       const body = write ? await readJson(req, route.maxBody ?? 1_000_000) : {};
       const key = req.headers["idempotency-key"];

@@ -7,6 +7,8 @@ export { Lists, pageLimit, type PageRequest, type TaskFilter } from "./lists.js"
 export { References } from "./references.js";
 export { Decisions } from "./decisions.js";
 export { Rules } from "./rules.js";
+export { Spaces } from "./spaces.js";
+export type { DockRequest, Docks } from "./docks.js";
 export { Engine, type BriefData, type ClaimedTurn, type EngineOptions, type TurnOutcome } from "./engine.js";
 export { PROTOCOL, renderBrief, describeTurn } from "./brief.js";
 export { describeCheck, describeWait, waitKey, checkKey, canonical } from "./waits.js";
@@ -17,9 +19,9 @@ export { MARKER, endMarked, insistEnded, newMarker, signalMarked, supervise, typ
 export { insist, within } from "./patience.js";
 export { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 export { OutputHub, Recorder, readEntries, turnOutputFile } from "./output.js";
-export { Checkouts, canonicalDirectory, directoryContext, startDirectory } from "./checkouts.js";
+export { Checkouts, canonicalDirectory, startDirectory } from "./checkouts.js";
 export { Checks, type CheckResult, type ChecksOptions } from "./checks.js";
-export type { Argv, CheckProvider, CommandRequest, ContextProvider } from "@tjorch/plugin-api";
+export type { Argv, CheckProvider } from "@tjorch/plugin-api";
 export { Accounts, type AccountConfig, type Refusal } from "./accounts.js";
 export { Dispatcher, type DispatcherOptions } from "./dispatcher.js";
 export { gitCommitCheck } from "./git-check.js";

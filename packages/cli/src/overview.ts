@@ -3,7 +3,7 @@ import type { Actor } from "@tjorch/client";
 import { describeActor } from "@tjorch/core";
 import { AGENT_ONLY, client, inTurn, needText, out, UsageError } from "./context.js";
 
-export const OVERVIEW = ["waits", "contexts", "status", "events", "pause", "unpause", "search", "references"];
+export const OVERVIEW = ["waits", "docks", "status", "events", "pause", "unpause", "search", "references"];
 
 /** Commands of one word: what is going on, all in all. */
 export async function overviewCommand(command: string, args: string[]): Promise<number> {
@@ -18,11 +18,8 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       for (const w of items) out(`task${w.tasks.length > 1 ? "s" : ""} ${w.tasks.join(", ")}: ${w.sentence} (since ${w.since})`);
       return 0;
     }
-    case "contexts": {
-      const { contexts, errors } = await api.contexts();
-      for (const c of contexts) out(`${c.provider.padEnd(10)}  ${c.ref.padEnd(24)}  ${c.title}`);
-      for (const e of errors) out(`${e.provider}: cannot list — ${e.error}`);
-      if (!contexts.length && !errors.length) out('no contexts listed; any existing directory works (add `directories = ["/path"]` to config.toml to list some)');
+    case "docks": {
+      for (const d of (await api.docks()).docks) out(`${d.id.padEnd(16)}  ${d.title.padEnd(24)}  ${d.directory}${d.attachable ? "" : "  (cannot be attached to others)"}`);
       return 0;
     }
     case "status": {
@@ -31,7 +28,7 @@ export async function overviewCommand(command: string, args: string[]): Promise<
       if (s.pause) out(`PAUSED by ${describeActor(s.pause.by)} since ${s.pause.at}: ${s.pause.reason}`);
       for (const a of s.accounts) out(`account:   ${a.name}: ${a.running}${a.parallel === null ? "" : ` of ${a.parallel}`} turns running${a.quotas.map((q) => `, ${Math.round(q.used * 100)} % of ${q.window} used${q.resetAt ? ` until ${q.resetAt}` : ""}`).join("")}${a.reserve ? `, ${Math.round(a.reserve * 100)} % kept for you` : ""}`);
       out(`agents:    ${s.agents.map((a) => `${a.name} (${a.adapter}${a.takeOver ? ", terminal" : ""})`).join(", ") || "(none)"}`);
-      out(`contexts:  ${s.contexts.join(", ")}`);
+      out(`agentdock: ${s.agentdock}`);
       out(`checks:    ${s.checks.join(", ") || "(none)"}`);
       out(`plugins:   ${s.plugins.join(", ") || "(none)"}`);
       return 0;

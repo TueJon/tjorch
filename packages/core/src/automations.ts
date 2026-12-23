@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { assertTimeZone, isDue, parseCron } from "./cron.js";
 import { TJORCH } from "./actors.js";
-import { normalizePlace, type Engine } from "./engine.js";
+import { normalizeWrites } from "./checkouts.js";
+import type { Engine } from "./engine.js";
 import { Findings, parseReports, type Report } from "./findings.js";
-import { page, type PageRequest } from "./lists.js";
+import { inSpaces, page, type PageRequest } from "./lists.js";
 import { rowToAutomation, rowToTask, type Row } from "./rows.js";
 import { CommandError, type Actor, type Automation, type AutomationOutcome, type AutomationRun, type AutomationSummary, type Finding, type NewAutomation, type Page } from "./types.js";
 
@@ -48,18 +49,19 @@ export class Automations {
       const owner = id === null ? by.id : this.get(id).person;
       if (owner !== by.id && by.id !== this.engine.operator) throw new CommandError("forbidden", `automation ${id} works for ${owner}, who alone can change it, or the operator`);
       const result = command();
-      this.engine.emit(null, null, by, "automation.changed", { automationId: id ?? (result as Automation).id, change: what });
+      const changed = id ?? (result as Automation).id;
+      this.engine.emit(null, null, by, "automation.changed", { automationId: changed, space: this.spaceOf(changed), change: what });
       return result;
     });
   }
 
   create(input: NewAutomation, by: Actor): Automation {
     return this.change(null, by, "created", () => {
-      const a = this.validate(input);
+      const a = this.validate(input, by);
       const res = this.engine.run(
-        `insert into automations (title, schedule, timezone, goal, agent, context, writes, probe, purpose, scope, questions_per_month, remind_after_hours, catch_up_minutes, project, person, created_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        a.title, a.schedule, a.timezone, a.goal, a.agent, JSON.stringify(a.context), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.remindAfterHours, a.catchUpMinutes, a.project, a.person || by.id, this.engine.stamp(),
+        `insert into automations (title, schedule, timezone, goal, agent, space_id, docks, writes, probe, purpose, scope, questions_per_month, remind_after_hours, catch_up_minutes, project, person, created_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        a.title, a.schedule, a.timezone, a.goal, a.agent, a.space, JSON.stringify(a.docks), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.remindAfterHours, a.catchUpMinutes, a.project, a.person, this.engine.stamp(),
       );
       return this.get(Number(res.lastInsertRowid));
     });
@@ -71,16 +73,16 @@ export class Automations {
       const current = this.get(id);
       if (patch.revision !== current.revision) throw new CommandError("conflict", `automation ${id} was changed meanwhile (it is at revision ${current.revision}); load it again`);
       // Fields the patch does not name keep their value, the time zone included.
-      const a = this.validate({ ...current, ...Object.fromEntries(Object.entries(patch).filter(([key, value]) => key !== "revision" && value !== undefined)) });
+      const a = this.validate({ ...current, ...Object.fromEntries(Object.entries(patch).filter(([key, value]) => key !== "revision" && value !== undefined)) }, by);
       this.engine.run(
-        "update automations set title = ?, schedule = ?, timezone = ?, goal = ?, agent = ?, context = ?, writes = ?, probe = ?, purpose = ?, scope = ?, questions_per_month = ?, remind_after_hours = ?, catch_up_minutes = ?, project = ?, person = ?, revision = revision + 1 where id = ?",
-        a.title, a.schedule, a.timezone, a.goal, a.agent, JSON.stringify(a.context), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.remindAfterHours, a.catchUpMinutes, a.project, a.person, id,
+        "update automations set title = ?, schedule = ?, timezone = ?, goal = ?, agent = ?, space_id = ?, docks = ?, writes = ?, probe = ?, purpose = ?, scope = ?, questions_per_month = ?, remind_after_hours = ?, catch_up_minutes = ?, project = ?, person = ?, revision = revision + 1 where id = ?",
+        a.title, a.schedule, a.timezone, a.goal, a.agent, a.space, JSON.stringify(a.docks), JSON.stringify(a.writes), a.probe ? JSON.stringify(a.probe) : null, a.purpose, a.scope, a.questionsPerMonth, a.remindAfterHours, a.catchUpMinutes, a.project, a.person, id,
       );
       return this.get(id);
     });
   }
 
-  private validate(input: NewAutomation) {
+  private validate(input: NewAutomation, by: Actor) {
     const fail = (message: string): never => {
       throw new CommandError("invalid_input", message);
     };
@@ -91,7 +93,8 @@ export class Automations {
       fail((err as Error).message);
     }
     if (!input.goal?.trim()) fail("goal must not be empty");
-    if (!input.agent?.trim()) fail("agent must not be empty");
+    const space = this.engine.spaceFor(input.space, by);
+    this.engine.spaces.reach(space, input.docks);
     if (input.probe != null && (!Array.isArray(input.probe) || input.probe.length === 0 || input.probe.some((part) => typeof part !== "string" || !part))) {
       fail('probe must be a program and its arguments, e.g. ["./check.sh", "--quick"]');
     }
@@ -103,8 +106,10 @@ export class Automations {
       schedule: input.schedule.trim(),
       timezone: text(input.timezone),
       goal: input.goal,
-      agent: input.agent,
-      ...normalizePlace(input), // a directory that does not exist is refused now, not at three in the morning
+      agent: this.engine.agentFor(space, input).agent,
+      space: space.id,
+      docks: input.docks ?? [],
+      writes: normalizeWrites(input.writes, this.engine.spaces.directoryOf(space.dock)), // a directory that does not exist is refused now, not at three in the morning
       probe: input.probe ?? null,
       purpose: text(input.purpose),
       scope: text(input.scope),
@@ -112,8 +117,13 @@ export class Automations {
       remindAfterHours: input.remindAfterHours ?? 168,
       catchUpMinutes: input.catchUpMinutes ?? 60,
       project: text(input.project),
-      person: input.person?.trim() ?? "",
+      person: this.engine.spaces.member(space, input.person?.trim() || by.id),
     };
+  }
+
+  /** The space of an automation, or null when it is gone. */
+  spaceOf(id: number): string | null {
+    return (this.engine.one("select space_id from automations where id = ?", id)?.space_id as string | undefined) ?? null;
   }
 
   get(id: number): Automation {
@@ -155,12 +165,12 @@ export class Automations {
   }
 
   /** Automations as clients list them, each with its last run. */
-  page(filter: { person?: string }, request: PageRequest): Page<AutomationSummary> {
+  page(filter: { person?: string; spaces?: string[] }, request: PageRequest): Page<AutomationSummary> {
     return page(
       this.engine,
       {
         select: "select * from automations",
-        where: [filter.person !== undefined && ["person = ?", filter.person]],
+        where: [filter.person !== undefined && ["person = ?", filter.person], inSpaces("space_id", filter.spaces)],
         order: ["id"],
         row: (r) => ({ ...rowToAutomation(r), lastRun: this.runs(r.id as number, { limit: 1 }).items[0] ?? null, questionsThisMonth: this.engine.decisions.askedThisMonth(r.id as number) }),
       },
@@ -259,7 +269,7 @@ export class Automations {
   private missed(a: Automation, runId: number, slot: string): void {
     this.engine.tx(() => {
       this.engine.run("update automation_runs set outcome = 'missed', output = 'the server was not running' where id = ?", runId);
-      this.engine.emit(null, null, TJORCH, "automation.missed", { automationId: a.id, slot });
+      this.engine.emit(null, null, TJORCH, "automation.missed", { automationId: a.id, space: a.space, slot });
     });
   }
 
@@ -299,11 +309,11 @@ export class Automations {
     return this.finish(a, runId, by, "quiet", { reports });
   }
 
-  /** Runs the probe without a shell, in the context when that is a directory. Never rejects. */
+  /** Runs the probe without a shell, in the entry dock. Never rejects. */
   private probe(a: Automation): Promise<{ stdout: string; error: string | null }> {
     return new Promise((resolve) => {
       const [command, ...args] = a.probe!;
-      execFile(command!, args, { cwd: a.context.provider === "directory" ? a.context.ref : undefined, timeout: (this.options.probeTimeoutSeconds ?? 300) * 1000, maxBuffer: 4_000_000 }, (err, stdout, stderr) => {
+      execFile(command!, args, { cwd: this.engine.docks.find(this.engine.spaces.get(a.space).dock)?.directory, timeout: (this.options.probeTimeoutSeconds ?? 300) * 1000, maxBuffer: 4_000_000 }, (err, stdout, stderr) => {
         if (!err) return resolve({ stdout, error: null });
         const said = stderr.trim() || stdout.trim() || "the probe printed nothing";
         resolve({ stdout, error: typeof err.code === "number" ? `exit code ${err.code}: ${said}` : err.killed ? "the probe was stopped: it ran too long or printed too much" : err.message });
@@ -316,7 +326,7 @@ export class Automations {
     const { engine } = this;
     return engine.tx(() => {
       let output = r.output ?? null;
-      const create = (title: string, goal: string) => engine.createTask({ title, goal, agent: a.agent, context: a.context, writes: a.writes, automationId: a.id, runId, project: a.project, person: a.person }, by).id;
+      const create = (title: string, goal: string) => engine.createTask({ title, goal, agent: a.agent, space: a.space, docks: a.docks, writes: a.writes, automationId: a.id, runId, project: a.project, person: a.person }, by).id;
       try {
         if (outcome === "task") create(a.title, a.goal);
         if (r.reports) {
@@ -335,11 +345,11 @@ export class Automations {
       if (outcome === "error" && previous?.outcome === "error" && a.error === null) {
         // Once is a hiccup and stays in the history. Twice in a row is a broken automation, and a person hears of it.
         engine.run("update automations set error = ? where id = ?", JSON.stringify({ since: engine.stamp(), text: output ?? "" }), a.id);
-        engine.emit(null, null, TJORCH, "automation.error", { automationId: a.id, title: a.title, text: output ?? "" });
+        engine.emit(null, null, TJORCH, "automation.error", { automationId: a.id, space: a.space, title: a.title, text: output ?? "" });
       } else if (outcome !== "error" && outcome !== "skipped" && a.error !== null) {
         engine.run("update automations set error = null where id = ?", a.id);
       }
-      engine.emit(null, null, by, "automation.run", { automationId: a.id, runId, outcome });
+      engine.emit(null, null, by, "automation.run", { automationId: a.id, space: a.space, runId, outcome });
       return this.getRun(runId);
     });
   }

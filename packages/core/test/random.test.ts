@@ -9,7 +9,7 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ContextProvider } from "@tjorch/plugin-api";
+import { directoryDocks } from "./docks.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   Accounts, Automations, Checkouts, Checks, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, service, settle,
@@ -90,7 +90,7 @@ class World {
   checks!: Checks;
   automations!: Automations;
   agents: Agent[] = [];
-  /** What the outside world has not answered yet: context providers, checks, the plugin that chooses accounts. */
+  /** What the outside world has not answered yet: agentdock, checks, the plugin that chooses accounts. */
   open: Array<{ what: string; answer: (well: boolean) => void }> = [];
   chaos = 0.002;
   questions = 0;
@@ -117,7 +117,11 @@ class World {
 
   async start(): Promise<void> {
     const { r } = this;
-    const engine = (this.engine = new MortalEngine(this.db, { operator: "ann", holdSeconds: 8, waitHours: 12, personWaitHours: 72, neverByRule: ["deploy"] }, () => this.chaos > 0 && r.chance(this.chaos)));
+    let begun = false; // a server that cannot even begin does not start
+    const docks = directoryDocks({ open: () => new Promise((resolve, reject) => this.open.push({ what: "dock", answer: (well) => (well || r.chance(0.7) ? resolve({ directory: null }) : reject(new Error("no such dock"))) })) });
+    const engine = (this.engine = new MortalEngine(this.db, { docks, operator: "ann", holdSeconds: 8, waitHours: 12, personWaitHours: 72, neverByRule: ["deploy"] }, () => begun && this.chaos > 0 && r.chance(this.chaos)));
+    engine.spaces.begin(this.root);
+    begun = true;
     engine.onEvent((e) => this.heard(e));
     const accounts = new Accounts(engine, { fake: { parallel: 2 } });
     if (r.chance(0.5)) {
@@ -143,16 +147,9 @@ class World {
         ),
     });
     this.automations = new Automations(engine);
-    const contexts: ContextProvider[] = [
-      {
-        id: "test",
-        list: async () => [],
-        open: () => new Promise((resolve, reject) => this.open.push({ what: "context", answer: (well) => (well || r.chance(0.7) ? resolve({ directory: null }) : reject(new Error("no such context"))) })),
-        command: async (_cwd, request) => ({ command: request.command, args: [], cwd: "/", env: {} }),
-      },
-    ];
+
     this.dispatcher = new Dispatcher(engine, {
-      agents: { fake: { command: "fake" }, other: { command: "other" } }, contexts, accounts, checkouts: new Checkouts(join(this.root, "worktrees")), dataDir: this.root, url: "http://x", maxParallel: 3, tickMs: 2e9,
+      agents: { fake: { command: "fake" }, other: { command: "other" } }, accounts, checkouts: new Checkouts(join(this.root, "worktrees")), dataDir: this.root, url: "http://x", maxParallel: 3, tickMs: 2e9,
       onTick: () => (this.checks.poll(), this.automations.runDue()),
       runTurn: (_engine, claim, launch) => this.launch(engine, claim, launch.stdin ?? ""),
       endProcesses: async (markers) => {
@@ -303,7 +300,7 @@ class World {
     const steps: Array<[weight: number, what: () => unknown]> = [
       [ // as many tasks as get done
         this.ids("select id from tasks where finished_at is null").length < 12 ? 8 : 0,
-        () => this.tryTo("create", () => engine.createTask({ goal: "g", agent: r.pick(["fake", "fake", "other"]), context: { provider: "test", ref: "x" }, writes: r.chance(0.2) ? [] : [...new Set([r.pick(this.dirs), ...(r.chance(0.2) ? [r.pick(this.dirs)] : [])])].map((directory) => ({ directory })), project: r.pick(["p", "q", undefined]), urgent: r.chance(0.1), ...(r.chance(0.2) ? { budget: { turns: r.int(1, 4) } } : {}) }, r.pick([PEOPLE.jo, PEOPLE.jo, PEOPLE.kim]))),
+        () => this.tryTo("create", () => engine.createTask({ goal: "g", agent: r.pick(["fake", "fake", "other"]), writes: r.chance(0.2) ? [] : [...new Set([r.pick(this.dirs), ...(r.chance(0.2) ? [r.pick(this.dirs)] : [])])].map((directory) => ({ directory })), project: r.pick(["p", "q", undefined]), urgent: r.chance(0.1), ...(r.chance(0.2) ? { budget: { turns: r.int(1, 4) } } : {}) }, r.pick([PEOPLE.jo, PEOPLE.jo, PEOPLE.kim]))),
       ],
       [14, () => vi.advanceTimersByTimeAsync(r.pick([1, 5, 20, 20, 60, 600, 3600, 3600 * 9]) * SECOND)],
       [20, () => this.dispatcher.tick()],
@@ -495,7 +492,7 @@ describe("whatever happens, in whatever order", () => {
     try {
       await world.start();
       world.crons.forEach((schedule, i) => {
-        for (let made = false; !made; ) made = !!world.tryTo("new automation", () => world.automations.create({ schedule, timezone: "Europe/Vienna", goal: "look", agent: "fake", context: { provider: "test", ref: "x" }, writes: i ? [] : [{ directory: world.dirs[3]! }] }, PEOPLE.jo));
+        for (let made = false; !made; ) made = !!world.tryTo("new automation", () => world.automations.create({ schedule, timezone: "Europe/Vienna", goal: "look", agent: "fake", writes: i ? [] : [{ directory: world.dirs[3]! }] }, PEOPLE.jo));
       });
       for (let i = 0; i < STEPS; i++) {
         await world.step();

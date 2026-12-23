@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { directoryDocks, spaceAt } from "./docks.js";
 import { Automations, cronMatches, Engine, fieldsOf, isDue, openDb, parseCron, parseReports, renderBrief, type EndTurn, type TaskEvent } from "../src/index.js";
 import { jo, kim } from "./helpers.js";
 
@@ -44,7 +45,7 @@ describe("cron", () => {
 function setup() {
   let now = new Date("2026-03-02T07:59:05");
   const dir = mkdtempSync(join(tmpdir(), "tjorch-auto-"));
-  const engine = new Engine(openDb(":memory:"), { holdSeconds: 0, now: () => now });
+  const engine = new Engine(openDb(":memory:"), { docks: directoryDocks(), holdSeconds: 0, now: () => now });
   const automations = new Automations(engine, { now: () => now, probeTimeoutSeconds: 5, tasksPerRun: 3 });
   automations.runDue(); // the server has been running
   const events: TaskEvent[] = [];
@@ -56,7 +57,7 @@ function setup() {
     chmodSync(file, 0o755);
     return [file];
   };
-  const daily = { schedule: "0 8 * * *", goal: "Check the nightly build", agent: "fake", context: { ref: dir } };
+  const daily = { schedule: "0 8 * * *", goal: "Check the nightly build", agent: "fake", space: spaceAt(engine, dir) };
   /** Lets the task run one turn that ends with `ending`. */
   const turn = (taskId: number, ending: EndTurn) => {
     const claim = engine.claim(taskId, { adapter: "fake", account: "acc", cwd: dir })!;
@@ -108,7 +109,7 @@ describe("automations", () => {
     expect(create({ timezone: "Europe/Vienne" })).toThrow(/is not a time zone/);
     expect(create({ probe: [] })).toThrow(/probe must be a program/);
     expect(create({ probe: "check.sh" })).toThrow(/probe must be a program/);
-    expect(create({ context: { ref: "/does/not/exist" } })).toThrow(/not an existing directory/);
+    expect(create({ writes: [{ directory: "/does/not/exist" }] })).toThrow(/not an existing directory/);
     expect(create({ questionsPerMonth: -1 })).toThrow(/questionsPerMonth/);
     expect(create({ remindAfterHours: -1 })).toThrow(/remindAfterHours/);
   });
@@ -215,7 +216,7 @@ describe("findings of a probe", () => {
   });
 
   it("get one task per new key, with what the probe said; a known key starts nothing while its task is at work", async () => {
-    const { automations, report, hours, finding, a } = probing();
+    const { automations, report, hours, finding, a, dir } = probing();
     report("site-a", "site-b");
     const [one, two] = await hours(1);
     expect(one).toMatchObject({ title: "site-a failed", automationId: a.id });
@@ -312,11 +313,11 @@ describe("findings of a probe", () => {
   });
 
   it("keep their state when a look fails: only a complete one says that something is gone", async () => {
-    const { automations, report, hours, finding, a } = probing();
+    const { automations, report, hours, finding, a, dir } = probing();
     report("site-a");
     await hours(1);
     for (const broken of ["not json", '{"title":"no key"}', '{"key":"k"}', '{"key":"k","title":"t"}\n{"key":"k","title":"t"}', "[1]"]) {
-      writeFileSync(join(a.context.ref, "findings"), broken);
+      writeFileSync(join(dir, "findings"), broken);
       await hours(1);
       expect(automations.runs(a.id, { limit: 1 }).items[0]).toMatchObject({ outcome: "error", output: expect.stringMatching(/^line [12] of the probe's output is not a finding/) });
     }
@@ -420,7 +421,7 @@ describe("automation runs", () => {
     const { engine, automations, daily, turn } = setup();
     const a = automations.create(daily, jo);
     const [task] = (await automations.run(a.id, jo)).tasks;
-    const claim = engine.claim(task!.id, { adapter: "fake", account: "acc", cwd: daily.context.ref })!;
+    const claim = engine.claim(task!.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
     const child = engine.createChildTask(claim.turn.id, claim.token, { goal: "bisect" });
     engine.endWith(claim.turn.id, claim.token, { notes: "n", kind: "wait", reason: "bisect", forChildren: true });
     engine.endTurn(claim.turn.id, { exit: "ok", usage: { inputTokens: 5000, cachedTokens: 4000, outputTokens: 200, contextTokens: 5200 } });
@@ -432,7 +433,7 @@ describe("automation runs", () => {
   it("do not stop the others, or the caller, when one automation's directory is gone", async () => {
     const { engine, automations, daily, after } = setup();
     const gone = mkdtempSync(join(tmpdir(), "tjorch-gone-"));
-    const broken = automations.create({ ...daily, schedule: "* * * * *", context: { ref: gone } }, jo);
+    const broken = automations.create({ ...daily, schedule: "* * * * *", space: spaceAt(engine, gone) }, jo);
     automations.create({ ...daily, schedule: "* * * * *" }, jo);
     rmSync(gone, { recursive: true });
     await after(1);
@@ -446,7 +447,7 @@ describe("automation runs", () => {
     const { engine, automations, daily } = setup();
     const a = automations.create({ ...daily, scope: "Restart the build once. Read anything.", project: "shop" }, jo);
     const [task] = (await automations.run(a.id, jo)).tasks;
-    const claim = engine.claim(task!.id, { adapter: "fake", account: "acc", cwd: daily.context.ref })!;
+    const claim = engine.claim(task!.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
     expect(renderBrief(engine.briefData(claim.turn.id))).toContain("## What you may do without asking\nRestart the build once. Read anything.\nAsk before anything beyond that.");
     expect(engine.createChildTask(claim.turn.id, claim.token, { goal: "part" })).toMatchObject({ automationId: a.id, project: "shop" });
   });
@@ -460,7 +461,7 @@ describe("questions of an automation", () => {
     const a = automations.create({ ...daily, questionsPerMonth: 1 }, jo);
     // One run splits its work into four tasks, and each of them has a question.
     const run = await automations.run(a.id, jo);
-    const parent = engine.claim(run.tasks[0]!.id, { adapter: "fake", account: "acc", cwd: daily.context.ref })!;
+    const parent = engine.claim(run.tasks[0]!.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
     const parts = [1, 2, 3, 4].map((n) => engine.createChildTask(parent.turn.id, parent.token, { goal: `part ${n}`, writes: [] }));
     engine.endWith(parent.turn.id, parent.token, { notes: "n", kind: "wait", reason: "the parts", forChildren: true });
     engine.endTurn(parent.turn.id, { exit: "ok" });

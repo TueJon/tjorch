@@ -1,0 +1,200 @@
+import type { Docks } from "./docks.js";
+import type { Engine } from "./engine.js";
+import { rowToSpace } from "./rows.js";
+import { blank } from "./store.js";
+import { CommandError, type Actor, type NewSpace, type Space, type SpaceDock, type SpacePatch, type Task } from "./types.js";
+
+const ID = /^[a-z][a-z0-9_-]{0,31}$/;
+
+const ofTask = (table: string) => `select t.space_id from ${table} x join tasks t on t.id = x.task_id where x.id = ?`;
+/** The space of every kind of record that has a number. */
+const SPACE_OF = {
+  tasks: "select space_id from tasks where id = ?",
+  automations: "select space_id from automations where id = ?",
+  rules: "select space_id from rules where id = ?",
+  turns: ofTask("turns"),
+  sessions: ofTask("sessions"),
+  messages: ofTask("messages"),
+  attachments: ofTask("attachments"),
+  decisions: ofTask("decisions"),
+};
+
+/**
+ * Where tasks live, who sees them, and which docks they may reach. This is a rule of the server and
+ * no file permission: agents that run as one OS user can read whatever that user can.
+ */
+export class Spaces {
+  constructor(private readonly engine: Engine, private readonly docks: Docks) {}
+
+  /**
+   * Called when a server starts: `dock` is the one new spaces begin with. The operator gets a space
+   * of their own, and so does what is from the time before there were spaces.
+   */
+  begin(dock: string): void {
+    const { engine } = this;
+    engine.tx(() => {
+      engine.run("insert into meta (key, value) values ('dock', ?) on conflict (key) do update set value = excluded.value", dock);
+      const { id } = this.own(engine.operator);
+      engine.run("update tasks set dock = ? where dock = ''", dock);
+      for (const table of ["tasks", "automations", "rules"]) engine.run(`update ${table} set space_id = ? where space_id is null`, id);
+    });
+  }
+
+  get(id: string): Space {
+    const row = this.engine.one("select * from spaces where id = ?", id);
+    if (!row) throw new CommandError("not_found", `there is no space "${id}"`);
+    return this.toSpace(row);
+  }
+
+  private toSpace(row: Record<string, unknown>): Space {
+    return rowToSpace(row, this.engine.all("select person from space_members where space_id = ? order by person", row.id as string).map((r) => r.person as string));
+  }
+
+  /** The spaces an actor sees: people those they are members of, programs all. */
+  list(by: Actor): Space[] {
+    const rows = by.kind === "person" ? this.engine.all("select s.* from spaces s join space_members m on m.space_id = s.id where m.person = ? order by s.owner is null, s.id", by.id) : this.engine.all("select * from spaces order by id");
+    return rows.map((r) => this.toSpace(r));
+  }
+
+  sees(by: Actor, id: string): boolean {
+    return by.kind !== "person" || !!this.engine.one("select 1 from space_members where space_id = ? and person = ?", id, by.id);
+  }
+
+  /** The space, for somebody who sees it. To everybody else it does not exist. */
+  seenBy(by: Actor, id: string): Space {
+    if (!this.sees(by, id)) throw new CommandError("not_found", `there is no space "${id}"`);
+    return this.get(id);
+  }
+
+  /** Refuses an actor a record of a space they do not see, in the words for one that does not exist. */
+  require(by: Actor, kind: keyof typeof SPACE_OF, id: number): void {
+    const space = this.engine.one(SPACE_OF[kind], id)?.space_id as string | undefined;
+    if (space === undefined || !this.sees(by, space)) throw new CommandError("not_found", `${kind.slice(0, -1)} ${id} does not exist`);
+  }
+
+  /** A person's own space. Whoever has none gets one, with the dock new spaces begin with. */
+  own(person: string): Space {
+    const { engine } = this;
+    const row = engine.one("select * from spaces where owner = ?", person);
+    if (row) return this.toSpace(row);
+    return engine.tx(() => {
+      const dock = engine.one("select value from meta where key = 'dock'")?.value as string | undefined;
+      if (dock === undefined) throw new CommandError("invalid_state", "there is no dock yet that a space could begin with");
+      return this.insert({ id: this.freeId(person), title: person, dock }, person, [person], { kind: "person", id: person });
+    });
+  }
+
+  /**
+   * A new space. Which docks people reach is up to the operator: anybody else can only use those a
+   * space of theirs reaches already, or making a space would be a way to every dock there is.
+   */
+  create(input: NewSpace, by: Actor): Space {
+    if (by.kind !== "person") throw new CommandError("forbidden", "only a person can make a space");
+    if (blank(input.title)) throw new CommandError("invalid_input", "a space needs a title");
+    if (!blank(input.id) && !ID.test(input.id)) throw new CommandError("invalid_input", `"${input.id}" cannot be the id of a space: up to 32 small letters, digits, - and _, beginning with a letter`);
+    return this.engine.tx(() => {
+      if (!blank(input.id) && this.engine.one("select 1 from spaces where id = ?", input.id)) throw new CommandError("conflict", `there is a space "${input.id}" already`);
+      return this.insert({ ...input, id: input.id || this.freeId(input.title) }, null, [by.id, ...(input.members ?? [])], by);
+    });
+  }
+
+  /** Changes a space; what the patch does not name stays. Tasks keep the entry dock they were created with. */
+  update(id: string, patch: SpacePatch, by: Actor): Space {
+    if (by.kind !== "person") throw new CommandError("forbidden", "only a person can change a space");
+    return this.engine.tx(() => {
+      const current = this.seenBy(by, id);
+      if (patch.revision !== current.revision) throw new CommandError("conflict", `the space "${id}" was changed meanwhile (it is at revision ${current.revision}); load it again`);
+      const s = this.validate({ ...current, ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) }, by, current);
+      if (current.owner !== null && !s.members.includes(current.owner)) throw new CommandError("invalid_input", `this is ${current.owner}'s own space; they stay a member`);
+      if (!s.members.length) throw new CommandError("invalid_input", "a space needs at least one member, or nobody sees what is in it");
+      const working = this.engine.one(`select person from (select person from tasks where space_id = ? and finished_at is null union select d.person from decisions d join tasks t on t.id = d.task_id where t.space_id = ? and d.closed_at is null union select person from automations where space_id = ? and enabled = 1) where person not in (${s.members.map(() => "?").join(", ")})`, id, id, id, ...s.members);
+      if (working) throw new CommandError("invalid_state", `unfinished tasks, open questions or automations here are ${working.person}'s; end them or hand them over first`);
+      this.engine.run("update spaces set title = ?, dock = ?, docks = ?, agent = ?, model = ?, language = ?, revision = revision + 1 where id = ?", s.title, s.dock, JSON.stringify(s.docks), s.agent, s.model, s.language, id);
+      this.setMembers(id, s.members);
+      this.engine.emit(null, null, by, "space.changed", { space: id, change: "updated" });
+      return this.get(id);
+    });
+  }
+
+  private insert(input: NewSpace & { id: string }, owner: string | null, members: string[], by: Actor): Space {
+    const { engine } = this;
+    const s = this.validate({ ...input, members }, by, null, owner !== null);
+    engine.run("insert into spaces (id, title, owner, dock, docks, agent, model, language, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)", input.id, s.title, owner, s.dock, JSON.stringify(s.docks), s.agent, s.model, s.language, engine.stamp());
+    this.setMembers(input.id, s.members);
+    engine.emit(null, null, by, "space.changed", { space: input.id, change: "created" });
+    return this.get(input.id);
+  }
+
+  private setMembers(id: string, members: string[]): void {
+    this.engine.run("delete from space_members where space_id = ?", id);
+    for (const person of members) this.engine.run("insert into space_members (space_id, person) values (?, ?)", id, person);
+  }
+
+  private validate(input: Omit<NewSpace, "id">, by: Actor, before: Space | null, given = false): Omit<Space, "id" | "owner" | "revision" | "createdAt"> {
+    const fail = (message: string): never => {
+      throw new CommandError("invalid_input", message);
+    };
+    const text = (value: string | null | undefined) => value?.trim() || null;
+    if (blank(input.title)) fail("a space needs a title");
+    const docks = (input.docks ?? []).map(({ id, attach = "always" }): SpaceDock => ({ id, attach }));
+    const had = before ? [before.dock, ...before.docks.map((d) => d.id)] : [];
+    const reached = given || by.id === this.engine.operator ? null : this.list(by).flatMap((s) => [s.dock, ...s.docks.map((d) => d.id)]);
+    for (const [i, id] of [input.dock, ...docks.map((d) => d.id)].entries()) {
+      if (had.includes(id)) continue; // what is there already may be gone from the machine; that must not keep the rest from being changed
+      const dock = this.docks.find(id);
+      if (!dock) return fail(`there is no dock "${id}" here; ${this.docks.list().length ? `there are ${this.docks.list().map((d) => d.id).join(", ")}` : "make one with `dock init` and `dock link`"}`);
+      if (reached && !reached.includes(id)) throw new CommandError("forbidden", `no space of yours reaches the dock "${id}"; ${this.engine.operator} can give it to a space`);
+      if (i > 0 && !dock.attachable) fail(`the dock "${id}" does not let itself be attached; allow it with: dock link ${id} ${dock.directory} --attach full`);
+    }
+    if (docks.some((d) => d.attach !== "always" && d.attach !== "on_request")) fail('a dock is attached "always" or "on_request"');
+    if (new Set([input.dock, ...docks.map((d) => d.id)]).size !== docks.length + 1) fail("a space names each dock once, the entry dock included");
+    const language = text(input.language);
+    if (language !== null) {
+      try {
+        Intl.getCanonicalLocales(language);
+      } catch {
+        fail(`"${language}" is not a language tag, such as en or de-AT`);
+      }
+    }
+    if (input.model && !input.agent) fail("a model belongs to an agent; name both");
+    const members = [...new Set((input.members ?? []).map((m) => m.trim()).filter(Boolean))].sort();
+    return { title: input.title.trim(), members, dock: input.dock, docks, agent: text(input.agent), model: text(input.model), language };
+  }
+
+  /** An id nobody has, close to a name. */
+  private freeId(name: string): string {
+    const base = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+|-+$/g, "").slice(0, 28) || "space";
+    for (let n = 1; ; n++) {
+      const id = n === 1 ? base : `${base}-${n}`;
+      if (!this.engine.one("select 1 from spaces where id = ?", id)) return id;
+    }
+  }
+
+  /** The docks a task gets besides the entry dock: those every task has, and those it asks for. Any other is refused, whoever asks. */
+  reach(space: Space, wanted: string[] = []): string[] {
+    if (!Array.isArray(wanted) || wanted.some((id) => typeof id !== "string")) throw new CommandError("invalid_input", "docks must be a list of ids");
+    const outside = wanted.find((id) => id !== space.dock && !space.docks.some((d) => d.id === id));
+    if (outside !== undefined) throw new CommandError("forbidden", `tasks in the space "${space.id}" cannot reach the dock "${outside}"; they reach ${[space.dock, ...space.docks.map((d) => d.id)].join(", ")}`);
+    return space.docks.filter((d) => d.attach === "always" || wanted.includes(d.id)).map((d) => d.id);
+  }
+
+  /** Refuses a task whose docks its space does not reach any more. Asked before every turn. */
+  check(task: Task): void {
+    const space = this.get(task.space);
+    if (task.dock !== space.dock && !space.docks.some((d) => d.id === task.dock)) throw new CommandError("forbidden", `the space "${space.id}" now begins in the dock "${space.dock}" and does not reach "${task.dock}", where this task is; move the task to continue it there`);
+    this.reach(space, task.docks.filter((id) => id !== space.dock));
+  }
+
+  /** The person something in a space works for, who has to be one of its members. */
+  member(space: Space, person: string): string {
+    if (!space.members.includes(person)) throw new CommandError("invalid_input", `${person} is not a member of the space "${space.id}"`);
+    return person;
+  }
+
+  /** Where the directories of a task are counted from. */
+  directoryOf(dock: string): string {
+    const found = this.docks.find(dock);
+    if (!found) throw new CommandError("invalid_state", `there is no dock "${dock}" here any more`);
+    return found.directory;
+  }
+}

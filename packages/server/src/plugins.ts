@@ -1,36 +1,39 @@
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { person, service, TJORCH, within, type Accounts, type Checks, type Engine } from "@tjorch/core";
-import { PLUGIN_API_VERSION, type Actor, type PluginApi, type PersonCommands, type TaskEvent, type TjorchPlugin, type ContextProvider } from "@tjorch/plugin-api";
+import { PLUGIN_API_VERSION, type Actor, type PluginApi, type PersonCommands, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
 import type { Authentication } from "./identity.js";
 
 export interface PluginHost {
   names: string[];
-  /** Kinds of contexts the plugins registered. */
-  contexts: ContextProvider[];
   /** Resolves when every plugin has caught up with the events committed so far. */
   idle(): Promise<void>;
   close(): void;
 }
 
 /** The task commands a plugin gets, all done in the name of `by`. */
-const commands = (engine: Engine, by: Actor): PersonCommands => ({
-  create: (input) => engine.createTask(input, by),
-  get: (id) => engine.getTask(id),
-  list: (filter) => engine.listTasks(filter),
-  wait: (id) => engine.activeWait(id),
-  decision: (id) => engine.getDecision(id),
-  message: (id, text) => engine.message(id, text, by),
-  answer: (items, options) => engine.decisions.answer(items, by, options?.holdSeconds),
-  reviseDecision: (id, patch) => engine.decisions.revise(id, patch, by),
-  resume: (id) => engine.resume(id, by),
-  stop: (id) => engine.stop(id, by),
-  reopen: (id, instructions) => engine.reopen(id, instructions, by),
-  setUrgent: (id, urgent) => engine.setUrgent(id, urgent, by),
-  close: (id, reason) => engine.close(id, reason, by),
-  link: (id, reference) => engine.references.link(id, reference, by),
-  updateReference: (reference) => engine.references.update(reference, by),
-});
+const commands = (engine: Engine, by: Actor): PersonCommands => {
+  // Whoever acts for a person sees what that person sees.
+  const task = (id: number) => (engine.spaces.require(by, "tasks", id), id);
+  const decision = (id: number) => (engine.spaces.require(by, "decisions", id), id);
+  return {
+    create: (input) => engine.createTask(input, by),
+    get: (id) => engine.getTask(task(id)),
+    list: (filter) => engine.listTasks(filter).filter((t) => engine.spaces.sees(by, t.space)),
+    wait: (id) => engine.activeWait(task(id)),
+    decision: (id) => engine.getDecision(decision(id)),
+    message: (id, text) => engine.message(task(id), text, by),
+    answer: (items, options) => (items.forEach((item) => decision(item.decision)), engine.decisions.answer(items, by, options?.holdSeconds)),
+    reviseDecision: (id, patch) => engine.decisions.revise(decision(id), patch, by),
+    resume: (id) => engine.resume(task(id), by),
+    stop: (id) => engine.stop(task(id), by),
+    reopen: (id, instructions) => engine.reopen(task(id), instructions, by),
+    setUrgent: (id, urgent) => engine.setUrgent(task(id), urgent, by),
+    close: (id, reason) => engine.close(task(id), reason, by),
+    link: (id, reference) => engine.references.link(task(id), reference, by),
+    updateReference: (reference) => engine.references.update(reference, by),
+  };
+};
 
 /** How often an event is delivered to a plugin that fails on it. */
 const MAX_TRIES = 5;
@@ -58,7 +61,6 @@ export async function loadPlugins(options: {
   const retries = new Set<NodeJS.Timeout>();
   let closed = false;
   const names: string[] = [];
-  const contexts: ContextProvider[] = [];
 
   for (const specifier of options.specifiers) {
     const target = specifier.startsWith(".") || isAbsolute(specifier) ? pathToFileURL(resolve(options.baseDir, specifier)).href : specifier;
@@ -80,12 +82,7 @@ export async function loadPlugins(options: {
         signal: (name, args, result) => options.checks.signal(`${plugin.name}:${name}`, args, result),
       },
       accounts: { register: (choose) => options.accounts.register(choose) },
-      contexts: {
-        register: (provider) => {
-          if (provider.id === "directory" || contexts.some((p) => p.id === provider.id)) throw new Error(`a context provider named "${provider.id}" already exists`);
-          contexts.push(provider);
-        },
-      },
+
       tasks: commands(engine, self),
       as: (id) => commands(engine, person(id)),
       identity: { register: (authenticate) => options.authentication.register(authenticate) },
@@ -136,7 +133,6 @@ export async function loadPlugins(options: {
   pumpAll();
   return {
     names,
-    contexts,
     idle: () => Promise.all(pumps.map((pump) => pump())).then(() => undefined),
     close: () => {
       closed = true;

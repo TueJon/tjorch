@@ -9,6 +9,7 @@ import { automationCommand } from "./automations.js";
 import { decisionCommand } from "./decisions.js";
 import { OVERVIEW, overviewCommand } from "./overview.js";
 import { ruleCommand } from "./rules.js";
+import { spaceCommand } from "./spaces.js";
 import { taskCommand } from "./tasks.js";
 import { sessionCommand } from "./session.js";
 
@@ -16,17 +17,17 @@ const HELP = `tjorch — run coding agents on tasks
 
   tjorch serve                                   start the server (API, dispatcher, web UI)
   tjorch open                                    print the link to the web UI
-  tjorch status                                  agents, accounts, kinds of contexts, checks, plugins
+  tjorch status                                  agents, accounts, checks, plugins
   tjorch pause "<reason>"                        let no turn start; running ones go on
   tjorch unpause [<whose>]                       somebody else's pause is lifted by naming them
 
   tjorch task new "<goal>" [--agent <name>] [--model <name>] [--title <text>] [--parent <id>] [--project <name>] [--urgent] [--turns <n>] [--tokens <n>]
-        [--context <dir>]                        where its instructions come from; default: this directory
-        [--provider <id> --context <name>]       the same from a plugin
+        [--space <id>]                           the space it lives in; default: your own
+        [--dock <id> …]                          docks it needs besides those every task of the space has
         [--writes <dir> …] [--worktree [--base <branch>]] [--read-only]
-                                                 the checkouts it changes (default: the context), locked for it until
+                                                 the checkouts it changes (default: this directory), locked for it until
                                                  it is finished, or in a git worktree of its own
-  tjorch task list [--state <state>[,<state>…]] [--project <name>] [--all] [--limit <n>]
+  tjorch task list [--state <state>[,<state>…]] [--space <id>] [--project <name>] [--all] [--limit <n>]
                                                  your unfinished tasks; done and closed ones only by --state; --all: everybody's
   tjorch task show <id>
   tjorch task log <id> [--turn <seq>] [--follow]  output of the latest (or given) turn
@@ -39,6 +40,7 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch task restart <id>                       stop it and start again with an empty context and its notes
   tjorch task assign <id> [--agent <name>] [--model <name>]   from its next turn on
   tjorch task urgent <id> [--off]                start it before all others
+  tjorch task move <id> --to <space> [--dock <id> …]   it starts anew in the entry dock there, with its notes
   tjorch task close <id> ["<why>"]                end it without a result
   tjorch task reopen <id> "<instructions>"       continue a finished task
 
@@ -62,7 +64,13 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch search <words> [--finished]             tasks, questions, automations and rules; --finished: also what is over
   tjorch references                              what unfinished tasks are about, grouped
   tjorch waits                                   what tasks hang on, and since when
-  tjorch contexts                                where instructions can come from
+  tjorch space list
+  tjorch space new <id> --entry <dock> [--with <dock> …] [--on-request <dock> …] [--member <person> …]
+        [--title <text>] [--agent <name> [--model <name>]] [--language <tag>]
+                                                 where tasks live: every one starts in the entry dock and has those named by
+                                                 --with; one that asks for it gets those named by --on-request. Members see it
+  tjorch space show|update <id> [the options of new]
+  tjorch docks                                   the docks of this machine; make one with \`dock init\` and \`dock link\`
   tjorch events [--after <id>] [--follow]        the event log
 
   tjorch session takeover <task id> [--now]      take the agent's session; by default after the running turn
@@ -70,7 +78,7 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch session handback <task id> "<note>"     give it back; the note goes into the agent's next brief
 
   tjorch automation new "<goal>" --schedule "<cron>" [--timezone <zone>] [--agent <name>]
-        [--context … --writes … as for a task] [--title <text>] [--project <name>] [--probe <program> --probe <argument> …] [--purpose <text>]
+        [--space … --dock … --writes … as for a task] [--title <text>] [--project <name>] [--probe <program> --probe <argument> …] [--purpose <text>]
         [--scope "<what its tasks may do without asking>"] [--questions <per month>]
         [--remind-after <hours>] [--catch-up <minutes>]
   tjorch automation update <id> [the same options, --goal <text>, --no-probe]
@@ -95,6 +103,7 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "decision" && command) return await decisionCommand(command, rest);
     if (group === "automation" && command) return await automationCommand(command, rest);
     if (group === "rule" && command) return await ruleCommand(command, rest);
+    if (group === "space" && command) return await spaceCommand(command, rest);
     if (group === "session" && command) return await sessionCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);
     if (group && OVERVIEW.includes(group)) return await overviewCommand(group, argv.slice(1));

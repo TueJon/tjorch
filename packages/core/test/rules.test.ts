@@ -7,7 +7,7 @@ const merge = (facts: object = { ci: "green", files: 3 }, targets = ["acme/web#1
   kind: "ask",
   decision: { question: "Merge it?", options, action: { class: "merge", targets, facts: facts as Record<string, string | number> }, ...extra },
 });
-const RULE: NewRule = { for: {}, class: "merge", targets: ["acme/web#*"], conditions: { ci: "green", files: { atMost: 10 } } };
+const RULE: NewRule = { space: "ws", for: {}, class: "merge", targets: ["acme/web#*"], conditions: { ci: "green", files: { atMost: 10 } } };
 
 /** Asks from a new task and says what came of it. */
 function harness(engineOptions: Parameters<typeof setup>[0] = {}) {
@@ -67,8 +67,7 @@ describe("a rule", () => {
   it("can be limited to an automation, a project, or a task with those created from it", async () => {
     const { engine, ask, claim, turn, create } = harness();
     const automations = new Automations(engine);
-    const context = { ref: create().context.ref };
-    const [a, b] = [1, 2].map(() => automations.create({ schedule: "0 0 1 1 *", goal: "g", agent: "fake", context, writes: [] }, jo));
+    const [a, b] = [1, 2].map(() => automations.create({ schedule: "0 0 1 1 *", goal: "g", agent: "fake", space: "ws", writes: [] }, jo));
     engine.rules.create({ ...RULE, for: { automation: a!.id } }, jo);
     const stateAfter = async (id: number) => {
       const run = await automations.run(id, jo);
@@ -271,7 +270,7 @@ describe("a rule whose answer still waits for its premise", () => {
   it("that went with its automation allows nothing, and its history stays", async () => {
     const s = harness();
     const automations = new Automations(s.engine);
-    const a = automations.create({ schedule: "0 0 1 1 *", goal: "g", agent: "fake", context: { ref: s.create().context.ref }, writes: [] }, jo);
+    const a = automations.create({ schedule: "0 0 1 1 *", goal: "g", agent: "fake", space: "ws", writes: [] }, jo);
     const { id } = s.engine.rules.create({ ...RULE, for: { automation: a.id } }, jo);
     const first = await automations.run(a.id, jo);
     s.turn(first.tasks[0]!.id, merge());

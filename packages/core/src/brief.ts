@@ -37,6 +37,7 @@ export function renderBrief(data: BriefData, checkouts?: Checkout[], { binDir, u
     const added = data.files.filter((f) => !data.messages.some((m) => m.id === f.messageId));
     if (added.length) parts.push("", "## Files added to this task", ...added.map((f) => `- ${file(f)}`));
     if (checkouts) parts.push("", "## Where you write", ...places(checkouts));
+    parts.push(...docks(data));
     if (data.scope) parts.push("", "## What you may do without asking", data.scope, "Ask before anything beyond that.");
   }
 
@@ -53,6 +54,13 @@ export function renderBrief(data: BriefData, checkouts?: Checkout[], { binDir, u
 
   parts.push("", fresh ? PROTOCOL : RESUMED);
   return parts.join("\n");
+}
+
+/** The docks besides the one the agent starts in. Some CLIs show them to it, others know nothing of them; so it is said here. */
+function docks({ task, docks, space }: BriefData): string[] {
+  const more = space.docks.map((d) => d.id).filter((id) => id !== task.dock && !task.docks.includes(id));
+  if (!docks.length && !more.length) return [];
+  return ["", "## Docks", `You start in the dock ${task.dock}.`, ...docks.map((d) => `- You also have ${d.id}: ${d.directory}. Read the AGENTS.md there before you use it.`), ...(more.length ? [`- A child task can have ${more.join(", ")}: \`tjorch task new "<goal>" --dock <id>\`.`] : [])];
 }
 
 function places(checkouts: Checkout[]): string[] {

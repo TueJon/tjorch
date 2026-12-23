@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { person } from "@tjorch/core";
 import { serve, type Running } from "@tjorch/server";
+import { directoryDocks } from "../../core/test/docks.js";
 
 const bin = resolve(dirname(fileURLToPath(import.meta.url)), "../bin/tjorch");
 let server: Running;
@@ -14,7 +15,7 @@ let home: string;
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), "tjorch-cli-rules-"));
-  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, maxParallel: 0, agents: { a: { command: "true" } }, log: () => {} });
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: home }), maxParallel: 0, agents: { a: { command: "true" } }, log: () => {} });
 });
 afterEach(() => server.close());
 
@@ -25,7 +26,7 @@ const tjorch = (...args: string[]): Promise<string> =>
 /** A question about an action, answered with yes. */
 function answered(targets: string[]): number {
   const { engine } = server;
-  const task = engine.createTask({ goal: "g", agent: "a", context: { ref: home }, writes: [] }, person("jo"));
+  const task = engine.createTask({ goal: "g", agent: "a", writes: [] }, person("jo"));
   const claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
   engine.endWith(claim.turn.id, claim.token, { kind: "ask", notes: "n", decision: { question: "Publish?", options: [{ label: "Yes", recommended: true }, { label: "No" }], action: { class: "publish", targets, facts: { lines: 3 } } } });
   engine.endTurn(claim.turn.id, { exit: "ok" });
@@ -68,7 +69,7 @@ describe("what is typed", () => {
     expect(await tjorch("task", "new", "fix", "the", "bug")).toContain('do not know what to do with "the"');
     expect(await tjorch("task", "new", "g", "--turns", "many")).toContain("--turns needs a whole number");
     expect(await tjorch("automation", "new", "g", "--schedule", "0 8 * * *", "--questions", "none")).toContain("--questions needs a whole number");
-    const task = server.engine.createTask({ goal: "g", agent: "a", context: { ref: home }, writes: [] }, person("jo"));
+    const task = server.engine.createTask({ goal: "g", agent: "a", writes: [] }, person("jo"));
     const { turn, token } = server.engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
     const inTurn = (...args: string[]) => promisify(execFile)(bin, ["turn", ...args], { env: { ...process.env, TJORCH_URL: server.url, TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token } }).then((r) => r.stdout, (err: { stderr: string }) => err.stderr);
     const ask = (...args: string[]) => inTurn("ask", "Merge?", "--notes", "n", "--recommend", "Yes", "--option", "No", ...args);

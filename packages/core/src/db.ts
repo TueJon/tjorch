@@ -358,6 +358,39 @@ const MIGRATIONS: string[] = [
     delete from search where rowid = old.id * 4 + 3;
   end;
   `,
+  // Spaces and docks. Rows from before get the first space when a server starts (see Spaces.begin).
+  `
+  create table spaces (
+    id text primary key,
+    title text not null,
+    owner text unique, -- whose own space it is
+    dock text not null,
+    docks text not null,
+    agent text,
+    model text,
+    language text,
+    revision integer not null default 1,
+    created_at text not null
+  );
+  create table space_members (
+    space_id text not null references spaces(id),
+    person text not null,
+    primary key (space_id, person)
+  ) without rowid;
+  create index space_members_person on space_members(person, space_id);
+
+  alter table tasks add column space_id text references spaces(id);
+  alter table tasks add column dock text not null default '';
+  alter table tasks add column docks text not null default '[]';
+  update tasks set dock = json_extract(context, '$.ref'), docks = coalesce(json_extract(context, '$.options.with'), '[]') where json_extract(context, '$.provider') = 'agentdock';
+  alter table tasks drop column context;
+  create index tasks_space on tasks(space_id, id);
+  alter table automations add column space_id text references spaces(id);
+  alter table automations add column docks text not null default '[]';
+  update automations set docks = coalesce(json_extract(context, '$.options.with'), '[]') where json_extract(context, '$.provider') = 'agentdock';
+  alter table automations drop column context;
+  alter table rules add column space_id text references spaces(id);
+  `,
 ];
 
 /** Opens (and migrates) a tjorch database. Use ":memory:" in tests. */

@@ -25,8 +25,8 @@ export const TURN_HELP = `Inside a turn. End it with exactly one of these; the f
 
 While you work:
   tjorch turn checkpoint "<state and next steps>"   saves your notes; does not end the turn
-  tjorch task new "<goal>" [--title <text>] [--agent <name>] [--model <name>] [--urgent] [--read-only | --writes <dir> … [--worktree]]
-                                                    creates a child task; it writes where you do unless you say otherwise
+  tjorch task new "<goal>" [--title <text>] [--agent <name>] [--model <name>] [--urgent] [--dock <id> …] [--read-only | --writes <dir> … [--worktree]]
+                                                    creates a child task; it writes where you do and has your docks unless you say otherwise
 
   tjorch turn attach <file>                         keeps a file with the task, for the person or as evidence
   tjorch turn fetch <id> [<path>]                   writes a file somebody gave you, if you cannot read it where it lies
@@ -172,7 +172,7 @@ function readEvidence(file: string | undefined, range: string | undefined): Part
 }
 
 /** `tjorch task new` inside a turn creates a child of the turn's task. */
-export async function childTask(goal: string | undefined, input: Pick<Partial<NewTask>, "agent" | "model" | "title" | "urgent" | "context" | "writes">): Promise<number> {
+export async function childTask(goal: string | undefined, input: Pick<Partial<NewTask>, "agent" | "model" | "title" | "urgent" | "space" | "docks" | "writes">): Promise<number> {
   const { task } = await client().turn(inTurn()!).createTask({ goal: needText(goal, "a goal"), ...input });
   out(`task ${task.id} created as a child of task ${task.parentId}: ${task.title}`);
   return 0;

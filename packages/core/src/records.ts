@@ -1,3 +1,4 @@
+import { inSpaces } from "./lists.js";
 import { rowToDecision, rowToEvent, rowToMessage, rowToSession, rowToTask, rowToTurn, rowToWait, type Row } from "./rows.js";
 import { Store } from "./store.js";
 import { CommandError, type CheckRef, type Decision, type Message, type Session, type Task, type TaskEvent, type TaskState, type Turn, type Wait, type WaitGroup } from "./types.js";
@@ -89,9 +90,10 @@ export class Records extends Store {
   }
 
   /** What tasks hang on right now: one entry per condition, with every task that waits for it. */
-  waitGroups(person?: string): WaitGroup[] {
+  waitGroups(filter: { person?: string; spaces?: string[] } = {}): WaitGroup[] {
     const groups = new Map<string, WaitGroup>();
-    const waits = person === undefined ? this.all("select * from waits where closed_at is null order by id") : this.all("select w.* from waits w join tasks t on t.id = w.task_id where w.closed_at is null and t.person = ? order by w.id", person);
+    const where = [filter.person !== undefined && ["t.person = ?", filter.person], inSpaces("t.space_id", filter.spaces)].filter((w) => w !== false);
+    const waits = this.all(`select w.* from waits w join tasks t on t.id = w.task_id where ${["w.closed_at is null", ...where.map(([sql]) => sql)].join(" and ")} order by w.id`, ...where.map(([, value]) => value!));
     for (const wait of waits.map(rowToWait)) {
       const key = waitKey(wait);
       const group = groups.get(key) ?? { key, sentence: wait.sentence, since: wait.createdAt, tasks: [] };
@@ -152,10 +154,19 @@ export class Records extends Store {
   }
 
   /** Events after `after`, oldest first. Clients and plugins keep the last id they handled as their cursor. */
-  events(filter: { after?: number; taskId?: number; limit?: number } = {}): TaskEvent[] {
+  events(filter: { after?: number; taskId?: number; limit?: number; spaces?: string[] } = {}): TaskEvent[] {
     const where = ["id > ?"];
-    const args: number[] = [filter.after ?? 0];
+    const args: Array<number | string> = [filter.after ?? 0];
     if (filter.taskId !== undefined) (where.push("task_id = ?"), args.push(filter.taskId));
+    if (filter.spaces !== undefined) {
+      // What belongs to no task names its space, or concerns everybody. A reference is as visible as the tasks about it.
+      const mine = (space: string) => `${space} in (select value from json_each(?))`;
+      const tasks = (ids: string) => `exists (select 1 from tasks t where t.id in (${ids}) and ${mine("t.space_id")})`;
+      where.push(`case when task_id is not null then ${tasks("events.task_id")}
+        when kind = 'reference.changed' then ${tasks("select x.task_id from task_refs x join refs r on r.id = x.ref where r.kind = payload ->> '$.reference.kind' and r.ref_id = payload ->> '$.reference.id'")}
+        else payload ->> '$.space' is null or ${mine("payload ->> '$.space'")} end`);
+      args.push(...Array<string>(3).fill(JSON.stringify(filter.spaces)));
+    }
     return this.all(`select * from events where ${where.join(" and ")} order by id limit ?`, ...args, filter.limit ?? 500).map(rowToEvent);
   }
 

@@ -192,6 +192,7 @@ export class Decisions {
       if (d.answer) throw new CommandError("invalid_state", `decision ${id} has just been answered`);
       const q = normalizeQuestion({ ...d, ...given(patch) });
       if (patch.person !== undefined && blank(patch.person)) throw new CommandError("invalid_input", "person must not be empty");
+      if (person !== undefined) engine.spaces.member(engine.spaces.get(engine.getTask(d.taskId).space), person.trim());
       engine.run(
         "update decisions set person = ?, question = ?, done = ?, effect = ?, risk = ?, options = ?, action = ?, rule = ?, group_key = ?, evidence = ?, premise = ?, until = ?, revision = revision + 1 where id = ?",
         patch.person?.trim() ?? d.person, q.question, q.done, q.effect, json(q.risk), JSON.stringify(q.options), json(q.action), q.rule, q.group, json(q.evidence), json(q.premise), q.until ?? d.until, id,

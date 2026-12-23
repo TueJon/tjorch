@@ -7,3 +7,4 @@ dist
 packages/*/README.md
 packages/*/LICENSE
 packages/*/NOTICE
+__pycache__

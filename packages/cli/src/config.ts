@@ -20,7 +20,7 @@ const DEFAULTS = {
   waitHours: 24,
   personWaitHours: 168,
   keepEventsDays: 0,
-  directories: [] as string[],
+
   checkIntervalSeconds: 30,
   passEnv: [] as string[],
   publicUrls: [] as string[],
@@ -50,7 +50,7 @@ personWaitHours = 168      # an unanswered question goes back to the agent, and 
 keepEventsDays = 0         # delete events older than this; 0 = keep them all
 # person = "jo"            # who you are in the records; default: your user name on this machine
 defaultAgent = "claude"
-directories = []           # directories listed as contexts; any existing directory works without being listed
+
 checkIntervalSeconds = 30  # how often a condition tasks wait on is checked, unless its plugin says otherwise
 passEnv = []               # environment variables of the server that agents get besides PATH, HOME and the like, e.g. ["ANTHROPIC_API_KEY"]
 publicUrls = []            # addresses under which a proxy or tunnel makes the server reachable, e.g. ["https://tjorch.example.com"]

@@ -1,5 +1,5 @@
 // Maps SQLite rows to the records in @tjorch/client. The only place that knows column names of results.
-import type { Answer, Attachment, Automation, CheckEvidence, Decision, Ending, Failure, Message, Reference, Rule, Session, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
+import type { Answer, Attachment, Automation, CheckEvidence, Decision, Ending, Failure, Message, Reference, Rule, Session, Space, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
 import { actorOf } from "./actors.js";
 import { describeWait } from "./waits.js";
 
@@ -14,7 +14,9 @@ export function rowToTask(r: Row): Task {
     id: r.id as number,
     title: r.title as string,
     goal: r.goal as string,
-    context: json(r.context)!,
+    space: r.space_id as string,
+    dock: r.dock as string,
+    docks: json(r.docks) ?? [],
     writes: json(r.writes) ?? [],
     agent: r.agent as string,
     model: text(r.model),
@@ -120,6 +122,7 @@ export function rowToRule(r: Row, now: string): Rule {
     id: r.id as number,
     title: r.title as string,
     person: r.person as string,
+    space: r.space_id as string,
     state: state !== "active" ? state : expiresAt !== null && expiresAt <= now ? "expired" : maxUses !== null && uses >= maxUses ? "used_up" : "active",
     for: { automation: num(r.automation_id), project: text(r.project), task: num(r.task_id) },
     class: r.class as string,
@@ -134,6 +137,10 @@ export function rowToRule(r: Row, now: string): Rule {
     revision: r.revision as number,
     createdAt: r.created_at as string,
   };
+}
+
+export function rowToSpace(r: Row, members: string[]): Space {
+  return { id: r.id as string, title: r.title as string, owner: text(r.owner), members, dock: r.dock as string, docks: json(r.docks) ?? [], agent: text(r.agent), model: text(r.model), language: text(r.language), revision: r.revision as number, createdAt: r.created_at as string };
 }
 
 export function rowToMessage(r: Row): Message {
@@ -195,7 +202,8 @@ export function rowToAutomation(r: Row): Automation {
     timezone: text(r.timezone),
     goal: r.goal as string,
     agent: r.agent as string,
-    context: json(r.context)!,
+    space: r.space_id as string,
+    docks: json(r.docks) ?? [],
     writes: json(r.writes) ?? [],
     probe: json<string[]>(r.probe),
     purpose: text(r.purpose),

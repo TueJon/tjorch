@@ -4,7 +4,9 @@ import {
   type AttachmentResponse,
   type AutomationDetail,
   type AutomationRunResponse,
-  type ContextsResponse,
+  type DocksResponse,
+  type SpaceResponse,
+  type SpacesResponse,
   type CreateTaskRequest,
   type DecisionQuery,
   type DecisionResponse,
@@ -40,6 +42,7 @@ import type {
   Message,
   NewAutomation,
   NewRule,
+  NewSpace,
   Page,
   ReferenceGroup,
   ReferenceInput,
@@ -48,6 +51,7 @@ import type {
   RulePatch,
   SearchHit,
   SnoozeInput,
+  SpacePatch,
   TaskEvent,
   TaskSummary,
   Turn,
@@ -93,7 +97,13 @@ export class TjorchClient {
   pause = (reason: string, o?: WriteOptions) => this.post<PauseResponse>("/pause", { reason }, o);
   unpause = (of?: string, o?: WriteOptions) => this.post<PauseResponse>("/unpause", { of }, o);
 
-  search = (q: string, filter: PageQuery & { kind?: SearchHit["kind"]; person?: string; finished?: boolean } = {}) => this.get<Page<SearchHit>>("/search", { ...filter, q });
+  search = (q: string, filter: PageQuery & { kind?: SearchHit["kind"]; person?: string; space?: string; finished?: boolean } = {}) => this.get<Page<SearchHit>>("/search", { ...filter, q });
+
+  spaces = () => this.get<SpacesResponse>("/spaces");
+  space = (id: string) => this.get<SpaceResponse>(`/spaces/${id}`);
+  createSpace = (space: NewSpace, o?: WriteOptions) => this.post<SpaceResponse>("/spaces", space, o);
+  updateSpace = (id: string, patch: SpacePatch, o?: WriteOptions) => this.post<SpaceResponse>(`/spaces/${id}/update`, patch, o);
+  docks = () => this.get<DocksResponse>("/docks");
 
   tasks = (query: TaskQuery = {}) => this.get<Page<TaskSummary>>("/tasks", query);
   createTask = (task: CreateTaskRequest, o?: WriteOptions) => this.post<TaskResponse>("/tasks", task, o);
@@ -107,7 +117,7 @@ export class TjorchClient {
 
   attach = (taskId: number, file: NewAttachment, o?: WriteOptions) => this.post<AttachmentResponse>(`/tasks/${taskId}/attachments`, file, o);
   attachment = async (id: number): Promise<Blob> => (await this.request("GET", `/attachments/${id}`)).blob();
-  references = (query: PageQuery & { kind?: string; state?: string; finished?: boolean } = {}) => this.get<Page<ReferenceGroup>>("/references", query);
+  references = (query: PageQuery & { space?: string; kind?: string; state?: string; finished?: boolean } = {}) => this.get<Page<ReferenceGroup>>("/references", query);
   updateReference = (reference: ReferenceInput, o?: WriteOptions) => this.post<ReferenceResponse>("/references", reference, o);
   link = (taskId: number, reference: ReferenceInput, o?: WriteOptions) => this.post<ReferenceResponse>(`/tasks/${taskId}/references`, reference, o);
   unlink = (taskId: number, reference: Pick<ReferenceInput, "kind" | "id">, o?: WriteOptions) => this.write<TaskResponse>("DELETE", `/tasks/${taskId}/references`, reference, o);
@@ -119,14 +129,14 @@ export class TjorchClient {
   snooze = (decisions: number[], until: SnoozeInput, o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/snooze", { ...until, decisions }, o);
   unsnooze = (decisions: number[], o?: WriteOptions) => this.post<{ decisions: Decision[] }>("/decisions/unsnooze", { decisions }, o);
   reviseDecision = (id: number, patch: ReviseDecisionRequest, o?: WriteOptions) => this.post<{ decision: Decision }>(`/decisions/${id}/revise`, patch, o);
-  rules = (query: PageQuery & { person?: string; revoked?: boolean } = {}) => this.get<Page<Rule>>("/rules", query);
+  rules = (query: PageQuery & { person?: string; space?: string; revoked?: boolean } = {}) => this.get<Page<Rule>>("/rules", query);
   rule = (id: number) => this.get<RuleResponse>(`/rules/${id}`);
   draftRule = (rule: NewRule, o?: WriteOptions) => this.post<RuleDraftResponse>("/rules/draft", rule, o);
   ruleUses = (id: number, query: PageQuery = {}) => this.get<Page<RuleUse>>(`/rules/${id}/uses`, query);
   createRule = (rule: NewRule, o?: WriteOptions) => this.post<RuleResponse>("/rules", rule, o);
   updateRule = (id: number, patch: RulePatch, o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/update`, patch, o);
   ruleCommand = (id: number, command: "pause" | "activate" | "revoke", revision: number, o?: WriteOptions) => this.post<RuleResponse>(`/rules/${id}/${command}`, { revision }, o);
-  waits = (query: PageQuery & { person?: string } = {}) => this.get<Page<WaitGroup>>("/waits", query);
+  waits = (query: PageQuery & { person?: string; space?: string } = {}) => this.get<Page<WaitGroup>>("/waits", query);
 
   session = (id: number) => this.get<SessionResponse>(`/sessions/${id}`);
   takeOver = (sessionId: number, when: "now" | "after_turn" = "after_turn", o?: WriteOptions & { from?: string }) => this.post<TaskResponse>(`/sessions/${sessionId}/takeover`, { when, from: o?.from }, o);
@@ -136,9 +146,7 @@ export class TjorchClient {
     return { url: `${this.options.url.replace(/^http/, "ws")}${API_PREFIX}/sessions/${sessionId}/terminal`, protocols: this.options.token ? ["tjorch-terminal", `token.${this.options.token}`] : ["tjorch-terminal"] };
   }
 
-  contexts = () => this.get<ContextsResponse>("/contexts");
-
-  automations = (query: PageQuery & { person?: string } = {}) => this.get<Page<AutomationSummary>>("/automations", query);
+  automations = (query: PageQuery & { person?: string; space?: string } = {}) => this.get<Page<AutomationSummary>>("/automations", query);
   automationRuns = (id: number, query: PageQuery = {}) => this.get<Page<AutomationRun>>(`/automations/${id}/runs`, query);
   automation = (id: number) => this.get<AutomationDetail>(`/automations/${id}`);
   createAutomation = (automation: NewAutomation, o?: WriteOptions) => this.post<AutomationDetail>("/automations", automation, o);

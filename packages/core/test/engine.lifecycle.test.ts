@@ -2,6 +2,7 @@ import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CommandError, openDb, renderBrief } from "../src/index.js";
+import { spaceAt } from "./docks.js";
 import { jo, kim, setup } from "./helpers.js";
 
 describe("task lifecycle", () => {
@@ -22,7 +23,7 @@ describe("task lifecycle", () => {
     const { engine, create, claim } = setup();
     const task = create();
     claim(task.id);
-    expect(engine.claim(task.id, { adapter: "fake", account: "acc", cwd: task.context.ref })).toBeNull();
+    expect(engine.claim(task.id, { adapter: "fake", account: "acc", cwd: task.dock })).toBeNull();
   });
 
   it("keeps the first ending: repeating is fine, changing is refused", () => {
@@ -96,13 +97,14 @@ describe("task lifecycle", () => {
     expect(renderBrief(engine.briefData(c.turn.id))).toContain("also do v2");
   });
 
-  it("stores the canonical directory path and refuses a missing one", () => {
+  it("stores the canonical path of what a task writes and refuses a missing directory", () => {
     const { engine, ws, root } = setup();
     const real = ws("real");
     symlinkSync(real, join(root, "link"));
-    expect(engine.createTask({ goal: "g", agent: "fake", context: { ref: join(root, "link") } }, jo).context.ref).toBe(real);
-    expect(() => engine.createTask({ goal: "g", agent: "fake", context: { ref: join(root, "nope") } }, jo)).toThrow(CommandError);
-    expect(engine.createTask({ goal: "g", agent: "fake", context: { provider: "dock", ref: "anything" }, writes: [] }, jo).context.ref).toBe("anything");
+    const create = (directory: string) => engine.createTask({ goal: "g", space: spaceAt(engine, root), writes: [{ directory }] }, jo);
+    expect(create(join(root, "link")).writes).toEqual([{ directory: real, worktree: false, base: null }]);
+    expect(create("real").writes).toEqual([{ directory: real, worktree: false, base: null }]); // counted from the entry dock
+    expect(() => create(join(root, "nope"))).toThrow(CommandError);
   });
 
   it("makes a child of the calling turn's task, in the same directory", () => {
@@ -110,7 +112,7 @@ describe("task lifecycle", () => {
     const parent = create("parent", { urgent: true });
     const c = claim(parent.id);
     const child = engine.createChildTask(c.turn.id, c.token, { goal: "part one" });
-    expect(child).toMatchObject({ parentId: parent.id, context: parent.context, writes: parent.writes, agent: "fake", urgent: true, createdBy: { kind: "agent", id: String(parent.id) }, person: "jo" });
+    expect(child).toMatchObject({ parentId: parent.id, space: parent.space, dock: parent.dock, writes: parent.writes, agent: "fake", urgent: true, createdBy: { kind: "agent", id: String(parent.id) }, person: "jo" });
     expect(() => engine.createChildTask(c.turn.id, "wrong", { goal: "x" })).toThrow(/wrong turn token/);
   });
 

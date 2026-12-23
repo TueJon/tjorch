@@ -1,0 +1,126 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { TjorchClient } from "@tjorch/client";
+import type { DockRequest } from "@tjorch/core";
+import { serve, type Running } from "@tjorch/server";
+import { AGENTDOCK_VERSION, agentdock } from "../src/index.js";
+
+const saved = { ...process.env };
+let server: Running | undefined;
+afterEach(async () => {
+  await server?.close();
+  server = undefined;
+  process.env = { ...saved };
+});
+
+/** Two docks beside each other, one of them in a path with a space, and an agent called `claude` that says how it was started. */
+function machine() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "tjorch-agentdock-")));
+  const registry = join(root, "registry.json");
+  const docks = agentdock({ registry });
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\ncat >/dev/null\nprintf '{"type":"system","subtype":"init","session_id":"s1"}\\n'\necho "in $PWD as $AGENTDOCK_SESSION_ID: $* ($(command -v dock))"\n`, { mode: 0o755 });
+  Object.assign(process.env, { PATH: `${bin}:${process.env.PATH}`, AGENTDOCK_REGISTRY: registry, AGENTDOCK_STATE_DIR: join(root, "state") });
+  delete process.env.AGENTDOCK_SESSION_ID;
+  const dock = (...args: string[]) => execFileSync("python3", ["-B", join(docks.binDir, "dock"), ...args], { encoding: "utf8", stdio: "pipe" });
+  const paths = { work: join(root, "work bench"), lab: join(root, "lab"), shut: join(root, "shut") };
+  for (const [id, path] of Object.entries(paths)) {
+    mkdirSync(path);
+    dock("init", "--id", id, "--title", `The ${id}`, "--dir", path);
+    dock("link", id, path, "--attach", id === "shut" ? "none" : "full");
+  }
+  writeFileSync(join(paths.lab, ".mcp.json"), JSON.stringify({ mcpServers: { search: { command: "search-server" } } }));
+  return { root, registry, docks, dock, paths };
+}
+const request = (extra: Partial<DockRequest> = {}): DockRequest => ({ dock: "work", docks: [], command: "claude", args: ["-p", "--resume", "abc"], mode: "headless", sessionId: 3, ...extra });
+
+describe("agentdock", () => {
+  it("comes along in the version that is named", () => {
+    const { dock } = machine();
+    expect(dock("version")).toContain(AGENTDOCK_VERSION);
+  });
+
+  it("says what is missing on a machine without Python", async () => {
+    await expect(agentdock({ python: "no-such-python" }).check()).rejects.toThrow(/tjorch needs Python 3.9 or newer as no-such-python on the PATH.*There is none/);
+    await expect(agentdock().check()).resolves.toBeUndefined();
+  });
+
+  it("starts agents through `dock run`, turns and terminals alike, so that the dock's own rules apply", async () => {
+    const { docks, registry } = machine();
+    const start = await docks.command(null, request());
+    expect(start).toMatchObject({ command: "python3", env: { AGENTDOCK_REGISTRY: registry, AGENTDOCK_SESSION_ID: "tjorch-3", AGENTDOCK_TIME_DISABLED: "1" } });
+    expect(start.args.slice(2)).toEqual(["run", "work", "--agent", "claude", "--", "-p", "--resume", "abc"]);
+    // A person at the terminal is working time; an unattended turn is not.
+    expect((await docks.command(null, request({ mode: "terminal" }))).env).toEqual({ AGENTDOCK_REGISTRY: registry, AGENTDOCK_SESSION_ID: "tjorch-3" });
+  });
+
+  it("attaches docks to the agents it can do that for, and does not claim to for others", async () => {
+    const { docks } = machine();
+    const args = async (command: string) => (await docks.command(null, request({ command, docks: ["lab"] }))).args.slice(2, -6);
+    expect(await args("claude")).toEqual(["run", "work", "--with", "lab", "--with-mcp"]);
+    expect(await args("other-agent")).toEqual(["run", "work"]); // it reads in its brief where they are
+  });
+
+  it("knows which docks there are, and passes on why one cannot be used", async () => {
+    const { docks, paths } = machine();
+    expect(docks.list()).toEqual([
+      { id: "work", title: "The work", directory: paths.work, attachable: true },
+      { id: "lab", title: "The lab", directory: paths.lab, attachable: true },
+      { id: "shut", title: "The shut", directory: paths.shut, attachable: false },
+    ]);
+    expect(await docks.open("work", ["lab"])).toEqual({ directory: null });
+    await expect(docks.open("nope", [])).rejects.toThrow(/unknown dock 'nope'/);
+    await expect(docks.open("work", ["shut"])).rejects.toThrow(/shut/);
+  });
+
+  it("makes the first dock once, and does not take the name of one that is there", async () => {
+    const { docks, root } = machine();
+    const first = join(root, "data/dock");
+    expect(await docks.ensure(first)).toBe("tjorch");
+    writeFileSync(join(first, "AGENTS.md"), "mine\n");
+    expect(await docks.ensure(first)).toBe("tjorch");
+    expect(readFileSync(join(first, "AGENTS.md"), "utf8")).toBe("mine\n");
+    expect(await docks.ensure(join(root, "other/dock"))).toBe("tjorch-2");
+  });
+});
+
+describe("a server", () => {
+  const start = (root: string) => serve({ dataDir: join(root, "data"), port: 0, person: "jo", agents: { claude: { adapter: "claude", command: "claude" } }, passEnv: ["AGENTDOCK_*"], tickMs: 20, log: () => {} });
+
+  it("has a dock and a space on it after its first start, and the same after the second", async () => {
+    const { root } = machine();
+    mkdirSync(join(root, "data"));
+    for (const _ of [1, 2]) {
+      server = await start(root);
+      const api = new TjorchClient({ url: server.url, token: server.operatorToken });
+      expect((await api.spaces()).spaces).toMatchObject([{ id: "jo", owner: "jo", members: ["jo"], dock: "tjorch", docks: [] }]);
+      expect((await api.docks()).docks.map((d) => d.id)).toEqual(["work", "lab", "shut", "tjorch"]);
+      expect(existsSync(join(root, "data/dock/agentdock.json"))).toBe(true);
+      await server.close();
+      server = undefined;
+    }
+  });
+
+  it("runs a task in the entry dock of its space, with an attached dock and its MCP server, and with `dock` on the PATH", async () => {
+    const { root, paths, docks } = machine();
+    mkdirSync(join(root, "data"));
+    server = await start(root);
+    const { engine } = server;
+    const api = new TjorchClient({ url: server.url, token: server.operatorToken });
+    await expect(api.createSpace({ title: "Work", dock: "work", docks: [{ id: "shut", attach: "always" }] })).rejects.toThrow(/"shut" does not let itself be attached/);
+    const { space } = await api.createSpace({ title: "Work", dock: "work", docks: [{ id: "lab", attach: "always" }] });
+    const { task } = await api.createTask({ goal: "g", space: space.id, writes: [] });
+    const deadline = Date.now() + 15_000;
+    while (engine.listTurns(task.id)[0]?.endedAt == null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 30));
+    const turn = engine.listTurns(task.id)[0]!;
+    expect(turn).toMatchObject({ exit: "ok" });
+    const said = (await api.output(turn.id)).entries.map((e) => ("text" in e ? e.text : "")).join("\n");
+    expect(said).toContain(`in ${paths.work} as tjorch-${turn.sessionId}: --add-dir ${paths.lab} --mcp-config `);
+    expect(said).toContain("-p --output-format stream-json --verbose");
+    expect(said).toContain(`(${join(docks.binDir, "dock")})`);
+  });
+});

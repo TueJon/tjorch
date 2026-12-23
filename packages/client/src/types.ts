@@ -148,7 +148,9 @@ export interface Rule {
   person: string;
   /** `expired` and `used_up` follow from its limits. */
   state: "active" | "paused" | "revoked" | "expired" | "used_up";
-  /** For the tasks of an automation, of a project, or for a task and those created from it. All null: for everything. */
+  /** It answers only in this space. */
+  space: string;
+  /** For the tasks of an automation, of a project, or for a task and those created from it. All null: for everything in the space. */
   for: { automation: number | null; project: string | null; task: number | null };
   class: string;
   /** Exact, or with `*` for any text; `\*` and `\\` are those characters themselves. Every target of an action has to match one. */
@@ -168,11 +170,13 @@ export interface Rule {
 }
 
 /** What a rule would allow, before there is one. */
-export type RuleDraft = Pick<Rule, "title" | "person" | "for" | "class" | "targets" | "conditions" | "premise" | "expiresAt" | "maxUses">;
+export type RuleDraft = Pick<Rule, "title" | "person" | "space" | "for" | "class" | "targets" | "conditions" | "premise" | "expiresAt" | "maxUses">;
 
 /** With `fromDecision` everything not given is taken from that question, as narrow as it was asked. */
 export interface NewRule {
   fromDecision?: number;
+  /** Default: that of the question, or the person's own. */
+  space?: string;
   title?: string;
   for?: Partial<Rule["for"]>;
   class?: string;
@@ -184,7 +188,7 @@ export interface NewRule {
 }
 
 /** `revision` is the one the edit was based on. */
-export type RulePatch = Omit<NewRule, "fromDecision"> & { revision: number };
+export type RulePatch = Omit<NewRule, "fromDecision" | "space"> & { revision: number };
 
 export interface RuleUse {
   id: number;
@@ -290,23 +294,64 @@ export type Ending =
   | { kind: "done"; result: string };
 
 /**
- * Where an agent's instructions, skills and tools come from: a directory, or whatever else a plugin
- * provides, named by `ref`. Several tasks can share a context and run at the same time.
+ * Where tasks live. Its members see its tasks, questions, automations and rules, and nobody else
+ * does. It says in which dock every task starts, which other docks tasks may reach, and what holds
+ * for all of them. Everybody has a space of their own from the first login.
  */
-export interface ContextRef {
-  /** `directory` unless a plugin provides another. */
-  provider: string;
-  /** For `directory` the absolute path. */
-  ref: string;
-  /** What else the provider understands. */
-  options: Record<string, unknown>;
+export interface Space {
+  /** A short name, such as `shop`. */
+  id: string;
+  title: string;
+  /** The person whose own space it is; null for one that was made to be shared. */
+  owner: string | null;
+  members: string[];
+  /** The dock every task starts in. */
+  dock: string;
+  /** The other docks its tasks may reach. */
+  docks: SpaceDock[];
+  /** What tasks run with that name no agent. */
+  agent: string | null;
+  model: string | null;
+  /** The language its people read, as a tag such as `de`; null when nothing is said about it. */
+  language: string | null;
+  revision: number;
+  createdAt: string;
 }
 
-export type ContextInput = Pick<ContextRef, "ref"> & Partial<ContextRef>;
+/** `always`: every task has it. `on_request`: only a task that names it. */
+export interface SpaceDock {
+  id: string;
+  attach: "always" | "on_request";
+}
+
+export interface NewSpace {
+  /** Default: made from the title. */
+  id?: string;
+  title: string;
+  /** Whoever creates it is one as well. */
+  members?: string[];
+  dock: string;
+  docks?: Array<Pick<SpaceDock, "id"> & Partial<SpaceDock>>;
+  agent?: string | null;
+  model?: string | null;
+  language?: string | null;
+}
+
+/** `revision` is the one the edit was based on. */
+export type SpacePatch = Partial<Omit<NewSpace, "id">> & { revision: number };
+
+/** A dock of this machine: a workspace with the instructions, skills and tools of an agent. */
+export interface DockInfo {
+  id: string;
+  title: string;
+  directory: string;
+  /** Whether other docks can attach it. That is said in agentdock, not in tjorch. */
+  attachable: boolean;
+}
 
 /** A checkout a task changes. Without a worktree it is locked for the task from its first turn until the task is finished. */
 export interface Write {
-  /** The root of the git checkout, or the directory itself outside of git. In a request: any directory in it; `.` is that of the context. */
+  /** The root of the git checkout, or the directory itself outside of git. In a request: any directory in it; `.` is that of the entry dock. */
   directory: string;
   /** Work in a git worktree on a branch of its own instead, so that others can work on the repository as well. */
   worktree: boolean;
@@ -330,8 +375,12 @@ export interface Task {
   id: number;
   title: string;
   goal: string;
-  /** Where the agent's instructions come from. */
-  context: ContextRef;
+  /** The space it lives in. */
+  space: string;
+  /** The dock it starts in: the entry dock of its space when the task was created. */
+  dock: string;
+  /** The docks it has besides. */
+  docks: string[];
   /** The checkouts the task changes. Empty for a task that only reads: it locks nothing. */
   writes: Write[];
   agent: string;
@@ -525,7 +574,7 @@ export interface Session {
   model: string | null;
   /** The id the agent CLI gave the conversation; null until it reports one. */
   nativeId: string | null;
-  /** Where the agent was started; null when only the context's provider knows. */
+  /** Where the agent was started; null for the entry dock of the task. */
   cwd: string | null;
   /** The person who has taken the session over; null while it is the agent's. */
   heldBy: string | null;
@@ -549,9 +598,13 @@ export interface TaskEvent {
 
 export interface NewTask {
   goal: string;
-  agent: string;
-  context: ContextInput;
-  /** Default: the checkout the context lies in. */
+  /** Default: that of the space, else of the server. */
+  agent?: string;
+  /** Default: that of the parent task, else the own space of whoever creates it. */
+  space?: string;
+  /** Docks of the space it needs besides those every task has. */
+  docks?: string[];
+  /** Default: the checkout the entry dock lies in. */
   writes?: WriteInput[];
   title?: string;
   parentId?: number;
@@ -610,7 +663,10 @@ export interface Automation {
   timezone: string | null;
   goal: string;
   agent: string;
-  context: ContextRef;
+  /** The space its tasks live in. */
+  space: string;
+  /** Docks its tasks get besides those every task of the space has. */
+  docks: string[];
   writes: Write[];
   /** Program and arguments run first. Prints a JSON line `{key, title, body}` per finding; any exit code but 0 is an error. */
   probe: string[] | null;
@@ -640,8 +696,11 @@ export type AutomationSummary = Automation & { lastRun: AutomationRun | null; qu
 export interface NewAutomation {
   schedule: string;
   goal: string;
-  agent: string;
-  context: ContextInput;
+  /** Default: that of the space, else of the server. */
+  agent?: string;
+  /** Default: the own space of whoever creates it. */
+  space?: string;
+  docks?: string[];
   writes?: WriteInput[];
   timezone?: string | null;
   title?: string;
@@ -705,11 +764,5 @@ export interface Pause {
   at: string;
 }
 
-/** A context a person can choose. */
-export interface ContextInfo {
-  provider: string;
-  ref: string;
-  title: string;
-}
 
 export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict";

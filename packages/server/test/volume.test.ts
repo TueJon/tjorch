@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TjorchClient, type EndTurn } from "@tjorch/client";
 import { person } from "@tjorch/core";
+import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
 
 const DONE = 5000;
@@ -19,14 +20,14 @@ let api: TjorchClient;
 
 beforeAll(async () => {
   const home = mkdtempSync(join(tmpdir(), "tjorch-volume-"));
-  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, maxParallel: 0, turnBudget: null, tickMs: 60_000, agents: { a: { command: "true" } }, log: () => {} });
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: home }), maxParallel: 0, turnBudget: null, tickMs: 60_000, agents: { a: { command: "true" } }, log: () => {} });
   api = new TjorchClient({ url: server.url, token: server.operatorToken });
   const { engine, automations } = server;
-  const automation = automations.create({ schedule: "0 0 1 1 *", goal: "watch the sites", agent: "a", context: { ref: home }, writes: [], questionsPerMonth: 4 }, jo);
+  const automation = automations.create({ schedule: "0 0 1 1 *", goal: "watch the sites", agent: "a", writes: [], questionsPerMonth: 4 }, jo);
   const ask: EndTurn = { kind: "ask", notes: "n", decision: { question: "Deploy version 2 of the shop?", options: [{ label: "Yes", recommended: true }, { label: "No" }], evidence: { reasoning: "r".repeat(5000) } } };
   engine.tx(() => {
     for (let i = 1; i <= DONE + OPEN; i++) {
-      const task = engine.createTask({ goal: `Task ${i}: repair the ${["invoice", "login", "backup", "search"][i % 4]} of site ${i}\n${"Details of the work. ".repeat(40)}`, agent: "a", context: { ref: home }, writes: [], project: `p${i % 12}`, automationId: i % 3 ? undefined : automation.id }, jo);
+      const task = engine.createTask({ goal: `Task ${i}: repair the ${["invoice", "login", "backup", "search"][i % 4]} of site ${i}\n${"Details of the work. ".repeat(40)}`, agent: "a", writes: [], project: `p${i % 12}`, automationId: i % 3 ? undefined : automation.id }, jo);
       engine.references.link(task.id, { kind: "pull_request", id: `acme/web#${i >> 1}`, state: "open" }, jo);
       const claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
       engine.endWith(claim.turn.id, claim.token, i % 2 ? ask : { kind: "done", result: `Repaired. ${"r".repeat(800)}` });

@@ -1,9 +1,9 @@
 import { describeActor } from "@tjorch/core";
 import { childTask } from "./agent.js";
-import { loadConfig } from "./config.js";
+
 import { AGENT_ONLY, client, inTurn, needCount, needId, needText, out, readFile, readOptions, UsageError } from "./context.js";
 import { PLACE_NAMES, PLACE_OPTIONS, readPlace } from "./place.js";
-import { describeContext, describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
+import { describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
 
 export async function taskCommand(command: string, args: string[]): Promise<number> {
   const { values, positionals } = readOptions(
@@ -27,10 +27,11 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       all: { type: "boolean" },
       limit: { type: "string" },
       url: { type: "string" },
+      to: { type: "string" },
     },
     {
       new: [1, "agent", "model", ...PLACE_NAMES, "title", "parent", "project", "urgent", "turns", "tokens"],
-      list: [0, "state", "project", "all", "limit"],
+      list: [0, "state", "space", "project", "all", "limit"],
       show: [1],
       log: [1, "turn", "follow"],
       message: [2],
@@ -42,6 +43,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       restart: [1],
       assign: [1, "agent", "model"],
       urgent: [1, "off"],
+      move: [1, "to", "dock"],
       close: [2],
       reopen: [2],
     },
@@ -56,9 +58,9 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
     case "new": {
       const { task } = await api.createTask({
         goal: needText(first, "a goal"),
-        agent: values.agent ?? loadConfig().defaultAgent,
+        agent: values.agent,
         model: values.model,
-        context: { ref: process.cwd() },
+        writes: [{ directory: process.cwd() }],
         ...readPlace(values),
         title: values.title,
         project: values.project,
@@ -70,7 +72,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       return 0;
     }
     case "list": {
-      const { items, next } = await api.tasks({ state: values.state, project: values.project, person: values.all ? "*" : undefined, limit: needCount(values.limit, "limit") });
+      const { items, next } = await api.tasks({ state: values.state, space: values.space, project: values.project, person: values.all ? "*" : undefined, limit: needCount(values.limit, "limit") });
       if (!items.length) out("no tasks");
       for (const t of items) out(`${String(t.id).padStart(4)}  ${describeState(t, t.wait).padEnd(22)}  ${t.title}${t.blocked ? `  (${t.blocked})` : ""}`);
       if (next) out(`… and more; use --limit, --project or \`tjorch search\``);
@@ -80,7 +82,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       const { task, wait, decision, checkouts, references, attachments, turns, children, messages, session, usage } = await api.task(needId(first));
       out(`task ${task.id}: ${task.title}`);
       out(`state:     ${describeState(task, wait)}`);
-      out(`agent:     ${task.agent}${task.model ? ` (${task.model})` : ""}   context: ${describeContext(task.context)}   writes: ${describeWrites(task.writes)}`);
+      out(`agent:     ${task.agent}${task.model ? ` (${task.model})` : ""}   space: ${task.space}   docks: ${[task.dock, ...task.docks].join(", ")}   writes: ${describeWrites(task.writes)}`);
       if (task.blocked) out(`waits to start: ${task.blocked}`);
       if (task.parentId) out(`parent:    task ${task.parentId}`);
       if (wait) out(`waits for: ${wait.sentence} (since ${wait.createdAt})`);
@@ -142,6 +144,11 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       await api.taskCommand(needId(first), { command: "urgent", urgent: !values.off });
       out(values.off ? "task is no longer urgent" : "task is urgent: it starts before all others");
       return 0;
+    case "move": {
+      const { task } = await api.taskCommand(needId(first), { command: "move", space: needText(values.to, "--to <space>"), docks: values.dock });
+      out(`task ${task.id} is in the space ${task.space} now and starts anew in ${task.dock}`);
+      return 0;
+    }
     case "close":
       await api.taskCommand(needId(first), { command: "close", reason: second });
       out("task closed without a result");

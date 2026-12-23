@@ -10,8 +10,8 @@ const PASSED = [
 export interface EnvironmentOptions {
   /** Further names to pass on; `NAME_*` passes all that begin with `NAME_`. */
   passEnv?: string[];
-  /** Directory with the `tjorch` executable; put first on the PATH. */
-  binDir?: string;
+  /** Directories with the `tjorch` and the `dock` command; put first on the PATH. */
+  binDirs?: string[];
   /** The user the agent runs as, if it is not the server's. */
   user?: string | null;
 }
@@ -21,12 +21,12 @@ const PERSONAL = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "XDG_*", "SSH_AU
 
 /**
  * The environment of a turn and of a terminal: what is passed on, then the agent's configuration,
- * the context provider's additions and the identity, each over the one before.
+ * what agentdock adds and the identity, each over the one before.
  */
 export function agentEnvironment(options: EnvironmentOptions, ...layers: Array<Record<string, string> | undefined>): Record<string, string> {
   const names = [...PASSED.filter((name) => !options.user || !PERSONAL.includes(name)), ...(options.passEnv ?? [])];
   const passed = Object.entries(process.env).filter(([name]) => names.some((n) => (n.endsWith("*") ? name.startsWith(n.slice(0, -1)) : n === name)));
   const env: Record<string, string> = Object.assign(Object.fromEntries(passed), ...layers);
-  if (options.binDir) env.PATH = [options.binDir, env.PATH].filter(Boolean).join(":");
+  if (options.binDirs?.length) env.PATH = [...options.binDirs, env.PATH].filter(Boolean).join(":");
   return env;
 }

@@ -5,18 +5,24 @@ import type { DatabaseSync } from "node:sqlite";
 import { agentOf, describeActor, TJORCH } from "./actors.js";
 import { Attachments } from "./attachments.js";
 import { outOfBudget, refillBudget, spentBudget } from "./budgets.js";
-import { canonicalDirectory, normalizeWrites, overlap } from "./checkouts.js";
+import { normalizeWrites, overlap } from "./checkouts.js";
 import { Decisions, normalizeQuestion } from "./decisions.js";
+import { noDocks, type Docks } from "./docks.js";
 import { Lists } from "./lists.js";
 import { newMarker } from "./process.js";
 import { finished, NEEDS_PERSON, Records } from "./records.js";
 import { References } from "./references.js";
 import { rowToTask, rowToWait } from "./rows.js";
 import { Rules } from "./rules.js";
+import { Spaces } from "./spaces.js";
 import { blank, hash } from "./store.js";
-import { CommandError, type Actor, type CheckEvidence, type CheckRef, type ContextInput, type ContextRef, type EndTurn, type Ending, type Failure, type Message, type NewTask, type Pause, type Session, type Task, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write, type WriteInput } from "./types.js";
+import { CommandError, type Actor, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Message, type NewTask, type Pause, type Session, type Space, type Task, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause } from "./types.js";
 
 export interface EngineOptions {
+  /** The docks of this machine. */
+  docks?: Docks;
+  /** What tasks run with when neither they nor their space name an agent. */
+  defaultAgent?: string;
   /** The person for whom services and automations work when nobody else is named. Default "operator". */
   operator?: string;
   /** Turns a task without a parent may use, together with the tasks created from it. Default 50; null for no limit. */
@@ -78,6 +84,9 @@ export interface BriefData {
   superseded: boolean;
   /** What an automation's task may do without asking. */
   scope: string | null;
+  space: Space;
+  /** The docks the task has besides the one it starts in. */
+  docks: DockInfo[];
   now: string;
 }
 
@@ -94,6 +103,8 @@ const RETRY_MINUTES = [1, 5, 15];
  * transaction, each leaving an event. Nothing outside this class and `decisions` writes task state.
  */
 export class Engine extends Records {
+  readonly docks: Docks;
+  readonly spaces: Spaces;
   readonly decisions: Decisions;
   readonly rules: Rules;
   readonly references: References;
@@ -108,6 +119,8 @@ export class Engine extends Records {
   constructor(db: DatabaseSync, private readonly options: EngineOptions = {}) {
     super(db, options.now);
     this.operator = options.operator ?? "operator";
+    this.docks = options.docks ?? noDocks;
+    this.spaces = new Spaces(this, this.docks);
     this.holdSeconds = options.holdSeconds ?? 8;
     this.holdLimitSeconds = options.holdLimitSeconds ?? 300;
     this.rules = new Rules(this, options.neverByRule);
@@ -121,13 +134,18 @@ export class Engine extends Records {
 
   createTask(input: NewTask & { automationId?: number; runId?: number }, by: Actor): Task {
     if (blank(input.goal)) throw new CommandError("invalid_input", "goal must not be empty");
-    if (blank(input.agent)) throw new CommandError("invalid_input", "agent must not be empty");
     return this.tx(() => {
       const parent = input.parentId === undefined ? null : this.getTask(input.parentId);
-      const { context, writes } = normalizePlace(input);
+      if (parent) this.spaces.seenBy(by, parent.space);
+      const space = this.spaceFor(input.space ?? parent?.space, by);
+      if (by.kind === "agent" && space.id !== parent?.space) throw new CommandError("forbidden", `a child task stays in the space of its parent, "${parent?.space}"; only a person moves it`);
+      const { agent, model } = this.agentFor(space, input);
+      const docks = this.spaces.reach(space, input.docks);
+      const writes = normalizeWrites(input.writes, this.spaces.directoryOf(space.dock));
       const at = this.stamp();
       const title = input.title?.trim() || input.goal.trim().split("\n")[0]!.slice(0, 80);
-      const person = input.person?.trim() || parent?.person || (by.kind === "person" ? by.id : this.operator);
+      const usual = [parent?.person, by.kind === "person" ? by.id : this.operator].find((p) => p && space.members.includes(p)) ?? space.members[0]!;
+      const person = this.spaces.member(space, input.person?.trim() || usual);
       // A default budget belongs to the task a person or automation started; tasks created from it count against it.
       const turns = input.budget?.turns !== undefined ? input.budget.turns : parent ? null : this.options.turnBudget === undefined ? 50 : this.options.turnBudget;
       const tokens = input.budget?.tokens !== undefined ? input.budget.tokens : parent ? null : (this.options.tokenBudget ?? null);
@@ -136,15 +154,54 @@ export class Engine extends Records {
       }
       const id = Number(
         this.run(
-          `insert into tasks (title, goal, context, writes, agent, model, project, person, parent_id, automation_id, run_id, state, urgent,
+          `insert into tasks (title, goal, space_id, dock, docks, writes, agent, model, project, person, parent_id, automation_id, run_id, state, urgent,
              budget_turns, budget_tokens, created_by, created_at, updated_at, queued_at)
-           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
-          title, input.goal, JSON.stringify(context), JSON.stringify(writes), input.agent, input.model?.trim() || null, input.project === undefined ? (parent?.project ?? null) : input.project?.trim() || null, person,
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
+          title, input.goal, space.id, space.dock, JSON.stringify(docks), JSON.stringify(writes), agent, model, input.project === undefined ? (parent?.project ?? null) : input.project?.trim() || null, person,
           input.parentId ?? null, input.automationId ?? null, input.runId ?? null, input.urgent ? 1 : 0, turns, tokens, `${by.kind}:${by.id}`, at, at, at,
         ).lastInsertRowid,
       );
-      this.emit(id, null, by, "task.created", { parentId: input.parentId ?? null, urgent: !!input.urgent, agent: input.agent, context, writes });
+      this.emit(id, null, by, "task.created", { parentId: input.parentId ?? null, urgent: !!input.urgent, agent, space: space.id, dock: space.dock, docks, writes });
       return this.getTask(id);
+    });
+  }
+
+  /** The space a new record belongs to: the one that is named, else the own space of whoever creates it; for programs that of the operator. */
+  spaceFor(named: string | undefined, by: Actor): Space {
+    return named === undefined ? this.spaces.own(by.kind === "person" ? by.id : this.operator) : this.spaces.seenBy(by, named);
+  }
+
+  /** What a new record in a space runs with. The model of a space belongs to its agent. */
+  agentFor(space: Space, given: { agent?: string; model?: string | null }): { agent: string; model: string | null } {
+    const agent = given.agent?.trim() || space.agent || this.options.defaultAgent;
+    if (!agent) throw new CommandError("invalid_input", "agent must not be empty");
+    return { agent, model: given.model?.trim() || (given.model === undefined && agent === space.agent ? space.model : null) };
+  }
+
+  /**
+   * Moves a task to another space. It starts in the entry dock there, with an empty context, because
+   * the session of its agent belongs to the dock it was in. Where it wrote in its old dock itself, it
+   * writes in the new one. Tasks created from it stay where they are.
+   */
+  move(taskId: number, to: { space: string; docks?: string[] }, by: Actor): Task {
+    this.requirePerson(by, "move a task to another space");
+    return this.tx(() => {
+      const task = this.getTask(taskId);
+      this.spaces.seenBy(by, task.space);
+      const space = this.spaces.seenBy(by, to.space);
+      const docks = this.spaces.reach(space, to.docks);
+      if (task.state === "running") throw new CommandError("invalid_state", "the task is running; stop it or wait for the end of its turn before you move it");
+      if (this.activeWait(taskId)?.kind === "takeover") throw new CommandError("invalid_state", "the session is taken over; hand it back first");
+      const decision = this.activeDecision(taskId);
+      const [before] = normalizeWrites(undefined, this.docks.find(task.dock)?.directory ?? "/");
+      const [after] = normalizeWrites(undefined, this.spaces.directoryOf(space.dock));
+      const writes = task.writes.map((w) => (w.directory === before!.directory ? { ...w, directory: after!.directory } : w)).filter((w, i, all) => all.findIndex((other) => other.directory === w.directory) === i);
+      const stays = (person: string) => (space.members.includes(person) ? person : by.id);
+      this.run("update tasks set space_id = ?, dock = ?, docks = ?, writes = ?, person = ?, fresh_next = 1, updated_at = ?, revision = revision + 1 where id = ?", space.id, space.dock, JSON.stringify(docks), JSON.stringify(writes), stays(task.person), this.stamp(), taskId);
+      for (const { path } of this.all("select path from locks where task_id = ?", taskId)) if (!writes.some((w) => w.directory === path)) this.run("delete from locks where task_id = ? and path = ?", taskId, path as string);
+      if (decision) this.run("update decisions set person = ? where id = ?", stays(decision.person), decision.id);
+      this.emit(taskId, null, by, "task.moved", { from: task.space, space: space.id, dock: space.dock, docks });
+      return this.getTask(taskId);
     });
   }
 
@@ -502,7 +559,7 @@ export class Engine extends Records {
   }
 
   /** Creates a child of the task a running turn belongs to. The only way an agent creates tasks. */
-  createChildTask(turnId: number, token: string, input: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "context" | "writes" | "urgent">>): Task {
+  createChildTask(turnId: number, token: string, input: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "space" | "docks" | "writes" | "urgent">>): Task {
     return this.tx(() => {
       const parent = this.getTask(this.authorizeTurn(turnId, token).taskId);
       return this.createTask(
@@ -512,9 +569,9 @@ export class Engine extends Records {
           agent: input.agent ?? parent.agent,
           // The parent's model belongs to the parent's agent.
           model: input.model ?? (input.agent === undefined || input.agent === parent.agent ? parent.model : null),
-          context: input.context ?? parent.context,
-          // In another context the parent's checkouts mean nothing; there the default applies.
-          writes: input.writes ?? (input.context ? undefined : parent.writes),
+          space: input.space ?? parent.space,
+          docks: input.docks ?? parent.docks.filter((id) => this.spaces.get(parent.space).docks.some((d) => d.id === id)),
+          writes: input.writes ?? parent.writes,
           urgent: input.urgent ?? parent.urgent,
           parentId: parent.id,
           automationId: parent.automationId ?? undefined,
@@ -703,6 +760,10 @@ export class Engine extends Records {
     return { reason: `task ${obstacles[0]!.task_id} is working in ${obstacles[0]!.path}`, soon: obstacles.every((o) => o.admitted === 1) };
   }
 
+  isAdmitted(taskId: number): boolean {
+    return !!this.one("select 1 from locks where task_id = ? and admitted = 1", taskId);
+  }
+
   /** Locks the checkouts of a task for its next turn, all or none. False, with the reason on the task, when another one is in the way. */
   lockCheckouts(task: Task): boolean {
     return this.tx(() => {
@@ -789,6 +850,8 @@ export class Engine extends Records {
       messages,
       superseded: previousRow?.superseded === 1,
       scope: task.automationId === null ? null : ((this.one("select scope from automations where id = ?", task.automationId)?.scope as string | null | undefined) ?? null),
+      space: this.spaces.get(task.space),
+      docks: task.docks.flatMap((id) => this.docks.find(id) ?? []),
       now: this.stamp(),
     };
   }
@@ -848,6 +911,8 @@ export class Engine extends Records {
         if (d.forTask !== undefined) {
           if (d.forTask === taskId) throw new CommandError("invalid_input", "a task cannot wait for itself");
           const target = this.getTask(d.forTask);
+          // Its result would go into a brief that other people read.
+          if (target.space !== this.getTask(taskId).space && target.parentId !== taskId) throw new CommandError("not_found", `task ${target.id} does not exist in this space`);
           if (target.state === "closed") throw new CommandError("invalid_input", `task ${target.id} was closed without a result; there is nothing to wait for`);
           if (this.waitsFor(d.forTask, taskId)) throw new CommandError("invalid_input", `task ${d.forTask} is itself waiting for this task`);
           return { ...wait, forTask: d.forTask };
@@ -1082,10 +1147,3 @@ export class Engine extends Records {
 /** The checkouts a task works in itself, which only one task may do at a time. */
 export const lockedPaths = (task: Pick<Task, "writes">): string[] => task.writes.filter((w) => !w.worktree).map((w) => w.directory);
 
-/** Context and writes as they are stored. A directory that does not exist is refused now, not when the task starts. */
-export function normalizePlace(input: { context: ContextInput; writes?: WriteInput[] }): { context: ContextRef; writes: Write[] } {
-  const { provider = "directory", ref, options = {} } = input.context ?? { ref: "" };
-  if (blank(ref)) throw new CommandError("invalid_input", "a task needs a context: the directory or other place its instructions come from");
-  const directory = provider === "directory" ? canonicalDirectory(ref) : null;
-  return { context: { provider, ref: directory ?? ref, options }, writes: normalizeWrites(input.writes, directory) };
-}

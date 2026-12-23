@@ -19,6 +19,9 @@ interface Query<T> {
   row: (row: Row) => T;
 }
 
+/** The condition that something lies in one of these spaces; `undefined` is all of them. */
+export const inSpaces = (column: string, spaces: string[] | undefined): false | [string, string] => spaces !== undefined && [`${column} in (select value from json_each(?))`, JSON.stringify(spaces)];
+
 export function pageLimit(limit: number | undefined, usual = 50, most = 200): number {
   if (limit === undefined) return usual;
   if (!Number.isInteger(limit) || limit < 1 || limit > most) throw new CommandError("invalid_input", `limit must be a whole number from 1 to ${most}`);
@@ -56,6 +59,7 @@ function readCursor(cursor: string): Array<string | number> {
 export interface TaskFilter {
   states?: TaskState[];
   person?: string;
+  spaces?: string[];
   project?: string;
   parent?: number;
   automation?: number;
@@ -82,6 +86,7 @@ export class Lists {
           past && ["t.finished_at is not null"],
           [`t.state in (${states.map(() => "?").join(", ")})`, ...states],
           filter.person !== undefined && ["t.person = ?", filter.person],
+          inSpaces("+t.space_id", filter.spaces),
           filter.project !== undefined && ["t.project = ?", filter.project],
           filter.parent !== undefined && ["t.parent_id = ?", filter.parent],
           filter.automation !== undefined && ["t.automation_id = ?", filter.automation],
@@ -111,7 +116,7 @@ export class Lists {
   }
 
   /** `open` includes answers that are still held; they can be taken back. */
-  decisions(filter: { state?: "open" | "snoozed" | "answered" | "withdrawn"; person?: string; project?: string; text?: string }, request: PageRequest): Page<DecisionSummary> {
+  decisions(filter: { state?: "open" | "snoozed" | "answered" | "withdrawn"; person?: string; spaces?: string[]; project?: string; text?: string }, request: PageRequest): Page<DecisionSummary> {
     const past = filter.state === "answered" || filter.state === "withdrawn";
     return page(
       this.engine,
@@ -120,6 +125,7 @@ export class Lists {
         where: [
           { open: ["d.closed_at is null and d.snooze is null"], snoozed: ["d.closed_at is null and d.snooze is not null"], answered: ["d.closed_at is not null and d.answer is not null"], withdrawn: ["d.closed_at is not null and d.answer is null"] }[filter.state ?? "open"] as [string],
           filter.person !== undefined && ["d.person = ?", filter.person],
+          inSpaces("t.space_id", filter.spaces),
           filter.project !== undefined && ["t.project = ?", filter.project],
           // The kind is read off the row number, which the index has; and `+` keeps the walk along the newest answers instead of sorting all matches.
           filter.text !== undefined && [`+d.id in (select rowid / ${KINDS.length} from search where search match ? and rowid % ${KINDS.length} = ${KINDS.indexOf("decision")})`, matchQuery(filter.text)],
@@ -142,13 +148,13 @@ export class Lists {
     return page(this.engine, { select: "select * from messages", where: [["task_id = ?", taskId]], order: ["id"], row: rowToMessage }, request);
   }
 
-  rules(filter: { person?: string; revoked?: boolean }, request: PageRequest): Page<Rule> {
+  rules(filter: { person?: string; spaces?: string[]; revoked?: boolean }, request: PageRequest): Page<Rule> {
     const now = this.engine.stamp();
     return page(
       this.engine,
       {
         select: "select r.*, (select count(*) from rule_uses u where u.rule_id = r.id) uses, (select max(at) from rule_uses u where u.rule_id = r.id) last_used_at from rules r",
-        where: [filter.person !== undefined && ["r.person = ?", filter.person], !filter.revoked && ["r.state != 'revoked'"]],
+        where: [filter.person !== undefined && ["r.person = ?", filter.person], inSpaces("r.space_id", filter.spaces), !filter.revoked && ["r.state != 'revoked'"]],
         order: ["r.id"],
         row: (row) => rowToRule(row, now),
       },
@@ -162,10 +168,10 @@ export class Lists {
   }
 
   /** What tasks hang on right now, one entry per condition, in an order that does not change while tasks come and go. */
-  waitGroups(filter: { person?: string }, { cursor, limit: wanted }: PageRequest): Page<WaitGroup> {
+  waitGroups(filter: { person?: string; spaces?: string[] }, { cursor, limit: wanted }: PageRequest): Page<WaitGroup> {
     const limit = pageLimit(wanted);
     const after = cursor === undefined ? "" : String(readCursor(cursor)[0]);
-    const groups = this.engine.waitGroups(filter.person).filter((g) => g.key > after).sort((x, y) => (x.key < y.key ? -1 : 1));
+    const groups = this.engine.waitGroups(filter).filter((g) => g.key > after).sort((x, y) => (x.key < y.key ? -1 : 1));
     return { items: groups.slice(0, limit), next: groups.length > limit ? writeCursor([groups[limit - 1]!.key]) : null };
   }
 
@@ -175,10 +181,10 @@ export class Lists {
    * changes with everything that is written, so the first page finds the best `MOST_HITS` and its
    * cursor names those that are still to come.
    */
-  search(filter: { text: string; kind?: SearchHit["kind"]; person?: string; finished?: boolean }, { cursor, limit: wanted }: PageRequest): Page<SearchHit> {
+  search(filter: { text: string; kind?: SearchHit["kind"]; person?: string; spaces?: string[]; finished?: boolean }, { cursor, limit: wanted }: PageRequest): Page<SearchHit> {
     const limit = pageLimit(wanted, 20);
     const match = matchQuery(filter.text);
-    const who = filter.person ?? null;
+    const who = JSON.stringify({ person: filter.person ?? null, spaces: filter.spaces ?? null });
     const select = "with me(who) as (select ?) select kind, rowid, title, snippet(search, 2, '', '', '…', 24) excerpt from search where search match ?";
     let rows: Row[];
     let left: number[] = [];
@@ -205,7 +211,8 @@ export class Lists {
   private searched({ kind, finished }: { kind?: SearchHit["kind"]; finished?: boolean }): string {
     const open: Record<SearchHit["kind"], string> = { task: "x.finished_at is null", decision: "x.closed_at is null", automation: "1", rule: "x.state != 'revoked'" };
     if (kind !== undefined && !KINDS.includes(kind)) throw new CommandError("invalid_input", `kind must be one of ${KINDS.join(", ")}`);
-    const cases = KINDS.map((k, i) => (kind !== undefined && k !== kind ? "" : `when ${i} then exists (select 1 from ${k}s x where x.id = search.rowid / ${KINDS.length} and x.person = coalesce((select who from me), x.person) and ${finished ? "1" : open[k]})`));
+    const mine = (space: string) => "(select who ->> 'person' from me) is null or x.person = (select who ->> 'person' from me)) and ((select who ->> 'spaces' from me) is null or " + space + " in (select value from me, json_each(who, '$.spaces'))";
+    const cases = KINDS.map((k, i) => (kind !== undefined && k !== kind ? "" : `when ${i} then exists (select 1 from ${k}s x where x.id = search.rowid / ${KINDS.length} and (${mine(k === "decision" ? "(select space_id from tasks where id = x.task_id)" : "x.space_id")}) and ${finished ? "1" : open[k]})`));
     return `case search.rowid % ${KINDS.length} ${cases.join(" ")} else 0 end`;
   }
 }

@@ -18,9 +18,9 @@ import type {
   Automation,
   AutomationRun,
   Checkout,
-  ContextInfo,
   Decision,
   DecisionInput,
+  DockInfo,
   EndTurn,
   Entry,
   Finding,
@@ -36,6 +36,7 @@ import type {
   RuleUse,
   Session,
   SnoozeInput,
+  Space,
   TakeBackResult,
   Task,
   TaskEvent,
@@ -61,8 +62,8 @@ export interface StatusResponse {
   /** Set while nothing is allowed to start. */
   pause: Pause | null;
   defaultAgent: string | null;
-  /** Kinds of contexts, `directory` and what plugins provide. */
-  contexts: string[];
+  /** The version of agentdock that comes with this server. */
+  agentdock: string;
   /** Conditions a task can wait on, as `<plugin>:<name>`. */
   checks: string[];
   plugins: string[];
@@ -88,11 +89,14 @@ export interface PauseResponse {
  * | GET /waits | WaitGroup: what tasks hang on, one entry per condition | person |
  * | GET /search | SearchHit: the best 200, without finished tasks, closed questions and revoked rules | q, kind, person, finished=true |
  *
- * `person=*` is everybody. Without `person`, people get what is theirs and services everything.
+ * `person=*` is everybody. Without `person`, people get what is theirs and services everything. All
+ * but the lists of one record take `space`; people only ever get what is in spaces they are members
+ * of, and a record of any other space does not exist for them (404).
  */
 export interface TaskQuery extends PageQuery {
   state?: string;
   person?: string;
+  space?: string;
   project?: string;
   parent?: number;
   automation?: number;
@@ -110,6 +114,7 @@ export interface PageQuery {
 export interface DecisionQuery extends PageQuery {
   state?: "open" | "snoozed" | "answered" | "withdrawn";
   person?: string;
+  space?: string;
   project?: string;
   q?: string;
 }
@@ -143,8 +148,23 @@ export interface TaskDetail extends TaskResponse {
   usage: { turns: number; tokens: number };
 }
 
-/** POST /tasks/:id/resume | stop | reopen | urgent | close | restart | assign → TaskResponse */
-export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean } | { command: "close"; reason?: string } | { command: "restart" } | { command: "assign"; agent?: string; model?: string | null };
+/** GET /spaces: those you are a member of, your own first */
+export interface SpacesResponse {
+  spaces: Space[];
+}
+
+/** GET /spaces/:id; POST /spaces (NewSpace); POST /spaces/:id/update (SpacePatch) */
+export interface SpaceResponse {
+  space: Space;
+}
+
+/** GET /docks: the docks your spaces reach; for the operator all of this machine */
+export interface DocksResponse {
+  docks: DockInfo[];
+}
+
+/** POST /tasks/:id/resume | stop | reopen | urgent | close | restart | assign | move → TaskResponse */
+export type TaskCommand = { command: "resume" } | { command: "stop" } | { command: "reopen"; instructions: string } | { command: "urgent"; urgent: boolean } | { command: "close"; reason?: string } | { command: "restart" } | { command: "assign"; agent?: string; model?: string | null } | { command: "move"; space: string; docks?: string[] };
 
 /** POST /tasks/:id/attachments, GET /attachments/:id (the file itself). `data` is base64; at most 25 MB. */
 export interface NewAttachment {
@@ -223,12 +243,6 @@ export interface HandBackRequest {
   note: string;
 }
 
-/** GET /contexts */
-export interface ContextsResponse {
-  contexts: ContextInfo[];
-  /** Providers that could not be asked, with the reason. */
-  errors: Array<{ provider: string; error: string }>;
-}
 
 /** GET /automations/:id; POST /automations; POST /automations/:id/enable | disable | update */
 export interface AutomationDetail {
@@ -278,7 +292,7 @@ export type TurnEndRequest = TurnAuth & { ending: EndTurn };
 export type TurnReferenceRequest = TurnAuth & { reference: ReferenceInput };
 export type TurnAttachmentRequest = TurnAuth & NewAttachment;
 export type TurnCheckpointRequest = TurnAuth & { notes: string };
-export type TurnTaskRequest = TurnAuth & { task: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "context" | "writes" | "urgent">> };
+export type TurnTaskRequest = TurnAuth & { task: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "docks" | "writes" | "urgent">> };
 
 /**
  * GET /sessions/:id/terminal (WebSocket, subprotocol `tjorch-terminal`, and `token.<operator token>` for the operator).
