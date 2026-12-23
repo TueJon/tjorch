@@ -246,20 +246,28 @@ describe("references", () => {
 });
 
 describe("attachments", () => {
-  it("come along with a new task, all or nothing, so that its first turn has them", async () => {
+  it("are sent before a new task and come along with it, all or nothing, so that its first turn has them", async () => {
     const { api, engine } = await start();
-    const file = (name: string) => ({ name, mediaType: "text/plain", data: Buffer.from(name).toString("base64") });
-    const { task } = await api.createTask({ goal: "read this", attachments: [file("a.txt"), file("b.txt")] });
+    const send = async (name: string) => (await api.upload({ name, data: new Blob([name]) })).attachment;
+    const [a, b, c] = [await send("a.txt"), await send("b.txt"), await send("c.txt")];
+    expect(a).toMatchObject({ taskId: null, name: "a.txt", mediaType: "application/octet-stream", size: 5 });
+    const { task } = await api.createTask({ goal: "read this", attachments: [a.id, b.id] });
     expect(engine.attachments.of(task.id).map((a) => a.name)).toEqual(["a.txt", "b.txt"]);
-    await expect(api.createTask({ goal: "read that", attachments: [file("a.txt"), { name: "", data: "eA==" }] })).rejects.toThrow(/needs a file name/);
-    await expect(api.createTask({ goal: "x".repeat(1_000_001), attachments: [file("a.txt")] })).rejects.toThrow(/larger than 1000 kB without/);
+    expect(engine.events({ taskId: task.id, limit: 10 }).filter((e) => e.kind === "attachment.added").map((e) => e.payload)).toMatchObject([{ attachment: { id: a.id, taskId: task.id } }, { attachment: { id: b.id } }]);
+    await expect(api.createTask({ goal: "read that", attachments: [c.id, a.id] })).rejects.toThrow(/no file 1 of yours waits for a task/);
     expect((await api.tasks()).items).toHaveLength(1);
+    // Those nobody has named are gone after a day, and those of tasks are not.
+    engine.run("update attachments set created_at = '2020-01-01T00:00:00.000Z'");
+    engine.attachments.sweep();
+    expect(engine.attachments.exists(c)).toBe(false);
+    expect(() => engine.attachments.get(c.id)).toThrow(/does not exist/);
+    expect(engine.attachments.exists(a)).toBe(true);
   });
 
   it("reach the agent as files under their own name, with the message they came with", async () => {
     const { api, engine, home, create } = await start();
     const task = create("t");
-    const data = Buffer.from("what the screen shows").toString("base64");
+    const data = new Blob(["what the screen shows"]);
     const list = (await api.attach(task.id, { name: "Checkliste.pdf", mediaType: "application/pdf", data })).attachment;
     const shot = (await api.attach(task.id, { name: "screen.png", mediaType: "image/png", data })).attachment;
     await api.message(task.id, "see the picture", { attachments: [shot.id] });
@@ -274,13 +282,13 @@ describe("attachments", () => {
 
   it("are served so that nothing in them runs in the browser", async () => {
     const { api, create } = await start();
-    const { attachment } = await api.attach(create("t").id, { name: 'x".html', mediaType: "text/html", data: Buffer.from("<script>1</script>").toString("base64") });
+    const { attachment } = await api.attach(create("t").id, { name: 'x".html', mediaType: "text/html", data: new Blob(["<script>1</script>"]) });
     const res = await fetch(`${server!.url}/api/v1/attachments/${attachment.id}`, { headers: { authorization: `Bearer ${server!.operatorToken}` } });
     expect(res.headers.get("content-type")).toBe("application/octet-stream");
     expect(res.headers.get("content-disposition")).toMatch(/^attachment; /);
     expect(res.headers.get("content-security-policy")).toBe("sandbox");
     expect(attachment.name).toBe("x_.html");
-    for (const file of [{ name: "..", data: "eA==" }, { name: "a", data: "" }, { name: "a" }]) await expect(api.attach(attachment.taskId, file as never)).rejects.toMatchObject({ status: 400 });
+    for (const file of [{ name: "..", data: new Blob(["x"]) }, { name: "", data: new Blob(["x"]) }, { name: "a", data: new Blob([]) }]) await expect(api.attach(attachment.taskId!, file)).rejects.toMatchObject({ status: 400 });
   });
 });
 
@@ -315,36 +323,43 @@ describe("evidence", () => {
 describe("housekeeping", () => {
   it("removes output and attachments some time after the end of their task, and nothing else", async () => {
     const { engine, home } = await start();
-    const files = { turns: join(home, "turns"), attachments: join(home, "attachments") };
-    const [old, fresh, open] = ["old", "fresh", "open"].map((goal) => {
+    const turns = join(home, "turns");
+    const [old, fresh, open] = await Promise.all(["old", "fresh", "open"].map(async (goal) => {
       const task = engine.createTask({ goal, agent: "a", writes: [] }, jo);
       const turn = engine.claim(task.id, { adapter: "a", account: "a", cwd: "/" })!.turn;
-      mkdirSync(files.turns, { recursive: true });
-      writeFileSync(join(files.turns, `${turn.id}.jsonl`), "{}\n");
-      const attachment = engine.attachments.add(task.id, { name: "a.txt", data: Buffer.from("x") }, jo);
+      writeFileSync(join(turns, `${turn.id}.jsonl`), "{}\n");
+      const attachment = engine.attachments.add(task.id, { name: "a.txt", content: await engine.attachments.receive(new Blob([goal]).stream()) }, jo);
       engine.endTurn(turn.id, { exit: "stopped" });
       if (goal !== "open") engine.close(task.id, null, jo);
-      return { task, output: join(files.turns, `${turn.id}.jsonl`), attachment, there: () => [existsSync(join(files.turns, `${turn.id}.jsonl`)), engine.attachments.exists(attachment)] };
-    });
-    writeFileSync(join(files.turns, "notes.txt"), "somebody's own");
+      return { task, output: join(turns, `${turn.id}.jsonl`), attachment, there: () => [existsSync(join(turns, `${turn.id}.jsonl`)), engine.attachments.exists(attachment)] };
+    }));
+    writeFileSync(join(turns, "notes.txt"), "somebody's own");
     engine.run("update tasks set finished_at = '2020-01-01T00:00:00.000Z' where id = ?", old!.task.id);
-    expect(await forgetFiles(engine, files, 30)).toBe(2);
+    await forgetFiles(engine, turns, 30);
     expect([old!.there(), fresh!.there(), open!.there()]).toEqual([[false, false], [true, true], [true, true]]);
-    expect(existsSync(join(files.turns, "notes.txt"))).toBe(true);
+    expect(existsSync(join(turns, "notes.txt"))).toBe(true);
     expect(engine.attachments.of(old!.task.id)).toEqual([old!.attachment]); // that there was one can still be read
-    expect(await forgetFiles(engine, files, 30)).toBe(0);
   });
 
-  it("forgets request keys after a month, and events only when told to", async () => {
+  it("forgets request keys after a month", async () => {
     const { engine } = await start();
     engine.run("insert into receipts values ('person:jo', 'old', 'f', 'null', '2020-01-01T00:00:00Z')");
     engine.once(jo, "new", "r", () => 1);
-    engine.run("insert into events (actor, kind, at) values ('person:jo', 'old', '2020-01-01T00:00:00Z')");
-    engine.prune(null);
+    engine.prune();
     expect(engine.all("select request_id from receipts")).toMatchObject([{ request_id: "new" }]);
-    expect(engine.events({ limit: 10 }).some((e) => e.kind === "old")).toBe(true);
-    engine.prune(365);
-    expect(engine.events({ limit: 10 }).some((e) => e.kind === "old")).toBe(false);
     void service;
+  });
+
+  it("forgets what happened with a task some time after its end, however old it is, and nothing of an open one", async () => {
+    const { engine, create } = await start();
+    const [open, fresh, old] = [create("open").id, create("fresh").id, create("old").id];
+    engine.close(fresh, null, jo);
+    engine.close(old, null, jo);
+    engine.run("update tasks set finished_at = '2020-01-02T00:00:00.000Z' where id = ?", old);
+    engine.run("update events set at = '2020-01-01T00:00:00.000Z'");
+    const left = () => [open, fresh, old, null].map((id) => Number(engine.one("select count(*) n from events where task_id is ?", id)!.n) > 0);
+    expect(left()).toEqual([true, true, true, true]);
+    while (engine.forgetEvents(365));
+    expect(left()).toEqual([true, true, false, false]);
   });
 });

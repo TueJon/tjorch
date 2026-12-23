@@ -1,7 +1,7 @@
 import { describeActor } from "@tjorch/core";
 import { childTask } from "./agent.js";
 
-import { AGENT_ONLY, CHILDREN_OPTIONS, client, endWithChildren, inTurn, needCount, needId, needText, out, readFile, readOptions, standing, UsageError } from "./context.js";
+import { AGENT_ONLY, CHILDREN_OPTIONS, client, endWithChildren, inTurn, needCount, needId, needText, openFile, out, readOptions, standing, UsageError } from "./context.js";
 import { PLACE_NAMES, PLACE_OPTIONS, readPlace } from "./place.js";
 import { describeLock, describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
 
@@ -127,7 +127,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       return 0;
     }
     case "attach": {
-      const { attachment } = await api.attach(needId(first), readFile(needText(second, "a file")));
+      const { attachment } = await api.attach(needId(first), await openFile(needText(second, "a file")));
       out(`attached as ${attachment.id}: ${attachment.name}`);
       return 0;
     }

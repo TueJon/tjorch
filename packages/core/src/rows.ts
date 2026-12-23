@@ -154,7 +154,7 @@ export function rowToReference(r: Row): Reference {
 }
 
 export function rowToAttachment(r: Row): Attachment {
-  return { id: r.id as number, taskId: r.task_id as number, messageId: num(r.message_id), name: r.name as string, mediaType: r.media_type as string, size: r.size as number, by: actorOf(r.actor as string), createdAt: r.created_at as string };
+  return { id: r.id as number, taskId: num(r.task_id), messageId: num(r.message_id), name: r.name as string, mediaType: r.media_type as string, size: r.size as number, by: actorOf(r.actor as string), createdAt: r.created_at as string };
 }
 
 /** Nothing depends on what an event says, and one that cannot be read must not hold up those after it. */

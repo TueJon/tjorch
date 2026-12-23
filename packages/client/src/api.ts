@@ -332,7 +332,7 @@ export interface DocksResponse {
   docks: DockInfo[];
 }
 
-/** POST /tasks/:id/attachments, GET /attachments/:id (the file itself) */
+/** POST /tasks/:id/attachments, POST /attachments. GET /attachments/:id, and for a running agent GET /turn/attachments/:id, is the file itself. */
 export interface AttachmentResponse {
   attachment: Attachment;
 }

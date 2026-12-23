@@ -637,6 +637,28 @@ export const MIGRATIONS: string[] = [
   create index push_notes_task on push_notes(task_id) where state in ('queued', 'sent');
   create index push_notes_due on push_notes(device) where state in ('queued', 'clearing');
   `,
+
+  // Equal attachments are one file, and one can be sent before its task.
+  `
+  create table attachments_with_hash (
+    id integer primary key autoincrement,
+    task_id integer references tasks(id), -- null while it waits for the task it is for
+    message_id integer references messages(id),
+    name text not null,
+    media_type text not null,
+    size integer not null,
+    hash text, -- SHA-256 of the content; null for those from before
+    gone integer not null default 0, -- the file was removed; that there was one can still be read
+    actor text not null,
+    created_at text not null
+  );
+  insert into attachments_with_hash (id, task_id, message_id, name, media_type, size, actor, created_at) select id, task_id, message_id, name, media_type, size, actor, created_at from attachments;
+  drop table attachments;
+  alter table attachments_with_hash rename to attachments;
+  create index attachments_task on attachments(task_id, id);
+  create index attachments_hash on attachments(hash) where gone = 0;
+  create index attachments_waiting on attachments(created_at) where task_id is null;
+  `,
 ];
 
 /** Why this version cannot work with a database, null if it can. */

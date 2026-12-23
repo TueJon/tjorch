@@ -489,7 +489,8 @@ export interface ReferenceGroup {
 /** A file somebody added to a task. */
 export interface Attachment {
   id: number;
-  taskId: number;
+  /** Null while it waits for the task it was sent for. */
+  taskId: number | null;
   /** The message it was sent with. */
   messageId: number | null;
   name: string;
@@ -955,4 +956,4 @@ export interface Pause {
   at: string;
 }
 
-export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict" | "cursor_ahead" | "unfinished_children" | "busy";
+export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict" | "cursor_ahead" | "unfinished_children" | "storage_full" | "busy";

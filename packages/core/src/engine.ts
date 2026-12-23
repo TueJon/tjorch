@@ -1045,11 +1045,21 @@ export class Engine extends Records {
     this.run("insert into plugin_cursors (plugin, last_event_id) values (?, ?) on conflict (plugin) do update set last_event_id = excluded.last_event_id", plugin, eventId);
   }
 
-  /** Forgets request keys after a month, and events after `keepEventsDays`. Called now and then. */
-  prune(keepEventsDays: number | null): void {
+  /** Forgets request keys after a month. Called now and then. */
+  prune(): void {
     this.run("delete from receipts where at < ?", this.hoursFromNow(-30 * 24));
-    if (keepEventsDays !== null) this.run("delete from events where at < ?", this.hoursFromNow(-keepEventsDays * 24));
     this.db.exec("pragma optimize"); // keeps SQLite's choice of indexes up to date with what there is
+  }
+
+  /** Forgets the events of tasks that ended `days` ago, and those of no task that are as old. Some at a time: false once there are none left. */
+  forgetEvents(days: number): boolean {
+    const before = this.hoursFromNow(-days * 24);
+    const { changes } = this.run(
+      `delete from events where id in (
+         select * from (select e.id from tasks t cross join events e on e.task_id = t.id where t.finished_at < ? and e.at < ? union all select id from events where task_id is null and at < ?) limit 5000)`,
+      before, before, before,
+    );
+    return Number(changes) > 0;
   }
 
   // ---------------------------------------------------------------- times and checks

@@ -241,7 +241,7 @@ What the fields mean, and what every route returns, stands in
   model?: name or null
   project?: name or null
   person?: name
-  attachments?: [{ name: text; mediaType?: name; data: text }, …]
+  attachments?: [whole number, …]
 }
 ```
 
@@ -323,14 +323,16 @@ What the fields mean, and what every route returns, stands in
 {}
 ```
 
+### POST /attachments
+
+```
+the file itself, at most 25 MB; its name is in the address, `?name=plan.pdf`, and its type in `Content-Type`
+```
+
 ### POST /tasks/:id/attachments
 
 ```
-{
-  name: text
-  mediaType?: name
-  data: text
-}
+the file itself, at most 25 MB; its name is in the address, `?name=plan.pdf`, and its type in `Content-Type`
 ```
 
 ### POST /tasks/:id/references
@@ -572,17 +574,5 @@ What the fields mean, and what every route returns, stands in
 ### POST /turn/attachments
 
 ```
-{
-  name: text
-  mediaType?: name
-  data: text
-}
-```
-
-### POST /turn/attachments/fetch
-
-```
-{
-  id: whole number
-}
+the file itself, at most 25 MB; its name is in the address, `?name=plan.pdf`, and its type in `Content-Type`
 ```

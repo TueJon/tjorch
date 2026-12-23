@@ -44,7 +44,7 @@ export interface ServeOptions {
   dock?: string;
   /** Limits of the texts people read about a task, where they differ from the defaults. */
   texts?: Partial<TextLimits>;
-  /** Events older than this are deleted. Default: none are. */
+  /** The events of a task go this long after its end, those of no task when they are as old. Null, the default: never. */
   keepEventsDays?: number | null;
   /** The output of the turns and the attachments go this long after the end of their task. Null, the default: never. */
   keepFilesDays?: number | null;
@@ -124,16 +124,15 @@ export function operatorToken(dataDir: string): string {
  * Agents of another user pass through the directory to their worktrees, and see nothing on the way.
  */
 function protect(dataDir: string, otherUsers: boolean): string[] {
-  mkdirSync(join(dataDir, "turns"), { recursive: true });
+  const directories = ["turns", "attachments", PLUGIN_DATA].map((name) => join(dataDir, name));
+  for (const directory of directories) mkdirSync(directory, { recursive: true });
   chmodSync(dataDir, otherUsers ? 0o711 : 0o700);
-  chmodSync(join(dataDir, "turns"), 0o700);
-  mkdirSync(join(dataDir, PLUGIN_DATA), { recursive: true });
-  chmodSync(join(dataDir, PLUGIN_DATA), 0o700);
+  for (const directory of directories) chmodSync(directory, 0o700);
   const files = ["operator-token", PUSH_KEY, "config.toml", "tjorch.db", "server.lock"].map((name) => join(dataDir, name));
   // SQLite creates what is missing by the umask, and gives the files beside a database its mode. So both databases are there, and closed to others, before they are opened.
   for (const database of files.slice(-2)) closeSync(openSync(database, "a", 0o600));
   for (const file of files) if (existsSync(file)) chmodSync(file, 0o600);
-  return [...files, join(dataDir, "turns"), join(dataDir, "backups"), join(dataDir, PLUGIN_DATA)];
+  return [...files, ...directories, join(dataDir, "backups")];
 }
 
 /**
@@ -173,13 +172,15 @@ export async function serve(options: ServeOptions): Promise<Running> {
     unlock();
     throw damagedDatabase(options.dataDir, err);
   }
-  const kept = { turns: join(options.dataDir, "turns"), attachments: join(options.dataDir, "attachments") };
+  const turns = join(options.dataDir, "turns");
+  const attachments = join(options.dataDir, "attachments");
   const worktrees = join(options.dataDir, "worktrees");
-  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: kept.attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   try {
     const mended = engine.mend();
     if (mended) log(`${mended} stored values could not be read and are empty now; the events \`record.mended\` have them`);
-    await countOn(engine, { ...kept, tasks: worktrees });
+    await countOn(engine, { turns, attachments, tasks: worktrees });
+    engine.attachments.begin();
     engine.spaces.begin(options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: engine.spaces.firstDock(), create: () => ownDocks!.ensure(join(options.dataDir, "dock")) })));
   } catch (err) {
     db.close();
@@ -246,6 +247,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   writeFileSync(join(options.dataDir, "url"), url + "\n");
 
   let prunedAt = 0;
+  let forgetting = false;
   let sweptAt = 0;
   dispatcher = new Dispatcher(engine, {
     agents,
@@ -269,11 +271,14 @@ export async function serve(options: ServeOptions): Promise<Running> {
       if (Date.now() - prunedAt > 3_600_000) {
         prunedAt = Date.now();
         push.sweep();
-        engine.prune(options.keepEventsDays ?? null);
+        engine.attachments.sweep();
+        engine.prune();
+        forgetting = Boolean(options.keepEventsDays);
         const failed = (err: Error) => log(`not everything that is over could be removed: ${err.message}`);
         dispatcher.tidy().catch(failed);
-        if (options.keepFilesDays) forgetFiles(engine, kept, options.keepFilesDays).catch(failed);
+        if (options.keepFilesDays) forgetFiles(engine, turns, options.keepFilesDays).catch(failed);
       }
+      if (forgetting) forgetting = engine.forgetEvents(options.keepEventsDays!);
       if (Date.now() - sweptAt > 60_000) (sweptAt = Date.now()), authentication.people.sweep();
       checks.poll();
       automations.runDue();

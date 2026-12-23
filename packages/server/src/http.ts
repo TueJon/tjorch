@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { API_PREFIX, BODIES, type Actor, type Body, type ErrorCode, type Identity, type Schema } from "@tjorch/client";
-import { CommandError, type Engine } from "@tjorch/core";
+import { API_PREFIX, BODIES, FILE, type Actor, type Body, type ErrorCode, type Identity, type Schema } from "@tjorch/client";
+import { CommandError, type Engine, type Incoming } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import type { Authentication } from "./identity.js";
 import { wantsStream } from "./stream.js";
@@ -12,6 +12,8 @@ export interface Request<B = unknown> {
   body: B;
   /** The body as it was sent, for a signature. */
   text: string;
+  /** What was sent to a route that takes a file. */
+  file: { name: string; mediaType: string; content: Incoming } | null;
   /** Who asks: verified by the server, never claimed by the caller. Where nobody has to be known it may be `NOBODY`. */
   by: Actor;
   /** The same with name and rights; null for `NOBODY` and for agents. */
@@ -58,13 +60,14 @@ interface Route {
 /** Somebody who is not known. A person without a name is a member of no space, so whatever forgets to ask shows them nothing. */
 const NOBODY: Actor = { kind: "person", id: "" };
 
-export const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthorized: 401, forbidden: 403, not_found: 404, invalid_state: 409, conflict: 409, cursor_ahead: 409, unfinished_children: 409, busy: 503 };
+export const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthorized: 401, forbidden: 403, not_found: 404, invalid_state: 409, conflict: 409, cursor_ahead: 409, unfinished_children: 409, storage_full: 507, busy: 503 };
 
 /** Finds the route of a request, the caller and the body, and turns results and errors into responses. */
 export class Router {
   private readonly routes: Route[] = [];
 
-  constructor(private readonly engine: Engine, private readonly authentication: Authentication, private readonly allowed: AllowedHosts) {}
+  /** `full` says why no new files are taken, or null. */
+  constructor(private readonly engine: Engine, private readonly authentication: Authentication, private readonly allowed: AllowedHosts, private readonly full: () => string | null) {}
 
   /** `:id` stands for a number, `:name` for a word or the id of a space. The first route that matches is taken. */
   add<M extends string, P extends string>(method: M, path: P, handler: (request: Request<Body<`${M} ${P}`>>) => unknown, options: Omit<Route, "method" | "pattern" | "keys" | "handler" | "body"> = {}): void {
@@ -76,6 +79,7 @@ export class Router {
   }
 
   async handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    let file: Request["file"] = null;
     try {
       const found = this.routes.map((route) => ({ route, match: route.method === req.method ? route.pattern.exec(url.pathname) : null })).find((f) => f.match);
       if (!found) throw new CommandError("not_found", "there is no such route");
@@ -90,7 +94,8 @@ export class Router {
       if (identity?.kind === "person") this.engine.spaces.own(identity.id); // everybody has a space of their own from the first login
       const turn = route.agent ? turnOf(req) : { id: 0, token: "" };
       if (route.agent) this.engine.authorizeTurn(turn.id, turn.token);
-      const text = write ? (await readBody(req, route.maxBody)).toString("utf8") : "";
+      if (route.body === FILE) file = await this.receive(req, url);
+      const text = write && !file ? (await readBody(req, route.maxBody)).toString("utf8") : "";
       // Whoever sends slowly may have been signed out or removed in between.
       if (login && !this.authentication.people.has(login)) throw new CommandError("unauthorized", "you are signed out");
       const body = route.webhook ? {} : asJson(text);
@@ -103,12 +108,13 @@ export class Router {
         query: url.searchParams,
         body,
         text,
+        file,
         by: identity ? { kind: identity.kind, id: identity.id } : route.agent ? { kind: "agent", id: `turn ${turn.id}` } : NOBODY,
         identity,
         login,
         turn,
         key: String(key ?? ""),
-        fingerprint: `${req.method} ${url.pathname} ${JSON.stringify(body)}`,
+        fingerprint: `${req.method} ${url.pathname} ${file ? `${url.search} ${file.content.hash}` : JSON.stringify(body)}`,
         req,
         res,
       };
@@ -124,7 +130,17 @@ export class Router {
         // the database does not answer now
       }
       send(res, 500, { error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      if (file) await this.engine.attachments.discard(file.content);
     }
+  }
+
+  /** A file goes to the disk as it arrives; nothing holds the whole of it. */
+  private async receive(req: IncomingMessage, url: URL): Promise<Request["file"]> {
+    const full = this.full();
+    if (full) throw new CommandError("storage_full", full);
+    const [mediaType = ""] = (req.headers["content-type"] ?? "").split(";");
+    return { name: url.searchParams.get("name") ?? "", mediaType: mediaType.trim(), content: await this.engine.attachments.receive(req) };
   }
 }
 
