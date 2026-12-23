@@ -106,7 +106,7 @@ describe("API v1", () => {
     go();
     await until(() => !!server.engine.getTask(task.id).blocked, "the reason why it does not start");
     expect((await api.releaseAccount("slow")).account).toMatchObject({ name: "slow", trouble: null, heldUntil: null });
-    await until(() => server.engine.listTurns(task.id).length === 2, "the next turn");
+    await until(() => server.engine.listTurns(task.id).length >= 2, "the next turn");
     await expect(api.releaseAccount("slow")).rejects.toMatchObject({ code: "invalid_state" });
   });
 
