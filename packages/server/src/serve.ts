@@ -151,7 +151,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const token = operatorToken(options.dataDir);
   const login = options.login ?? "password";
   const allowed = new AllowedHosts(options.publicUrls);
-  const authentication = new Authentication(new People(engine, login), login, { token, person: engine.operator }, allowed, log);
+  const authentication = new Authentication(new People(engine, login, log), login, { token, person: engine.operator }, allowed, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
   checks.register("git:commit", gitCommitCheck);
   const automations = new Automations(engine);

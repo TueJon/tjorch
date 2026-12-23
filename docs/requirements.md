@@ -174,7 +174,7 @@ that every test named here exists.
 | 106 | A request key used for something else is a conflict | **Yes** `between › refuses a request key that is used again` |
 | 107 | The receipt outlives what was requested | **Yes**, for a month `lists › forgets request keys after a month` |
 | 108 | A repeated message never answers a later question | **Yes**: no message answers a question |
-| 109 | A person's note wakes a waiting task | **Differently**: only one that waits for a person; `resume` wakes any other `waits › wake a task that waits for a person, and only that` |
+| 109 | A person's note wakes a waiting task | **Differently**: only one that waits for a person, and only if it was sent after that wait began; `resume` wakes any other `waits › wake a task that waits for a person, and only that` `waits › do not wake a task that was stopped or has failed after they were said` |
 | 110 | A message from another task ends a wait | **Differently**: as 109. A task that must hear of another waits for it |
 
 ## Tasks

@@ -126,7 +126,6 @@ export class Automations {
     if (input.probe != null && (!Array.isArray(input.probe) || input.probe.length === 0 || input.probe.some((part) => typeof part !== "string" || !part))) {
       fail('probe must be a program and its arguments, e.g. ["./check.sh", "--quick"]');
     }
-
     for (const name of ["remindAfterHours", "catchUpMinutes"] as const) if (input[name] !== undefined && !(input[name] >= 0)) fail(`${name} must be a number, 0 or more`);
     const text = (value: string | null | undefined) => value?.trim() || null;
     return {
@@ -144,7 +143,6 @@ export class Automations {
       probe: input.probe ?? null,
       purpose: text(input.purpose),
       scope: text(input.scope),
-
       remindAfterHours: input.remindAfterHours ?? 168,
       catchUpMinutes: input.catchUpMinutes ?? 60,
       project: text(input.project),
@@ -340,7 +338,7 @@ export class Automations {
       if (slot.startsWith("event:") && this.active.has(a.id)) continue; // one after the other
       const late = !slot.startsWith("event:") && this.now().getTime() - Date.parse(`${slot}Z`) > a.catchUpMinutes * 60_000 + 60_000;
       if (r.outcome === "running" && (slot.startsWith("manual:") || (r.attempts as number) > 1)) this.finish(a, id, TJORCH, "error", { output: "the server stopped during this run" });
-      else if (a.removedAt || (slot.startsWith("event:") && !a.enabled)) this.finish(a, id, TJORCH, "skipped", { output: `the automation was ${a.removedAt ? "deleted" : "switched off"} before this run began` });
+      else if (a.removedAt || (!slot.startsWith("manual:") && !a.enabled)) this.finish(a, id, TJORCH, "skipped", { output: `the automation was ${a.removedAt ? "deleted" : "switched off"} before this run began` });
       else if (late) this.missed(a, id, slot);
       else this.start(a, id, slot, TJORCH).catch(() => {}); // it is still there and is tried again
     }

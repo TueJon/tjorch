@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { ServerResponse } from "node:http";
-import { API_PREFIX, type InvitationResponse, type InviteResponse, type LoggedInResponse, type LoginResponse, type LogoutResponse, type PeopleResponse } from "@tjorch/client";
+import { API_PREFIX, type InvitationResponse, type InviteResponse, type LoggedInResponse, type LoginResponse, type LogoutResponse, type PeopleResponse, type RemovedPersonResponse } from "@tjorch/client";
 import { CommandError, within } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import type { Request, Router } from "./http.js";
@@ -57,9 +57,9 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
     if (r.body.password === undefined) return { person: id, name, you: null };
     return { person: id, name, ...enter(r, people.begin(await people.accept(token, r.body.password, r.body.name))) };
   }, anybody);
-  route("POST", "/login/password", async (r) => {
+  route("POST", "/login/password", async (r): Promise<LoggedInResponse> => {
     await people.changePassword(r.by.id, String(r.body.old ?? ""), r.body.new, r.login ?? "operator token");
-    return enter(r, people.begin(r.by.id));
+    return r.login ? enter(r, people.begin(r.by.id)) : { you: r.identity! };
   }, { external: true });
 
   // ---- at a login service, through a plugin
@@ -126,7 +126,7 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
     const { person, token } = people.invite(r.body, r.by);
     return { person, link: `${allowed.best(r.req.headers.host)}/#invitation=${token}` };
   }, operator);
-  route("POST", "/people/remove", (r): PeopleResponse => (people.remove(String(r.body.id ?? ""), r.by), { people: people.list() }), operator);
+  route("POST", "/people/remove", (r): RemovedPersonResponse => ({ stopped: people.remove(String(r.body.id ?? ""), r.by), people: people.list() }), operator);
 }
 
 function goTo(res: ServerResponse, location: string): void {

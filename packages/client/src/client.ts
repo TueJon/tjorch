@@ -18,6 +18,7 @@ import {
   type InstructionsResponse,
   type InstructionsSaved,
   type InviteResponse,
+  type LoggedInResponse,
   type LoginResponse,
   type MessageResponse,
   type NewAttachment,
@@ -27,6 +28,7 @@ import {
   type PeopleResponse,
   type PluginsResponse,
   type ReferenceResponse,
+  type RemovedPersonResponse,
   type ReviseDecisionRequest,
   type SessionResponse,
   type StatusResponse,
@@ -35,6 +37,7 @@ import {
   type TaskDetail,
   type TaskQuery,
   type TaskResponse,
+  type TurnAuth,
   type UpdateAutomationRequest,
 } from "./api.js";
 import type {
@@ -107,9 +110,11 @@ export class TjorchClient {
 
   /** How people log in here, and who you are. */
   login = () => this.get<LoginResponse>("/login");
+  /** Changes your own password. */
+  changePassword = (old: string, password: string) => this.post<LoggedInResponse>("/login/password", { old, new: password });
   people = () => this.get<PeopleResponse>("/people");
   invite = (id: string, options: { name?: string; operator?: boolean } = {}) => this.post<InviteResponse>("/people/invite", { id, ...options });
-  removePerson = (id: string) => this.post<PeopleResponse>("/people/remove", { id });
+  removePerson = (id: string) => this.post<RemovedPersonResponse>("/people/remove", { id });
 
   plugins = () => this.get<PluginsResponse>("/plugins");
   addPlugin = (source: string) => this.post<PluginsResponse>("/plugins/add", { source });
@@ -184,15 +189,16 @@ export class TjorchClient {
   /** A turn's output as a stream: what is stored, then live entries until the turn ends. */
   followOutput = (turnId: number, after = 0, signal?: AbortSignal) => this.stream<Entry>(`/turns/${turnId}/output?after=${after}`, signal);
 
-  /** What a running agent may do. `auth` is the turn id and the turn token from its environment. */
-  turn(auth: { turn: number; token: string }) {
+  /** What a running agent may do. `turn` and `token` are in its environment. */
+  turn({ turn, token }: TurnAuth) {
+    const post = <T>(path: string, body: unknown, o?: WriteOptions) => this.write<T>("POST", `/turn/${path}`, body, o, { authorization: `Turn ${turn}.${token}` });
     return {
-      end: (ending: EndTurn, o?: WriteOptions) => this.post<{ ok: true }>("/turn/end", { ...auth, ending }, o),
-      checkpoint: (notes: string, o?: WriteOptions) => this.post<{ ok: true }>("/turn/checkpoint", { ...auth, notes }, o),
-      createTask: (task: Partial<CreateTaskRequest>, o?: WriteOptions) => this.post<TaskResponse>("/turn/tasks", { ...auth, task }, o),
-      link: (reference: ReferenceInput, o?: WriteOptions) => this.post<ReferenceResponse>("/turn/references", { ...auth, reference }, o),
-      fetch: (id: number) => this.post<AttachmentResponse & { data: string }>("/turn/attachments/fetch", { ...auth, id }),
-      attach: (file: NewAttachment, o?: WriteOptions) => this.post<AttachmentResponse>("/turn/attachments", { ...auth, ...file }, o),
+      end: (ending: EndTurn, o?: WriteOptions) => post<{ ok: true }>("end", { ending }, o),
+      checkpoint: (notes: string, o?: WriteOptions) => post<{ ok: true }>("checkpoint", { notes }, o),
+      createTask: (task: Partial<CreateTaskRequest>, o?: WriteOptions) => post<TaskResponse>("tasks", { task }, o),
+      link: (reference: ReferenceInput, o?: WriteOptions) => post<ReferenceResponse>("references", { reference }, o),
+      fetch: (id: number) => post<AttachmentResponse & { data: string }>("attachments/fetch", { id }),
+      attach: (file: NewAttachment, o?: WriteOptions) => post<AttachmentResponse>("attachments", file, o),
     };
   }
 
@@ -237,8 +243,8 @@ export class TjorchClient {
     return this.write<T>("POST", path, body, o);
   }
 
-  private async write<T>(method: string, path: string, body: unknown, o?: WriteOptions): Promise<T> {
-    return (await (await this.request(method, path, { body: body ?? {}, headers: { "idempotency-key": o?.requestKey ?? crypto.randomUUID() } })).json()) as T;
+  private async write<T>(method: string, path: string, body: unknown, o?: WriteOptions, headers?: Record<string, string>): Promise<T> {
+    return (await (await this.request(method, path, { body: body ?? {}, headers: { ...headers, "idempotency-key": o?.requestKey ?? crypto.randomUUID() } })).json()) as T;
   }
 
   /** Reads a server-sent event stream as parsed `data` payloads. */

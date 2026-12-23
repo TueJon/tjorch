@@ -4,10 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { person } from "@tjorch/core";
-import { TjorchClient, TjorchError, type Entry, type TaskEvent } from "@tjorch/client";
+import { API_PREFIX, TjorchClient, TjorchError, type Entry, type TaskEvent } from "@tjorch/client";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
-
 
 const jo = person("jo");
 let server: Running | undefined;
@@ -64,7 +63,6 @@ describe("API v1", () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ code: "invalid_input", error: "every write needs an Idempotency-Key header" });
     expect((await raw("DELETE", "/messages/1")).status).toBe(400);
-    expect((await raw("POST", "/turn/checkpoint", { body: { turn: 1, token: "x", notes: "h" } })).status).toBe(400);
   });
 
   it("applies a repeated request once and answers it the same way; the same key for another request is a conflict", async () => {
@@ -183,8 +181,16 @@ describe("API v1", () => {
     const agent = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token });
     // The real token opens no other route, neither as a login nor in the body.
     for (const [method, path] of [["GET", "/tasks"], ["GET", "/decisions"], ["POST", "/decisions/answers"], ["POST", `/tasks/${task.id}/stop`], ["POST", "/automations"]] as const) {
-      expect((await raw(method, path, { token, headers: { "idempotency-key": path }, body: method === "POST" ? { turn: turn.id, token } : undefined })).status).toBe(401);
+      expect((await raw(method, path, { token, headers: { "idempotency-key": path }, body: method === "POST" ? {} : undefined })).status).toBe(401);
     }
+    expect((await raw("POST", "/turn/checkpoint", { body: { notes: "h" } })).status).toBe(401);
+    expect((await raw("POST", "/turn/checkpoint", { headers: { authorization: `Turn ${turn.id}.${token}` }, body: { notes: "h" } })).status).toBe(400); // without a request key
+    // Whoever has no turn is told so before the file they announce is read.
+    const early = await new Promise((resolve) => {
+      const req = request(`${server.url}${API_PREFIX}/turn/attachments`, { method: "POST", headers: { authorization: `Turn ${turn.id}.guess`, "content-length": 30_000_000 } }, (res) => (resolve(res.statusCode), req.destroy()));
+      req.on("error", () => {}).write("{");
+    });
+    expect(early).toBe(403);
     await agent.checkpoint("half done");
     const { reference } = await agent.link({ kind: "pull_request", id: "acme/web#12", url: "https://example.com/12", state: "open" });
     expect(reference).toMatchObject({ id: "acme/web#12", state: "open" });

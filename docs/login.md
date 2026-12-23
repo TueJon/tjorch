@@ -14,17 +14,21 @@ tjorch person invite kim --name Kim    # prints a link: she sets a password with
 tjorch person invite jo                # you, to log in from your phone without the token
 tjorch person invite lee --operator
 tjorch person list
-tjorch person remove kim               # signs her out everywhere
+tjorch person remove kim               # signs her out everywhere and stops what was hers
+tjorch person password                 # changes your own; in the web UI: Change password
 ```
 
-Whoever forgot a password gets another link. A password has at least 12 characters and is none of those everybody
+The command line acts with the operator token, so it changes the password of whom that belongs to. Everybody else
+does it in the web UI. Whoever forgot a password gets another link. A password has at least 12 characters and is none of those everybody
 tries first. Passwords are stored with scrypt, logins and invitations only as hashes. A login ends after 30 days
 without use, and after 90 days in any case. A new password ends all others. Signing out, here or everywhere, and
 being removed also close open streams and terminals.
 
 After five wrong passwords the next try has to wait, up to a minute. Strangers cannot lock anybody out with that:
 a browser somebody has logged in with before is counted by itself. In a new browser they may have to wait while
-somebody guesses; a link of the operator lets them in at once.
+somebody guesses; a link of the operator lets them in at once. The log of the server has a line for every wrong
+password that was checked, with the person it was for. Of a name nobody has it shows three letters, because it may
+be a password typed into the wrong field.
 
 Let people in over HTTPS only: put a proxy or tunnel in front that passes on the `Host` header, and name its
 address in `publicUrls`. The web UI logs nobody in over plain http, except on `localhost`.
@@ -34,12 +38,28 @@ address in `publicUrls`. The web UI logs nobody in over plain http, except on `l
 - **Whoever is logged in can run commands on this machine**, through the agents. If an agent runs as the server's own
   user, they can also read the operator token, and "member" is then no wall. Agents with a `user` of their own
   cannot ([separate-user.md](separate-user.md)).
-- **Removing somebody** ends their logins, not their tasks and automations: look through those too. If they could
-  have read the operator token, delete `operator-token` and start the server again; it makes a new one.
+- **Removing somebody** also stops their work; see below. If they could have read the operator token, delete
+  `operator-token` and start the server again; it makes a new one.
 - **Give tjorch a host name of its own.** A browser sends a cookie to every port of a host, also to a page an agent
   has just started on another one.
 - **The operator token in a browser** (`tjorch open`) stays there, readable for the page, until you sign out. Use it on
   your own machine; elsewhere, invite yourself.
+
+### What somebody leaves behind
+
+Nothing of a person who was removed goes on by itself, and nothing is lost: it is all the operator's from then on,
+whose server it is.
+
+- **Tasks** that run are stopped. Tasks that are queued or wait for a time, a check or another task wait for the
+  operator, with the reason, under "Needs you". `tjorch task resume <id>` lets one go on, also waiting for what it had
+  been waiting for; `tjorch task close <id>` ends it.
+- **Questions** are the operator's to answer. An answer or a message that could still have been taken back does not count.
+- **Automations** are switched off. The operator can switch them on again.
+- **Spaces** stay with their other members. The operator becomes a member where something of the above is, or where
+  nobody would be left.
+
+`tjorch person remove` names what it has stopped. This also holds for somebody a plugin logs in, but the plugin has
+to stop letting them in: if it does not, they come back with their next request, as a new person without a space or a task.
 
 ### What there is not
 
@@ -90,7 +110,7 @@ else, so use what the provider promises that for, such as `sub`, and not a mail 
 | `GET /login` | how people log in here, and who you are; open to everybody |
 | `POST /login` | `{person, password}` |
 | `POST /login/invitation` | `{token}` says whom it is for; with `password` it accepts it |
-| `POST /login/password` | `{old, new}`; ends the other logins |
+| `POST /login/password` | `{old, new}`: changes your own; ends all your other logins |
 | `GET /login/start?return=/…` | sends the browser to the login service |
 | `POST /logout` | `{everywhere?}`; the answer may name an address to go on to |
-| `GET /people`, `POST /people/invite`, `POST /people/remove` | the last two only for operators |
+| `GET /people`, `POST /people/invite`, `POST /people/remove` | the last two only for operators; `remove` answers with the tasks and automations it `stopped` |

@@ -54,7 +54,7 @@ export class People {
   /** What is open for a login and has to end with it: streams, terminals. */
   private readonly open = new Map<string, Set<() => void>>();
 
-  constructor(private readonly engine: Engine, private readonly active: string) {}
+  constructor(private readonly engine: Engine, private readonly active: string, private readonly log: (message: string) => void) {}
 
   list(): Person[] {
     const now = this.engine.stamp();
@@ -146,26 +146,37 @@ export class People {
     this.failures.set(who, { count, until: count < 5 ? 0 : now + Math.min(2 ** (count - 5), 60) * 1000 });
     if (this.failures.size > 10_000) this.failures.delete(this.failures.keys().next().value!);
     // Waiting takes a while. If the password was changed or the person removed by now, the old one opens nothing any more.
-    if (!(await right) || !stored || this.passwordOf(id) !== stored) throw new CommandError("unauthorized", WRONG);
+    if (!(await right) || !stored || this.passwordOf(id) !== stored) {
+      // Only what has cost a hash is written down, so a flood of tries does not fill the disk. A name nobody has may be a password in the wrong field.
+      this.log(`login failed: a wrong password for ${stored ? `"${id}"` : `"${[...id].slice(0, 3).join("").replace(/\p{C}/gu, "?")}…", who does not exist here or has no password`}, ${count} in a row${known ? " from a browser that has been used before" : ""}`);
+      throw new CommandError("unauthorized", WRONG);
+    }
     this.failures.delete(who);
     return stored;
   }
 
   async changePassword(id: string, old: string, password: unknown, login: string): Promise<void> {
-    const before = await this.verify(id, old, login);
+    if (!this.passwordOf(id)) throw new CommandError("invalid_state", `"${id}" has no password yet; an invitation lets them set one`);
+    const before = await this.verify(id, old, login).catch((err: CommandError) => {
+      throw err.code === "unauthorized" ? new CommandError("forbidden", "the old password is wrong") : err; // they are logged in, and stay so
+    });
     const stored = await this.turn("known", () => hashPassword(this.goodPassword(password, id)));
     this.engine.tx(() => {
-      if (!this.engine.one("update people set password = ? where id = ? and password = ? returning id", stored, id, before)) throw new CommandError("unauthorized", WRONG);
+      if (!this.engine.one("update people set password = ? where id = ? and password = ? returning id", stored, id, before)) throw new CommandError("conflict", "the password was changed meanwhile");
       this.endAll(id);
     });
   }
 
-  remove(id: string, by: Actor): void {
+  /** Signs somebody out for good. What they leave behind stops and is the operator's; see `Engine.handOver`. */
+  remove(id: string, by: Actor): { tasks: number[]; automations: number[] } {
     if (id === this.engine.operator) throw new CommandError("invalid_state", `"${id}" holds the operator token of this server and stays`);
-    this.engine.tx(() => {
+    return this.engine.tx(() => {
       this.endAll(id);
-      if (!this.engine.one("delete from people where id = ? returning id", id)) throw new CommandError("not_found", `there is no person "${id}"`);
+      const known = this.engine.one("delete from people where id = ? returning id", id);
+      // A login in front of the server leaves no person here, only a space.
+      if (!known && !this.engine.spaces.list(asPerson(id)).length) throw new CommandError("not_found", `there is no person "${id}"`);
       this.engine.emit(null, null, by, "person.removed", { person: id });
+      return this.engine.handOver(id, by);
     });
   }
 

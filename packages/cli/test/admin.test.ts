@@ -26,8 +26,9 @@ async function start(config: string) {
     running!.once("exit", () => reject(new Error(log)));
   });
   /** Runs `tjorch …` in the data directory. */
-  const tjorch = (...args: string[]) => new Promise<{ code: number; text: string }>((resolve) => execFile(bin, args, { env, cwd: home }, (err, stdout, stderr) => resolve({ code: err ? Number(err.code) : 0, text: stdout + stderr })));
-  return { home, tjorch, log: () => log };
+  const typed = (input: string, ...args: string[]) => new Promise<{ code: number; text: string }>((resolve) => execFile(bin, args, { env, cwd: home }, (err, stdout, stderr) => resolve({ code: err ? Number(err.code) : 0, text: stdout + stderr })).stdin!.end(input));
+  const tjorch = (...args: string[]) => typed("", ...args);
+  return { home, tjorch, typed, log: () => log };
 }
 
 function plugin(home: string, body: string, provides = ["checks"]) {
@@ -64,6 +65,17 @@ it("a person is invited, listed and removed", async () => {
   expect((await tjorch("person", "list")).text).toMatch(/^people log in with a password\nkim \(Kim\): member, has not joined, invited until \d{4}-/);
   expect((await tjorch("person", "remove", "kim")).code).toBe(0);
   expect(await tjorch("person", "remove", "kim")).toEqual({ code: 1, text: 'tjorch: there is no person "kim"\n' });
+}, 30_000);
+
+it("a person changes their password without it being shown", async () => {
+  const { tjorch, typed } = await start("agents = {}");
+  const [address, token] = (await tjorch("person", "invite", "jo")).text.split("\n")[0]!.split("/#invitation=");
+  await fetch(`${address}/api/v1/login/invitation`, { method: "POST", headers: { "idempotency-key": "k" }, body: JSON.stringify({ token, password: "correct horse battery" }) });
+  expect(await typed("correct horse battery\nanother password\nanother passwort\n", "person", "password")).toMatchObject({ code: 1, text: expect.stringContaining("the two new passwords are not the same") });
+  expect(await typed("not the old one\nanother password\nanother password\n", "person", "password")).toMatchObject({ code: 1, text: expect.stringContaining("the old password is wrong") });
+  const { code, text } = await typed("correct horse battery\nanother password\nanother password\n", "person", "password");
+  expect([code, text]).toEqual([0, expect.stringContaining("the password of jo is changed")]);
+  expect(text).not.toMatch(/horse|another/);
 }, 30_000);
 
 it("agents are listed with what they lack and how to add others", async () => {

@@ -182,6 +182,14 @@ export class Decisions {
     });
   }
 
+  /** The questions of somebody who is gone are for `to` now, as if nobody had looked at them. */
+  handOver(gone: string, to: string, by: Actor): void {
+    for (const { id, task_id } of this.engine.all("select id, task_id from decisions where person = ? and closed_at is null order by id", gone)) {
+      this.engine.run("update decisions set person = ?, answer = null, effective_at = null, snooze = null, revision = revision + 1 where id = ?", to, id as number);
+      this.engine.emit(task_id as number, null, by, "decision.revised", { decision: this.forEvent(id as number) });
+    }
+  }
+
   /** Closes a task's question without an answer: its session was taken over, or the task was closed. */
   withdraw(taskId: number, by: Actor, why: string): void {
     const d = this.engine.activeDecision(taskId);
@@ -243,7 +251,6 @@ export class Decisions {
       }
     }
   }
-
 
   /** Questions the tasks of an automation have asked in the current month (UTC). */
   askedThisMonth(automationId: number): number {

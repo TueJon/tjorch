@@ -95,7 +95,7 @@ export interface BriefData {
 }
 
 /** What happens to a running task as soon as its turn has ended, whatever the agent chose. */
-type Intent = { kind: "takeover"; person: string } | { kind: "restart" } | { kind: "close"; by: Actor; reason: string | null };
+type Intent = { kind: "takeover"; person: string } | { kind: "restart" } | { kind: "stop"; reason: string } | { kind: "close"; by: Actor; reason: string | null };
 
 type NewWait = { kind: WaitKind; reason: string; until?: string; forTask?: number; check?: CheckRef; decisionId?: number; budgetOf?: number; replaces?: number };
 
@@ -159,8 +159,7 @@ export class Engine extends Records {
       const writes = normalizeWrites(input.writes, this.spaces.directoryOf(space.dock));
       const at = this.stamp();
       const title = this.titleFor(input, by);
-      const usual = [parent?.person, by.kind === "person" ? by.id : this.operator].find((p) => p && space.members.includes(p)) ?? space.members[0]!;
-      const person = this.spaces.member(space, input.person?.trim() || usual);
+      const person = this.spaces.member(space, input.person?.trim() || this.personFor(space, parent?.person, by));
       // A default budget belongs to the task a person or automation started; tasks created from it count against it.
       const turns = input.budget?.turns !== undefined ? input.budget.turns : parent ? null : this.options.turnBudget === undefined ? 50 : this.options.turnBudget;
       const tokens = input.budget?.tokens !== undefined ? input.budget.tokens : parent ? null : (this.options.tokenBudget ?? null);
@@ -179,6 +178,11 @@ export class Engine extends Records {
       this.emit(id, null, by, "task.created", { parentId: input.parentId ?? null, urgent: !!input.urgent, agent, space: space.id, dock: space.dock, docks, writes });
       return this.getTask(id);
     });
+  }
+
+  /** Whom a task works for when nobody is named: who it was before, or whoever asks, as long as they are a member. */
+  private personFor(space: Space, before: string | undefined, by: Actor): string {
+    return [before, by.kind === "person" ? by.id : this.operator].find((p) => p && space.members.includes(p)) ?? space.members[0]!;
   }
 
   /** The space a new record belongs to: the one that is named, else the own space of whoever creates it; for programs that of the operator. */
@@ -265,7 +269,7 @@ export class Engine extends Records {
       this.refillStoppedBudget(wait, by);
       const { replaces } = this.row("waits", wait.id);
       if (replaces !== null) {
-        // The task had only been stopped for the budget of the tasks created from it. It waits on as before.
+        // The task had only been stopped, for the budget of the tasks created from it or because its person left. It waits on as before.
         this.closeWait(wait, "resumed");
         this.run("update waits set closed_at = null, closed_cause = null where id = ?", replaces as number);
         this.settleWaits();
@@ -353,7 +357,8 @@ export class Engine extends Records {
       if (task.closed?.by.kind === "person") this.requirePerson(by, "reopen what a person has closed");
       this.queueMessage(taskId, instructions, by, 0);
       if (by.kind === "person" && spentBudget(this, taskId)?.of === taskId) refillBudget(this, taskId);
-      this.run("update tasks set result = null, closed = null, finished_at = null where id = ?", taskId);
+      // Whoever it worked for may have left since.
+      this.run("update tasks set result = null, closed = null, finished_at = null, person = ? where id = ?", this.personFor(this.spaces.get(task.space), task.person, by), taskId);
       this.setState(taskId, "queued");
       this.emit(taskId, null, by, "task.reopened", {});
       return this.getTask(taskId);
@@ -426,6 +431,49 @@ export class Engine extends Records {
   /** A taken-over session belongs to one person: only they type in its terminal and hand it back. */
   requireHolder(session: Session, by: Actor): void {
     if (by.kind !== "person" || session.heldBy !== by.id) throw new CommandError("forbidden", session.heldBy ? `${session.heldBy} holds this session` : "nobody has taken this session over");
+  }
+
+  /**
+   * A person is gone, and nothing of theirs goes on by itself. What is open works for the operator from now on, who
+   * is always there and would not see it otherwise. Running turns are stopped; tasks that are queued or wait for
+   * anything but a person now wait for the operator, and `resume` lets them go on as before; automations are
+   * switched off. Questions stay, without an answer that has not taken effect yet. Returns what has been stopped.
+   */
+  handOver(gone: string, by: Actor): { tasks: number[]; automations: number[] } {
+    const to = this.operator;
+    const reason = `${gone}, whom this worked for, was removed`;
+    return this.tx(() => {
+      // What they could still have taken back is taken back.
+      for (const { id, task_id } of this.all("update messages set state = 'cancelled' where state = 'queued' and actor = ? and effective_at > ? returning id, task_id", `person:${gone}`, this.stamp())) this.emit(task_id as number, null, by, "message.cancelled", { messageId: id });
+      const automations = this.all("select id, space_id, enabled from automations where person = ? and removed_at is null order by id", gone);
+      for (const { id, space_id } of automations) {
+        this.run("update automations set person = ?, enabled = 0, revision = revision + 1 where id = ?", to, id as number);
+        this.emit(null, null, by, "automation.changed", { automationId: id, space: space_id, change: "handed over", reason });
+      }
+      this.decisions.handOver(gone, to, by);
+      const stopped = this.all("select * from tasks where person = ? and finished_at is null order by id", gone).map(rowToTask).filter((task) => {
+        this.run("update tasks set person = ?, updated_at = ?, revision = revision + 1 where id = ?", to, this.stamp(), task.id);
+        this.emit(task.id, null, by, "task.handed_over", { from: gone, to });
+        return this.halt(task, reason, by);
+      });
+      this.run("update tasks set pending = null where pending ->> '$.kind' = 'takeover' and pending ->> '$.person' = ?", gone);
+      this.spaces.leave(gone, by);
+      return { tasks: stopped.map((task) => task.id), automations: automations.filter((a) => a.enabled === 1).map((a) => a.id as number) };
+    });
+  }
+
+  /** Keeps a task from going on until a person says so. False if it waits for a person already. */
+  private halt(task: Task, reason: string, by: Actor): boolean {
+    if (task.state === "running") {
+      if (this.intent(task.id)?.kind !== "close") this.setIntent(task.id, { kind: "stop", reason });
+      this.requestStop(task.id, by, "removed");
+      return true;
+    }
+    const wait = this.activeWait(task.id);
+    if (wait && NEEDS_PERSON.includes(wait.kind)) return false;
+    if (wait) this.closeWait(wait, "stopped");
+    this.park(task.id, { kind: "person", reason, replaces: wait?.id }, by);
+    return true;
   }
 
   private requirePerson(by: Actor, what: string): string {
@@ -674,6 +722,7 @@ export class Engine extends Records {
     if (pending?.kind === "close") return this.finish(taskId, { state: "closed", cause: "closed", by: pending.by, reason: pending.reason });
     if (pending?.kind === "restart") return this.setState(taskId, "queued");
     if (pending?.kind === "takeover" && session) return this.beginTakeover(taskId, session, pending.person);
+    if (pending?.kind === "stop") return this.park(taskId, { kind: "person", reason: pending.reason }, TJORCH);
     if (exit === "ok" && ending) {
       if (this.wouldWaitInCircle(taskId, ending)) return this.park(taskId, { kind: "person", reason: "the agent chose to wait for a task that is itself waiting for this one" }, TJORCH);
       const unseen = this.one("select count(*) n from messages where task_id = ? and state = 'queued'", taskId)!.n as number;
@@ -1081,11 +1130,15 @@ export class Engine extends Records {
     if (owner !== null && by.kind === "person") refillBudget(this, owner as number);
   }
 
-  /** Messages of people whose hold is over wake the task if it waits for a person. What programs say is read in the next turn; it is not the go-ahead that was waited for. */
+  /**
+   * Messages of people whose hold is over wake the task if it waits for a person. What programs say is read in the
+   * next turn; it is not the go-ahead that was waited for. Neither is what was said before the wait began: a
+   * message that a stopped or failed turn had got is queued again, and would start the task anew by itself.
+   */
   private settleMessages(): void {
     const due = this.all(
       `select m.id message, w.id wait from messages m join waits w on w.task_id = m.task_id and w.closed_at is null and w.kind = 'person'
-       where m.state = 'queued' and m.effective_at <= ? and m.actor like 'person:%' order by m.id`,
+       where m.state = 'queued' and m.effective_at <= ? and m.created_at >= w.created_at and m.actor like 'person:%' order by m.id`,
       this.stamp(),
     );
     for (const row of due) {

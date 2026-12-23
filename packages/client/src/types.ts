@@ -552,7 +552,7 @@ export interface Wait {
 }
 
 /** `stuck`: a task it waited for needs a person or was closed without a result. */
-export type WakeCause = "answered" | "due" | "stuck" | "deadline" | "check" | "resumed" | "message" | "takeover" | "handback" | "restart" | "budget" | "closed";
+export type WakeCause = "answered" | "due" | "stuck" | "deadline" | "check" | "resumed" | "message" | "takeover" | "handback" | "restart" | "budget" | "stopped" | "closed";
 
 export interface CheckEvidence {
   at: string;

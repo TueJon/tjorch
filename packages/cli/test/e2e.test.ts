@@ -221,7 +221,7 @@ describe("tjorch end to end", () => {
     expect(log).toContain("open exit: 1"); // the link with the operator token is not for agents
     expect(log).not.toContain(server.operatorToken);
     expect(server.engine.listTurns(1)[0]!.stopRequested).toBe(false);
-    const res = await fetch(server.url + "/api/v1/turn/tasks", { method: "POST", headers: { "idempotency-key": "k" }, body: JSON.stringify({ turn: 1, token: "guess", task: { goal: "x" } }) });
+    const res = await fetch(server.url + "/api/v1/turn/tasks", { method: "POST", headers: { "idempotency-key": "k", authorization: "Turn 1.guess" }, body: JSON.stringify({ task: { goal: "x" } }) });
     expect(res.status).toBe(403);
   });
 

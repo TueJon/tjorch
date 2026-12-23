@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { Writable } from "node:stream";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { TjorchClient, type NewAttachment } from "@tjorch/client";
 import { dataDir } from "./config.js";
@@ -28,6 +30,23 @@ export function client(): TjorchClient {
 }
 
 export const out = (text: string) => void process.stdout.write(text + "\n");
+
+/** Asks for texts nobody else is to see: what is typed does not appear. Without a terminal it reads one line for each. */
+export async function askSecrets(questions: string[]): Promise<string[]> {
+  const lines = createInterface({ input: process.stdin, output: new Writable({ write: (_chunk, _encoding, done) => done() }), terminal: process.stdin.isTTY });
+  lines.on("SIGINT", () => (lines.close(), process.stderr.write("\n"), process.exit(130)));
+  const typed = lines[Symbol.asyncIterator]();
+  const answers: string[] = [];
+  for (const question of questions) {
+    process.stderr.write(question);
+    const { value, done } = (await typed.next()) as IteratorResult<string, undefined>;
+    process.stderr.write("\n");
+    if (done) throw new UsageError("nothing was typed; nothing has been changed");
+    answers.push(value);
+  }
+  lines.close();
+  return answers;
+}
 
 type Options = NonNullable<ParseArgsConfig["options"]>;
 type Read<T extends Options> = ReturnType<typeof parseArgs<{ args: string[]; allowPositionals: true; options: T }>>;

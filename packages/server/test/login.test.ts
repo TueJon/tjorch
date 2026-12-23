@@ -153,7 +153,7 @@ describe("people with a password", () => {
     const { url, operator } = await start();
     await joined(url, operator, "kim");
     const { People } = await import("../src/people.js");
-    const people = new People(server!.engine, "password");
+    const people = new People(server!.engine, "password", () => {});
     const guess = (id: string) => people.verify(id, "a wrong guess").catch((err: Error) => err.message);
     await Promise.all(Array.from({ length: 6 }, () => guess("kim")));
     const flood = await Promise.all(Array.from({ length: 10_050 }, (_, i) => guess(`x${i}`)));
@@ -168,10 +168,33 @@ describe("people with a password", () => {
     const { url, operator } = await start();
     const [here, there] = [await joined(url, operator, "kim"), new Browser(url)];
     await there.post("/login", { person: "kim", password: PASSWORD });
-    expect(await here.post("/login/password", { old: "not the old one", new: "another password" })).toMatchObject({ status: 401 });
+    expect(await here.post("/login/password", { old: "not the old one", new: "another password" })).toMatchObject({ status: 403, error: "the old password is wrong" });
     expect(await here.post("/login/password", { old: PASSWORD, new: "another password" })).toMatchObject({ status: 200, you: { id: "kim" } });
     expect([await here.you(), await there.you()]).toEqual([{ kind: "person", id: "kim" }, null]);
     expect((await there.post("/login", { person: "kim", password: PASSWORD })).status).toBe(401);
+  });
+
+  it("leave a line in the log for every wrong password, without what was typed", async () => {
+    const lines: string[] = [];
+    const { url, operator } = await start({ log: (line) => lines.push(line) });
+    const kim = await joined(url, operator, "kim");
+    await new Browser(url).post("/login", { person: "kim", password: "a wrong guess" });
+    await new Browser(url).post("/login", { person: "\u001b[2Jhorse battery", password: "a wrong guess" });
+    await kim.post("/login/password", { old: "a wrong guess", new: "another password" });
+    expect(lines).toEqual([
+      'login failed: a wrong password for "kim", 1 in a row',
+      'login failed: a wrong password for "?[2…", who does not exist here or has no password, 1 in a row',
+      'login failed: a wrong password for "kim", 1 in a row from a browser that has been used before',
+    ]);
+  });
+
+  it("change the password of the operator with the token, once there is one", async () => {
+    const { url, operator } = await start();
+    await expect(operator.changePassword(PASSWORD, "another password")).rejects.toMatchObject({ status: 409, message: expect.stringContaining('"jo" has no password yet') });
+    const phone = await joined(url, operator, "jo");
+    expect(await operator.changePassword(PASSWORD, "another password")).toEqual({ you: { kind: "person", id: "jo", operator: true } });
+    expect(await phone.you()).toBeNull();
+    expect((await operator.people()).people).toMatchObject([{ id: "jo", logins: 0 }]);
   });
 
   it("are not let in by a password that was replaced, or whose owner was removed, while it was being checked", async () => {
@@ -189,7 +212,7 @@ describe("people with a password", () => {
     await Promise.all(crowd);
     // Two changes at once: the second began with a password that is not the one any more.
     const { People } = await import("../src/people.js");
-    const [one, two] = [new People(server!.engine, "password"), new People(server!.engine, "password")];
+    const [one, two] = [new People(server!.engine, "password", () => {}), new People(server!.engine, "password", () => {})];
     const results = await Promise.allSettled([one, two].map((p, i) => p.changePassword("kim", "another password", `and one more, ${i}`, "a login")));
     expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
   });
@@ -282,6 +305,20 @@ describe("a login", () => {
     await joined(url, operator, "jo");
     await expect(operator.removePerson("jo")).rejects.toMatchObject({ status: 409 });
     expect((await operator.events()).events.filter((e) => e.kind.startsWith("person.")).map((e) => [e.kind, e.payload.person])).toEqual([["person.invited", "kim"], ["person.joined", "kim"], ["person.removed", "kim"], ["person.invited", "jo"], ["person.joined", "jo"]]);
+  });
+
+  it("leaves the operator what the person had going, stopped, also if they came through a login in front", async () => {
+    const { url, operator } = await start({ agents: { a: { command: "true" } }, maxParallel: 0 });
+    const kim = await joined(url, operator, "kim");
+    const { task } = await kim.post("/tasks", { goal: "g", agent: "a", writes: [] });
+    const { automation } = await kim.post("/automations", { goal: "look", agent: "a", schedule: "0 7 * * *", writes: [] });
+    expect((await operator.tasks()).items).toEqual([]);
+    expect(await operator.removePerson("kim")).toEqual({ people: [], stopped: { tasks: [task.id], automations: [automation.id] } });
+    expect((await operator.tasks({ needs: "person" })).items).toMatchObject([{ id: task.id, person: "jo", wait: { kind: "person", reason: "kim, whom this worked for, was removed" } }]);
+    expect((await operator.automations()).items).toMatchObject([{ id: automation.id, person: "jo", enabled: false }]);
+    server!.engine.spaces.own("lee"); // whom a plugin verifies with every request
+    expect(await operator.removePerson("lee")).toMatchObject({ stopped: { tasks: [] } });
+    await expect(operator.removePerson("lee")).rejects.toMatchObject({ status: 404 });
   });
 
   it("ends for a request as well that has begun and not been sent to its end", async () => {

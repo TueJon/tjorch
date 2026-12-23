@@ -78,7 +78,7 @@ async function getMeta() {
 }
 
 async function tasksView() {
-  const [{ items: tasks, next }, { items: finished }, { pause, you }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status")]);
+  const [{ items: tasks, next }, { items: finished }, { pause }, { you, kind }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status"), api("GET", "/login")]);
   const groups = [
     ["Needs you", tasks.filter((t) => t.state === "waiting" && t.wait && t.wait.kind in NEEDS)],
     ["Running", tasks.filter((t) => t.state === "running")],
@@ -86,7 +86,7 @@ async function tasksView() {
     ["Waiting", tasks.filter((t) => t.state === "waiting" && !(t.wait && t.wait.kind in NEEDS))],
     ["Finished lately", finished],
   ].filter(([, list]) => list.length);
-  const me = h("div", { class: "actions" }, h("span", { class: "meta" }, `You are ${you.id}`), h("button", { onclick: () => signOut(false) }, "Sign out"), h("button", { onclick: () => signOut(true) }, "Sign out everywhere"));
+  const me = h("div", { class: "actions" }, h("span", { class: "meta" }, `You are ${you.id}`), kind === "password" && h("a", { class: "button", href: "#/password" }, "Change password"), h("button", { onclick: () => signOut(false) }, "Sign out"), h("button", { onclick: () => signOut(true) }, "Sign out everywhere"));
   if (!groups.length && !pause) {
     return h("div", null, h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
   }
@@ -156,7 +156,6 @@ async function taskView(id) {
     needs = h(
       "div",
       { class: "needs-box" },
-
       d.changed && h("div", { class: "text" }, `You had answered this. Then something changed: ${JSON.stringify(d.changed.evidence)}`),
       h("strong", null, d.title),
       h("div", { class: "text" }, d.background),
@@ -437,37 +436,59 @@ async function instructionsView(named) {
   );
 }
 
+/** A form around passwords. What `send` returns is shown instead of it; otherwise the page is drawn anew. */
+function secretForm(heading, inputs, label, send, ...more) {
+  const error = h("p", { class: "error" });
+  const form = h("form", { class: "panel box", onsubmit: async (e) => {
+    e.preventDefault();
+    try {
+      const over = await send();
+      if (over) form.replaceWith(over);
+      else render();
+    } catch (err) {
+      error.textContent = err.unauthorized ? "The name or the password is wrong." : err.message;
+    }
+  } }, h("h1", null, heading), more, inputs, error, h("div", { class: "actions" }, h("button", { class: "primary" }, label)));
+  return form;
+}
+const password = (placeholder, autocomplete) => h("input", { type: "password", placeholder, autocomplete, required: true });
+/** The two fields of a new password, and what was typed into both. */
+function newPassword(person) {
+  const [first, second] = [password("New password, at least 12 characters", "new-password"), password("The same again", "new-password")];
+  const read = () => {
+    if (first.value !== second.value) throw new Error("The two passwords are not the same.");
+    return first.value;
+  };
+  return { fields: [h("input", { type: "hidden", autocomplete: "username", value: person }), first, second], read };
+}
+
+async function passwordView() {
+  const { you } = await api("GET", "/status");
+  const old = password("Old password", "current-password");
+  const { fields, read } = newPassword(you.id);
+  return secretForm("Change your password", [old, fields], "Change password", async () => {
+    await api("POST", "/login/password", { old: old.value, new: read() });
+    return h("div", { class: "panel box" }, h("p", null, "Your password is changed. Every other browser is signed out."), h("a", { href: "#/" }, "Back to the tasks"));
+  });
+}
+
 /** Whoever is not known sees how people log in here. The operator can always paste the token instead. */
 async function loginView() {
   const { kind, title, problem } = await api("GET", "/login");
-  const form = (heading, inputs, label, send, ...more) => {
-    const error = h("p", { class: "error" });
-    return h("form", { class: "panel box", onsubmit: async (e) => {
-      e.preventDefault();
-      try {
-        await send();
-        render();
-      } catch (err) {
-        error.textContent = err.unauthorized ? "The name or the password is wrong." : err.message;
-      }
-    } }, h("h1", null, heading), more, inputs, error, h("div", { class: "actions" }, h("button", { class: "primary" }, label)));
-  };
-  const password = (placeholder, autocomplete) => h("input", { type: "password", placeholder, autocomplete, required: true });
   if (invitation) {
     const invited = await api("POST", "/login/invitation", { token: invitation });
-    const [first, second] = [password("Password, at least 12 characters", "new-password"), password("The same again", "new-password")];
-    return form(`Welcome, ${invited.name ?? invited.person}`, [h("input", { type: "hidden", autocomplete: "username", value: invited.person }), first, second], "Set password", async () => {
-      if (first.value !== second.value) throw new Error("The two passwords are not the same.");
-      await api("POST", "/login/invitation", { token: invitation, password: first.value });
+    const { fields, read } = newPassword(invited.person);
+    return secretForm(`Welcome, ${invited.name ?? invited.person}`, fields, "Set password", async () => {
+      await api("POST", "/login/invitation", { token: invitation, password: read() });
       invitation = null;
     }, h("p", null, "Your name for logging in is ", h("strong", null, invited.person), ". Choose a password."));
   }
   const token = password("operator token", "off");
-  const operator = h("details", null, h("summary", null, "I run this server"), form("Connect", token, "Connect", async () => localStorage.setItem(TOKEN_KEY, token.value.trim()),
+  const operator = h("details", null, h("summary", null, "I run this server"), secretForm("Connect", token, "Connect", async () => void localStorage.setItem(TOKEN_KEY, token.value.trim()),
     h("p", null, "Open the link printed by ", h("code", null, "tjorch open"), ", or paste the operator token from the file ", h("code", null, "operator-token"), " in the data directory.")));
   if (kind === "password") {
     const [person, secret] = [h("input", { placeholder: "Name", autocomplete: "username", required: true }), password("Password", "current-password")];
-    return h("div", null, form("Log in", [person, secret], "Log in", () => api("POST", "/login", { person: person.value, password: secret.value })), operator);
+    return h("div", null, secretForm("Log in", [person, secret], "Log in", async () => void (await api("POST", "/login", { person: person.value, password: secret.value }))), operator);
   }
   const back = encodeURIComponent(`/${location.hash}`);
   const way = problem ? h("p", { class: "error" }, problem) : kind === "redirect" ? h("div", { class: "actions" }, h("a", { class: "button primary", href: `/api/v1/login/start?return=${back}` }, title ?? "Log in")) : h("p", null, "The login in front of this server did not say who you are.");
@@ -489,7 +510,7 @@ async function render({ keepForms = false } = {}) {
   const route = location.hash.replace(/^#/, "") || "/";
   // A background refresh must not wipe what the user is typing.
   if (keepForms && app.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
-  if (keepForms && app.querySelector("input[type=password]")) return; // nothing to refresh before somebody is logged in
+  if (keepForms && app.querySelector("input[type=password]")) return; // nor what is typed there while another field has the focus
   for (const link of document.querySelectorAll("[data-nav]")) link.classList.toggle("active", link.dataset.nav === (/^\/(automations|instructions)/.exec(route)?.[1] ?? "tasks"));
   let view;
   try {
@@ -498,6 +519,7 @@ async function render({ keepForms = false } = {}) {
     if (task) view = await taskView(Number(task[1]));
     else if (route === "/new") view = keepForms ? null : await newTaskView();
     else if (route.startsWith("/instructions")) view = keepForms ? null : await instructionsView(route.split("/")[2]);
+    else if (route === "/password") view = await passwordView();
     else if (route === "/automations") view = await automationsView();
     else view = await tasksView();
   } catch (err) {

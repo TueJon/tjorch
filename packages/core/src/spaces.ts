@@ -111,13 +111,38 @@ export class Spaces {
       const s = this.validate({ ...current, ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) }, by, current);
       if (current.owner !== null && !s.members.includes(current.owner)) throw new CommandError("invalid_input", `this is ${current.owner}'s own space; they stay a member`);
       if (!s.members.length) throw new CommandError("invalid_input", "a space needs at least one member, or nobody sees what is in it");
-      const working = this.engine.one(`select person from (select person from tasks where space_id = ? and finished_at is null union select d.person from decisions d join tasks t on t.id = d.task_id where t.space_id = ? and d.closed_at is null union select person from automations where space_id = ? and enabled = 1) where person not in (${s.members.map(() => "?").join(", ")})`, id, id, id, ...s.members);
-      if (working) throw new CommandError("invalid_state", `unfinished tasks, open questions or automations here are ${working.person}'s; end them or hand them over first`);
+      const working = this.outsider(id, s.members);
+      if (working) throw new CommandError("invalid_state", `unfinished tasks, open questions or automations here are ${working}'s; end them or hand them over first`);
       this.engine.run("update spaces set title = ?, dock = ?, docks = ?, agent = ?, model = ?, language = ?, revision = revision + 1 where id = ?", s.title, s.dock, JSON.stringify(s.docks), s.agent, s.model, s.language, id);
       this.setMembers(id, s.members);
       this.engine.emit(null, null, by, "space.changed", { space: id, change: "updated" });
       return this.get(id);
     });
+  }
+
+  /**
+   * Somebody is gone. The operator takes their place where something works for the operator now, or where nobody would
+   * be left to see what is there. A space of their own is an ordinary one from now on: whoever comes with the same name later gets a new one.
+   */
+  leave(gone: string, by: Actor): void {
+    for (const { id, members } of this.list({ kind: "person", id: gone })) {
+      const left = members.filter((m) => m !== gone);
+      this.engine.run("update spaces set owner = nullif(owner, ?), revision = revision + 1 where id = ?", gone, id);
+      this.setMembers(id, !left.length || this.outsider(id, left) !== null ? [...left, this.engine.operator] : left);
+      this.engine.emit(null, null, by, "space.changed", { space: id, change: "updated" });
+    }
+  }
+
+  /** Somebody who is no member and has unfinished tasks, open questions or automations in a space. */
+  private outsider(id: string, members: string[]): string | null {
+    const row = this.engine.one(
+      `select person from (select person from tasks where space_id = ? and finished_at is null
+         union select d.person from decisions d join tasks t on t.id = d.task_id where t.space_id = ? and d.closed_at is null
+         union select person from automations where space_id = ? and removed_at is null)
+       where person not in (select value from json_each(?))`,
+      id, id, id, JSON.stringify(members),
+    );
+    return (row?.person as string | undefined) ?? null;
   }
 
   private insert(input: NewSpace & { id: string }, owner: string | null, members: string[], by: Actor): Space {

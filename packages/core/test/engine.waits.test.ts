@@ -256,6 +256,23 @@ describe("messages", () => {
     expect(engine.endTurn(next.turn.id, { exit: "ok" })).toMatchObject({ state: "done", result: "with changelog" });
   });
 
+  it("do not wake a task that was stopped or has failed after they were said", () => {
+    for (const exit of ["stopped", "failed"] as const) {
+      const { engine, create, claim } = setup();
+      const task = create();
+      engine.message(task.id, "mind the tests", jo);
+      const { turn } = claim(task.id);
+      if (exit === "stopped") engine.stop(task.id, jo);
+      engine.endTurn(turn.id, { exit });
+      engine.tick();
+      expect(engine.getTask(task.id).state).toBe("waiting");
+      engine.message(task.id, "go on", jo);
+      expect(engine.getTask(task.id).state).toBe("queued");
+      const next = claim(task.id);
+      expect(engine.briefData(next.turn.id).messages.map((m) => m.text)).toEqual(["mind the tests", "go on"]);
+    }
+  });
+
   it("are delivered again when the turn that got them did not end cleanly", () => {
     const { engine, create, claim } = setup();
     const task = create();

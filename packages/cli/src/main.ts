@@ -21,7 +21,7 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch status                                  agents, accounts, checks, plugins
   tjorch agents [<name>]                         which agents are installed, logged in and usable, and how to add others;
                                                  with a name: the models it can be told to use
-  tjorch person list | invite <id> [--name <name>] [--operator] | remove <id>
+  tjorch person list | invite <id> [--name <name>] [--operator] | remove <id> | password
                                                  who may log in; the invitation is a link with which they set a password
   tjorch plugin list | add <folder|package> | check [<id>|<folder>] | remove <id>
                                                  plugins run inside the server; adding one allows the version it has now

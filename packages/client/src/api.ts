@@ -2,8 +2,8 @@
  * The tjorch HTTP API, version 1: every route with what it takes and returns.
  *
  * - The server finds out who makes a request: by the operator token in `Authorization: Bearer …`, or
- *   by a login a plugin verifies. Only the `/turn/*` routes are different: a running agent calls them
- *   with its turn token in the body.
+ *   by a login: the built-in one, or that of a plugin. Only the `/turn/*` routes are different: a running
+ *   agent calls them with `Authorization: Turn <id>.<token>`, both from its environment.
  * - Every write (POST, DELETE) carries an `Idempotency-Key` header. Sending the same key again
  *   returns the first response and changes nothing; the same key with another request is a 409.
  * - Errors are `{ error, code }` with status 400 (invalid_input), 401 (unauthorized), 403 (forbidden),
@@ -79,7 +79,7 @@ export interface StatusResponse {
 
 /** GET /login, open to everybody */
 export type LoginResponse = LoginInfo;
-/** POST /login { person, password } and POST /login/password { old, new }. The answer sets the cookie of the login. */
+/** POST /login { person, password }. The answer sets the cookie of the login. POST /login/password { old, new } ends all other logins of whoever asks. */
 export interface LoggedInResponse {
   you: Identity;
 }
@@ -97,6 +97,11 @@ export interface LogoutResponse {
 /** GET /people */
 export interface PeopleResponse {
   people: Person[];
+}
+/** POST /people/remove { id }. Whatever is open and theirs is the operator's from then on, and none of it goes on by itself. */
+export interface RemovedPersonResponse extends PeopleResponse {
+  /** Ids of the tasks and automations that would have gone on without anybody. */
+  stopped: { tasks: number[]; automations: number[] };
 }
 /** POST /people/invite { id, name?, operator? }. For somebody who is there already it is the way to a new password. */
 export interface InviteResponse {
@@ -370,16 +375,15 @@ export interface OutputResponse {
   running: boolean;
 }
 
-/** POST /turn/end | checkpoint | tasks | references | attachments: what a running agent may do, all on its own task. */
+/**
+ * What a running agent may do, all of it on its own task: POST /turn/end { ending }, /turn/checkpoint { notes },
+ * /turn/tasks { task }, /turn/references { reference }, /turn/attachments (NewAttachment) and
+ * /turn/attachments/fetch { id }, which answers with the file as base64 in `data`.
+ */
 export interface TurnAuth {
   turn: number;
   token: string;
 }
-export type TurnEndRequest = TurnAuth & { ending: EndTurn };
-export type TurnReferenceRequest = TurnAuth & { reference: ReferenceInput };
-export type TurnAttachmentRequest = TurnAuth & NewAttachment;
-export type TurnCheckpointRequest = TurnAuth & { notes: string };
-export type TurnTaskRequest = TurnAuth & { task: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "docks" | "writes" | "urgent">> };
 
 /**
  * GET /sessions/:id/terminal (WebSocket, subprotocol `tjorch-terminal`, and `token.<operator token>` for the operator).

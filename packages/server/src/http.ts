@@ -17,6 +17,8 @@ export interface Request {
   identity: Identity | null;
   /** The login of the browser, if it has one. */
   login: string | null;
+  /** What a running agent presented; for its routes only. */
+  turn: { id: number; token: string };
   /** The request key and what identifies the request, for writes. */
   key: string;
   fingerprint: string;
@@ -29,7 +31,7 @@ interface Route {
   pattern: RegExp;
   keys: string[];
   handler: (request: Request) => unknown;
-  /** Called by a running agent with its turn token instead of by a person or service. */
+  /** Called by a running agent, which presents its turn, instead of by a person or service. */
   agent?: boolean;
   /**
    * A write with effects outside the database (ending a terminal, running a probe). It cannot be one
@@ -81,6 +83,8 @@ export class Router {
       if (!identity && !route.agent && !route.webhook && !route.anybody) throw new CommandError("unauthorized", "the server does not know who you are; present the operator token or log in");
       if (route.operator && !identity?.operator) throw new CommandError("forbidden", "only an operator can do this");
       if (identity?.kind === "person") this.engine.spaces.own(identity.id); // everybody has a space of their own from the first login
+      const turn = route.agent ? turnOf(req) : { id: 0, token: "" };
+      if (route.agent) this.engine.authorizeTurn(turn.id, turn.token);
       const text = write ? await readText(req, route.maxBody ?? 1_000_000) : "";
       // Whoever sends slowly may have been signed out or removed in between.
       if (login && !this.authentication.people.has(login)) throw new CommandError("unauthorized", "you are signed out");
@@ -92,10 +96,10 @@ export class Router {
         query: url.searchParams,
         body,
         text,
-        // An agent is known by its turn; the token is checked by the command itself.
-        by: identity ? { kind: identity.kind, id: identity.id } : route.agent ? { kind: "agent", id: `turn ${Number(body.turn)}` } : NOBODY,
+        by: identity ? { kind: identity.kind, id: identity.id } : route.agent ? { kind: "agent", id: `turn ${turn.id}` } : NOBODY,
         identity,
         login,
+        turn,
         key: String(key ?? ""),
         fingerprint: `${req.method} ${url.pathname} ${JSON.stringify(body)}`,
         req,
@@ -117,6 +121,13 @@ export function send(res: ServerResponse, status: number, body: unknown): void {
   if (res.headersSent) return void res.destroy(); // a stream had begun; the client connects again
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
   res.end(JSON.stringify(body));
+}
+
+/** The turn an agent says it is working in. */
+function turnOf(req: IncomingMessage): Request["turn"] {
+  const [, id, token] = /^Turn (\d+)\.(.+)$/.exec(req.headers.authorization ?? "") ?? [];
+  if (!id || !token) throw new CommandError("unauthorized", "a running agent presents its turn as `Authorization: Turn <id>.<token>`");
+  return { id: Number(id), token };
 }
 
 async function readText(req: IncomingMessage, max: number): Promise<string> {

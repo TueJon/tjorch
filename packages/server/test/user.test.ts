@@ -35,7 +35,7 @@ if (process.argv.includes("--resume")) { /* one text, or a terminal shows the nu
 else {
   const brief = readFileSync(0, "utf8");
   console.log(JSON.stringify({ type: "system", session_id: "s" }));
-  const post = async (path, body) => (await fetch(TJORCH_URL + "/api/v1/turn/" + path, { method: "POST", headers: { "idempotency-key": path + TJORCH_TURN }, body: JSON.stringify({ turn: Number(TJORCH_TURN), token: TJORCH_TOKEN, ...body }) })).json();
+  const post = async (path, body) => (await fetch(TJORCH_URL + "/api/v1/turn/" + path, { method: "POST", headers: { "idempotency-key": path + TJORCH_TURN, authorization: "Turn " + TJORCH_TURN + "." + TJORCH_TOKEN }, body: JSON.stringify(body) })).json();
   const read = SECRETS.split(":").map((file) => { try { return readFileSync(file, "utf8").length; } catch (err) { return err.code; } });
   spawn("setsid", ["sleep", "300"], { stdio: "ignore" }).unref();
   const result = { uid: process.getuid(), HOME, USER, sock: SSH_AUTH_SOCK ?? null, read, cwd: process.cwd(), args: process.argv.length };

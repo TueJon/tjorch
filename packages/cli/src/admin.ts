@@ -1,11 +1,11 @@
 import { existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { OfferedPlugin, PluginsResponse } from "@tjorch/client";
-import { client, out, readOptions, UsageError } from "./context.js";
+import { askSecrets, client, out, readOptions, UsageError } from "./context.js";
 
-/** `tjorch person …`: who may log in. Only for operators. */
+/** `tjorch person …`: who may log in, only for operators, and your own password. */
 export async function personCommand(command: string, args: string[]): Promise<number> {
-  const { positionals, values } = readOptions("person", command, args, { name: { type: "string" }, operator: { type: "boolean" } }, { list: [0], invite: [1, "name", "operator"], remove: [1] });
+  const { positionals, values } = readOptions("person", command, args, { name: { type: "string" }, operator: { type: "boolean" } }, { list: [0], invite: [1, "name", "operator"], remove: [1], password: [0] });
   const api = client();
   const id = () => {
     if (!positionals[0]) throw new UsageError(`\`tjorch person ${command}\` needs the id of a person`);
@@ -23,10 +23,19 @@ export async function personCommand(command: string, args: string[]): Promise<nu
       out(`${link}\n\nWith this link ${person.id} sets ${person.joined ? "a new password; the old one works until then" : "a password"}. It works once, for a week. Send it to nobody else.`);
       return 0;
     }
-    case "remove":
-      await api.removePerson(id());
-      out(`${positionals[0]} is signed out and cannot log in any more. Their tasks stay.`);
+    case "remove": {
+      const { tasks, automations } = (await api.removePerson(id())).stopped;
+      const what = [tasks.length && `tasks ${tasks.join(", ")}`, automations.length && `automations ${automations.join(", ")}`].filter(Boolean).join("; ");
+      out(`${id()} is signed out and cannot log in any more. What was theirs is yours now.${what ? ` Stopped until you say so: ${what}` : ""}`);
       return 0;
+    }
+    case "password": {
+      const [old, first, second] = await askSecrets(["Old password: ", "New password, at least 12 characters: ", "The same again: "]);
+      if (first !== second) throw new UsageError("the two new passwords are not the same; nothing has been changed");
+      const { you } = await api.changePassword(old!, first!);
+      out(`the password of ${you.id} is changed, and every browser logged in with the old one is signed out`);
+      return 0;
+    }
     default:
       throw new UsageError(`unknown command "person ${command}"`);
   }

@@ -406,22 +406,22 @@ export function createApi(options: ApiOptions): Server {
   });
 
   // ---- what a running agent may do, all of it on its own task
-  const turn = (path: string, command: (r: { turnId: number; token: string; body: any }) => unknown, maxBody?: number) =>
-    route("POST", `/turn/${path}`, ({ body }) => command({ turnId: Number(body.turn), token: String(body.token ?? ""), body }), { agent: true, maxBody });
-  const own = ({ turnId, token }: { turnId: number; token: string }) => {
-    const { taskId } = engine.authorizeTurn(turnId, token);
+  // The router has checked the turn before it read the body; the commands check it again, because it may have ended since.
+  const turn = (path: string, command: (r: Request) => unknown, maxBody?: number) => route("POST", `/turn/${path}`, command, { agent: true, maxBody });
+  const own = ({ turn: { id, token } }: Request) => {
+    const { taskId } = engine.authorizeTurn(id, token);
     return { taskId, by: { kind: "agent" as const, id: String(taskId) } };
   };
-  turn("end", ({ turnId, token, body }) => (engine.endWith(turnId, token, body.ending), { ok: true }));
-  turn("checkpoint", ({ turnId, token, body }) => (engine.checkpoint(turnId, token, String(body.notes ?? "")), { ok: true }));
-  turn("tasks", ({ turnId, token, body }) => {
-    const { goal, title, agent, model, space, docks, writes, urgent } = (body.task ?? {}) as NewTask;
-    const own = engine.getTask(engine.authorizeTurn(turnId, token).taskId).agent;
-    if (agent || model) checkAgent(agent ?? own, model);
+  turn("end", ({ turn: { id, token }, body }) => (engine.endWith(id, token, body.ending), { ok: true }));
+  turn("checkpoint", ({ turn: { id, token }, body }) => (engine.checkpoint(id, token, String(body.notes ?? "")), { ok: true }));
+  turn("tasks", (r) => {
+    const { goal, title, agent, model, space, docks, writes, urgent } = (r.body.task ?? {}) as NewTask;
+    const parent = engine.getTask(own(r).taskId).agent;
+    if (agent || model) checkAgent(agent ?? parent, model);
     // Or an agent that is kept from the server's files would ask one that is not to read them.
-    const { user } = options.agents[own] ?? {};
-    if (user && options.agents[agent ?? own]!.user !== user) throw new CommandError("forbidden", `this agent runs as the user "${user}"; its child tasks need an agent that does so too`);
-    return answer(engine.createChildTask(turnId, token, { goal, title, agent, model, space, docks, writes, urgent }).id);
+    const { user } = options.agents[parent] ?? {};
+    if (user && options.agents[agent ?? parent]!.user !== user) throw new CommandError("forbidden", `this agent runs as the user "${user}"; its child tasks need an agent that does so too`);
+    return answer(engine.createChildTask(r.turn.id, r.turn.token, { goal, title, agent, model, space, docks, writes, urgent }).id);
   });
   turn("references", (r) => ({ reference: references.link(own(r).taskId, r.body.reference, own(r).by) }));
   turn("attachments", (r) => ({ attachment: attachments.add(own(r).taskId, readFile(r.body), own(r).by) }), 35_000_000);
