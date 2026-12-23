@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
@@ -71,6 +72,13 @@ function readDatabase(path: string): { schema: number; dock?: string; added: Arr
 
 /** Lets Node read a module without running it. */
 async function syntaxProblem(main: string): Promise<string | null> {
+  if (/\.m?ts$/.test(main)) {
+    try {
+      return stripTypeScriptTypes(readFileSync(main, "utf8")), null;
+    } catch (err) {
+      return `its module cannot be read: ${(err as Error).message.trim()}`;
+    }
+  }
   return promisify(execFile)(process.execPath, ["--check", main], { cwd: dirname(main) }).then(
     () => null,
     (err: { stderr?: string }) => `its module cannot be read: ${/^\w*Error.*$/m.exec(err.stderr ?? "")?.[0] ?? err.stderr}`,

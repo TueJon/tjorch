@@ -61,8 +61,9 @@ describe("tjorch check", () => {
   });
 
   it("names broken plugins and agents, without which the server starts all the same", async () => {
-    const { home, tjorch, start } = installation('plugins = ["./broken.mjs", "./gone.mjs"]\nlogin = "sso"\n[agents.a]\ncommand = "no-such-agent"');
+    const { home, tjorch, start } = installation('plugins = ["./broken.mjs", "./broken.ts", "./gone.mjs"]\nlogin = "sso"\n[agents.a]\ncommand = "no-such-agent"');
     writeFileSync(join(home, "broken.mjs"), "export default {");
+    writeFileSync(join(home, "broken.ts"), "export default { name: string = };");
     mkdirSync(join(home, "probe"));
     writeFileSync(join(home, "probe/tjorch-plugin.json"), JSON.stringify({ id: "probe", version: "1.0.0", apiVersion: 2, main: "index.mjs", provides: ["checks"] }));
     writeFileSync(join(home, "probe/index.mjs"), 'export default { name: "probe", apiVersion: 2, register(api) { api.checks.register("x", { poll: async () => ({ done: true }) }); } };');
@@ -75,6 +76,7 @@ describe("tjorch check", () => {
     expect(text.split("\n")).toEqual([
       'agent a: there is no program "no-such-agent" on the PATH of this shell (the server starts without it)',
       expect.stringMatching(/^plugin \.\/broken\.mjs: its module cannot be read: SyntaxError: .* \(the server starts without it\)$/),
+      expect.stringMatching(/^plugin \.\/broken\.ts: its module cannot be read: .+ \(the server starts without it\)$/),
       `plugin ./gone.mjs: there is no folder ${join(home, "gone.mjs")} (the server starts without it)`,
       "plugin probe: its files are not the ones you allowed; add it again (the server starts without it)",
       'the login: config.toml names "sso", and no plugin of that name can run; nobody but the operator could log in (the server starts without it)',
