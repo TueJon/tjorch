@@ -1,0 +1,114 @@
+// The built-in web UI in a real browser. Without one these tests are left out, except where a CI has to have it.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, describe, it, vi } from "vitest";
+import { TjorchClient } from "@tjorch/client";
+import { person } from "@tjorch/core";
+import { directoryDocks } from "../../core/test/docks.js";
+import { serve, type Running } from "../src/index.js";
+import { browse, chromium, type Browser } from "./browser.js";
+
+const jo = person("jo");
+let server: Running;
+let page: Browser;
+let api: TjorchClient;
+beforeEach(async () => {
+  const home = mkdtempSync(join(tmpdir(), "tjorch-ui-"));
+  server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, maxParallel: 0, docks: directoryDocks({ first: home }), agents: { a: { command: "true" } }, log: () => {} });
+  api = new TjorchClient({ url: server.url, token: server.operatorToken });
+  page = await browse();
+  await page.open(`${server.url}/#token=${server.operatorToken}`);
+  await vi.waitUntil(() => page.run("location.hash === '#/' && document.querySelector('#app > *') !== null").catch(() => false), { timeout: 10_000 });
+}, 30_000);
+afterEach(async () => {
+  await page.close();
+  await server.close();
+});
+
+/** Goes to a page of the UI and waits for what is to be there. */
+async function go(route: string, selector: string) {
+  await page.run(`void (location.hash = ${JSON.stringify(route)})`);
+  await there(selector);
+}
+const there = (selector: string) => vi.waitUntil(() => page.run(`document.querySelector(${JSON.stringify(selector)}) !== null`), { timeout: 10_000 });
+const sees = (text: string) => vi.waitUntil(() => page.run(`document.body.textContent.includes(${JSON.stringify(text)})`), { timeout: 10_000 });
+/** Waits until the page has been drawn anew by itself, which it does every three seconds. */
+async function refreshed() {
+  await page.run("void (window.old = document.querySelector('#app > *'))");
+  await vi.waitUntil(() => page.run("!window.old.isConnected"), { timeout: 10_000 });
+}
+const field = (key: string) => `document.querySelector('[data-key="${key}"]')`;
+
+function ask(title: string) {
+  const task = server.engine.createTask({ goal: "Look after it", title: "A task", writes: [] }, jo);
+  const { turn, token } = server.engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" })!;
+  server.engine.endWith(turn.id, token, { kind: "ask", notes: "n", decision: { title, background: "Why now.", details: "All about it", options: [{ label: "Yes", effect: "It goes", recommended: true }, { label: "No", effect: "It stays" }], evidence: { reasoning: "because", files: [{ path: "a.ts", added: 1, removed: 0, diff: "+x" }] } } });
+  server.engine.endTurn(turn.id, { exit: "ok" });
+  return task;
+}
+
+describe.skipIf(!chromium && !process.env.CI)("the web UI", () => {
+  it("draws a page anew without taking away what somebody has typed, opened or chosen", async () => {
+    const task = ask("Shall it go?");
+    await go(`#/task/${task.id}`, ".needs-box");
+    await page.run(`${field("answer")}.focus()`);
+    await page.type("a long and careful answer");
+    await page.run(`${field("message")}.focus()`);
+    await page.type("and a message");
+    await page.run("document.querySelectorAll('details').forEach((d) => (d.open = true)); [...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Yes')).focus()");
+    const state = () => page.run(`[${field("answer")}.value, ${field("message")}.value, document.activeElement.textContent, [...document.querySelectorAll('details')].map((d) => d.open)]`);
+    const before = await state();
+    expect(before).toEqual(["a long and careful answer", "and a message", "Yes (recommended)", [true, true, true, true]]);
+    await refreshed();
+    expect(await state()).toEqual(before);
+    // Neither does something else that is done on the page, and a form that was sent is empty.
+    await page.run(`${field("message")}.focus()`);
+    await page.key("Enter");
+    await sees("Messages not yet delivered");
+    expect(await state()).toEqual(["a long and careful answer", "", "", [true, true, true, true]]);
+    // What was typed for one task is not in the next one.
+    const other = ask("Another?");
+    await page.run(`void (location.hash = '#/task/${other.id}')`);
+    await sees("Another?");
+    expect(await state()).toEqual(["", "", expect.any(String), [false, false, false, false]]);
+  }, 60_000);
+
+  it("shows why something was refused, and keeps what was typed", async () => {
+    const task = ask("Shall it go?");
+    await go(`#/task/${task.id}`, ".needs-box");
+    await page.run(`${field("message")}.focus()`);
+    await page.type("x".repeat(1_100_000));
+    await page.key("Enter");
+    const said = () => page.run<string>("document.getElementById('said').textContent");
+    await vi.waitUntil(async () => (await said()) !== "");
+    expect(await said()).toBe("the request body is larger than 1000 kB");
+    expect(await page.run(`${field("message")}.value.length`)).toBe(1_100_000);
+    // A button of a page that is out of date as well.
+    server.engine.close(task.id, "not needed", jo);
+    await page.run("[...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Restart')).click()");
+    await vi.waitFor(async () => expect(await said()).toMatch(/closed/), { timeout: 5000 });
+  }, 60_000);
+
+  it("shows all automations and names every field, and fits on a small telephone", async () => {
+    ask(`${"x".repeat(80)}?`);
+    for (let i = 1; i <= 120; i++) server.automations.create({ goal: `automation ${i} that looks after something`, writes: [] }, jo);
+    await page.size(360, 740);
+    const width = () => page.run("document.documentElement.scrollWidth");
+    for (const [route, selector] of [["#/", ".row"], ["#/task/1", ".needs-box"], ["#/new", "textarea"], ["#/instructions", "textarea"], ["#/password", "form"], ["#/automations", ".row"]] as const) {
+      await go(route, selector);
+      await page.run("document.querySelectorAll('details').forEach((d) => (d.open = true))");
+      expect([route, await width()]).toEqual([route, 360]);
+      expect([route, await page.run("[...document.querySelectorAll('input:not([type=hidden]), textarea, select')].filter((e) => !e.labels.length && !e.ariaLabel).map((e) => e.outerHTML)")]).toEqual([route, []]);
+    }
+    const rows = () => page.run("document.querySelectorAll('.row').length");
+    expect(await rows()).toBe(100);
+    await page.run("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Show more').click()");
+    await vi.waitUntil(async () => (await rows()) === 120, { timeout: 5000 });
+    // The focus stays on the button of the same automation when there is a new one before it.
+    await page.run("document.querySelectorAll('.row')[2].querySelector('button').focus()");
+    server.automations.create({ goal: "one more", writes: [] }, jo);
+    await refreshed();
+    expect(await page.run("document.activeElement.closest('.row').querySelector('.title').textContent")).toBe("automation 118 that looks after something");
+  }, 60_000);
+});
