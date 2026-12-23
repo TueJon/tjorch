@@ -229,6 +229,18 @@ describe("copies of the database", () => {
     expect(statSync(join(backups, today)).mtimeMs).toBe(1000); // a restart makes no second one
   });
 
+  it("begin when there is something to copy", async () => {
+    const { home, create, api } = await start({ keepBackups: 2 });
+    await new Promise((r) => setTimeout(r, 150));
+    expect((await api.status()).lastBackup).toBeNull();
+    const task = create();
+    await until(async () => (await api.status()).lastBackup, "the first copy");
+    const [name] = readdirSync(join(home, "backups")).filter((file) => file.endsWith(".db"));
+    const copy = new DatabaseSync(join(home, "backups", name!), { readOnly: true });
+    expect(copy.prepare("select id from tasks").all()).toEqual([{ id: task }]);
+    copy.close();
+  });
+
   it("do not fill the disk: a copy that has no room is reported", async () => {
     disk.free = 0.5;
     const { engine, home, logs } = await start({ keepBackups: 2, minFreeGb: 1 });

@@ -87,7 +87,7 @@ but asking again with another time replaces it.
 ## Copies of the database
 
 The server makes one a day and keeps the last seven (`keepBackups`), in `backups/` of the data directory, for example
-`backups/daily-2026-01-31.db`; the days are those of UTC. Before an update changes the schema of the database it makes
+`backups/daily-2026-01-31.db`; the days are those of UTC. The first one is made as soon as there is something to copy. Before an update changes the schema of the database it makes
 another one, `backups/before-schema-<number>.db`; without it the server does not start and changes nothing. The last
 two of these are kept.
 

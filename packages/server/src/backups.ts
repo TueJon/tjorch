@@ -39,6 +39,9 @@ export function damagedDatabase(dataDir: string, err: unknown): Error {
   return new Error(`${join(dataDir, "tjorch.db")} is damaged (${message}). Bring back a copy from ${join(dataDir, "backups")}, ${RESTORE}`);
 }
 
+/** The space of whoever has started the server is made with it. That is the first event, and everything people do makes another one. */
+const isUnused = (engine: Engine): boolean => Number(engine.one("select max(id) id from events")?.id ?? 0) <= 1;
+
 /** Copies of the database in `<dataDir>/backups`: one a day while the server runs, and one before its schema changes. */
 export class Backups {
   private readonly directory: string;
@@ -77,9 +80,10 @@ export class Backups {
     return newest ? statSync(join(this.directory, newest)).mtime.toISOString() : null;
   }
 
-  /** Begins today's copy if there is none; called with every tick. */
+  /** Begins today's copy if there is none; called with every tick. A new installation gets its first one as soon as there is something in it. */
   daily(engine: Engine): void {
     if (this.options.keep === 0 || this.work || Date.now() < this.lookAgainAt) return;
+    if (!this.latest && isUnused(engine)) return;
     this.lookAgainAt = Date.now() + HOUR / 60;
     const name = `${DAILY}${new Date().toISOString().slice(0, 10)}.db`;
     if (this.files(DAILY).includes(name)) return;
