@@ -374,11 +374,9 @@ export class Engine extends Records {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (finished(task)) throw new CommandError("invalid_state", `task is already ${task.state}`);
-      if (children !== undefined && children !== "close" && children !== "keep") throw new CommandError("invalid_input", 'children is "close" or "keep"');
-      const below = this.unfinishedDescendants(taskId);
-      if (below.length && children === undefined) throw new CommandError("unfinished_children", `${unfinished(below, "it")}. Are they closed too, or do they go on?`);
+      this.askAboutChildren(taskId, children);
       // The parent first: it must not be woken by the end of what it waits for.
-      if (children === "close") return this.close(taskId, reason, by, "keep"), below.forEach((child) => this.close(child.id, reason ?? `task ${taskId} was closed`, by, "keep")), this.getTask(taskId);
+      if (children === "close") return this.close(taskId, reason, by, "keep"), this.closeChildren(taskId, reason ?? `task ${taskId} was closed`, by), this.getTask(taskId);
       const session = this.currentSession(taskId);
       if (session?.terminal) throw new CommandError("invalid_state", "the session is open in a terminal; hand it back first");
       const text = blank(reason) ? null : reason.trim();
@@ -388,6 +386,19 @@ export class Engine extends Records {
       } else this.finish(taskId, { state: "closed", cause: "closed", by, reason: text });
       return this.getTask(taskId);
     });
+  }
+
+  /** Refuses to end a task without a result until somebody has said what becomes of the unfinished tasks created from it. */
+  askAboutChildren(taskId: number, children?: "close" | "keep"): void {
+    if (children !== undefined && children !== "close" && children !== "keep") throw new CommandError("invalid_input", 'children is "close" or "keep"');
+    const below = this.unfinishedDescendants(taskId);
+    if (below.length && children === undefined) throw new CommandError("unfinished_children", `${unfinished(below, `task ${taskId}`)}. Are they closed too, or do they go on?`);
+    const open = children === "close" && below.find((child) => this.currentSession(child.id)?.terminal);
+    if (open) throw new CommandError("invalid_state", `the session of task ${open.id}, which was created from task ${taskId}, is open in a terminal; hand it back first`);
+  }
+
+  closeChildren(taskId: number, reason: string, by: Actor): void {
+    for (const child of this.unfinishedDescendants(taskId)) this.close(child.id, reason, by, "keep");
   }
 
   /** Continues a finished task with new instructions. */

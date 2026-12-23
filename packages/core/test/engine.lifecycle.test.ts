@@ -282,7 +282,7 @@ describe("a task with unfinished children", () => {
     const { engine, c, parent, deep, states, inner } = family();
     engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "both", forChildren: true, notes: "n" });
     engine.endTurn(c.turn.id, { exit: "ok" });
-    expect(() => engine.close(parent.id, null, jo)).toThrow(/^3 tasks created from it are not finished \(.*\)\. Are they closed too, or do they go on\?$/);
+    expect(() => engine.close(parent.id, null, jo)).toThrow(/^3 tasks created from task 1 are not finished \(.*\)\. Are they closed too, or do they go on\?$/);
     expect(states()).toEqual(["waiting", "running", "queued", "queued"]);
     engine.close(parent.id, "not needed", jo, "close");
     engine.endTurn(inner.turn.id, { exit: "stopped" }); // the turn of one ran
@@ -293,5 +293,26 @@ describe("a task with unfinished children", () => {
     other.engine.endTurn(other.c.turn.id, { exit: "stopped" });
     other.engine.close(other.parent.id, null, jo, "keep");
     expect(other.states()).toEqual(["closed", "running", "closed", "queued"]);
+  });
+
+  it("is rejected with the same answer to what becomes of them", () => {
+    const rejected = (children?: "close" | "keep", text?: string) => {
+      const f = family();
+      f.engine.endWith(f.c.turn.id, f.c.token, { kind: "ask", decision: { title: "Go on?", background: "It costs more than planned." }, notes: "n" });
+      f.engine.endTurn(f.c.turn.id, { exit: "ok" });
+      const { id } = f.engine.activeDecision(f.parent.id)!;
+      const reject = (what: object) => () => f.engine.decisions.answer([{ decision: id, revision: 1, text, ...what }], jo);
+      expect(reject({ reject: true })).toThrow(/^3 tasks created from task 1 are not finished \(.*\)\. Are they closed too, or do they go on\?$/);
+      expect(reject({ text: "yes", children: "close" })).toThrow(/only a rejection says/);
+      expect(f.engine.getDecision(id).state).toBe("open");
+      reject({ reject: true, children })();
+      return f;
+    };
+    const all = rejected("close");
+    all.engine.endTurn(all.inner.turn.id, { exit: "stopped" });
+    expect(all.states()).toEqual(["closed", "closed", "closed", "closed"]);
+    expect(all.engine.getTask(all.parent.id).closed).toMatchObject({ cause: "rejected", by: jo });
+    expect(all.engine.getTask(all.deep.id).closed).toMatchObject({ cause: "closed", reason: "task 1 was rejected", by: jo });
+    expect(rejected("keep", "too dear").states()).toEqual(["closed", "running", "queued", "queued"]);
   });
 });

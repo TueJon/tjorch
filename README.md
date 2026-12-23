@@ -80,7 +80,7 @@ tjorch decision list                       # every open question, answerable wit
 tjorch decision answer 4@1=Merge 7@1=Keep  # one or many: <id>@<revision>=<option or text>
 tjorch decision take-back 7@1              # within a few seconds, before anything has started
 tjorch decision later 9 --until +1d
-tjorch task message 1 "Also update the README"
+tjorch task message 1 "Also update the README"   # ends what the task waits for, except a question; --no-wake: only a note
 tjorch waits                               # what tasks hang on, and since when
 ```
 
@@ -117,7 +117,7 @@ An agent can split its work: `tjorch task new …` inside a turn creates a child
 "…" --for-children` parks the parent until the children are done.
 
 An agent that ends without choosing gets one reminder. A turn cut off by a restart of the server, a
-used-up quota or trouble at the provider goes on by itself, a limited number of times. Every other failure
+used-up quota or passing trouble at the provider goes on by itself. Every other failure
 comes to you with the reason. If it is the account that does not work, because its login was revoked or a bill
 was refused, you hear of that once, and all its tasks wait in the queue until it works again.
 
@@ -337,8 +337,8 @@ a session can type in it. Programs answer nothing.
 
 Everything lives in `~/.tjorch` (or `$TJORCH_HOME`): `tjorch.db`, `config.toml`, `operator-token`, the output
 of the turns, attachments, worktrees, the plugins you added, and the first dock if TJorch made it. agentdock
-keeps the list of docks in `~/.config/agentdock`. Nothing of that is deleted unless you say so (`keepFilesDays`,
-`keepEventsDays`). The server copies its database once a day into `backups/`;
+keeps the list of docks in `~/.config/agentdock`. What tasks leave behind is kept unless you say otherwise
+(`keepFilesDays`, `keepEventsDays`). The server copies its database once a day into `backups/`;
 `tjorch backup <file>` makes a copy at any time. What else to keep, and how to go back:
 [docs/operation.md](docs/operation.md#copies-of-the-database).
 

@@ -12,6 +12,8 @@ interface News {
   alerts: Array<{ id: string; site: string; text: string }>;
   released: string[];
   replies: Array<{ person: string; decision: number; revision: number; text: string }>;
+  messages: Array<{ id: string; person: string; task: number; text: string; urgent: boolean }>;
+  cancelled: Array<{ person: string; task: number; reason: string }>;
 }
 
 export default {
@@ -51,12 +53,25 @@ export default {
       });
     });
 
+    api.onEvent((event) => {
+      if (event.kind !== "turn.ended" || event.payload.exit !== "failed") return;
+      const { id, agent } = api.tasks.get(event.taskId!);
+      // Not if TJorch goes on by itself, a person was faster, or this agent has failed, too.
+      if (api.tasks.wait(id)?.kind !== "person" || agent === "larkfield") return;
+      api.once(`other-agent-${event.id}`, () => {
+        api.tasks.assign(id, { agent: "larkfield" });
+        api.tasks.restart(id);
+      });
+    });
+
     const look = async () => {
       const news = await ask<News>("/news");
       for (const { id, site, text } of news.alerts) api.automations.event("alert", { key: id, payload: { site, text } });
       for (const version of news.released) api.checks.signal("release", { version });
       // The chat service has verified who wrote. Only then may a plugin act as a person.
       for (const { person, decision, revision, text } of news.replies) api.as(person).answer([{ decision, revision, text }]);
+      for (const { id, person, task, text, urgent } of news.messages) api.once(`message-${id}`, () => api.as(person).message(task, text, { wake: urgent }));
+      for (const { person, task, reason } of news.cancelled) if (!api.tasks.get(task).finishedAt) api.as(person).close(task, reason, "close");
     };
     const tryToLook = () => void look().catch((err: Error) => api.log(`no news: ${err.message}`));
     const timer = setInterval(tryToLook, 60_000);

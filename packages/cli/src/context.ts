@@ -92,6 +92,17 @@ export const needText = (value: string | undefined, what: string): string => {
   return value;
 };
 
+/** What becomes of the unfinished children of a task that is closed or rejected. */
+export const CHILDREN_OPTIONS = { "with-children": { type: "boolean" }, "keep-children": { type: "boolean" } } as const;
+
+/** Ends a task with what these options say; without them the server asks if there are such children. */
+export async function endWithChildren<T>(values: { "with-children"?: boolean; "keep-children"?: boolean }, end: (children?: "close" | "keep") => Promise<T>): Promise<T> {
+  if (values["with-children"] && values["keep-children"]) throw new UsageError("--with-children and --keep-children are opposites");
+  return end(values["with-children"] ? "close" : values["keep-children"] ? "keep" : undefined).catch((err) => {
+    throw err.code === "unfinished_children" ? new UsageError(`${err.message} Repeat it with --with-children or --keep-children`) : err;
+  });
+}
+
 /** An ISO time, or a time from now such as `+30m`, `+2h`, `+1d`. */
 export function parseTime(value: string): string {
   const relative = /^\+(\d+)([smhd])$/.exec(value);

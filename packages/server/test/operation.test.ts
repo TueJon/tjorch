@@ -107,6 +107,25 @@ describe("a disk that is nearly full", () => {
   });
 });
 
+describe("whatever keeps turns from starting", () => {
+  it("is told apart: a pause, the disk, a planned stop and an account", async () => {
+    disk.free = 1.5;
+    const { api, engine, create } = await start({ minFreeGb: 2 });
+    engine.tx(() => engine.run("insert into accounts (account, held_until, trouble) values ('a', ?, ?)", engine.hoursFromNow(1), JSON.stringify({ text: "please log in again", since: engine.stamp() })));
+    create();
+    await api.pause("we move");
+    await until(async () => (await api.status()).blocked, "the disk");
+    expect(await api.status()).toMatchObject({ pause: { reason: "we move" }, blocked: expect.stringMatching(/^only 1\.5 GB are free/), accounts: [{ name: "a", trouble: { text: "please log in again" } }] });
+    disk.free = 100;
+    await until(async () => (await api.status()).blocked === null, "room on the disk");
+    expect(await api.status()).toMatchObject({ pause: { reason: "we move" }, accounts: [{ trouble: { text: "please log in again" } }] });
+    disk.free = 1.5;
+    await until(async () => (await api.status()).blocked, "the disk again");
+    await api.stop(5);
+    expect((await api.status()).blocked).toMatch(/^the server stops as soon as .* at the latest; only 1\.5 GB are free/);
+  });
+});
+
 describe("a planned stop", () => {
   it("starts nothing any more and waits for the running turns", async () => {
     const { engine, api, create, home } = await start();

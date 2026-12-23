@@ -305,7 +305,7 @@ class World {
           const d = engine.getDecision(one("select id from decisions order by id desc limit 6"));
           const by = r.chance(0.8) ? person(d.person) : who();
           const revision = r.chance(0.9) ? d.revision : d.revision - 1;
-          const answer = r.pick([{ option: "1" }, { option: "1" }, { option: "1" }, { option: "2" }, { reject: true }]);
+          const answer = r.pick([{ option: "1" }, { option: "1" }, { option: "1" }, { option: "2" }, { reject: true, children: r.pick([undefined, "close", "keep"] as const) }]);
           const results = this.tryTo(`${by.id} answers ${d.id}@${revision} ${JSON.stringify(answer)}`, () => decisions.answer([{ decision: d.id, revision, ...answer }], by, r.pick([0, 0, 8, 60])));
           if (results?.[0]!.result === "answered" && (by.kind !== "person" || by.id !== d.person)) throw new Error(`BROKEN: ${by.id} answered for ${d.person}`);
         },

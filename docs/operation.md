@@ -27,8 +27,29 @@ This needs no login. The status is 200 when the server has looked through its ta
 minute, and 503 otherwise, also while it is starting. `build` is the commit the running server was built from. Like
 everything else it is answered only under the server's own address and the `publicUrls`.
 
-`ready` does not mean that turns start. `tjorch status` says when somebody has paused everything, or when the disk
-is nearly full.
+`ready` does not mean that turns start; for that see the next section.
+
+## Why does nothing start?
+
+`tjorch status` and the web UI tell these apart. Several can be true at once, and running turns go on in every case.
+
+| What it says | What it means | How it ends |
+|---|---|---|
+| `PAUSED by …` | somebody has paused everything | `tjorch unpause` |
+| `NO TURN STARTS: only … GB are free` | the disk is nearly full ([below](#disk)) | by itself, when there is room |
+| `NO TURN STARTS: the server stops …` | an operator has asked for a stop | with the stop |
+| `… used up until …` | the quota of an account is used up | by itself, or with `tjorch release <account>` after you have bought more |
+| `… NEEDS YOU since …` | an account does not work: its login or bill was refused, or its provider is down | one turn an hour tries it; `tjorch release <account>` once it works again |
+
+If only one task does not start, `tjorch task show <id>` has the reason. Often another task keeps its checkout:
+
+```sh
+tjorch locks        # which task keeps which checkout, since when, and who waits for it
+tjorch worktrees    # worktrees of finished tasks that are still there because something in them is not committed
+```
+
+A checkout is free when its task is finished: `tjorch task close <id>` if nothing comes of it any more. Commit or throw
+away what lies in a worktree, and it is removed within the hour.
 
 ## Update
 
@@ -62,6 +83,9 @@ tjorch backup /mnt/other/tjorch.db   # one more, at any time, on the machine of 
 A copy is complete, whatever is written while it is made. It has all that the database has: tasks, questions, events,
 hashes of passwords, secrets of webhooks. Only its owner can read it; keep it that way.
 
+If a stored value cannot be read, the server empties it when it starts, says so in the log, and goes on; the event
+`record.mended` has what stood there, and the task goes to a person.
+
 These copies lie on the same disk. For the case that you lose it, let your backup program take the data directory
 to another machine: `backups/`, `config.toml`, `attachments/`, `turns/` (the output of the agents) and `plugins/`.
 Leave out `tjorch.db` itself, which cannot be copied while the server writes to it, and `worktrees/`, whose work is in the
@@ -93,7 +117,15 @@ turns start again by themselves when there is room. `tjorch status`, the web UI 
 the events `server.disk_low` and `server.disk_ok`. Only that one disk is looked at. If `/tmp` is small, give the agents
 another one: `env = { TMPDIR = "/var/tmp" }` in `[agents.<name>]`.
 
-Output and attachments of finished tasks are kept.
+Nothing a task has left behind is deleted unless you say so in `config.toml`:
+
+```toml
+keepFilesDays = 90     # output and attachments of a task, this long after its end
+keepEventsDays = 365   # events; plugins and `tjorch events` do not see older ones any more
+```
+
+The tasks themselves, their questions and results stay in the database. A daily copy of it may still have the events; it goes
+after a week.
 
 ## Memory
 
