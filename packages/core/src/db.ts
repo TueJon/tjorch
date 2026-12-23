@@ -515,6 +515,10 @@ export const MIGRATIONS: string[] = [
     credits text
   ) without rowid;
   `,
+  // Why a task needs a person, for clients that say it in the language of their reader.
+  `
+  alter table waits add column cause text;
+  `,
 ];
 
 /** Opens (and migrates) a tjorch database. Use ":memory:" in tests. */

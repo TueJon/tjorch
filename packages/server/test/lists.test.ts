@@ -234,6 +234,15 @@ describe("references", () => {
 });
 
 describe("attachments", () => {
+  it("come along with a new task, all or nothing, so that its first turn has them", async () => {
+    const { api, engine } = await start();
+    const file = (name: string) => ({ name, mediaType: "text/plain", data: Buffer.from(name).toString("base64") });
+    const { task } = await api.createTask({ goal: "read this", attachments: [file("a.txt"), file("b.txt")] });
+    expect(engine.attachments.of(task.id).map((a) => a.name)).toEqual(["a.txt", "b.txt"]);
+    await expect(api.createTask({ goal: "read that", attachments: [file("a.txt"), { name: "", data: "eA==" }] })).rejects.toThrow(/needs a file name/);
+    expect((await api.tasks()).items).toHaveLength(1);
+  });
+
   it("reach the agent as files under their own name, with the message they came with", async () => {
     const { api, engine, home, create } = await start();
     const task = create("t");

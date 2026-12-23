@@ -1,6 +1,6 @@
 // Maps SQLite rows to the records in @tjorch/client. The only place that knows column names of results.
 import { API_PREFIX } from "@tjorch/client";
-import type { Answer, Attachment, Automation, AutomationTrigger, CheckEvidence, Decision, Ending, Failure, Message, Reference, Session, Space, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
+import type { Answer, Attachment, Automation, AutomationTrigger, CheckEvidence, Decision, Ending, Failure, Message, PersonCause, Reference, Session, Space, Task, TaskEvent, Turn, Snooze, TurnExit, Wait, WaitKind, WakeCause } from "./types.js";
 import { actorOf } from "./actors.js";
 import { describeWait } from "./waits.js";
 
@@ -73,6 +73,7 @@ export function rowToWait(r: Row): Wait {
     taskId: r.task_id as number,
     kind: r.kind as WaitKind,
     reason: r.reason as string,
+    cause: (r.cause as PersonCause | null) ?? null,
     until: r.until as string,
     forTask: num(r.for_task),
     check: r.check_name ? { name: r.check_name as string, args: json(r.check_args) ?? {} } : null,

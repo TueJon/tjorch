@@ -118,6 +118,18 @@ export type TaskState = "queued" | "running" | "waiting" | "done" | "closed";
  */
 export type WaitKind = "decision" | "time" | "task" | "children" | "check" | "person" | "takeover";
 
+/**
+ * Why a task waits for a person, so that a client can say it in its own words; `reason` has the particulars.
+ * - `stuck`: the agent cannot continue and said why.
+ * - `stopped`: a person stopped it.
+ * - `failed`: its turn broke off, or could not start.
+ * - `no_ending`: the agent ended twice without saying how to go on.
+ * - `circle`: it chose to wait for a task that waits for it.
+ * - `budget`: its turns or tokens are used up.
+ * - `handed_over`: the person it worked for was removed.
+ */
+export type PersonCause = "stuck" | "stopped" | "failed" | "no_ending" | "circle" | "budget" | "handed_over";
+
 /** How the agent process of a turn ended. Independent of what the agent decided. */
 export type TurnExit = "ok" | "failed" | "stopped" | "interrupted";
 
@@ -571,6 +583,8 @@ export interface Wait {
   taskId: number;
   kind: WaitKind;
   reason: string;
+  /** Set with the kind `person` only, and null on waits from before this was recorded. */
+  cause: PersonCause | null;
   /**
    * For `time` the moment it ends. For everything else the deadline: the agent wakes and decides
    * anew, or, where only a person can go on, the person is reminded and the deadline moves on.
@@ -771,7 +785,12 @@ export interface AutomationEvent {
 }
 
 /** An automation as lists show it. */
-export type AutomationSummary = Automation & { lastRun: AutomationRun | null; questionsThisMonth: number };
+export type AutomationSummary = Automation & {
+  lastRun: AutomationRun | null;
+  questionsThisMonth: number;
+  /** When its schedule is due next; null without one, while it is switched off, and if that is more than a year away. */
+  next: string | null;
+};
 
 export interface NewAutomation {
   /** Default: what `schedule` or `event` says, else `manual`. The trigger `event` without an `event` gives it a webhook. */

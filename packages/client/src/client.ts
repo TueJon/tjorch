@@ -180,6 +180,8 @@ export class TjorchClient {
 
   session = (id: number) => this.get<SessionResponse>(`/sessions/${id}`);
   takeOver = (sessionId: number, when: "now" | "after_turn" = "after_turn", o?: WriteOptions & { from?: string }) => this.post<TaskResponse>(`/sessions/${sessionId}/takeover`, { when, from: o?.from }, o);
+  /** Takes back the wish to take the session over when the running turn ends. */
+  cancelTakeOver = (sessionId: number, o?: WriteOptions) => this.post<TaskResponse>(`/sessions/${sessionId}/takeover/cancel`, {}, o);
   handBack = (sessionId: number, note: string, o?: WriteOptions) => this.post<TaskResponse>(`/sessions/${sessionId}/handback`, { note }, o);
   /** Where the terminal of a session is served, and the subprotocols that authenticate the WebSocket. */
   terminal(sessionId: number): { url: string; protocols: string[] } {

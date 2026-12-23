@@ -328,6 +328,25 @@ describe("failures that are not the task's fault", () => {
     expect(engine.getTurn(c.turn.id)).toMatchObject({ exit: "stopped", failure: null });
   });
 
+  it("say why a person is needed in a word a client can translate", () => {
+    const { engine, create, claim, turn, later } = setup({ turnBudget: 1 });
+    const cause = (id: number) => engine.activeWait(id)!.cause;
+    const ended = (goal: string, how: (id: number) => void) => {
+      const task = create(goal, { directory: goal });
+      how(task.id);
+      return cause(task.id);
+    };
+    expect(ended("stuck", (id) => turn(id, { kind: "stuck", reason: "no access" }))).toBe("stuck");
+    expect(ended("failed", (id) => turn(id, null, { exit: "failed", failure: { kind: "error" } }))).toBe("failed");
+    expect(ended("queued", (id) => engine.stop(id, jo))).toBe("stopped");
+    expect(ended("running", (id) => { const c = claim(id); engine.stop(id, jo); engine.endTurn(c.turn.id, { exit: "failed" }); })).toBe("stopped");
+    expect(ended("budget", (id) => { turn(id, { kind: "fresh" }); engine.claim(id, { adapter: "fake", account: "acc", cwd: "/" }); })).toBe("budget");
+    expect(ended("start", (id) => engine.failStart(id, "no such agent"))).toBe("failed");
+    const waiting = create("waiting", { directory: "waiting" });
+    turn(waiting.id, { kind: "wait", reason: "later", until: later(3_600_000) });
+    expect(cause(waiting.id)).toBeNull();
+  });
+
   it("go to a person without a session that can be resumed", () => {
     const { engine, create, claim } = setup();
     const task = create();

@@ -1,6 +1,6 @@
 import { createReadStream, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { API_PREFIX, type Actor, type Automation, type InstructionsResponse, type NewTask, type PluginsResponse, type SearchHit, type Space, type StatusResponse, type TaskDetail, type TaskResponse, type TaskState } from "@tjorch/client";
+import { API_PREFIX, type Actor, type Automation, type CreateTaskRequest, type InstructionsResponse, type NewTask, type PluginsResponse, type SearchHit, type Space, type StatusResponse, type TaskDetail, type TaskResponse, type TaskState } from "@tjorch/client";
 import { accountsOf, adapterOf, CommandError, MAX_EVENT, opensTerminal, pageLimit, protocol, readEntries, renderBrief, usageReport, type Accounts, type AgentConfig, type Agents, type Automations, type Checkouts, type Checks, type Dispatcher, type Engine, type Entry, type OutputHub, type PageRequest } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import { openStream, Router, send, wantsStream, type Request } from "./http.js";
@@ -187,9 +187,10 @@ export function createApi(options: ApiOptions): Server {
     // Only what a caller may say; which run of an automation a task belongs to is not among it.
     const { goal, agent, model, space, docks, writes, title, parentId, urgent, budget, project, person } = body as NewTask;
     const task = engine.createTask({ goal, agent, model, space, docks, writes, title, parentId, urgent, budget, project, person }, by);
+    for (const file of (body as CreateTaskRequest).attachments ?? []) attachments.add(task.id, readFile(file), by);
     checkAgent(task.agent, task.model); // which one it is follows from the space; a refusal takes the task back
     return answer(task.id);
-  });
+  }, { maxBody: 35_000_000 });
   route("GET", "/tasks/:id", (r) => detail(id(r)));
   route("GET", "/tasks/:id/turns", (r) => lists.turns(id(r), paging(r)));
   route("GET", "/tasks/:id/messages", (r) => lists.messages(id(r), paging(r)));
@@ -275,6 +276,7 @@ export function createApi(options: ApiOptions): Server {
     engine.takeOver(task.id, r.body.when === "now" ? "now" : "after_turn", r.by, r.body.from);
     return answer(task.id);
   });
+  route("POST", "/sessions/:id/takeover/cancel", (r) => answer(engine.cancelTakeOver(sessionTask(id(r)).id, r.by).id));
   route(
     "POST",
     "/sessions/:id/handback",

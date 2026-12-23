@@ -211,8 +211,8 @@ export interface TaskResponse {
   decision: Decision | null;
 }
 
-/** POST /tasks */
-export type CreateTaskRequest = NewTask;
+/** POST /tasks. `attachments` are there before its first turn begins. */
+export type CreateTaskRequest = NewTask & { attachments?: NewAttachment[] };
 
 /** GET /tasks/:id */
 export interface TaskDetail extends TaskResponse {
@@ -333,6 +333,8 @@ export interface TakeOverRequest {
   from?: string;
 }
 
+/** POST /sessions/:id/takeover/cancel → TaskResponse: the agent goes on, as long as its turn has not been stopped for it. */
+
 /** POST /sessions/:id/handback → TaskResponse. Ends the terminal; the note goes into the agent's next brief. */
 export interface HandBackRequest {
   note: string;
@@ -347,6 +349,8 @@ export interface AutomationDetail {
   findings: Finding[];
   /** Questions asked this month by the automation's tasks. */
   questionsThisMonth: number;
+  /** When its schedule is due next, as in `AutomationSummary`. */
+  next: string | null;
   /**
    * The secret of its webhook, only when it was made just now: with `POST /automations`, `duplicate`,
    * `secret` (which replaces it), or the `update` that gave it a webhook.

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { assertTimeZone, isDue, parseCron } from "./cron.js";
+import { assertTimeZone, isDue, nextDue, parseCron } from "./cron.js";
 import { TJORCH } from "./actors.js";
 import { normalizeWrites } from "./checkouts.js";
 import type { Engine } from "./engine.js";
@@ -228,9 +228,14 @@ export class Automations {
   }
 
   /** The automation with its latest runs, its findings and the questions its tasks asked this month. */
-  detail(id: number): { automation: Automation; runs: Page<AutomationRun>; findings: Finding[]; questionsThisMonth: number } {
+  detail(id: number): { automation: Automation; runs: Page<AutomationRun>; findings: Finding[]; questionsThisMonth: number; next: string | null } {
     const automation = this.get(id);
-    return { automation, runs: this.runs(id, { limit: 20 }), findings: this.findings.page(automation, { limit: 50 }).items, questionsThisMonth: this.engine.decisions.askedThisMonth(id) };
+    return { automation, runs: this.runs(id, { limit: 20 }), findings: this.findings.page(automation, { limit: 50 }).items, questionsThisMonth: this.engine.decisions.askedThisMonth(id), next: this.next(automation) };
+  }
+
+  /** When the schedule is due next. */
+  private next({ schedule, enabled, timezone }: Automation): string | null {
+    return schedule !== null && enabled ? (nextDue(parseCron(schedule), this.now(), timezone)?.toISOString() ?? null) : null;
   }
 
   /** The runs, newest first. */
@@ -246,7 +251,10 @@ export class Automations {
         select: "select * from automations",
         where: [["removed_at is null"], filter.person !== undefined && ["person = ?", filter.person], inSpaces("space_id", filter.spaces)],
         order: ["id"],
-        row: (r) => ({ ...rowToAutomation(r), lastRun: this.runs(r.id as number, { limit: 1 }).items[0] ?? null, questionsThisMonth: this.engine.decisions.askedThisMonth(r.id as number) }),
+        row: (r) => {
+          const automation = rowToAutomation(r);
+          return { ...automation, lastRun: this.runs(automation.id, { limit: 1 }).items[0] ?? null, questionsThisMonth: this.engine.decisions.askedThisMonth(automation.id), next: this.next(automation) };
+        },
       },
       request,
     );

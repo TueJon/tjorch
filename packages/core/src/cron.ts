@@ -63,6 +63,20 @@ export function cronMatches([minute, hour, day, month, weekday]: ReturnType<type
   return minute!.has(now.minute) && hour!.has(now.hour) && month!.has(now.month) && dateOk;
 }
 
+const YEAR_MINUTES = 366 * 1440;
+/** The first minute after `from` at which a schedule is due, within a year. */
+export function nextDue(schedule: ReturnType<typeof parseCron>, from: Date, timeZone?: string | null): Date | null {
+  const first = Math.floor(from.getTime() / 60_000) + 1;
+  for (let minute = first; minute < first + YEAR_MINUTES; ) {
+    const at = new Date(minute * 60_000);
+    if (isDue(schedule, at, timeZone)) return at;
+    const now = fieldsOf(at, timeZone);
+    // In an hour in which it is not due at all, only the half hours matter, at which clocks are changed.
+    minute += cronMatches([new Set([now.minute]), ...schedule.slice(1)] as typeof schedule, now) ? 1 : 30 - (now.minute % 30);
+  }
+  return null;
+}
+
 /** The time of day on the clocks of a time zone, in minutes. */
 const timeOfDay = ({ hour, minute }: ReturnType<typeof fieldsOf>): number => hour * 60 + minute;
 
