@@ -151,7 +151,7 @@ describe("people with a password", () => {
     // Guessing in a known browser has its own limit.
     const tries = await Promise.all(Array.from({ length: 8 }, () => kim.post("/login", { person: "kim", password: "a wrong guess" })));
     expect(tries.map((t) => t.status)).toEqual([401, 401, 401, 401, 401, 403, 403, 403]);
-  });
+  }, 60_000); // some sixty passwords, each of which is meant to cost time
 
   it("cannot have the count of wrong passwords pushed out by a flood of names", async () => {
     const { url, operator } = await start();
