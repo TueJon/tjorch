@@ -82,6 +82,11 @@ export class Runners {
     });
   }
 
+  /** What a turn has printed. Its runner keeps that. */
+  output(turn: number, page: Omit<Questions["output"]["body"], "turn">): Promise<Questions["output"]["answer"]> {
+    return this.ask(this.engine.one("select runner_id from turns where id = ?", turn)!.runner_id as string, "output", { turn, ...page });
+  }
+
   /** Resolves once a runner has said all that had happened before it connected. */
   heard(runner: string): Promise<void> {
     if (this.links.get(runner)?.synced) return Promise.resolve();

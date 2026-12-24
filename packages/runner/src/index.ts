@@ -7,7 +7,7 @@ export { runTurn, type Launch, type RunContext } from "./turn.js";
 export { Runner, type Launcher, type Outcome, type Progress, type RunnerOptions, type RunningTurn } from "./runner.js";
 export { endMarked, insistEnded, signalMarked, supervise } from "./process.js";
 export { agentEnvironment, type EnvironmentOptions } from "./environment.js";
-export { OutputHub, Recorder, turnOutputFile } from "./output.js";
+export { Outputs, Recorder, type Page } from "./output.js";
 export { RunnerRecords } from "./records.js";
 export { Checkouts, canonicalDirectory, commitNamed, lookAt, startDirectory } from "./checkouts.js";
 export { accountsProblem, type Login } from "./logins.js";

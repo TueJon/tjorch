@@ -1,4 +1,3 @@
-import { open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { WebSocket } from "ws";
 import type { Entry } from "@tjorch/client";
@@ -157,50 +156,19 @@ export class LogStream extends Stream {
 
 export const wantsStream = (req: IncomingMessage): boolean => (req.headers.accept ?? "").includes("text/event-stream");
 
-const PIECE = 256 * 1024;
-
-/** The output of a turn, read from its file piece by piece. */
+/** The output of a turn, page by page as its runner gives it. */
 export class OutputReader {
-  private offset = 0;
-  /** The beginning of a line whose end is in the next piece. */
-  private begun = "";
   private entries: Entry[] = [];
-  private readonly decoder = new TextDecoder();
+  private at = 0;
+  /** There will never be more than what was read. */
+  over = false;
 
-  constructor(private readonly file: string) {}
+  constructor(private readonly ask: (page: { after: number; at: number; wait: boolean }) => Promise<{ entries: Entry[]; at: number; over: boolean }>) {}
 
-  /** Some of the entries after `after`; none if that is all there is now. */
-  async next(after: number): Promise<Entry[]> {
-    for (;;) {
-      this.entries = this.entries.filter((entry) => entry.seq > after);
-      if (this.entries.length) return this.entries;
-      const piece = await this.piece();
-      if (piece === null) return [];
-      const lines = (this.begun + piece).split("\n");
-      this.begun = lines.pop()!;
-      for (const line of lines) {
-        try {
-          this.entries.push(JSON.parse(line) as Entry);
-        } catch {
-          // a line cut off by a crash; everything else is still good
-        }
-      }
-    }
-  }
-
-  private async piece(): Promise<string | null> {
-    const handle = await open(this.file).catch((err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT") return null; // nothing was printed yet
-      throw err;
-    });
-    if (!handle) return null;
-    try {
-      const { bytesRead, buffer } = await handle.read(Buffer.alloc(PIECE), 0, PIECE, this.offset);
-      if (bytesRead === 0) return null;
-      this.offset += bytesRead;
-      return this.decoder.decode(buffer.subarray(0, bytesRead), { stream: true });
-    } finally {
-      await handle.close();
-    }
+  /** Some of the entries after `after`; none if that is all there is now. With `wait` the runner waits for some. */
+  async next(after: number, wait = false): Promise<Entry[]> {
+    this.entries = this.entries.filter((entry) => entry.seq > after);
+    if (!this.entries.length) ({ entries: this.entries, at: this.at, over: this.over } = await this.ask({ after, at: this.at, wait }));
+    return this.entries;
   }
 }

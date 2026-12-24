@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TjorchClient } from "@tjorch/client";
 import { AgentCalls, Dispatcher, pair, Runners, type Answered, type Call, type CallOptions, type ClaimedTurn, type DispatcherOptions, type Engine, type Entry, type FromRunner, type Prepare, type RunRecord, type Task, type ToRunner } from "@tjorch/core";
-import { Checkouts, Desk, Here, listen, Runner, RunnerRecords, runTurn, turnOutputFile, type HereOptions, type Launch, type Launcher, type RunContext, type Work } from "../src/index.js";
+import { Checkouts, Desk, Here, listen, Runner, RunnerRecords, runTurn, type HereOptions, type Launch, type Launcher, type RunContext, type Work } from "../src/index.js";
 
 export type Together = Omit<DispatcherOptions, "services" | "runners"> & { maxParallel?: number; runners?: Runners } & Omit<HereOptions, "dock" | "checkouts" | "logins" | "url" | "desk"> & Partial<Pick<HereOptions, "logins">>;
 
@@ -75,7 +75,7 @@ export const placeOf = (engine: Engine, { id, parentId, writes }: Task): Pick<Pr
 export const markOf = ({ run, runner }: ClaimedTurn): string => `${run}/${runner}`;
 
 /** Runs the agent of a turn and stores what it says and what came of it, without a runner in between. */
-export function runClaimed(engine: Engine, claim: ClaimedTurn, launch: Launch, options: Pick<RunContext, "outputFile"> & Partial<RunContext>) {
+export function runClaimed(engine: Engine, claim: ClaimedTurn, launch: Launch, options: Pick<RunContext, "recorder"> & Partial<RunContext>) {
   const { id } = claim.turn;
   const running = runTurn(launch, {
     turn: id,
@@ -100,6 +100,6 @@ export function leaveBehind(engine: Engine, claim: ClaimedTurn): string {
 
 /** What is stored of the output of a turn. */
 export const readEntries = (dataDir: string, turnId: number): Entry[] => {
-  const file = turnOutputFile(dataDir, turnId);
+  const file = join(dataDir, "turns", `${turnId}.jsonl`);
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Entry) : [];
 };

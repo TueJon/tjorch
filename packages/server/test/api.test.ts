@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { Agent, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { person } from "@tjorch/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { person, Runners } from "@tjorch/core";
 import { API_PREFIX, BODIES, FILE, TjorchClient, TjorchError, type Entry, type TaskEvent } from "@tjorch/client";
 import { directoryDocks } from "../../core/test/docks.js";
 import { deskFor } from "../../runner/test/helpers.js";
@@ -13,6 +13,7 @@ import { serve, type Running, type ServeOptions } from "../src/index.js";
 const jo = person("jo");
 let server: Running | undefined;
 afterEach(async () => {
+  vi.restoreAllMocks();
   await server?.close();
   server = undefined;
 });
@@ -307,6 +308,27 @@ describe("API v1", () => {
     expect(await api.output(1, 1)).toMatchObject({ running: false, entries: [{ seq: 2, text: "finished" }] });
     void server;
   });
+
+  it("says why the output of a turn cannot be had while its runner is away, and goes on with it once the runner is back", async () => {
+    const accept = vi.spyOn(Runners.prototype, "accept");
+    const { api, create, go } = await start();
+    await create();
+    await until(async () => (await api.task(1)).turns.items.length === 1 && (await api.output(1)).entries.length === 1, "the first line");
+    const entries: Entry[] = [];
+    const following = (async () => {
+      for await (const entry of api.followOutput(1)) entries.push(entry);
+    })();
+    await until(() => entries.length === 1, "the replay");
+    const line = accept.mock.lastCall![0];
+    accept.mockImplementation((end) => end.close());
+    line.close();
+    await until(() => api.output(1).then(() => false, (err) => err.code === "busy" && err.message === "the runner is not connected"), "the refusal");
+    await expect(api.followOutput(1).next()).rejects.toMatchObject({ code: "busy" });
+    go();
+    accept.mockRestore();
+    await following;
+    expect(entries.map((e) => ("text" in e ? e.text : e.type))).toEqual(["working", "finished"]);
+  }, 20_000);
 
   it("lists a long output in parts, which make up the whole", async () => {
     const { api, server, create, directory, home } = await start({ maxParallel: 0 });

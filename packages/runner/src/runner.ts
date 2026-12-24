@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type Ended, type FromRunner, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type Questions, type Quota, type RunnerRecord, type RunRecord, type RunOutcome, type RunPhase, type StartOrder, type Stop, type TaskRef, type ToRunner, type Usage, type Welcome } from "@tjorch/core";
 import { Desk } from "./desk.js";
 import { newest, overspends } from "./logins.js";
+import type { Page } from "./output.js";
 import type { RunnerRecords, Tree } from "./records.js";
 
 /** What is known of a run while its agent works. */
@@ -47,6 +48,8 @@ export interface Launcher {
   tidy(busy: (key: string) => boolean, key?: string): Promise<void>;
   /** Makes everything ready for an agent, and returns what starts it. Refuses, with the reason, what cannot be started. The agent shows the token when it calls. */
   ready(order: StartOrder, mark: string, token: string): Promise<(tell: { progress(what: Progress): void; account(said: AccountReading): void }) => RunningTurn>;
+  /** What a turn has printed after an entry. If that is nothing yet, it waits a while for more, as long as `ends` has not happened. */
+  output(turn: number, after: number, at: number, ends?: Promise<unknown>): Promise<Page>;
   /** The OS user an agent runs as; null for the runner's own. */
   user(agent: string): string | null;
   /** All that agents may run as. */
@@ -102,7 +105,8 @@ type Machine = { at: number } & Omit<MachineRecord, "kind">;
 /** A run that has not ended. */
 interface Living {
   run: Run;
-  /** Null for one that an earlier start has left. */
+  /** The turn it is, and its account. Null for one that an earlier start has left. */
+  turn: number | null;
   account: string | null;
   /** What it has seen of its account. */
   saw: AccountReading;
@@ -379,6 +383,13 @@ export class Runner {
         if (this.stopping || [...this.living.values()].some((living) => living.account === account || living.account === null)) throw new CommandError("busy", `the program of "${agent}" is not asked now`);
         return aged(await launcher.quotas(agent, account));
       }
+      case "output": {
+        const { turn, after, at, wait } = ask.body;
+        // Looked up first: what ends while it is read may have printed more by then. What an earlier start has left prints for nobody.
+        const living = [...this.living.values()].find((living) => living.turn === turn);
+        const page = await launcher.output(turn, after, at, wait ? living?.done : undefined);
+        return { ...page, over: !living && !page.entries.length };
+      }
     }
   }
 
@@ -409,13 +420,13 @@ export class Runner {
       return;
     }
     this.write("run", order.run, run);
-    const living = this.watch(order.run, run, order.account);
+    const living = this.watch(order.run, run, order);
     const token = this.desk.open({ run: order.run, turn: order.turn.id, task: order.task.id, kept: () => living.run, keep: (what, certain) => this.keep(order.run, living, what, certain) });
     living.done = this.run(order, living, token);
   }
 
-  private watch(name: string, run: Run, account: string | null = null): Living {
-    const living: Living = { run, account, saw: { quotas: [] }, stop: null, interrupt: null, done: Promise.resolve() };
+  private watch(name: string, run: Run, order: StartOrder | null = null): Living {
+    const living: Living = { run, turn: order && order.turn.id, account: order && order.account, saw: { quotas: [] }, stop: null, interrupt: null, done: Promise.resolve() };
     this.living.set(name, living);
     return living;
   }

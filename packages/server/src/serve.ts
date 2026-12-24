@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Accounts, AgentCalls, Automations, Checks, Dispatcher, Engine, Inquiries, Runners, commitCheck, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
-import { Checkouts, Here, listen, OutputHub, Runner, RunnerRecords, type AgentConfig, type Listener, type Login } from "@tjorch/runner";
+import { Checkouts, Here, listen, Runner, RunnerRecords, type AgentConfig, type Listener, type Login } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
@@ -202,12 +202,11 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
   const accounts = new Accounts(engine, options.accounts);
   const { agents } = options;
-  const hub = new OutputHub();
   const records = new RunnerRecords(db);
   const checkouts = new Checkouts(records, worktrees, log);
   let url!: string;
   let desk!: Listener;
-  const here = new Here({ agents, docks, dock, checkouts, logins: options.accounts ?? {}, dataDir: options.dataDir, url: () => url, desk: () => desk.url, binDir: options.binDir, secrets, passEnv: options.passEnv, hub, killGraceMs: options.run?.killGraceMs, log });
+  const here = new Here({ agents, docks, dock, checkouts, logins: options.accounts ?? {}, dataDir: options.dataDir, url: () => url, desk: () => desk.url, binDir: options.binDir, secrets, passEnv: options.passEnv, killGraceMs: options.run?.killGraceMs, log });
   const calls = new AgentCalls(engine, { full: () => storage.full, log });
   const runners = new Runners(engine, accounts, calls, log);
   checks.register("git:commit", commitCheck(runners));
@@ -241,7 +240,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
     checks,
     accounts,
     runners,
-    hub,
     dispatcher: () => dispatcher,
     terminals,
     agentdock: AGENTDOCK_VERSION,
@@ -249,7 +247,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
     pluginHttp,
     push,
     ui,
-    dataDir: options.dataDir,
     authentication,
     allowed,
     defaultAgent: options.defaultAgent,

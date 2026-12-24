@@ -6,7 +6,7 @@ import { commitNamed, lookAt, startDirectory, type Checkouts } from "./checkouts
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { Inquiries } from "./inquiries.js";
 import { envOf, type Login } from "./logins.js";
-import { turnOutputFile, type OutputHub } from "./output.js";
+import { Outputs } from "./output.js";
 import { endMarked, markersOf, supervise } from "./process.js";
 import type { Launcher } from "./runner.js";
 import { runTurn } from "./turn.js";
@@ -32,7 +32,6 @@ export interface HereOptions {
   secrets?: string[];
   /** Names of further environment variables of the server that agents get. */
   passEnv?: string[];
-  hub?: OutputHub;
   killGraceMs?: number;
   /** How long agentdock, or git, may take to answer. Default 60 seconds. */
   answerTimeoutMs?: number;
@@ -49,9 +48,11 @@ export class Here implements Services, Probes, Launcher {
 
   private readonly known: Agents;
   private readonly inquiries = new Inquiries();
+  private readonly outputs: Outputs;
 
   constructor(private readonly options: HereOptions) {
-    const { agents, logins } = options;
+    const { agents, logins, dataDir } = options;
+    this.outputs = new Outputs(join(dataDir, "turns"));
     this.known = new Agents({ agents, logins, environment: (user) => this.environment(user), timeoutMs: this.programTimeoutMs });
   }
 
@@ -139,8 +140,16 @@ export class Here implements Services, Probes, Launcher {
     // The identity of the turn comes last: it replaces whatever the layers before it carried.
     const env = agentEnvironment(this.environment(user), config.env, envOf(this.options.logins, order.account), argv.env, { TJORCH_URL: this.options.url(), TJORCH_RUNNER: this.options.desk(), TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token });
     const launch = { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env }, config, brief, model, cwd }), limits: config };
-    const { hub, killGraceMs, endProcesses, dataDir, log } = this.options;
-    return (tell) => runTurn(launch, { ...tell, turn: turn.id, marker, hub, killGraceMs, endProcesses, outputFile: turnOutputFile(dataDir, turn.id), log });
+    const { killGraceMs, endProcesses, log } = this.options;
+    return (tell) => {
+      const running = runTurn(launch, { ...tell, turn: turn.id, marker, killGraceMs, endProcesses, recorder: this.outputs.record(turn.id), log });
+      running.done.finally(() => this.outputs.forget(turn.id)).catch(() => {});
+      return running;
+    };
+  }
+
+  output(turn: number, after: number, at: number, ends?: Promise<unknown>) {
+    return this.outputs.read(turn, after, at, ends);
   }
 
   user(agent: string) {

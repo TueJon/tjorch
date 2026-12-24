@@ -179,9 +179,9 @@ runner ignores what an old socket still delivers.
 
 **Requests** (`ask`, `call`) have an id. An `ask` ends with its answer or with the connection; how long the work behind it
 may take is known where it is done, so the runner has the limits, and the ping finds a machine that is gone. A `call` has 30
-seconds, and whoever asked goes on without an answer. All of `ask` can be repeated without harm. `resume` and `output` name
-a session and a run; the runner takes only those it has recorded itself, and makes no path and no argument from anything
-else. A `call` is done once for its id: the server keeps the receipt, as it does for `Idempotency-Key` today.
+seconds, and whoever asked goes on without an answer. All of `ask` can be repeated without harm. `resume` names a
+session; the runner takes only one it has recorded itself. `output` names a turn by its number, and the runner makes a path of
+nothing but a whole number. A `call` is done once for its id: the server keeps the receipt, as it does for `Idempotency-Key` today.
 
 **Large things go in pages.** The output of a turn is read with `ask`: entries after a number, 256 KB at most, and if there
 are none yet the runner waits up to 20 seconds for some. Whoever reads slowly asks later, so nothing piles up anywhere.
@@ -340,6 +340,14 @@ What building step 6 decided:
   does not answer holds up no other.
 - **The limits of accounts (turns side by side, the reserve) stay in the settings of the server during this step.** They go into
   the record of the machine in step 7, when the settings are split.
+- **The output of a turn is kept and asked for by the number of the turn, not by its run.** The runner reduces its record of a run
+  after 30 days, output may be kept for longer, and what was printed before there were runs stays readable. The file begins
+  anew with every turn: a server that was brought back from a copy gives a number a second time.
+- **An answer says where in the file it ended**, and whoever reads on gives that back, so that a long output is not read from its
+  beginning for every page. The runner keeps nothing about its readers.
+- **What the disk did not take can still be read while the turn runs and for a minute after**: the last 100 entries.
+- **Whoever asks for output while the runner is away is told so at once.** A stream that had begun stays open and goes on when the
+  runner is back.
 
 ## 5. Security
 

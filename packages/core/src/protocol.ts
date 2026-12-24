@@ -1,6 +1,6 @@
 import type { TurnOutcome } from "./engine.js";
 import type { Stop } from "./services.js";
-import type { AgentState, OfferedAgent } from "@tjorch/client";
+import type { AgentState, Entry, OfferedAgent } from "@tjorch/client";
 import type { Attachment, ChildTask, Checkout, CommandError, Credits, DockInfo, Ending, Quota, Reference, ReferenceInput, SentMessageResponse, TaskResponse, TextLimits, Usage, Write } from "./types.js";
 import type { Place } from "./writes.js";
 
@@ -171,6 +171,11 @@ export interface Questions {
   models: { body: { agent: string }; answer: string[] };
   /** How much of an account is used, from the program of an agent. Not while a turn runs on it, which says so by itself and shares the login. */
   quotas: { body: { agent: string; account: string }; answer: AccountSaid };
+  /**
+   * What a turn has printed after an entry: about 256 KB, or one entry that is longer. If that is nothing yet, `wait` has the
+   * runner wait up to 20 seconds for some. `at` is what the answer before said, 0 at first: where to read on.
+   */
+  output: { body: { turn: number; after: number; at: number; wait: boolean }; answer: { entries: Entry[]; at: number; /** There will never be more. */ over: boolean } };
 }
 
 /** An agent as its program says it is. What only the server knows, such as a quota that is used up, is not in it. */

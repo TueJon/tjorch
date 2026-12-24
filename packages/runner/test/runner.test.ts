@@ -5,16 +5,16 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createTask, spaceAt } from "../../core/test/docks.js";
 import { Engine, openDb, renderBrief, type Entry } from "@tjorch/core";
-import { OutputHub, adapterOf, agentEnvironment, endMarked, type AgentConfig, type Progress, type RunContext, type RunningTurn } from "../src/index.js";
+import { Outputs, adapterOf, agentEnvironment, endMarked, type AgentConfig, type Progress, type RunContext, type RunningTurn } from "../src/index.js";
 import { markersOf } from "../src/process.js";
 import { jo } from "../../core/test/helpers.js";
 import { markOf, readEntries, runClaimed } from "./helpers.js";
 
-function setup(options: Partial<RunContext> = {}) {
+function setup({ maxOutputBytes, ...options }: Partial<RunContext> & { maxOutputBytes?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-runner-"));
   const engine = new Engine(openDb(":memory:"));
   const task = createTask(engine, { goal: "say hello", space: spaceAt(engine, dir), agent: "sh" }, jo);
-  const hub = new OutputHub();
+  const outputs = new Outputs(join(dir, "turns"), { maxBytes: maxOutputBytes });
   const logs: string[] = [];
   const start = (agent: AgentConfig, args?: string[]) => {
     const adapter = adapterOf(agent)!;
@@ -25,7 +25,7 @@ function setup(options: Partial<RunContext> = {}) {
       engine,
       claim,
       { command: agent.command, args: args ?? headless.args, cwd: dir, env, stdin: headless.stdin, parser: adapter.parser({ resume: null, env }), limits: agent },
-      { outputFile: join(dir, "turns", `${claim.turn.id}.jsonl`), killGraceMs: 200, hub, log: (m) => logs.push(m), ...options },
+      { recorder: outputs.record(claim.turn.id), killGraceMs: 200, log: (m) => logs.push(m), ...options },
     );
     return { claim, running };
   };
@@ -36,7 +36,7 @@ function setup(options: Partial<RunContext> = {}) {
     await running.done;
     return result(claim.turn.id);
   };
-  return { engine, task, run, start, result, dir, hub, logs };
+  return { engine, task, run, start, result, dir, outputs, logs };
 }
 const sh = (script: string, extra: Partial<AgentConfig> = {}): AgentConfig => ({ command: "sh", args: ["-c", script], ...extra });
 const alive = (pid: number) => {
@@ -283,26 +283,21 @@ describe("runTurn", () => {
     expect(turn).toMatchObject({ exit: "ok", silentSince: null });
   });
 
-  it("shows a watcher an entry only once it can also be read from the file", async () => {
-    const { start, hub, dir } = setup();
-    const { claim, running } = start(sh("cat >/dev/null; echo one; echo two; sleep 0.2"));
-    const missing: number[] = [];
-    // Whoever connects at any moment reads the file and then listens; no entry may fall between the two.
-    hub.subscribe(claim.turn.id, (entry) => {
-      if (entry && !readEntries(dir, claim.turn.id).some((e) => e.seq === entry.seq)) missing.push(entry.seq);
-    });
-    await running.done;
-    expect(missing).toEqual([]);
-    expect(readEntries(dir, claim.turn.id)).toHaveLength(2);
-  });
-
-  it("streams entries to watchers while the turn runs and says when it is over", async () => {
-    const { start, hub } = setup();
-    const { claim, running } = start(sh("cat >/dev/null; echo one; sleep 0.1; echo two"));
-    const seen: Array<Entry | null> = [];
-    hub.subscribe(claim.turn.id, (entry) => seen.push(entry));
-    await running.done;
-    expect(seen.map((e) => (e && "text" in e ? `${e.seq}:${e.text}` : e))).toEqual(["1:one", "2:two", null]);
+  it("gives its entries to whoever reads while it runs, each of them once, and says when it is over", async () => {
+    const { start, outputs } = setup();
+    const { claim, running } = start(sh("cat >/dev/null; for i in 1 2 3 4 5 6 7 8 9; do echo $i; sleep 0.02; done; echo last"));
+    const seen: number[] = [];
+    let ended = false;
+    const done = running.done.then(() => (ended = true));
+    for (let at = 0, over = false; !over; ) {
+      over = ended;
+      const page = await outputs.read(claim.turn.id, seen.at(-1) ?? 0, at, running.done);
+      seen.push(...page.entries.map((e) => e.seq));
+      at = page.at;
+      if (page.entries.length) over = false;
+    }
+    await done;
+    expect(seen).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 });
 

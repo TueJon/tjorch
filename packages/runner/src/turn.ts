@@ -1,6 +1,6 @@
 import { inWords, type AccountReading, type Failure, type ProcessEnd, type RunOutcome, type Stop } from "@tjorch/core";
 import type { AgentConfig, OutputParser } from "./adapters/types.js";
-import { Recorder, type OutputHub } from "./output.js";
+import type { Recorder } from "./output.js";
 import { signalExitCode, supervise, type endMarked } from "./process.js";
 import type { Outcome, Progress, RunningTurn } from "./runner.js";
 
@@ -17,22 +17,18 @@ export interface Launch {
 }
 
 export interface RunContext {
-  /** What the server calls the turn: its output is found under this number. */
-  turn: number;
   /** What all processes of the turn carry. */
   marker: string;
   /** Told what changes while the agent works. */
   progress(what: Progress): void;
   /** Told whenever the agent says how much of its account is used. */
   account(said: AccountReading): void;
-  /** File the turn's entries are appended to. */
-  outputFile: string;
-  /** Live watchers of the turn. */
-  hub?: OutputHub;
+  /** Keeps what the agent prints. */
+  /** What the server calls the turn, for the log. */
+  turn: number;
+  recorder: Recorder;
   /** Grace period between SIGTERM and SIGKILL. Default 10 seconds. */
   killGraceMs?: number;
-  /** How much of the turn's output is kept. */
-  maxOutputBytes?: number;
   /** For tests. */
   endProcesses?: typeof endMarked;
   log?: (message: string) => void;
@@ -67,10 +63,9 @@ class AwakeClock {
  * the agent and all it started are gone. No line an agent prints ends more than that.
  */
 export function runTurn(launch: Launch, ctx: RunContext): RunningTurn {
-  const { turn } = ctx;
+  const { turn, recorder } = ctx;
   const { parser, limits } = launch;
   const log = ctx.log ?? (() => {});
-  const recorder = new Recorder(turn, ctx.outputFile, ctx.hub, ctx.maxOutputBytes);
   const warnAfter = (limits.silenceWarnMinutes ?? 15) * MINUTE;
   const stopAfter = (limits.silenceStopMinutes ?? 30) * MINUTE;
   const timeout = (limits.timeoutMinutes ?? 24 * 60) * MINUTE;
@@ -183,7 +178,6 @@ export function runTurn(launch: Launch, ctx: RunContext): RunningTurn {
     tell(true);
     // The turn counts as ended only once its output is on disk, so whoever reads it next sees all of it.
     await recorder.close();
-    ctx.hub?.publish(turn, null);
     return { ...outcome(end, stop, parser, launch.command, lastError || lastLine), nativeId: parser.nativeId, usage: parser.usage, contextTokens: parser.contextTokens };
   });
   return { done, interrupt };

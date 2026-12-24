@@ -3,7 +3,7 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { pipeline } from "node:stream";
 import { API_PREFIX, type AccountResponse, type Actor, type Attachment, type Automation, type Body, type DocksResponse, type HealthResponse, type InstructionsResponse, type OutputResponse, type PluginsResponse, type QuotasResponse, type SearchHit, type Space, type StatusResponse, type StopResponse, type TaskCommand, type TaskDetail, type TaskEvent, type TaskResponse, type TaskState } from "@tjorch/client";
 import { CommandError, MAX_EVENT, pageLimit, passes, protocol, renderBrief, usageReport, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type Looked, type Machine, type PageRequest, type Runners, type ToLookAt } from "@tjorch/core";
-import { fileHeaders, send, turnOutputFile, type OutputHub } from "@tjorch/runner";
+import { fileHeaders, send } from "@tjorch/runner";
 import type { Backups } from "./backups.js";
 import type { Gate } from "./gate.js";
 import type { AllowedHosts } from "./hosts.js";
@@ -29,10 +29,8 @@ export interface ApiOptions {
   dispatcher: () => Dispatcher;
   /** Ends the terminal of a session, if one runs. */
   terminals: { end(sessionId: number): Promise<void> };
-  hub: OutputHub;
   /** The version of agentdock that comes along. */
   agentdock: string;
-  dataDir: string;
   authentication: Authentication;
   allowed: AllowedHosts;
   defaultAgent?: string;
@@ -54,6 +52,8 @@ export interface ApiOptions {
 /** Events are read a few at a time, and an answer with a list of them ends at this many bytes; the cursor says where to go on. */
 const EVENTS_AT_ONCE = 5;
 const MAX_ANSWER = 4_000_000;
+/** When a runner that is away is asked again for the output somebody follows. */
+const AGAIN_MS = 1000;
 
 /** The entries of a turn after `after`, as many as fit into one answer. */
 async function listOutput(output: OutputReader, after: number, running: boolean): Promise<OutputResponse> {
@@ -443,37 +443,29 @@ export function createApi(options: ApiOptions): Server {
     stream.onClose(engine.onEvent(() => stream.wake()));
     return undefined;
   });
-  route("GET", "/turns/:id/output", (r) => {
+  route("GET", "/turns/:id/output", async (r) => {
     const turn = engine.getTurn(id(r));
     const after = cursor(r) ?? 0;
-    const output = new OutputReader(turnOutputFile(options.dataDir, turn.id));
+    const output = new OutputReader((page) => options.runners.output(turn.id, page));
     if (!wantsStream(r.req)) return listOutput(output, after, turn.endedAt === null);
+    // The first page before the stream begins, so that whoever cannot have it is told why.
+    await output.next(after);
+    if (r.res.destroyed) return undefined;
     const position = { after };
-    let over = false;
-    /** Entries that were not written down because the disk is full. Everything else is in the file before anybody hears of it. */
-    let heard: Entry[] = [];
     const stream: LogStream = new LogStream(
       r.res,
       position,
       async () => {
-        const last = over;
-        const stored = await output.next(position.after);
-        const entries = stored.length ? stored : heard.filter((entry) => entry.seq > position.after);
-        if (!stored.length) heard = [];
-        if (!entries.length && last) stream.end();
-        return entries.map((entry) => ({ id: entry.seq, data: entry }));
+        const entries = await output.next(position.after, true).catch((err) => {
+          if (!passes(err)) throw err;
+          setTimeout(() => stream.wake(), AGAIN_MS).unref(); // the runner is away, and comes back
+          return null;
+        });
+        if (entries && !entries.length) output.over ? stream.end() : stream.wake();
+        return (entries ?? []).map((entry) => ({ id: entry.seq, data: entry }));
       },
       () => (spaces.require(r.by, "turns", turn.id), true),
     );
-    // Listen first, then look whether the turn is over: its end cannot fall between the two.
-    stream.onClose(
-      options.hub.subscribe(turn.id, (entry) => {
-        if (entry === null) over = true;
-        else if (heard.length < 100) heard.push(entry);
-        stream.wake();
-      }),
-    );
-    if (engine.getTurn(turn.id).endedAt !== null) (over = true), stream.wake();
     return undefined;
   });
 
