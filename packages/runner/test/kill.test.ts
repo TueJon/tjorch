@@ -2,6 +2,7 @@ import { fork, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -9,9 +10,10 @@ import { Engine, openDb } from "@tjorch/core";
 import { createTask, dockedAt, spaceAt } from "../../core/test/docks.js";
 import { jo } from "../../core/test/helpers.js";
 
-/** The server, the runner or both are killed so often. `TJORCH_ROUNDS=100 pnpm vitest run packages/runner/test/kill.test.ts` for a longer look. */
+/** The server, the runner, both, or the line between them are killed so often. `TJORCH_ROUNDS=100 pnpm vitest run packages/runner/test/kill.test.ts` for a longer look. */
 const ROUNDS = Number(process.env.TJORCH_ROUNDS ?? 16);
-const WORLDS = 4;
+/** What each world consists of: the server and the runner in one process or apart, and then with a line between them that is a bad one or not. */
+const WORLDS = ["one process", "apart", "apart", "a bad line"] as const;
 
 /**
  * Writes down in its checkout who is at work there: itself, and a process it leaves behind. Then it looks whether
@@ -61,9 +63,41 @@ function world(runner: string | null) {
   return root;
 }
 
+/**
+ * What lies between two machines: everything takes its time, in pieces that have nothing to do with the frames, and now and
+ * then the line is cut in the middle of one, or stays open and brings nothing any more.
+ */
+function badLine(root: string) {
+  let harm: "cut" | "hold" | null = null;
+  const harmed = { cut: 0, hold: 0 };
+  const lines = createServer((runner) => {
+    const server = connect(join(root, "door"));
+    let held = false;
+    const cut = () => (runner.destroy(), server.destroy());
+    const bring = (from: Socket, to: Socket) => {
+      from.on("error", cut).on("close", () => held || cut());
+      from.on("data", (chunk: Buffer) => {
+        if (held) return;
+        from.pause();
+        setTimeout(() => {
+          const now = harm;
+          if (now) harm = null, harmed[now]++;
+          if (now === "hold") held = true;
+          else if (now === "cut") to.write(chunk.subarray(0, chunk.length / 2), cut);
+          else if (!to.destroyed) to.write(chunk);
+          from.resume();
+        }, Math.random() * 30);
+      });
+    };
+    bring(runner, server);
+    bring(server, runner);
+  }).listen(join(root, "line"));
+  return { harmed, next: (what: "cut" | "hold") => void (harm = what), close: () => lines.close() };
+}
+
 /** Ends as it should, or because it was killed here; anything else is a fault. */
 function start(role: string, root: string, runner: string | null): ChildProcess {
-  return fork(join(import.meta.dirname, "kill-process.ts"), [role], { cwd: root, env: { PATH: process.env.PATH, ROOT: root, ...(runner && { RUNNER: runner }) }, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  return fork(join(import.meta.dirname, "kill-process.ts"), [role], { cwd: root, env: { PATH: process.env.PATH, ROOT: root, ...(runner && { RUNNER: runner, LINE: existsSync(join(root, "line")) ? "line" : "door" }) }, stdio: ["ignore", "ignore", "inherit", "ipc"] });
 }
 async function stop(process: ChildProcess, signal: "SIGKILL" | "SIGTERM") {
   if (process.exitCode !== null || process.signalCode !== null) throw new Error(`it had ended by itself: ${process.exitCode ?? process.signalCode}`);
@@ -72,14 +106,20 @@ async function stop(process: ChildProcess, signal: "SIGKILL" | "SIGTERM") {
   return (await ended) as [number | null, NodeJS.Signals | null];
 }
 
-async function run(apart: boolean, rounds: number) {
+async function run(kind: (typeof WORLDS)[number], rounds: number) {
+  const apart = kind !== "one process";
   const runner = apart ? randomUUID() : null; // each world ends what carries the name of its own
   const root = world(runner);
+  const line = kind === "a bad line" ? badLine(root) : null;
   const roles = apart ? ["server", "runner"] : ["both"];
   const processes = new Map(roles.map((role) => [role, start(role, root, runner)]));
   try {
     for (let round = 0; round < rounds; round++) {
       await sleep(100 + Math.random() * 1400);
+      if (line && round % 4 > 0) {
+        line.next(round % 4 === 1 ? "hold" : "cut");
+        continue;
+      }
       const victims = Math.random() < 0.2 ? roles : [roles[Math.floor(Math.random() * roles.length)]!];
       await Promise.all(victims.map((role) => stop(processes.get(role)!, "SIGKILL")));
       await sleep(Math.random() * 300);
@@ -106,17 +146,18 @@ async function run(apart: boolean, rounds: number) {
     expect(rows("select id from turns where ending is null").filter(({ id }) => told.includes(id as number)), "told that it may end, and nobody knows of it").toEqual([]);
     const alive = ["a", "b"].flatMap((checkout) => readdirSync(join(root, checkout))).filter((name) => name.startsWith("at-work.")).filter((name) => existsSync(`/proc/${name.slice(8)}/environ`) && readFileSync(`/proc/${name.slice(8)}/environ`, "utf8").includes(root));
     expect(alive, "still at work").toEqual([]);
+    if (line && rounds >= 4) expect(Math.min(...Object.values(line.harmed)), "cut and held").toBeGreaterThan(0);
     expect(begun.length, "agents at work while processes were killed").toBeGreaterThan(rounds / 2);
     db.close();
   } finally {
     for (const process of processes.values()) process.kill("SIGKILL");
+    line?.close();
   }
 }
 
 describe.skipIf(process.platform !== "linux")("killed at any moment, with real processes and agents", () => {
-  for (let i = 0; i < WORLDS; i++) {
-    const apart = i > 0;
-    const rounds = Math.ceil(ROUNDS / WORLDS);
-    it.concurrent(`${apart ? `server and runner apart (${i})` : "server and runner in one process"}: no two agents in one checkout, no turn twice, and all tasks get done`, { timeout: 60_000 + rounds * 5_000 }, () => run(apart, rounds));
+  for (const [i, kind] of WORLDS.entries()) {
+    const rounds = Math.ceil(ROUNDS / WORLDS.length);
+    it.concurrent(`${kind} (${i + 1}): no two agents in one checkout, no turn twice, and all tasks get done`, { timeout: 60_000 + rounds * 5_000 }, () => run(kind, rounds));
   }
 });

@@ -97,6 +97,12 @@ its machine under a running number, and sends what the server has not acknowledg
 sent. After every connect both compare what is open, and only then does anything new start. No timer of the server ends
 a turn: it is over when the runner says so, or when a person declares it lost.
 
+A runner on another machine has a key that never leaves it. A person at the server gives out a code that works once and for ten
+minutes, and a person at the machine agrees to what that server may start there; from then on the runner signs a new word of the
+server at every connection. What may run on a machine is written in its own settings, and the runner checks each order against
+them. That limits which programs run there, as whom and where, and no more: the server writes the briefs, so whoever has the
+server can have done what the user of those agents may do.
+
 What an agent wants done goes through the runner as well, under an id: over a new connection it is sent again, and done
 once. If the server does not answer for 30 seconds, how the turn ends and its notes are written down at the runner and count
 later; everything else fails, and can be repeated without being done twice. If the server then refuses such an ending, the task gets

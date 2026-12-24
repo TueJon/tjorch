@@ -520,7 +520,7 @@ lines, without what is only moved.
 | 4 | Worktrees through the runner: prepare, release (built) | 6 | 350 | 150 | 250 |
 | 5 | The agents' listener, kept ends, ids of calls, tokens out of the server (built) | 9 | 450 | 200 | 400 |
 | 6 | Terminals, probes with their markers, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go (built) | 17 | 800 | 650 | 500 |
-| 7 | WebSocket, pairing, keys, several connections, `tjorch runner`, settings of server and machine told apart; the runner checks each order against its settings; declaring lost, which the engine can do since step 3, for people | 14 | 1,150 | 100 | 850 |
+| 7 | WebSocket, pairing, keys, several connections, `tjorch runner`, settings of server and machine told apart; the runner checks each order against its settings; declaring lost, which the engine can do since step 3, for people (built) | 14 | 1,150 | 100 | 850 |
 | 8 | What people see: offline, away, late; the runner of a space; web interface and CLI | 10 | 600 | 50 | 400 |
 | 9 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, the image, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs | 15 | 1,000 | 50 | 600 |
 | 10 | Changing the layout (section 11): export, import, moving a space to another runner | 8 | 450 | 0 | 450 |
@@ -531,7 +531,7 @@ Together about 7,350 new lines, 2,100 that go, and 5,050 lines of tests. The fir
 storage, had 4,900, 2,000 and 3,100.
 
 Up to step 6 there is only the built-in runner. The single machine has gone the whole distance by then, and the socket of
-step 7 is one more channel. Layout 2 can be used by hand after step 8.
+step 7 is one more channel. Since step 7 layout 2 can be used by hand; what people see of it comes with step 8.
 
 **Settings.** There is one `config.toml` per machine. `runner = false` on the server means: none built in. `[agents]`,
 `[accounts]`, `defaultAgent`, `dock`, `maxParallel`, `passEnv`, `directories`, `terminals` and `probes` belong to the machine with
@@ -565,8 +565,8 @@ of this kind.
   `faults.test.ts`.
 - *Real processes* (`kill.test.ts`, steps 3 and 7): `kill -9` of server or runner at random moments, with agents that note
   in their checkout when they begin and end; a few rounds every day, 100 with `TJORCH_ROUNDS=100`. Two at a time in one checkout, or one turn twice, is a failure.
-- *Real socket* (step 7): a small proxy that delays, cuts in the middle of a frame, and holds a connection open without
-  delivering.
+- *A bad line* (step 7): the same processes and agents, with a small proxy between server and runner that delays, brings what it
+  gets in other pieces, cuts in the middle of a frame, and holds a connection open without delivering.
 - *Layouts* (steps 9 and 10): each of the changes in section 11 there and back, with tasks that wait, that have questions,
   and that hold work nobody pushed; a kill between export and import. Setup in a container without a terminal, only by
   `--json`.
@@ -971,6 +971,6 @@ by far. They go when their task is over and nothing in them is nowhere else.
 - A question's diff is stored twice, with the turn's ending and with the question, and notes up to twice; each gets one
   place. That is in the engine's part around turns, which steps 3 to 5 change anyway.
 - The number of runners that are connected belongs into the metrics, and the output and worktrees of other machines into
-  the page as soon as there are such runners (step 7).
+  the page. Since step 7 there are such runners.
 
 What is deleted makes the file of the database no smaller, but its room is used again; the page shows both numbers.

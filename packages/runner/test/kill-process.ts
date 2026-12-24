@@ -1,6 +1,7 @@
 /**
  * A server, a runner, or the two in one process, for `kill.test.ts` to kill: `node kill-process.ts <server|runner|both>`
- * in the directory that has the databases. The runner is the one named in the environment. It runs the compiled packages.
+ * in the directory that has the databases. The runner is the one named in the environment, and so is the socket at which it
+ * looks for the server. It runs the compiled packages.
  */
 import { appendFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -36,7 +37,8 @@ function answer(engine: Engine): void {
 }
 
 const stops: Array<() => Promise<unknown>> = [];
-let dial = () => connectTo(`ws+unix:${root}/line:/`);
+const pulse = { pingMs: 250, silentMs: 1500 };
+let dial = () => connectTo(`ws+unix:${root}/${process.env.LINE}:/`, pulse);
 const own = open(role === "runner" ? "runner.db" : "server.db");
 if (role !== "runner") {
   const { engine, accounts } = own;
@@ -48,8 +50,8 @@ if (role !== "runner") {
       return there;
     };
   } else {
-    rmSync("line", { force: true });
-    new WebSocketServer({ server: createServer().listen("line") }).on("connection", (socket) => runners.accept(overSocket(socket), null));
+    rmSync("door", { force: true });
+    new WebSocketServer({ server: createServer().listen("door") }).on("connection", (socket) => runners.accept(overSocket(socket, pulse), null));
   }
   const dispatcher = new Dispatcher(engine, { accounts, runners, tickMs: 30, onTick: () => answer(engine), log });
   void dispatcher.start();
