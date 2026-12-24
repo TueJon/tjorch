@@ -8,7 +8,7 @@ import { Engine, openDb, renderBrief } from "@tjorch/core";
 import { Outputs, adapterOf, agentEnvironment, endMarked, type AgentConfig, type Progress, type RunContext, type Running } from "../src/index.js";
 import { markersOf } from "../src/process.js";
 import { jo } from "../../core/test/helpers.js";
-import { markOf, readEntries, runClaimed } from "./helpers.js";
+import { alive, markOf, readEntries, runClaimed, sleep } from "./helpers.js";
 
 function setup({ maxOutputBytes, ...options }: Partial<RunContext> & { maxOutputBytes?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-runner-"));
@@ -39,15 +39,6 @@ function setup({ maxOutputBytes, ...options }: Partial<RunContext> & { maxOutput
   return { engine, task, run, start, result, dir, outputs, logs };
 }
 const sh = (script: string, extra: Partial<AgentConfig> = {}): AgentConfig => ({ command: "sh", args: ["-c", script], ...extra });
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("runTurn", () => {
   it("passes the brief on stdin, never in the arguments, and the turn identity in the environment", async () => {

@@ -14,7 +14,8 @@ TJorch never guesses what an agent meant.
 - **Automations** that start work on a schedule, for an event, or when a probe finds something.
 
 **State: early.** There is no release and nothing on npm; commands, settings and the API still change
-([CHANGELOG.md](CHANGELOG.md)). It is developed and tested on Linux. There is code for macOS, but nobody tests it; Windows does not work.
+([CHANGELOG.md](CHANGELOG.md)). It is developed and tested on Linux. There is code for macOS, but the tests have never
+run there; Windows does not work.
 
 ## Know this before you start it
 

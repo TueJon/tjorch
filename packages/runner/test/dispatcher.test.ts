@@ -8,9 +8,8 @@ import { Accounts, CommandError, Dispatcher, Engine, MARKER, openDb, renderBrief
 import { Checkouts, endMarked, RunnerRecords, type AgentConfig } from "../src/index.js";
 import type { Ended } from "../src/process.js";
 import { endWith, jo } from "../../core/test/helpers.js";
-import { dispatcherOf, leaveBehind, placeOf, readEntries, type Together } from "./helpers.js";
+import { dispatcherOf, leaveBehind, placeOf, readEntries, sleep, type Together } from "./helpers.js";
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(check: () => boolean, what: string, ms = 5000) {
   const end = Date.now() + ms;
   while (!check()) {

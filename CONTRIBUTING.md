@@ -7,6 +7,7 @@ change, open an issue and say what you want to do. Much does not belong into the
 ## Set up
 
 You need Node.js 24, pnpm 10.26 or newer, Python 3.9 or newer, git and a C++ compiler, on Linux.
+On a Mac nobody has seen the tests run so far: tell what happens if you do, it is what macOS waits for.
 
 ```sh
 pnpm install

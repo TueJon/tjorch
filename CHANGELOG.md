@@ -60,4 +60,4 @@ What is there:
   word about it when the server was ended by it.
 - Numbers for Prometheus (`/metrics`), with a token of their own.
 
-What is missing or untested: a release, macOS (there is code for it, but nobody runs the tests there), Windows.
+What is missing or untested: a release, macOS (there is code for it, and a job that runs the tests on a Mac, but nobody has seen it yet), Windows.
