@@ -970,7 +970,8 @@ export class World {
     }
     if (r.chance(0.1)) return void (await this.saves(agent, `N${++this.texts}.`));
     if (r.chance(0.25)) return void (await this.makes(agent, `part ${++this.texts}`, r.chance(0.4) ? { writes: [] } : {}));
-    const task = () => r.pick(this.rows("select id from tasks")).id as number;
+    // The copy a server was brought back from may be older than its first task.
+    const task = () => (r.pick<Record<string, unknown> | undefined>(this.rows("select id from tasks")) ?? { id: 1 }).id as number;
     if (r.chance(0.1)) return this.tells(agent, task(), `M${++this.texts}.`);
     const hasChildren = this.rows("select 1 from tasks where parent_id = ? and finished_at is null", agent.taskId).length > 0;
     const reason = `W${++this.texts}`;
