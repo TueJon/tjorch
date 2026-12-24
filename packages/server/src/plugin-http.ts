@@ -98,7 +98,7 @@ export class PluginHttp {
         const caller = await authentication.identify(req);
         if (!caller) return this.unknown(req, res, url);
         const { identity, login } = caller;
-        if (identity.kind === "person") engine.spaces.own(identity.id);
+        if (identity.kind === "person") engine.spaces.welcome(identity.id);
         const asked = await request();
         if (login && !authentication.people.has(login)) throw new CommandError("unauthorized", "you are signed out");
         ask = () => pages({ ...asked, by: identity });

@@ -1,5 +1,7 @@
 export { doorOf } from "./address.js";
 export { acpAdapter, adapterOf, opensTerminal, claudeAdapter, codexAdapter, genericAdapter, opencodeAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
+export { checkRunnerHome, openRunnerHome, runAlone, type RunnerHome } from "./alone.js";
+export { identityAt, serverOf, type Identity, type Paired } from "./identity.js";
 export { lockDirectory, protect, type Kept } from "./directory.js";
 export { Here, type HereOptions } from "./here.js";
 export { checkMachine, openMachine, type Machine, type MachineOptions, type MachineSettings, type SetupProblem } from "./machine.js";

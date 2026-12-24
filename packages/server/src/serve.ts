@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { Accounts, AgentCalls, Automations, BUILD, Checks, Dispatcher, Engine, Inquiries, Pairing, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, VERSION, within } from "@tjorch/core";
-import { lockDirectory, openMachine, protect, type Machine, type MachineOptions, type MachineSettings } from "@tjorch/runner";
+import { lockDirectory, openMachine, protect, serverOf, type Machine, type MachineOptions, type MachineSettings } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
@@ -120,6 +120,8 @@ const KEPT = {
  */
 export async function serve(options: ServeOptions): Promise<Running> {
   const { runner: builtIn = true, dataDir } = options;
+  const elsewhere = serverOf(dataDir);
+  if (elsewhere) throw new Error(`${dataDir} is the data directory of a runner, which works for ${elsewhere}; a server needs one of its own, named by TJORCH_HOME`);
   // Before anything is created: without agentdock no task could ever start.
   if (builtIn && !options.docks) await agentdock().check();
   const host = options.host ?? "127.0.0.1";
@@ -177,6 +179,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
         url: () => url,
         secrets,
         killGraceMs: options.run?.killGraceMs,
+        connection: (why) => why !== null && log(`the runner of this server has lost it: ${why}`),
         log,
       });
     } catch (err) {

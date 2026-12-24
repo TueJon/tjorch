@@ -1,6 +1,7 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { actorOf, actorText } from "./actors.js";
 import type { Engine } from "./engine.js";
+import { hashedCode } from "./keys.js";
 import type { Row } from "./rows.js";
 import { isBehind, type Runners } from "./runners.js";
 import { CommandError, type Actor, type KnownRunner, type NewRunner, type RunnerInvitation } from "./types.js";
@@ -8,9 +9,6 @@ import { CommandError, type Actor, type KnownRunner, type NewRunner, type Runner
 /** Without letters and digits that look alike. */
 const LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const INVITED_MS = 10 * 60_000;
-
-/** The code is long and random, so a plain hash is enough to make a stolen database useless for pairing. However it is typed, it is the same one. */
-const hashed = (code: string) => createHash("sha256").update(code.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
 
 /**
  * Which machines may be runners of this server. A person vouches for one with a code; from then on it is known by its key.
@@ -58,7 +56,7 @@ export class Pairing {
       if (old?.builtIn) throw new CommandError("invalid_state", `"${old.name}" is part of this server and cannot be replaced by another machine`);
       if (name !== undefined) this.checkName(name, old?.id ?? null);
       engine.run("delete from runner_invites where until <= ?", engine.stamp());
-      engine.run("insert into runner_invites (code, name, replaces, by, until) values (?, ?, ?, ?, ?)", hashed(code), name ?? null, old?.id ?? null, actorText(by), until);
+      engine.run("insert into runner_invites (code, name, replaces, by, until) values (?, ?, ?, ?, ?)", hashedCode(code), name ?? null, old?.id ?? null, actorText(by), until);
       engine.emit(null, null, by, "runner.invited", { name: name ?? null, replaces: old?.id ?? null });
     });
     return { code: code.match(/.{4}/g)!.join("-"), until };
@@ -106,7 +104,7 @@ export class Pairing {
       if (anew) this.beginAnew(id, by);
       engine.run("update runners set name = ?, key = ?, paired_at = ?, revoked_at = null where id = ?", name, machine.key, engine.stamp(), id);
       if (id === own) engine.run("delete from meta where key = 'runner'");
-      engine.run("update runner_invites set key = ? where code = ?", machine.key, hashed(code));
+      engine.run("update runner_invites set key = ? where code = ?", machine.key, hashedCode(code));
       engine.emit(null, null, by, "runner.paired", { runner: id, name, anew });
       return { id, name };
     });
@@ -157,7 +155,7 @@ export class Pairing {
   }
 
   private invitation(code: string): Row {
-    const row = this.engine.one("select * from runner_invites where code = ? and until > ?", hashed(code), this.engine.stamp());
+    const row = this.engine.one("select * from runner_invites where code = ? and until > ?", hashedCode(code), this.engine.stamp());
     if (!row) throw used();
     return row;
   }

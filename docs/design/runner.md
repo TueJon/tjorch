@@ -508,12 +508,23 @@ lines, without what is only moved.
 Together about 7,350 new lines, 2,100 that go, and 5,050 lines of tests. The first draft, without setup, layouts and
 storage, had 4,900, 2,000 and 3,100.
 
-Until step 7 there is only the built-in runner, and it is the only way. After step 6 the single machine has gone the whole
-distance, and the socket is one more channel. Layout 2 can be used by hand after step 8.
+Up to step 6 there is only the built-in runner. The single machine has gone the whole distance by then, and the socket of
+step 7 is one more channel. Layout 2 can be used by hand after step 8.
 
 **Settings.** There is one `config.toml` per machine. `runner = false` on the server means: none built in. `[agents]`,
 `[accounts]`, `defaultAgent`, `dock`, `maxParallel`, `passEnv` belong to the machine with the agents and are refused where
-there is no runner, and the other way round.
+there is no runner, and the other way round. The limits of its accounts and its default agent are in the machine's record,
+because the server chooses by them.
+
+**A machine without a server** (`tjorch runner`) has in its data directory `config.toml`, `runner.db`, the output of its runs
+and the lock that keeps a second runner out. `runner.db` holds, beside the tables both kinds of runner have, one row that says who
+it is: its id, its private key, and the server that has let it in. The id is made with the first pairing and stays; every
+pairing makes a new key, so a copy of the directory from before is not let in. A directory with a `tjorch.db` in it is refused: two sets of
+records for one set of worktrees could not tell what the other one has left. A server refuses the directory of a runner as well.
+
+**A server without a machine** has no space yet, because a space begins in a dock. The first machine that connects brings
+the first dock, and everybody who comes from then on gets a space of their own. It also takes the place that a built-in runner would
+have had, so that what stands for "here" in the database has a machine behind it from the start.
 
 **One database on a single machine.** The runner's tables are written through a handle it is given. The built-in one gets
 that of `tjorch.db`, a runner by itself opens its own `runner.db`; the code, the messages and the comparing are the same. So
@@ -718,6 +729,13 @@ named.
 `needsPerson` marks what an agent must not or cannot do: log in to a provider, set the first password. Every command can be
 repeated: what is already so stays and is not in `done`. None of them works inside a turn of TJorch, like `tjorch serve`
 today: an agent that works for TJorch does not rebuild it. An agent somebody has started by hand may.
+
+Built with step 7: `runner invite` and `runner pair`, as in the table but without `--service`; what `pair` prints with `--json`
+has no `fix`, `needsPerson` and `until` yet.
+
+**The CLI at a server without agents.** A path typed there is not one of theirs. So `tjorch task new` does not send the
+directory it is typed in, as it does with the agents beside it; the task writes in the directory of its space. With `--writes` the
+directory over there is named, with its whole path.
 
 **The CLI at the runner.** Today the CLI acts with the operator token beside the database. In layout 2 there is none on the
 laptop, on purpose. `tjorch login <url>` gets a token of its own for the person, confirmed in the browser and listed there

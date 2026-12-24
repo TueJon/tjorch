@@ -242,3 +242,23 @@ describe("a runner that is revoked", () => {
     expect((await one.connect({ runner: first })).answer).toEqual(refusal("unknown"));
   });
 });
+
+describe("the runner within a server", () => {
+  it("is made where the server has none, and is the same one at every start", () => {
+    const { pairing, engine, first } = server({ builtIn: true });
+    expect(pairing.buildIn()).toBe(first);
+    engine.run("delete from meta where key = 'runner'"); // the first machine that was paired has taken its place
+    const id = pairing.buildIn();
+    expect(id).not.toBe(first);
+    expect(pairing.buildIn()).toBe(id);
+    expect(engine.all("select id from runners order by rowid")).toEqual([{ id: first }, { id }]);
+    expect(pairing.list()).toMatchObject([{ id, builtIn: true, name: "here" }]);
+  });
+
+  it("is let in again if it was revoked while it was one by itself", () => {
+    const { pairing, engine, first } = server({ builtIn: true });
+    engine.run("update runners set revoked_at = ? where id = ?", engine.stamp(), first);
+    expect(pairing.buildIn()).toBe(first);
+    expect(pairing.list()).toMatchObject([{ id: first, revokedAt: null }]);
+  });
+});

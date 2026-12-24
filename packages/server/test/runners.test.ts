@@ -1,13 +1,13 @@
 // The door for runners on other machines: how one is paired over HTTP and let in over a real socket.
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { TjorchClient } from "@tjorch/client";
 import { newKey, PROTOCOL, signed, type End, type FromRunner, type ToRunner } from "@tjorch/core";
-import { connectTo, doorOf } from "@tjorch/runner";
+import { connectTo, doorOf, openRunnerHome } from "@tjorch/runner";
 import { directoryDocks } from "../../core/test/docks.js";
-import { serve, type Running } from "../src/index.js";
+import { serve, type Running, type ServeOptions } from "../src/index.js";
 
 let server: Running | undefined;
 const open: Array<End<FromRunner>> = [];
@@ -17,11 +17,12 @@ afterEach(async () => {
   server = undefined;
 });
 
-async function start() {
+async function start(more: Partial<ServeOptions> = {}) {
   const directory = mkdtempSync(join(tmpdir(), "tjorch-runners-ws-"));
-  server = await serve({ dataDir: mkdtempSync(join(tmpdir(), "tjorch-runners-")), port: 0, person: "jo", login: "password", docks: directoryDocks({ first: directory }), agents: {}, log: () => {} });
+  const dataDir = mkdtempSync(join(tmpdir(), "tjorch-runners-"));
+  server = await serve({ dataDir, port: 0, person: "jo", login: "password", docks: directoryDocks({ first: directory }), agents: {}, log: () => {}, ...more });
   const { url } = server;
-  return { url, operator: new TjorchClient({ url, token: server.operatorToken }), nobody: new TjorchClient({ url }) };
+  return { url, dataDir, operator: new TjorchClient({ url, token: server.operatorToken }), nobody: new TjorchClient({ url }) };
 }
 
 const key = newKey();
@@ -77,5 +78,26 @@ describe("a runner on another machine", () => {
       socket.addEventListener("open", () => resolve("open"));
     });
     expect(answer).toBe("refused");
+  });
+});
+
+describe("a server without a runner of its own", () => {
+  it("starts nothing, and has no space before a machine has been let in", async () => {
+    const { dataDir, operator } = await start({ runner: false, docks: undefined });
+    expect((await operator.runners()).runners).toEqual([]);
+    expect(await operator.status()).toMatchObject({ agents: [], defaultAgent: null });
+    expect((await operator.spaces()).spaces).toEqual([]);
+    await expect(operator.createTask({ goal: "x" })).rejects.toMatchObject({ code: "invalid_state", message: "there is no machine with agents yet; `tjorch runner invite` at the server lets one in" });
+    expect(existsSync(join(dataDir, "dock"))).toBe(false);
+  });
+
+  it("does not run in the directory of a runner", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "tjorch-runners-"));
+    const { identity, close } = openRunnerHome(dataDir, { agents: {} });
+    identity.ask();
+    identity.letIn({ server: "https://tjorch.example.com", id: "one", code: "AAAA" });
+    close();
+    await expect(start({ dataDir })).rejects.toThrow(`${dataDir} is the data directory of a runner, which works for https://tjorch.example.com; a server needs one of its own, named by TJORCH_HOME`);
+    expect(existsSync(join(dataDir, "tjorch.db"))).toBe(false);
   });
 });

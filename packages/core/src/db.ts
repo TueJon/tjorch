@@ -1,9 +1,16 @@
 import { DatabaseSync } from "node:sqlite";
 
-/** `pragma application_id` of a tjorch database: "tjor" as a number. */
-const APPLICATION_ID = 0x746a6f72;
+/** A database of tjorch: that of a server, or that of a runner by itself. */
+export interface DatabaseKind {
+  /** Its `pragma application_id`. */
+  applicationId: number;
+  /** Schema versions, applied in order. Never edit a published entry; append a new one. */
+  migrations: string[];
+  /** Called before the migrations of one that has the schema `found`. What it returns is called after them. */
+  prepare?(db: DatabaseSync, found: number): () => void;
+}
 
-/** Schema versions, applied in order. Never edit a published entry; append a new one. */
+/** Schema versions of the server, applied in order. Never edit a published entry; append a new one. */
 export const MIGRATIONS: string[] = [
   `
   create table tasks (
@@ -870,19 +877,22 @@ export const MIGRATIONS: string[] = [
   `,
 ];
 
+const SERVER: DatabaseKind = { applicationId: 0x746a6f72 /* "tjor" */, migrations: MIGRATIONS, prepare: (db, found) => (found === 1 ? takeOutUnreadable(db) : () => {}) };
+
 /** Why this version cannot work with a database, null if it can. */
-export function whyUnreadable(db: DatabaseSync): string | null {
+export function whyUnreadable(db: DatabaseSync, { applicationId, migrations }: DatabaseKind = SERVER): string | null {
   const pragma = (name: string) => Number(Object.values(db.prepare(`pragma ${name}`).get()!)[0]);
   const schema = pragma("user_version");
-  if (schema > 0 && pragma("application_id") !== APPLICATION_ID) return "it is from the first published source of tjorch or from another program, and nothing in it can be carried over. Keep the file if you want to look something up, and start with a new data directory (TJORCH_HOME)";
-  if (schema > MIGRATIONS.length) return `it was written by a newer version of tjorch (schema ${schema}, this one knows ${MIGRATIONS.length}). Update tjorch, or bring back the copy that was made before the update`;
+  if (schema > 0 && pragma("application_id") !== applicationId) return "it is from the first published source of tjorch or from another program, and nothing in it can be carried over. Keep the file if you want to look something up, and start with a new data directory (TJORCH_HOME)";
+  if (schema > migrations.length) return `it was written by a newer version of tjorch (schema ${schema}, this one knows ${migrations.length}). Update tjorch, or bring back the copy that was made before the update`;
   return null;
 }
 
 /** Opens (and migrates) a tjorch database. Use ":memory:" in tests. `beforeMigration` is called when one is about to change, with the numbers of its new schema and of the one it has, 0 for an empty one; what it throws keeps it as it is. */
-export function openDb(path: string, beforeMigration?: (schema: number, found: number) => void): DatabaseSync {
+export function openDb(path: string, beforeMigration?: (schema: number, found: number) => void, kind: DatabaseKind = SERVER): DatabaseSync {
+  const { applicationId, migrations } = kind;
   const db = new DatabaseSync(path, { timeout: 5000 });
-  const problem = whyUnreadable(db);
+  const problem = whyUnreadable(db, kind);
   if (problem) {
     db.close();
     throw new Error(`cannot use ${path}: ${problem}`);
@@ -890,14 +900,14 @@ export function openDb(path: string, beforeMigration?: (schema: number, found: n
   // Foreign keys are a per-connection setting in SQLite; without this line they are not enforced.
   db.exec("pragma journal_mode = WAL; pragma foreign_keys = ON");
   const found = Number(db.prepare("pragma user_version").get()!.user_version);
-  if (found < MIGRATIONS.length) {
-    beforeMigration?.(MIGRATIONS.length, found);
+  if (found < migrations.length) {
+    beforeMigration?.(migrations.length, found);
     db.exec("begin immediate");
     try {
-      const putBack = found === 1 ? takeOutUnreadable(db) : () => {};
-      for (const migration of MIGRATIONS.slice(found)) db.exec(migration);
-      putBack();
-      db.exec(`pragma application_id = ${APPLICATION_ID}; pragma user_version = ${MIGRATIONS.length}`);
+      const finish = kind.prepare?.(db, found);
+      for (const migration of migrations.slice(found)) db.exec(migration);
+      finish?.();
+      db.exec(`pragma application_id = ${applicationId}; pragma user_version = ${migrations.length}`);
       db.exec("commit");
     } catch (err) {
       db.exec("rollback");

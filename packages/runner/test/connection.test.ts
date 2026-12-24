@@ -13,7 +13,7 @@ async function alone(more: Partial<RunnerOptions> = {}) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   const nothing = async () => {};
   const launcher = { worktrees: "/worktrees", dock: "", agents: () => [], agent: null, accounts: () => [], docks: () => [], users: () => [null], user: () => null, marks: async () => [], tidy: nothing, release: nothing, close: nothing, models: async (agent: string) => [`${agent}-1`] };
-  const logs: string[] = [];
+  const logs: Array<string | null> = [];
   /** Each connection it has opened: what it said there, why it was closed, and what the server says there. */
   const lines: Array<{ sent: FromRunner[]; closed: string[]; say(frame: object | string): Promise<void>; cut(why: string): void }> = [];
   let away: string | null = null;
@@ -23,7 +23,7 @@ async function alone(more: Partial<RunnerOptions> = {}) {
     records: new RunnerRecords(openDb(":memory:")),
     launcher: { ...launcher, ...more.launcher } as unknown as Launcher,
     places: 2,
-    log: (line) => logs.push(line),
+    connection: (why) => logs.push(why),
     dial: async () => {
       if (away) throw new Error(away);
       const sent: FromRunner[] = [];
@@ -61,7 +61,7 @@ describe("the connection of a runner", () => {
     await pass(3_600_000);
     expect(lines).toHaveLength(1);
     // Once for each reason, however often it is tried.
-    expect(logs).toEqual(["no connection to the server: the line was cut", "no connection to the server: connect ECONNREFUSED"]);
+    expect(logs).toEqual(["the line was cut", "connect ECONNREFUSED"]);
     leave(null);
     await pass(30_000);
     expect(lines).toHaveLength(2);
@@ -70,7 +70,7 @@ describe("the connection of a runner", () => {
     line().cut("the line was cut");
     await pass(250);
     expect(lines).toHaveLength(3);
-    expect(logs).toHaveLength(3);
+    expect(logs.slice(2)).toEqual([null, "the line was cut"]);
   });
 
   it("is closed with the words of the server when that refuses the runner, which asks again later", async () => {
@@ -85,7 +85,7 @@ describe("the connection of a runner", () => {
       await pass(1);
       expect(lines).toHaveLength(before + 1);
     }
-    expect(logs).toEqual(["no connection to the server: there are two of it"]);
+    expect(logs).toEqual(["there are two of it"]);
   });
 
   it("signs what the server asks it to", async () => {
@@ -238,9 +238,9 @@ describe("a connection over the network", () => {
 
 describe("the address of a server", () => {
   it("leads to the door for runners, and has to be encrypted unless it is on the same machine", () => {
-    expect(doorOf("https://tjorch.example.com")).toEqual({ address: "wss://tjorch.example.com/api/v1/runner", host: "tjorch.example.com" });
-    expect(doorOf("https://tjorch.example.com:8443/tasks?x=1")).toEqual({ address: "wss://tjorch.example.com:8443/api/v1/runner", host: "tjorch.example.com:8443" });
-    for (const host of ["127.0.0.1:7420", "localhost:7420", "[::1]:7420"]) expect(doorOf(`http://${host}/`)).toEqual({ address: `ws://${host}/api/v1/runner`, host });
+    expect(doorOf("https://tjorch.example.com")).toEqual({ address: "wss://tjorch.example.com/api/v1/runner", host: "tjorch.example.com", origin: "https://tjorch.example.com" });
+    expect(doorOf("https://tjorch.example.com:8443/tasks?x=1")).toEqual({ address: "wss://tjorch.example.com:8443/api/v1/runner", host: "tjorch.example.com:8443", origin: "https://tjorch.example.com:8443" });
+    for (const host of ["127.0.0.1:7420", "localhost:7420", "[::1]:7420"]) expect(doorOf(`http://${host}/`)).toEqual({ address: `ws://${host}/api/v1/runner`, host, origin: `http://${host}` });
     for (const far of ["http://tjorch.example.com", "http://127.0.0.1.example.com", "http://192.168.0.7:7420"]) expect(() => doorOf(far)).toThrow(/would not be encrypted/);
     for (const none of ["tjorch.example.com", "ftp://tjorch.example.com", ""]) expect(() => doorOf(none)).toThrow(/is no address of a server/);
   });

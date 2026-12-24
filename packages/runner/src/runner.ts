@@ -87,6 +87,8 @@ export interface RunnerOptions {
   dial(): Promise<End<FromRunner>>;
   /** Proves to a server on another machine that this is the runner it was paired with. */
   sign?(nonce: string): string;
+  /** Hears when the server has let this runner in, which is null, and why there is no connection, once for each reason. */
+  connection?(why: string | null): void;
   launcher: Launcher;
   /** So many agents may run at a time. */
   places: number;
@@ -255,7 +257,7 @@ export class Runner {
         why = text(err);
       }
       // Once for each reason: this may go on for days.
-      if (!this.closed && why !== said) this.options.log?.(`no connection to the server: ${(said = why)}`);
+      if (!this.closed && why !== said) this.options.connection?.((said = why));
       if (!this.closed) await this.rest(wait);
     }
   }
@@ -325,6 +327,7 @@ export class Runner {
     link.first = new Set(link.pending.keys());
     link.welcomed = true;
     this.desk.connected(true);
+    this.options.connection?.(null);
     for (const { name, rev } of found) {
       if (rev !== null) continue;
       link.first.add(`run ${name}`);

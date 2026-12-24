@@ -2,7 +2,7 @@ import { describeActor } from "@tjorch/core";
 import { childTask } from "./agent.js";
 
 import { AGENT_ONLY, CHILDREN_OPTIONS, client, endWithChildren, inTurn, needCount, needId, needText, openFile, out, readOptions, standing, UsageError } from "./context.js";
-import { PLACE_NAMES, PLACE_OPTIONS, readPlace } from "./place.js";
+import { PLACE_NAMES, PLACE_OPTIONS, readPlace, writesHere } from "./place.js";
 import { describeLock, describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
 
 export async function taskCommand(command: string, args: string[]): Promise<number> {
@@ -62,7 +62,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
         goal: needText(first, "a goal"),
         agent: values.agent,
         model: values.model,
-        writes: [{ directory: process.cwd() }],
+        writes: writesHere(),
         ...readPlace(values),
         title: values.title,
         project: values.project,

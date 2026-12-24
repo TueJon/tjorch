@@ -1,6 +1,6 @@
 import type { Automation, AutomationDetail, AutomationRun } from "@tjorch/client";
 import { client, serverUrl, inTurn, needCount, needId, needText, out, readOptions, UsageError } from "./context.js";
-import { PLACE_NAMES, PLACE_OPTIONS, readPlace } from "./place.js";
+import { PLACE_NAMES, PLACE_OPTIONS, readPlace, writesHere } from "./place.js";
 import { describeWrites } from "./print.js";
 
 const describeRun = (r: AutomationRun) =>
@@ -73,7 +73,7 @@ export async function automationCommand(command: string, args: string[]): Promis
         ...fields,
         goal: needText(positionals[0], "a goal"),
 
-        writes: fields.writes ?? [{ directory: process.cwd() }],
+        writes: fields.writes ?? writesHere(),
       });
       out(`automation ${made.automation.id} created: ${made.automation.title} (${describeTrigger(made.automation)})`);
       showWebhook(made);

@@ -1,6 +1,6 @@
 export * from "./types.js";
 export { checkText, cut, TEXT_LIMITS } from "./texts.js";
-export { MIGRATIONS, openDb, whyUnreadable } from "./db.js";
+export { MIGRATIONS, openDb, whyUnreadable, type DatabaseKind } from "./db.js";
 export { copyDbFile, packDbAside, packDbNow } from "./backup.js";
 export { Store } from "./store.js";
 export type { Row } from "./rows.js";
@@ -21,7 +21,7 @@ export { describeCheck, describeWait, waitKey, checkKey, canonical } from "./wai
 export { Automations, MAX_EVENT } from "./automations.js";
 export { Terminals, type TerminalRun } from "./terminals.js";
 export { BUILD, VERSION } from "./build.js";
-export { isSigned, newKey, signed, type Greeted, type Key } from "./keys.js";
+export { hashedCode, isSigned, newKey, signed, type Greeted, type Key } from "./keys.js";
 export { Pairing } from "./pairing.js";
 export { fits, ORDERS, QUESTIONS, toRunner } from "./frames.js";
 export * from "./protocol.js";

@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { TjorchClient, type NewAttachment, type Reference } from "@tjorch/client";
+import { serverOf } from "@tjorch/runner";
 import { dataDir } from "./config.js";
 
 export const AGENT_ONLY = "inside a turn you can save checkpoints (tjorch turn checkpoint), create child tasks (tjorch task new) and end the turn (tjorch turn …)";
@@ -15,7 +16,10 @@ export class UsageError extends Error {}
 export function serverUrl(): string {
   if (process.env.TJORCH_URL) return process.env.TJORCH_URL;
   const file = join(dataDir(), "url");
-  if (!existsSync(file)) throw new UsageError("tjorch is not running. Start it with: tjorch serve");
+  if (!existsSync(file)) {
+    const server = serverOf(dataDir());
+    throw new UsageError(server ? `this machine works for ${server}; that is where such commands are given` : "tjorch is not running. Start it with: tjorch serve");
+  }
   return readFileSync(file, "utf8").trim();
 }
 
@@ -52,6 +56,16 @@ export async function askSecrets(questions: string[]): Promise<string[]> {
   }
   lines.close();
   return answers;
+}
+
+/** Asks somebody at a terminal. Only a yes is one. */
+export function agreed(question: string): Promise<boolean> {
+  const lines = createInterface({ input: process.stdin, output: process.stderr });
+  lines.on("SIGINT", () => (lines.close(), process.stderr.write("\n"), process.exit(130)));
+  return new Promise((resolve) => {
+    lines.once("close", () => resolve(false));
+    lines.question(`${question} [y/N] `, (answer) => (resolve(/^y(es)?$/i.test(answer.trim())), lines.close()));
+  });
 }
 
 type Options = NonNullable<ParseArgsConfig["options"]>;

@@ -1,0 +1,164 @@
+// A machine with the agents and a server on another one, as somebody sets them up: two data directories, two processes, and what is typed at each.
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const bin = join(import.meta.dirname, "../bin/tjorch");
+const running: ChildProcess[] = [];
+const ended = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
+async function stop(child: ChildProcess) {
+  if (ended(child)) return;
+  child.kill("SIGTERM");
+  await new Promise((resolve) => child.once("exit", resolve));
+}
+afterEach(async () => void (await Promise.all(running.splice(0).map(stop))));
+
+const AGENT = `#!/bin/sh
+brief=$(cat)
+case "$brief" in
+  *"WHERE"*) echo "$(pwd) for $TJORCH_URL" > said; tjorch turn done "worked on over there" ;;
+  *"PAIR"*) tjorch runner pair http://127.0.0.1:1 AAAA-BBBB > said 2>&1; tjorch runner >> said 2>&1; tjorch turn done "tried" ;;
+esac
+`;
+
+/** One machine: its data directory, and what is typed there. */
+function machine(config?: string) {
+  const home = mkdtempSync(join(tmpdir(), "tjorch-machine-"));
+  if (config !== undefined) writeFileSync(join(home, "config.toml"), config);
+  const env = { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "", TJORCH_TURN: "", TJORCH_TOKEN: "", AGENTDOCK_REGISTRY: join(home, "docks.json"), NO_COLOR: "1" };
+  const tjorch = (...args: string[]) => new Promise<{ code: number; text: string }>((resolve) => void execFile(bin, args, { env, cwd: home }, (err, stdout, stderr) => resolve({ code: err ? Number(err.code) : 0, text: stdout + stderr })).stdin!.end());
+  /** Starts something that goes on until it is stopped, and waits until it has said `text`. */
+  const start = async (text: string, ...args: string[]) => {
+    const child = spawn(bin, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    running.push(child);
+    let log = "";
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk: Buffer) => (log += chunk));
+    await vi.waitFor(() => {
+      if (!log.includes(text) && !ended(child)) throw new Error(`"${text}" has not been said: ${log}`);
+    }, 20_000);
+    if (ended(child)) throw new Error(log);
+    return { log: () => log, stop: () => stop(child) };
+  };
+  /** What an agent has left in the first dock of this machine. */
+  const said = () => readFileSync(join(home, "dock/said"), "utf8");
+  return { home, tjorch, start, said };
+}
+
+function withAgent() {
+  const file = join(mkdtempSync(join(tmpdir(), "tjorch-machine-agent-")), "agent");
+  writeFileSync(file, AGENT);
+  chmodSync(file, 0o755);
+  return machine(`[agents.fake]\ncommand = "${file}"\n`);
+}
+
+/** A server on which no agents work. */
+async function host() {
+  const server = machine('runner = false\nport = 0\nperson = "jo"\nholdSeconds = 0\n');
+  const { log } = await server.start("web UI", "serve");
+  const url = readFileSync(join(server.home, "url"), "utf8").trim();
+  /** The command an invitation prints, without `tjorch`. */
+  const invite = async (...args: string[]) => (await server.tjorch("runner", "invite", ...args)).text.split("\n")[0]!.split(" ").slice(1);
+  return { ...server, url, invite, log };
+}
+
+describe("a server and the machine with the agents apart", () => {
+  it("are set up with the command that the server prints, and then a task is worked on over there", async () => {
+    const server = await host();
+    const laptop = withAgent();
+    expect(server.log()).toContain("agents: on other machines (`tjorch runner list`)");
+    expect(await server.tjorch("runner", "list")).toEqual({ code: 0, text: "there is no machine with agents yet; `tjorch runner invite` lets one in\n" });
+    expect(await server.tjorch("task", "new", "WHERE")).toEqual({ code: 1, text: expect.stringContaining("there is no machine with agents yet") });
+    expect(await laptop.tjorch("runner")).toEqual({ code: 1, text: expect.stringContaining("no server has let this machine in yet") });
+
+    const pair = await server.invite("--name", "laptop");
+    expect(pair).toEqual(["runner", "pair", server.url, expect.stringMatching(/^([A-Z2-9]{4}-){4}[A-Z2-9]{4}$/)]);
+    expect(await laptop.tjorch(...pair, "--yes")).toEqual({ code: 0, text: `paired with ${server.url} as "laptop"\nnext, on this machine: tjorch runner\n` });
+    expect((await server.tjorch("runner", "list")).text).toBe("laptop: has not connected so far\n");
+
+    const runner = await laptop.start("connected to", "runner");
+    expect(runner.log()).toContain(`this machine works for ${server.url}\n  data: ${laptop.home}\n  agents: fake\n`);
+    expect((await server.tjorch("runner", "list")).text).toBe("laptop: connected\n");
+    expect(await server.tjorch("task", "new", "WHERE", "--writes", ".")).toEqual({ code: 1, text: expect.stringContaining("the agents work on another machine; name the directory over there with its whole path") });
+    expect(await server.tjorch("task", "new", "WHERE")).toMatchObject({ code: 0 });
+    await vi.waitFor(async () => expect((await server.tjorch("task", "show", "1")).text).toContain("worked on over there"), 20_000);
+    expect(laptop.said()).toBe(`${join(laptop.home, "dock")} for ${server.url}\n`);
+    expect(existsSync(join(server.home, "dock"))).toBe(false);
+
+    // What belongs to the server is asked there, and what belongs to this machine here.
+    expect(await laptop.tjorch("task", "list")).toEqual({ code: 1, text: expect.stringContaining(`this machine works for ${server.url}; that is where such commands are given`) });
+    expect(await laptop.tjorch("check")).toEqual({ code: 0, text: "nothing is wrong\n" });
+    expect(await laptop.tjorch("serve")).toEqual({ code: 1, text: expect.stringContaining("is the data directory of a runner, which works for") });
+    expect(await server.tjorch("runner")).toEqual({ code: 1, text: expect.stringContaining("is the data directory of a server") });
+    expect(await laptop.tjorch(...(await server.invite()), "--yes")).toEqual({ code: 1, text: expect.stringMatching(/runs|running/) });
+
+    await runner.stop();
+    expect(runner.log()).toContain("stopping running turns…");
+    expect(runner.log()).not.toContain("no connection");
+    expect((await server.tjorch("runner", "list")).text).toMatch(/^laptop: not connected; let in last at /);
+    await (await laptop.start("connected to", "runner")).stop();
+  }, 60_000);
+
+  it("are never brought together by an agent", async () => {
+    const server = await host();
+    const laptop = withAgent();
+    await laptop.tjorch(...(await server.invite()), "--yes");
+    await laptop.start("connected to", "runner");
+    await server.tjorch("task", "new", "PAIR");
+    await vi.waitFor(async () => expect((await server.tjorch("task", "show", "1")).text).toContain("tried"), 20_000);
+    expect(laptop.said()).toBe('tjorch: "tjorch runner pair" is for a person, not for use inside a turn\ntjorch: "tjorch runner" is for a person, not for use inside a turn\n');
+  }, 60_000);
+});
+
+describe("tjorch runner pair", () => {
+  it("asks nobody without a terminal, but says which decision is missing, and has changed nothing then", async () => {
+    const server = await host();
+    const laptop = withAgent();
+    const pair = await server.invite();
+    const { code, text } = await laptop.tjorch(...pair);
+    expect(code).toBe(2);
+    expect(text).toMatch(/^http:\S+ is run by jo\. It could start fake \(as \S+\) here, in a dock that is made for it, and have done with them what their user may do on this machine\. Let this server start agents here\?\n--yes says yes; without a terminal nobody is asked\n$/);
+    const told = await laptop.tjorch(...pair, "--json");
+    expect(told.code).toBe(2);
+    expect(JSON.parse(told.text)).toEqual({ ok: false, layout: "runner", done: [], missing: [{ flag: "--yes", values: [], question: expect.stringContaining("is run by jo") }], problems: [], next: [] });
+    expect(existsSync(join(laptop.home, "runner.db"))).toBe(false);
+    expect((await server.tjorch("runner", "list")).text).toContain("there is no machine with agents yet");
+  }, 30_000);
+
+  it("can be repeated, and says only what it has changed", async () => {
+    const server = await host();
+    const laptop = machine();
+    const pair = [...(await server.invite()), "--yes", "--json"];
+    const file = join(laptop.home, "config.toml");
+    const first = await laptop.tjorch(...pair);
+    const next = [{ on: "this machine", run: "tjorch runner" }];
+    expect(JSON.parse(first.text)).toEqual({ ok: true, layout: "runner", done: [expect.stringMatching(/^paired with http/), `wrote ${file}, which says what may run here`], missing: [], problems: expect.any(Array), next });
+    expect(first.code).toBe(0);
+    expect(readFileSync(file, "utf8")).toContain("[agents.");
+    const again = await laptop.tjorch(...pair);
+    expect(again.code).toBe(0);
+    expect(JSON.parse(again.text)).toEqual({ ok: true, layout: "runner", done: [], missing: [], problems: [], next });
+  }, 30_000);
+
+  it("says what is in the way", async () => {
+    const server = await host();
+    const laptop = withAgent();
+    const pair = await server.invite();
+    const said = async (...args: string[]) => {
+      const { code, text } = await laptop.tjorch("runner", "pair", ...args, "--yes");
+      expect(code).toBe(1);
+      return text;
+    };
+    expect(await said(server.url, "AAAA-BBBB")).toMatch(/^the server: this code is wrong, has been used, or is older than ten minutes/);
+    expect(await said("http://tjorch.example.com", "AAAA-BBBB")).toMatch(/^this machine: the connection to tjorch\.example\.com would not be encrypted/);
+    expect(await said("http://127.0.0.1:1", "AAAA-BBBB")).toMatch(/^the server: /);
+    expect(await said(server.url)).toContain("needs the address of the server and a code");
+    expect((await server.tjorch(...pair, "--yes")).text).toMatch(/^this machine: \S+ is the data directory of a server/);
+    writeFileSync(join(laptop.home, "config.toml"), "port = 1\n");
+    expect(await said(server.url, pair[3]!)).toMatch(/^this machine: config\.toml: the server of this machine is somewhere else/);
+    expect(existsSync(join(laptop.home, "runner.db"))).toBe(false);
+    writeFileSync(join(laptop.home, "config.toml"), 'dock = "gone"\n[agents.fake]\ncommand = "sh"\n');
+    expect(await said(server.url, pair[3]!)).toMatch(/^the first dock: there is no dock "gone" on this machine/);
+  }, 30_000);
+});

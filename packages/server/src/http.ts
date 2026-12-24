@@ -90,7 +90,7 @@ export class Router {
       const { identity = null, login = null } = caller ?? {};
       if (!identity && !route.webhook && !route.anybody) throw new CommandError("unauthorized", "the server does not know who you are; present the operator token or log in");
       if (route.operator && !identity?.operator) throw new CommandError("forbidden", "only an operator can do this");
-      if (identity?.kind === "person") this.engine.spaces.own(identity.id); // everybody has a space of their own from the first login
+      if (identity?.kind === "person") this.engine.spaces.welcome(identity.id);
       if (route.body === FILE) file = await this.receive(req, url);
       const text = write && !file ? (await readBody(req, route.maxBody)).toString("utf8") : "";
       // Whoever sends slowly may have been signed out or removed in between, or while the machine was asked.

@@ -87,9 +87,10 @@ a person: the next agent is told that the turn before was cut off, and looks at 
 that did not end cleanly does not take effect; the next brief names it. Why a turn failed is told in one sentence, also where the CLI wraps it in
 JSON; what it printed is kept beside it (`raw`) and shown on request.
 
-**The server decides, the runner runs.** The runner is the part that starts agents. It runs in the server's process, and
-the two talk only by messages, so that it can stand on another machine later ([docs/design/runner.md](docs/design/runner.md)
-has the protocol, and what follows from each thing that can go wrong). The server opens the turn, gives it a random name and
+**The server decides, the runner runs.** The runner is the part that starts agents. It runs in the server's process, or by
+itself on another machine (`tjorch runner`), from where it opens one WebSocket to the server. The two talk only by messages and
+the code is the same either way ([docs/design/runner.md](docs/design/runner.md) has the protocol, and what follows from each
+thing that can go wrong). The server opens the turn, gives it a random name and
 sends the order, once. The runner writes down that it has the order, then that it begins, and only then starts the
 agent; a name it has written down it never starts again. It keeps the latest state of every run, of every account and of
 its machine under a running number, and sends what the server has not acknowledged. The end of a turn is on its disk before it is

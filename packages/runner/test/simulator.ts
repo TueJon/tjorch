@@ -483,6 +483,7 @@ export class World {
     const records = new RunnerRecords(db);
     life.runner = new Runner({
       id: machine.id, records, get places() { return machine.places; }, launcher: { ...this.keeper(machine, life, records), ...this.launcher(machine, life) },
+      connection: (why) => life.dead || why === null || this.note(`  ${machine.name}: no connection: ${why}`),
       log: (m) => life.dead || this.note(`  ${machine.name}: ${m}`),
       dial: async () => {
         if (life.dead) return never();
