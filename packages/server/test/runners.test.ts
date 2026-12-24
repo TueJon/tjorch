@@ -2,6 +2,7 @@
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TjorchClient } from "@tjorch/client";
 import { newKey, PROTOCOL, signed, type End, type FromRunner, type ToRunner } from "@tjorch/core";
@@ -65,6 +66,22 @@ describe("a runner on another machine", () => {
     expect(await operator.declareRunnerLost("laptop")).toEqual({ tasks: [] });
   });
 
+  it("does not keep the server from ending, whether it has said who it is or not", async () => {
+    const { url, dataDir, operator, nobody } = await start();
+    await nobody.pairRunner((await operator.inviteRunner({})).code, machine);
+    const line = await connect(url);
+    const silent = await connectTo(doorOf(url).address);
+    const cut = new Promise((closed) => silent.open({ message: () => {}, closed }));
+    const begun = Date.now();
+    await server!.close();
+    server = undefined;
+    expect(Date.now() - begun).toBeLessThan(5000);
+    expect([await line.gone(), await cut]).toEqual(Array(2).fill("the server is being stopped"));
+    const db = new DatabaseSync(join(dataDir, "tjorch.db"));
+    expect(Date.parse(db.prepare("select seen_at from runners where id = 'far'").get()!.seen_at as string)).toBeGreaterThanOrEqual(begun);
+    db.close();
+  });
+
   it("is a matter of operators, and of nobody without a code", async () => {
     const { operator, nobody } = await start();
     for (const refused of [nobody.runners(), nobody.inviteRunner({}), nobody.revokeRunner("here"), nobody.declareRunnerLost("here")]) await expect(refused).rejects.toMatchObject({ status: 401 });
@@ -119,7 +136,7 @@ describe("a server without a runner of its own", () => {
     identity.ask();
     identity.letIn({ server: "https://tjorch.example.com", id: "one", code: "AAAA" });
     close();
-    await expect(start({ dataDir })).rejects.toThrow(`${dataDir} is the data directory of a runner, which works for https://tjorch.example.com; a server needs one of its own, named by TJORCH_HOME`);
+    await expect(start({ dataDir })).rejects.toThrow(`the agents of this machine work for https://tjorch.example.com, and ${dataDir} belongs to that`);
     expect(existsSync(join(dataDir, "tjorch.db"))).toBe(false);
   });
 });

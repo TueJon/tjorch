@@ -10,7 +10,7 @@ const GUIDE = join(import.meta.dirname, "../../../docs/setup.md");
 /** The address in the guide. */
 const ADDRESS = "https://tjorch.example.com";
 /** The codes in the guide, in the order in which servers make them. */
-const CODES = ["7Q4M-K9TD-2XWB-HN5R-C3VE", "N8ZE-4RWJ-V6CB-Y3TA-K7PM", "D3HX-9PFM-5KQE-R2VN-8GWT"];
+const CODES = ["7Q4M-K9TD-2XWB-HN5R-C3VE", "N8ZE-4RWJ-V6CB-Y3TA-K7PM", "D3HX-9PFM-5KQE-R2VN-8GWT", "W6TC-3KVX-Q9BE-7NMA-H2RY"];
 
 const freePort = () =>
   new Promise<number>((resolve) => {
@@ -50,7 +50,8 @@ function machines(codes: string[]) {
   return async (name: string, command: string, expected: string): Promise<string> => {
     const { port, env, home } = await at(name);
     const server = made.has("host") ? `http://localhost:${(await at("host")).port}` : `http://localhost:${port}`;
-    const typed = CODES.reduce((text, code, i) => text.replace(code, codes[i] ?? code), command.replaceAll(ADDRESS, server));
+    const [, file, to] = /^scp (\S+) (\w+):$/.exec(command) ?? [];
+    const typed = to ? `cp ${file} ${(await at(to)).home}` : CODES.reduce((text, code, i) => text.replace(code, codes[i] ?? code), command.replaceAll(ADDRESS, server));
     const answer = /\[y\/N\] (\w+)$/m.exec(expected)?.[1];
     const goesOn = command === "tjorch serve";
 
@@ -69,6 +70,7 @@ function machines(codes: string[]) {
 
     if (answer) text = text.replace("[y/N] ", `$&${answer}\n`);
     for (const [code] of text.matchAll(/\b(?:[A-Z2-9]{4}-){4}[A-Z2-9]{4}\b/g)) if (!codes.includes(code)) codes.push(code);
+    expect(codes.length).toBeLessThanOrEqual(CODES.length);
     codes.forEach((code, i) => (text = text.replaceAll(code, CODES[i]!)));
     return text
       .replaceAll(home, "/home/jo")

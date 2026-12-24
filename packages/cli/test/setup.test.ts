@@ -72,7 +72,10 @@ describe("tjorch setup", () => {
     expect(await report("setup", "--url", "https://one.example.com/")).toMatchObject({ code: 0, layout: "server", done: [] });
     expect(await report("setup", "--url", "https://two.example.com")).toMatchObject({ code: 0, done: [`added https://two.example.com to publicUrls in ${dir}/config.toml`] });
     expect(config()).toBe(written.replace('com"]', 'com", "https://two.example.com"]'));
-    expect(await report("setup", "--agents", "here")).toMatchObject({ code: 1, ok: false, layout: "server", problems: [{ text: "`runner` says that agents only work on others. It is yours, and stays as it is" }] });
+    expect(await report("setup", "--agents", "here")).toMatchObject({ code: 0, layout: "single", done: [`let agents work on this machine too in ${dir}/config.toml`] });
+    expect(config()).toContain('publicUrls = ["https://one.example.com", "https://two.example.com"] # the proxy\n');
+    expect(parse(config())).toMatchObject({ port: 0, texts: { taskTitle: 80 }, agents: { claude: {}, codex: {} } });
+    expect(await report("setup", "--agents", "elsewhere")).toMatchObject({ code: 1, ok: false, layout: "single", problems: [{ text: "it says that agents work on this machine; `tjorch server export` moves the server away from them. It is yours, and stays as it is" }] });
     const several = 'port = 0\nagents = {}\npublicUrls = [\n  "https://one.example.com",\n]\n';
     configure(several);
     expect(await report("setup", "--url", "https://two.example.com")).toMatchObject({ code: 1, problems: [{ text: '"https://two.example.com" is missing in `publicUrls`. It is yours, and stays as it is' }] });

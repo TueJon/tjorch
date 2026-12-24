@@ -92,7 +92,7 @@ describe("a server and the machine with the agents apart", () => {
     // What belongs to the server is asked there, and what belongs to this machine here.
     expect(await laptop.tjorch("task", "list")).toEqual({ code: 1, text: expect.stringContaining(`this machine works for ${server.url}; to give commands from here as well, log in: tjorch login ${server.url}`) });
     expect(await laptop.tjorch("check")).toEqual({ code: 0, text: "nothing is wrong\n" });
-    expect(await laptop.tjorch("serve")).toEqual({ code: 1, text: expect.stringContaining("is the data directory of a runner, which works for") });
+    expect(await laptop.tjorch("serve")).toEqual({ code: 1, text: expect.stringContaining("the agents of this machine work for http") });
     expect(await server.tjorch("runner")).toEqual({ code: 1, text: expect.stringContaining("is the data directory of a server") });
     expect(await laptop.tjorch(...(await server.invite()), "--yes")).toEqual({ code: 1, text: expect.stringMatching(/runs|running/) });
 

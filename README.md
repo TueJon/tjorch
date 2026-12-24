@@ -58,8 +58,8 @@ into its `AGENTS.md` what every agent should know. If you have several, it asks 
 `tjorch stop`, or Ctrl-C, ends the server; the next start goes on where it was.
 
 That is everything on one machine. [docs/setup.md](docs/setup.md) shows step by step how to make it a service that starts with the
-machine, and how to have the server on a host and the agents on your laptop or on several machines. For updates, copies and limits see
-[docs/operation.md](docs/operation.md).
+machine, how to have the server on a host and the agents on your laptop or on several machines, and how to change that later.
+For updates, copies and limits see [docs/operation.md](docs/operation.md).
 
 ### Without an agent
 

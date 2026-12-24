@@ -1,12 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { doorOf, serverOf } from "@tjorch/runner";
-import { checkSetup } from "@tjorch/server";
+import { checkSetup, whyNoServer } from "@tjorch/server";
 import { dataDir, newConfig, readConfigFile, readConfigText, withAddress, type Config } from "./config.js";
 import { agreed, readOptions, UsageError } from "./context.js";
 import { isRunning, serverIn } from "./health.js";
 import { AGENTS_MACHINE, HERE, problemOf, reporting, reportOn, type Report } from "./report.js";
 import { installService, restartOf } from "./service.js";
+import { withAgents } from "./split.js";
 
 interface Wishes {
   url?: string;
@@ -24,10 +25,10 @@ export function setupCommand(args: string[]): Promise<number> {
 
 async function setUp(report: Report, { url, agents, "agents-user": user, service, json }: Wishes): Promise<void> {
   const dir = dataDir();
-  const elsewhere = serverOf(dir);
-  if (elsewhere) {
-    report.layout = "runner";
-    throw new UsageError(`the agents of this machine work for ${elsewhere}, and ${dir} belongs to that; a server beside it needs a directory of its own, named by TJORCH_HOME`);
+  const whyNot = whyNoServer(dir);
+  if (whyNot) {
+    if (serverOf(dir)) report.layout = "runner";
+    throw new UsageError(whyNot);
   }
   if (agents !== undefined && agents !== "here" && agents !== "elsewhere") throw new UsageError("--agents is `here` or `elsewhere`");
   if (user && agents === "elsewhere") throw new UsageError("--agents-user is for agents on this machine; where they work, `user` in the config.toml over there says it");
@@ -35,7 +36,8 @@ async function setUp(report: Report, { url, agents, "agents-user": user, service
 
   const file = join(dir, "config.toml");
   const before = existsSync(file) ? readFileSync(file, "utf8") : null;
-  const text = before === null ? await decided(report, { agents, address, user, json }) : adapted(report, readConfigFile(file), { file, before, agents, address, user });
+  const changes: string[] = [];
+  const text = before === null ? await decided(report, { agents, address, user, json }) : adapted(report, changes, { file, before, agents, address, user });
   if (text === null) return;
 
   const config = readConfigText(text);
@@ -48,7 +50,7 @@ async function setUp(report: Report, { url, agents, "agents-user": user, service
   if (text !== before) {
     mkdirSync(dir, { recursive: true });
     writeFileSync(file, text);
-    report.done.push(before === null ? `wrote ${file}` : `added ${address} to publicUrls in ${file}`);
+    report.done.push(before === null ? `wrote ${file}` : `${changes.join(" and ")} in ${file}`);
   }
 
   const unread = text !== before && isRunning(dir);
@@ -67,18 +69,25 @@ async function decided(report: Report, { agents, address, user, json }: { agents
   return newConfig({ agents: agents ?? (user || (await agreed(question)) ? "here" : "elsewhere"), url: address, user });
 }
 
-/** A `config.toml` that is there, with what was asked for. Whatever of that would change more than a line of it is refused. */
-function adapted(report: Report, config: Config, { file, before, agents, address, user }: { file: string; before: string; agents?: string; address?: string; user?: string }): string | null {
+/** A `config.toml` that is there, with what was asked for. Whatever of that would change or remove what somebody has written is refused. */
+function adapted(report: Report, changes: string[], { file, before, agents, address, user }: { file: string; before: string; agents?: string; address?: string; user?: string }): string | null {
+  let [text, config] = [before, readConfigFile(file)];
+  if (agents === "here" && !config.runner) {
+    text = withAgents(before, user);
+    config = readConfigText(text);
+    changes.push("let agents work on this machine too");
+  }
   report.layout = config.runner ? "single" : "server";
   const refused: string[] = [];
-  if (agents && (agents === "here") !== config.runner) refused.push(`\`runner\` says that agents ${config.runner ? "" : "only "}work on ${config.runner ? "this machine" : "others"}`);
+  if (agents === "elsewhere" && config.runner) refused.push("it says that agents work on this machine; `tjorch server export` moves the server away from them");
   const others = user ? Object.keys(config.agents).filter((name) => config.agents[name]!.user !== user) : [];
   if (user && !config.runner) refused.push("there are no agents on this machine that could run as somebody else");
   else if (others.length) refused.push(`\`user = "${user}"\` is missing in ${others.map((name) => `[agents.${name}]`).join(" and ")}`);
   const known = !address || config.publicUrls.some((there) => new URL(there).origin === address);
-  const text = known ? before : withAddress(before, address);
-  if (text === null) refused.push(`"${address}" is missing in \`publicUrls\``);
-  if (!refused.length) return text;
+  const reached = known ? text : withAddress(text, address);
+  if (reached === null) refused.push(`"${address}" is missing in \`publicUrls\``);
+  else if (!known) changes.push(`added ${address} to publicUrls`);
+  if (!refused.length) return reached;
   report.problems.push(...refused.map((what) => ({ about: file, text: `${what}. It is yours, and stays as it is` })));
   return null;
 }
@@ -87,7 +96,7 @@ function adapted(report: Report, config: Config, { file, before, agents, address
 async function sayWhatIsLeft(dir: string, config: Config, { next }: Report): Promise<void> {
   const { api } = serverIn(dir)!;
   const [{ people }, { runners }, { you }] = await Promise.all([api.people(), api.runners(), api.status()]);
-  if (!config.runner && !runners.some(({ builtIn, revokedAt }) => !builtIn && !revokedAt)) {
+  if (!config.runner && !runners.some(({ pairedAt, revokedAt }) => pairedAt && !revokedAt)) {
     const { address, code, until } = await api.inviteRunner({});
     next.push({ on: AGENTS_MACHINE, run: `tjorch runner pair ${address} ${code}`, until, why: "`tjorch runner invite` prints a new code" });
   }

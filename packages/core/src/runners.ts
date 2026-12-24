@@ -88,6 +88,8 @@ const STOPPED: Stop = { exit: "stopped", why: "stopped on request" };
  */
 export class Runners {
   private readonly links = new Map<string, Link>();
+  /** Every connection that is open, also of whoever has not said yet who it is. */
+  private readonly ends = new Set<End<ToRunner>>();
   /** Those that proved who they are, and were not let in since. */
   private readonly refused = new Map<string, TurnedAway>();
   private readonly listeners: Array<() => void> = [];
@@ -257,10 +259,8 @@ export class Runners {
 
   /** The server ends, and its connections before the database: when a runner was last heard of has to be stored. */
   close(): void {
-    for (const link of [...this.links.values()]) {
-      link.end.close("the server is being stopped");
-      this.drop(link);
-    }
+    for (const end of this.ends) end.close("the server is being stopped");
+    for (const link of [...this.links.values()]) this.drop(link);
   }
 
   /** Ends the connection of a runner that was revoked. */
@@ -318,6 +318,7 @@ export class Runners {
       }
       busy = false;
     };
+    this.ends.add(end);
     end.open({
       message: (text) => {
         if (!open) return;
@@ -333,6 +334,7 @@ export class Runners {
       },
       closed: () => {
         open = false;
+        this.ends.delete(end);
         clearTimeout(late);
         if (link) this.drop(link);
       },

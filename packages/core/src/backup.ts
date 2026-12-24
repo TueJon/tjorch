@@ -7,19 +7,22 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createGunzip, createGzip } from "node:zlib";
 
+/** A server that starts with a copy says so once. */
+const markCopied = (copy: DatabaseSync): void => void copy.prepare("insert or replace into meta (key, value) values ('copied_at', ?)").run(new Date().toISOString());
+
 /**
  * Writes a copy of a database to `target`, replacing what is there: as the database is at one moment, however
  * much others write to it meanwhile, all or nothing, checked, and readable for its owner only. A big one takes seconds,
- * in which this thread does nothing else.
+ * in which this thread does nothing else. `finish` changes the copy before it is checked.
  */
-export function copyDbFile(path: string, target: string): void {
+export function copyDbFile(path: string, target: string, finish: (copy: DatabaseSync) => void = markCopied): void {
   if (!existsSync(path)) throw new Error(`there is no database ${path}`);
   const part = `${target}.part`;
   rmSync(part, { force: true });
   closeSync(openSync(part, "wx", 0o600)); // SQLite would create it by the umask; into an empty file it writes as well
   try {
     using(path, true, (db) => db.prepare("vacuum into ?").run(part));
-    using(part, false, (copy) => copy.prepare("insert or replace into meta (key, value) values ('copied_at', ?)").run(new Date().toISOString()));
+    using(part, false, finish);
     const [wrong] = using(part, true, (copy) => copy.prepare("pragma quick_check(1)").all()).map((row) => Object.values(row)[0]).filter((said) => said !== "ok");
     if (wrong) throw new Error(`the copy is damaged: ${String(wrong)}`);
     const file = openSync(part, "r+");

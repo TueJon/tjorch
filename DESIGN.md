@@ -103,6 +103,10 @@ server at every connection. What may run on a machine is written in its own sett
 them. That limits which programs run there, as whom and where, and no more: the server writes the briefs, so whoever has the
 server can have done what the user of those agents may do.
 
+The server can move to another machine: `tjorch server export` writes all of it into one file and sets the original aside, so that
+two never go on from the same state. The runner stays where the agents are, with its records, and is the same one for the server at
+its new place, whether it is built in or not.
+
 A space is on one machine, with its docks, agents and accounts, and stays there. A new one begins on the machine that an operator
 has chosen for that. The queue is one for all: what waits for a machine that is full or away is passed over. A machine that is
 away is normal and no fault of a task. Everything a person does counts at once, the answer says that the agent hears of it when the

@@ -11,6 +11,7 @@ import { binDir, untilStopped } from "./foreground.js";
 import { checkCommand } from "./check.js";
 import { hereCommand, pairCommand, runCommand } from "./machine.js";
 import { loginCommand, logoutCommand } from "./login.js";
+import { moveCommand } from "./move.js";
 import { OPERATE, operateCommand } from "./operate.js";
 import { OVERVIEW, overviewCommand } from "./overview.js";
 import { instructionsCommand } from "./instructions.js";
@@ -21,7 +22,7 @@ import { serviceCommand } from "./service.js";
 import { sessionCommand } from "./session.js";
 import { setupCommand } from "./setup.js";
 
-const FOR_PERSONS = ["open", "login", "logout", "setup", "check", "service", ...OPERATE];
+const FOR_PERSONS = ["open", "login", "logout", "setup", "check", "service", "server", ...OPERATE];
 
 const HELP = `tjorch — run coding agents on tasks
 
@@ -36,6 +37,12 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch stop [--when-idle <minutes>]            stop the server; with --when-idle no turn starts any more, and the running
                                                  ones get that long to end. Those that are cut off go on at the next start
   tjorch backup <file>                           a copy of the database, also while the server runs
+  tjorch server export <file> [--when-idle <minutes>] [--json]
+                                                 move the server to another machine: stop it when the running turns have ended, in
+                                                 60 minutes at the latest, and write all of it to a file. The agents stay here
+  tjorch server import <file> [--json]           on the other machine: the server of that file is here from now on. If this
+                                                 machine has agents that work for it, they become part of it
+  tjorch server export --undo                    take an export back, as long as nobody works with the server over there
   tjorch --version                               the version of this command; \`tjorch status\` says that of the running server
   tjorch open                                    print the link to the web UI
   tjorch login <address> [--name <name>]         give commands to a server from another machine, such as the one with the agents:
@@ -172,6 +179,7 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "setup") return await setupCommand(argv.slice(1));
     if (group === "check") return await checkCommand(argv.slice(1));
     if (group === "service" && command) return await serviceCommand(command, rest);
+    if (group === "server" && command) return await moveCommand(command, rest);
     if (group && OPERATE.includes(group)) return await operateCommand(group, argv.slice(1));
     if (group === "task" && command) return await taskCommand(command, rest);
     if (group === "decision" && command) return await decisionCommand(command, rest);

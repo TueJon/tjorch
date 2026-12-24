@@ -695,12 +695,18 @@ as one.
 Two operations are enough, and each works in both directions.
 
 - **The server moves** (1 to 2, 1 to 3, and back). `tjorch server export <file>` waits for the running turns, stops, and
-  writes one file: a copy of the database without the runner's tables, attachments, plugins with their data, and the
-  server's settings. What belongs to the machine stays: the runner's tables, now in `runner.db`, output, worktrees, docks
-  and logins. The old `tjorch.db` is kept under another name, and `tjorch serve` refuses the directory as *moved*: two
-  servers that both know the same tasks would both give orders. `tjorch server import <file>` puts it in place on the other
-  machine, and if there is a `runner.db`, takes its tables in. If something fails, `tjorch server export --undo` takes
-  everything back, as long as no runner has connected to the new server.
+  writes one file: a copy of the database without what the runner has written down, attachments, plugins with their data, the key
+  for push, and the server's settings. What belongs to the machine stays: the runner's records, now in `runner.db`, output,
+  worktrees, docks, logins, and the settings about agents, which are the `config.toml` of a runner from then on. Everything of the
+  server is set aside in `moved/`, and `tjorch serve` refuses the directory as *moved*: two servers that both know the same
+  tasks would both give orders. `tjorch server import <file>` puts it in place on the other machine. If the server knows the runner
+  that is there, its records and settings are taken in and it becomes the built-in one; what was in the way is set aside in
+  `before-import-<time>/`. A file that is damaged, of a newer version or not made by an export is refused before anything
+  changes, and either command, cut off by a crash, is finished by typing it again.
+
+  `tjorch server export --undo` takes everything back as long as this machine works for no other server. Whether the other one has
+  been started nobody here can know, so the command says that it has to be ended for good. Once this machine has been paired
+  with it, the new server knows more than the old one, and only its export leads back.
 - **A space moves to another runner** (1 to 3, 2 to 3 and back). `tjorch space update <id> --runner <name>`; before that,
   both runners are connected. The command first says what would not come along, and changes nothing without `--yes`: docks
   of the space the other runner does not have (then it is refused), worktrees with work that is not pushed, checkouts that
@@ -734,8 +740,9 @@ Nothing is written before it is known that the server would start with it. Other
 leave a file behind that refuses the other answer.
 
 **A `config.toml` that is there belongs to its owner.** `setup` adds an address to `publicUrls`, because that is one line,
-and comments and everything else stay as they are. Whatever would change more is refused, with the setting that says
-otherwise. If the server runs already, the command that starts it anew is in `next`: `setup` cuts off no turn.
+and comments and everything else stay as they are. In the same way `--agents here` turns the runner of a server on that had none,
+and adds the agents it finds if none are named. Whatever would change more is refused, with the setting that says otherwise.
+If the server runs already, the command that starts it anew is in `next`: `setup` cuts off no turn.
 
 **On the machine with the agents** `tjorch runner pair <url> <code>` shows the server's address, its operator, and which
 agents, docks and users it will be able to use, and asks one question: *"Let this server start agents here? [y/N]"*. If the
@@ -756,6 +763,7 @@ named.
 | `tjorch runner invite [--name <name>] [--replaces <runner>] [--json]` | | the same |
 | `tjorch runner pair <url> <code> [--name <name>] [--service] [--yes] [--json]` | the runner | the same |
 | `tjorch check [--json]` | nothing; says whether all of it works, from address and login to a runner that is connected | the same |
+| `tjorch server export <file> [--when-idle <minutes>] [--json]`, `export --undo`, `import <file>` | where the server is (section 11) | the same |
 
 `--json` prints one object and nothing else, with the same shape everywhere:
 

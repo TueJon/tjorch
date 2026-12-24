@@ -270,8 +270,72 @@ $ tjorch setup --url https://tjorch.example.com --agents elsewhere --service --j
 
 ## Changing the layout
 
-A machine can be added at any time, as in layout 4, and an address as in layout 1. `tjorch runner revoke` takes a machine away. What
-does not work so far is moving a server to another machine together with its tasks, or a space to another machine.
+A machine can be added at any time, as in layout 4, and an address as in layout 1. `tjorch runner revoke` takes a machine away.
+
+**The server moves to another machine**, with everything it knows, and the agents stay where they are, with their worktrees and
+sessions. This makes layout 2 out of layout 1:
+
+```console
+laptop$ tjorch setup --agents here --service
+wrote /home/jo/.tjorch/config.toml
+wrote /home/jo/.config/systemd/user/tjorch.service
+started it as a service, which starts with this machine from now on
+next, on this machine: loginctl enable-linger
+  without it the service ends with your last login on this machine, and starts with the next one
+next, on this machine: tjorch open
+  prints the address of the web interface, which logs you in
+laptop$ tjorch server export tjorch-moves
+the server stops
+stopped
+removed the service /home/jo/.config/systemd/user/tjorch.service
+wrote /home/jo/tjorch-moves, which is the whole server
+put what belonged to the server here into /home/jo/.tjorch/moved; delete that when it works over there, and not before
+the file opens the server to whoever reads it, with its keys and the hashes of all passwords: carry it over a way nobody else sees, and delete it when it has been imported
+next, on the machine it goes to: tjorch server import tjorch-moves
+  once tjorch and the file are there
+next, on this machine: tjorch runner pair <address> <code> --service
+  lets the agents here go on, with their worktrees and sessions; the server prints it with address and code once it runs over there
+laptop$ scp tjorch-moves host:
+host$ tjorch server import tjorch-moves
+the server is in /home/jo/.tjorch now
+next, on this machine: tjorch setup --service
+  starts it, now and with this machine, and says what is left to do; `tjorch serve` runs it until you end it
+host$ tjorch setup --url https://tjorch.example.com --service
+added https://tjorch.example.com to publicUrls in /home/jo/.tjorch/config.toml
+wrote /home/jo/.config/systemd/user/tjorch.service
+started it as a service, which starts with this machine from now on
+next, on this machine: loginctl enable-linger
+  without it the service ends with your last login on this machine, and starts with the next one
+next, on the machine with the agents: tjorch runner pair https://tjorch.example.com W6TC-3KVX-Q9BE-7NMA-H2RY
+  `tjorch runner invite` prints a new code
+  good until 2027-01-04T10:12:00.000Z
+next, on this machine: tjorch person invite jo
+  prints a link with which you set your password for https://tjorch.example.com
+laptop$ tjorch runner pair https://tjorch.example.com W6TC-3KVX-Q9BE-7NMA-H2RY --service
+https://tjorch.example.com is run by jo. It could start claude (as jo), codex (as jo) here, in the docks tjorch and in every directory their user may use, and have done with them what their user may do on this machine.
+Let this server start agents here? [y/N] y
+paired with https://tjorch.example.com as "laptop"
+wrote /home/jo/.config/systemd/user/tjorch-runner.service
+started it as a service, which starts with this machine from now on
+next, on this machine: loginctl enable-linger
+  without it the service ends with your last login on this machine, and starts with the next one
+laptop$ rm tjorch-moves
+host$ rm tjorch-moves
+```
+
+- The export waits up to an hour for the turns that are running, and starts none meanwhile (`--when-idle <minutes>`). The server is
+  not reachable from then on until it runs on the other machine; people log in there with the password they have.
+- The file has the database, attachments, plugins with what they keep, the server's settings and the key for push. Output of the
+  agents, worktrees, docks and logins stay, and so do the settings about agents, in the `config.toml` of the laptop.
+- `tjorch server export --undo` on the laptop takes everything back, until the laptop works for the server at its new place.
+  Never let both run: they would go on from the same state, each for itself.
+- When all of it works, delete `~/.tjorch/moved` on the laptop, which is the server as it was.
+
+The way back is the same: export on the host, import on the laptop, then `tjorch setup --service` there. It needs no code,
+because the server knows the laptop: its runner becomes a part of the server again. If the host is to have agents too, type
+`tjorch setup --agents here` there, which makes layout 3 with a further machine.
+
+What does not work so far is moving a space to another machine.
 
 ## What may go wrong
 
@@ -288,7 +352,10 @@ does not work so far is moving a server to another machine together with its tas
 | "this code is wrong, has been used, or is older than ten minutes …" | `tjorch runner invite` at the server prints a new one. |
 | "the connection to … would not be encrypted …" | A machine is let in only at an address with https. Without a certificate, a tunnel such as `ssh -L 4580:127.0.0.1:4580 <host>` and `http://localhost:4580` do it, too. |
 | "… and they do not understand each other; bring the older one up to date" | Both sides need the same version. Update the one with the older number and start it anew. |
-| "… is the data directory of a server; a runner by itself needs one of its own …" | This machine has a server with tasks of its own. Set `TJORCH_HOME=~/.tjorch-runner` before the command, there and in front of all others that are meant for that runner. |
+| "… is the data directory of a server. …" | This machine has a server with tasks of its own. Either that server [moves](#changing-the-layout) to the other machine, or this one gets a runner beside it: set `TJORCH_HOME=~/.tjorch-runner` before the command, there and in front of all others that are meant for that runner. |
+| "the server of … has moved to another machine. …" | `tjorch server export` has been typed here. Go on as in [changing the layout](#changing-the-layout), or take it back with `--undo`. |
+| "the agents of this machine work for …" | A server cannot start in the directory of a runner. `tjorch runner status` says which server it is; `TJORCH_HOME` names another directory for one of your own. |
+| "a server was being moved into …" | The machine was switched off in the middle of an import. Type `tjorch server import` with the same file again. |
 | "not logged in" | A person starts the agent CLI once on the machine with the agents and logs in, as the user the agent runs as. |
 | "no session can be opened in a terminal here: …" | Everything else works. For this, install `make` and a C++ compiler there, then `pnpm --recursive rebuild node-pty` in the directory of tjorch, and start the runner anew. |
 | "… here, so nothing can be made a service …" | The machine has no systemd, as in a container. Leave `--service` away and have `tjorch serve` started by whatever starts programs there. |

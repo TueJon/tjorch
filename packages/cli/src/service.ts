@@ -181,6 +181,12 @@ export function restartOf(dir: string): { run: string; why: string } {
   return installed(manager) ? { run: manager.restart, why } : { run: "tjorch stop", why: `${why}; start it again the way it was started before` };
 }
 
+/** The service of a data directory, if there is one. */
+export function serviceOf(dir: string): { restart: string } | null {
+  const manager = managerOf(dir);
+  return installed(manager) ? manager : null;
+}
+
 /** Why the service of a data directory does not run. Null if it does, or if there is none. */
 export async function serviceTrouble(dir: string): Promise<string | null> {
   const manager = managerOf(dir);

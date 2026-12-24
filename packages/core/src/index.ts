@@ -27,7 +27,7 @@ export { fits, ORDERS, QUESTIONS, toRunner } from "./frames.js";
 export * from "./protocol.js";
 export { AgentCalls, type CallOptions } from "./calls.js";
 export * from "./endings.js";
-export { Runners, type Keeper, type Ready, type Screen, type Watcher } from "./runners.js";
+export { isBehind, Runners, type Keeper, type Ready, type Screen, type Watcher } from "./runners.js";
 export { passes } from "./mend.js";
 export { MARKER, userOf } from "./marker.js";
 export { insist, untilStored, within } from "./patience.js";
