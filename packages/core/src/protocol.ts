@@ -375,7 +375,8 @@ export function pair<A, B>(): [End<A, B>, End<B, A>] {
   const soon = () => {
     if (due || !open || !ends.some((end) => end.on && end.inbox.length > 0)) return;
     due = true;
-    setImmediate(deliver);
+    // Right after what runs now, not in a round of the event loop: on a busy server each round is a wait, and a start takes several.
+    queueMicrotask(deliver);
   };
   const end = (own: number): End<unknown, unknown> => ({
     send(message) {
