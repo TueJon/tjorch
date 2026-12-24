@@ -28,7 +28,8 @@ export function account({ system = "linux", path = [], first = "" }: { system?: 
   const dir = join(home, ".tjorch");
   const manager = managerIn(home);
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USER: "jo", PATH: [...path, manager.bin, process.env.PATH].join(":"), NO_COLOR: "1" };
-  for (const name of ["XDG_CONFIG_HOME", "TJORCH_HOME", "TJORCH_URL", "TJORCH_TASK", "TJORCH_TURN", "TJORCH_TOKEN"]) delete env[name];
+  // Without the registry of docks that all tests of a run share: a service starts with nothing of this environment, and both have to find the same docks.
+  for (const name of ["XDG_CONFIG_HOME", "AGENTDOCK_REGISTRY", "AGENTDOCK_STATE_DIR", "TJORCH_HOME", "TJORCH_URL", "TJORCH_TASK", "TJORCH_TURN", "TJORCH_TOKEN"]) delete env[name];
   if (first) manager.preload(first);
   const other = system === process.platform ? "" : `Object.defineProperty(process, "platform", { value: "${system}" });\n`;
   if (other || first) {
