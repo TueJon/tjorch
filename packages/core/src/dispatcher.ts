@@ -1,21 +1,18 @@
 import { describeRefusal, isRefusal, type AccountRequest, type Accounts, type ChosenAccount, type KnownAccounts, type Refusal } from "./accounts.js";
 import { renderBrief } from "./brief.js";
-import type { AccountState, Argv } from "@tjorch/plugin-api";
+import type { AccountState } from "@tjorch/plugin-api";
 import { spentBudgets, type Spent } from "./budgets.js";
 import type { Engine, Queued } from "./engine.js";
 import { Locks } from "./locks.js";
 import type { Machine } from "./machines.js";
 import { passes } from "./mend.js";
-import type { AgentThere, Prepare, Prepared } from "./protocol.js";
+import type { AgentThere, Prepared } from "./protocol.js";
 import type { Ready, Runners } from "./runners.js";
-import type { Services } from "./services.js";
 import type { Task } from "./types.js";
 import { insist, untilStored, within } from "./patience.js";
 import { lockedPlaces, PerCheckout, unlooked } from "./writes.js";
 
 export interface DispatcherOptions {
-  /** The machine with the agents. */
-  services: Services;
   /** Who runs the agents. */
   runners: Runners;
   accounts: Accounts;
@@ -54,6 +51,8 @@ interface Round {
   states: Map<string, AccountState[]>;
   /** Checkouts that are kept for a task that has waited for long. */
   promised: PerCheckout<{ task: number; path: string; runner: string }>;
+  /** Sessions somebody had in a terminal that has not ended, and why, if its program has. */
+  terminals: Map<number, string | null>;
   /** Why tasks do not start, where that is new. */
   blocked: Map<number, string>;
 }
@@ -79,7 +78,7 @@ export class Dispatcher {
     engine.onEvent((event) => {
       if (event.taskId === null) return;
       // New work does not wait for the next tick, nor does what waited for a place.
-      if (["task.created", "task.woken", "task.reopened", "turn.ended"].includes(event.kind)) this.tickSoon();
+      if (["task.created", "task.woken", "task.reopened", "turn.ended", "session.terminal_ended"].includes(event.kind)) this.tickSoon();
     });
   }
 
@@ -95,40 +94,13 @@ export class Dispatcher {
     else setTimeout(look, this.tookMs).unref();
   }
 
-  /** Cleans up after a previous process, then starts ticking. */
   async start(): Promise<void> {
-    let left: string[] = [];
-    // Read before anything new is started, or a terminal of this server would be taken for a leftover.
-    await insist("what the server before has left running cannot be read", () => (this.engine.forgetStarts(), (left = this.engine.leftoverMarkers())), this.options.log);
-    try {
-      left = await this.cleanUp(left);
-    } catch (err) {
-      // A failed recovery must not keep the server down; it goes on in the background.
-      this.options.log?.(`recovery failed: ${err instanceof Error ? err.message : err}`);
-    }
-    if (left.length) void this.keepCleaning(left);
+    await insist("what the server before was about to start cannot be forgotten", () => this.engine.forgetStarts(), this.options.log);
     if (this.stopping) return;
     this.timer = setInterval(() => this.tick(), this.options.tickMs ?? 1000);
     this.options.runners.onReady(() => (this.lookAhead(), this.tickSoon()));
     this.lookAhead();
     this.tick();
-  }
-
-  /** Ends the terminals and probes a previous server left running. */
-  private async cleanUp(markers: string[]): Promise<string[]> {
-    const { killed, left, why } = await this.options.services.end(markers);
-    if (this.stopping) return [];
-    this.engine.recover(markers.filter((marker) => !left.includes(marker)));
-    if (killed) this.options.log?.(`ended ${killed} processes of terminals and probes the server before had left behind`);
-    if (left.length) this.options.log?.(`${left.length} terminals or probes cannot be ended yet: ${why}`);
-    return left;
-  }
-
-  private async keepCleaning(left: string[]): Promise<void> {
-    for (let wait = Math.min(this.options.tickMs ?? 1000, 30_000); left.length && !this.stopping; wait = Math.min(wait * 2, 30_000)) {
-      await new Promise((r) => setTimeout(r, wait).unref());
-      if (!this.stopping) left = await this.cleanUp(left).catch((err: Error) => (this.options.log?.(`recovery failed: ${err.message}`), left));
-    }
   }
 
   tick(): void {
@@ -165,7 +137,7 @@ export class Dispatcher {
     const queued = new Set(queue.map((task) => task.id));
     for (const id of this.accounts.keys()) if (!queued.has(id)) this.accounts.delete(id);
     if (!queue.length) return;
-    const round: Round = { free, machines: new Map([...free.keys()].map((runner) => [runner, engine.machines.of(runner)])), spent: spentBudgets(engine, "queued"), locks: new Locks(engine), accounts: new Map(), choices: new Map(), states: new Map(), promised: new PerCheckout(), blocked: new Map() };
+    const round: Round = { free, machines: new Map([...free.keys()].map((runner) => [runner, engine.machines.of(runner)])), spent: spentBudgets(engine, "queued"), locks: new Locks(engine), accounts: new Map(), choices: new Map(), states: new Map(), promised: new PerCheckout(), terminals: new Map(engine.all("select s.task_id, t.left from terminals t join sessions s on s.id = t.session_id").map((row) => [row.task_id as number, row.left as string | null])), blocked: new Map() };
     for (const task of queue) {
       // One that is full or away holds up nobody who works elsewhere.
       if ((free.get(task.runner) ?? 0) <= 0) continue;
@@ -199,6 +171,9 @@ export class Dispatcher {
       if (obstacle.soon && engine.now().getTime() - Date.parse(task.since) > PATIENCE_MS) for (const place of task.places) round.promised.add(place, { task: task.id, path: place.path, runner: task.runner });
       return waits(obstacle.reason);
     }
+    // Two at once in one session of an agent would write over each other.
+    const left = round.terminals.get(task.id);
+    if (left !== undefined) return waits(`the terminal of its session has not ended yet${left ? `: ${left}` : ""}`);
     const account = this.account(task, agent, round, waits);
     if (!account) return;
     const now = engine.getTask(task.id);
@@ -320,16 +295,10 @@ export class Dispatcher {
     );
   }
 
-  /** What a runner has to know of a task to make its place ready. */
-  private placeOf(task: Task): Prepare {
-    const { engine } = this;
-    engine.spaces.check(task);
-    return { task: engine.refOf(task.id), parent: task.parentId === null ? null : engine.refOf(task.parentId), writes: task.writes, agent: task.agent, dock: task.dock, docks: task.docks };
-  }
-
   private async begin(task: Task, runner: string, account: ChosenAccount, agent: AgentThere): Promise<void> {
     try {
-      const place = await this.options.runners.ask(runner, "prepare", this.placeOf(task));
+      this.engine.spaces.check(task);
+      const place = await this.options.runners.ask(runner, "prepare", this.engine.placeOf(task));
       if (!this.order(task, runner, account, agent, place)) await this.notNow(task);
     } catch (err) {
       try {
@@ -390,16 +359,6 @@ export class Dispatcher {
       else this.engine.leaveCheckouts(task.id);
     }, this.options.log);
     this.slots.delete(task.id);
-  }
-
-  /** The command line that opens a task's session in a terminal. */
-  async terminal(taskId: number): Promise<Argv & { user: string | null }> {
-    const task = this.engine.getTask(taskId);
-    const session = this.engine.currentSession(taskId);
-    const agent = this.agentOf(task);
-    if (!session?.nativeId || !agent) throw new Error(`the session of task ${taskId} cannot be opened in a terminal`);
-    // The person may work where another task holds the lock: they see what they are doing.
-    return { ...(await this.options.services.terminal(this.placeOf(task), { ...session, nativeId: session.nativeId })), user: agent.user };
   }
 
   /** Whether the agent of a task has a CLI session a person could open. */

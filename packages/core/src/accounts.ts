@@ -3,7 +3,7 @@ import type { AgentState } from "@tjorch/client";
 import type { Engine } from "./engine.js";
 import { within } from "./patience.js";
 import type { AgentFound } from "./protocol.js";
-import type { AccountReading } from "./services.js";
+import type { AccountReading } from "./protocol.js";
 
 export interface AccountConfig {
   /** Turns that may run at the same time. Default: no limit of its own. */

@@ -145,6 +145,19 @@ describe("task lifecycle", () => {
     expect(seen).toEqual(["task.created"]);
   });
 
+  it("says what of the things that follow from a command went wrong, and goes on with the others", () => {
+    const said: string[] = [];
+    const { engine, create } = setup({ log: (line) => said.push(line) });
+    const seen: string[] = [];
+    engine.onEvent(() => {
+      throw new Error("no such column");
+    });
+    engine.onEvent((e) => seen.push(e.kind));
+    expect(engine.getTask(create().id).state).toBe("queued");
+    expect(seen).toEqual(["task.created"]);
+    expect(said).toEqual(["what follows from task.created went wrong: no such column"]);
+  });
+
   it("enforces foreign keys and refuses a database of tjorch 0.1", () => {
     const { engine } = setup();
     expect(() => engine.db.prepare("insert into turns (task_id, seq, agent, runner_id, account, run, started_at) values (999, 1, 'a', ?, 'a', 'r', 'now')").run(engine.firstRunner())).toThrow(/FOREIGN KEY/);

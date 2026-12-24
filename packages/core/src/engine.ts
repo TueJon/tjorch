@@ -52,6 +52,7 @@ export interface EngineOptions {
   texts?: Partial<TextLimits>;
   /** Clock, injectable for tests. */
   now?: () => Date;
+  log?: (message: string) => void;
 }
 
 export interface ClaimedTurn {
@@ -136,7 +137,7 @@ export class Engine extends Records {
   checkProblem: (check: CheckRef, space: string) => string | null = ({ name }) => `no plugin provides a check named "${name}"`;
 
   constructor(db: DatabaseSync, private readonly options: EngineOptions = {}) {
-    super(db, options.now);
+    super(db, options.now, options.log);
     this.operator = options.operator ?? "operator";
     this.machines = new Machines(this);
     this.spaces = new Spaces(this);
@@ -413,7 +414,7 @@ export class Engine extends Records {
   }
 
   private shut(task: Task, reason: string | null, by: Actor): void {
-    if (this.currentSession(task.id)?.terminal) throw new CommandError("invalid_state", "the session is open in a terminal; hand it back first");
+    if (this.atTerminal(task.id)) throw new CommandError("invalid_state", "the session is open in a terminal; hand it back first");
     const text = blank(reason) ? null : reason.trim();
     if (task.state === "running") {
       this.setIntent(task.id, { kind: "close", by, reason: text });
@@ -433,7 +434,7 @@ export class Engine extends Records {
     const elsewhere = `${hidden === 1 ? "one task" : `${hidden} tasks`} created from task ${taskId} ${hidden === 1 ? "is" : "are"} in a space you are not a member of`;
     if (all.length && children === undefined) throw new CommandError("unfinished_children", `${[below.length && unfinished(below, `task ${taskId}`), hidden && `${elsewhere} and can only go on`].filter(Boolean).join(". ")}. ${below.length ? "Are they closed too, or do they go on?" : `Say that ${hidden === 1 ? "it goes" : "they go"} on`}`);
     if (hidden && children === "close") throw new CommandError("forbidden", `${elsewhere}, so you cannot close all of them; let them go on, and close those you see one by one`);
-    const open = children === "close" && below.find((child) => this.currentSession(child.id)?.terminal);
+    const open = children === "close" && below.find((child) => this.atTerminal(child.id));
     if (open) throw new CommandError("invalid_state", `the session of task ${open.id}, which was created from task ${taskId}, is open in a terminal; hand it back first`);
   }
 
@@ -515,7 +516,7 @@ export class Engine extends Records {
     });
   }
 
-  /** Ends a take-over. The note goes into the next brief, and the next turn continues the same session. */
+  /** Ends a take-over, and has the terminal ended. The note goes into the next brief, and the next turn continues the same session as soon as the terminal has. */
   handBack(taskId: number, note: string, by: Actor): Task {
     return this.tx(() => {
       const wait = this.activeWait(taskId);
@@ -523,17 +524,22 @@ export class Engine extends Records {
       if (wait?.kind !== "takeover" || !session) throw new CommandError("invalid_state", "this task's session is not taken over");
       this.requireHolder(session, by);
       if (blank(note)) throw new CommandError("invalid_input", "hand back with a note that says what you did and what comes next");
-      if (session.terminal) throw new CommandError("invalid_state", "the terminal is still running; end it before handing back");
       this.run("update waits set note = ? where id = ?", note.trim(), wait.id);
       this.run("update sessions set held_by = null, resume_next = 1, last_used_at = ? where id = ?", this.stamp(), session.id);
+      this.run("update terminals set stop_at = ? where session_id = ?", this.stamp(), session.id);
       this.emit(taskId, null, by, "session.handed_back", { sessionId: session.id, note: note.trim() });
       this.wake(wait, by, "handback");
       return this.getTask(taskId);
     });
   }
 
+  /** Whether somebody has a session of a task open. One whose end is ordered is in nobody's hands any more. */
+  private atTerminal(taskId: number): boolean {
+    return this.one("select 1 from terminals t join sessions s on s.id = t.session_id where s.task_id = ? and stop_at is null", taskId) !== undefined;
+  }
+
   /** A taken-over session belongs to one person: only they type in its terminal and hand it back. */
-  requireHolder(session: Session, by: Actor): void {
+  private requireHolder(session: Session, by: Actor): void {
     if (by.kind !== "person" || session.heldBy !== by.id) throw new CommandError("forbidden", session.heldBy ? `${session.heldBy} holds this session` : "nobody has taken this session over");
   }
 
@@ -971,11 +977,6 @@ export class Engine extends Records {
     this.park(taskId, { kind: "person", cause: exit === "ok" ? "no_ending" : exit === "stopped" ? "stopped" : "failed", reason: `${what}${diagnostic ? `: ${diagnostic}` : ""}${ending ? ` (the agent had chosen "${ending.kind}")` : ""}` }, TJORCH);
   }
 
-  /** No process with these markers is left: the terminals of a server that is gone are over. */
-  recover(gone: string[]): void {
-    for (const marker of gone) this.run("update sessions set terminal_marker = null where terminal_marker = ?", marker);
-  }
-
   /** At startup nothing is being prepared, whatever the server before was about to start. */
   forgetStarts(): void {
     for (const { task_id } of this.all("select distinct task_id from locks l where admitted = 1 and not exists (select 1 from turns t where t.task_id = l.task_id and t.ended_at is null)")) this.leaveCheckouts(task_id as number);
@@ -1027,16 +1028,6 @@ export class Engine extends Records {
     if (wait) this.closeWait(wait, "stopped");
     this.decisions.withdraw(taskId, TJORCH, reason);
     this.park(taskId, { kind: "person", cause: "failed", reason, replaces: wait && !NEEDS_PERSON.includes(wait.kind) ? wait.id : undefined }, TJORCH);
-  }
-
-  /** Records the marker of a session's terminal, or that it is gone. While one runs, the session cannot be handed back. */
-  setTerminal(sessionId: number, marker: string | null): void {
-    this.run("update sessions set terminal_marker = ?, last_used_at = ? where id = ?", marker, this.stamp(), sessionId);
-  }
-
-  /** Markers of terminals. At startup their processes are leftovers to end before `recover`. */
-  leftoverMarkers(): string[] {
-    return this.all("select terminal_marker marker from sessions where terminal_marker is not null").map((r) => r.marker as string);
   }
 
   /** Who keeps which checkout since when, and who waits for it; of one task, or of some spaces. */

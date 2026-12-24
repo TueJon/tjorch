@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, AgentCalls, Automations, Checks, Dispatcher, Engine, Inquiries, Runners, commitCheck, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
+import { Accounts, AgentCalls, Automations, Checks, Dispatcher, Engine, Inquiries, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
 import { Checkouts, Here, listen, Runner, RunnerRecords, type AgentConfig, type Listener, type Login } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
@@ -21,7 +21,7 @@ import { PluginHttp } from "./plugin-http.js";
 import { PLUGIN_DATA, Plugins } from "./plugins.js";
 import { Push, type PushOptions } from "./push/push.js";
 import { Storage } from "./storage.js";
-import { serveTerminals, Terminals } from "./terminal.js";
+import { serveTerminals, TerminalClients } from "./terminal.js";
 import { createUi } from "./ui.js";
 
 export interface ServeOptions {
@@ -99,7 +99,6 @@ export interface Running {
   checks: Checks;
   operatorToken: string;
   plugins: Plugins;
-  terminals: Terminals;
   /** Resolves when a stop was asked for through the API and the turns it waited for are over. Whoever started the server then closes it. */
   stopRequested: Promise<void>;
   close(): Promise<void>;
@@ -182,7 +181,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const turns = join(options.dataDir, "turns");
   const attachments = join(options.dataDir, "attachments");
   const worktrees = join(options.dataDir, "worktrees");
-  const engine = new Engine(db, { defaultAgent: options.defaultAgent, attachmentsDir: attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  const engine = new Engine(db, { log, defaultAgent: options.defaultAgent, attachmentsDir: attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   let dock: string;
   try {
     const mended = engine.mend();
@@ -227,7 +226,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const plugins = new Plugins({ engine, checks, automations, accounts, authentication, http: pluginHttp, publicUrl: allowed.public, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   const push = new Push({ engine, keyFile: join(options.dataDir, PUSH_KEY), address: allowed.secure, log, post: options.sendPush });
   let dispatcher!: Dispatcher;
-  const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
+  const clients = new TerminalClients({ engine, runners, terminals: new Terminals(engine, runners) });
 
   const gate = new Gate({ engine, dataDir: options.dataDir, minFreeGb: options.minFreeGb ?? 0, running: () => dispatcher.activeTurns, log });
   const storage = new Storage({ engine, dataDir: options.dataDir, maxGb: options.maxStorageGb ?? 0, copies: () => backups.bytes(), log });
@@ -241,7 +240,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
     accounts,
     runners,
     dispatcher: () => dispatcher,
-    terminals,
     agentdock: AGENTDOCK_VERSION,
     plugins,
     pluginHttp,
@@ -259,7 +257,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     build: BUILD,
     log,
   });
-  serveTerminals(api, { terminals, authentication, allowed });
+  serveTerminals(api, { terminals: clients, authentication, allowed });
   await new Promise<void>((resolve, reject) => {
     api.once("error", (err: NodeJS.ErrnoException) => reject(err.code === "EADDRINUSE" ? new Error(`another program listens on ${host}:${options.port ?? 4580}; end it, or name another \`port\` in config.toml`) : err));
     api.listen(options.port ?? 4580, host, resolve);
@@ -274,7 +272,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
   let forgetting = false;
   let sweptAt = 0;
   dispatcher = new Dispatcher(engine, {
-    services: here,
     runners,
     accounts,
     binDir: options.binDir,
@@ -325,7 +322,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
   db.exec("pragma busy_timeout = 250");
   if (!authentication.kind) log(`nobody but the operator can log in: config.toml names "${login}" as the login, and no plugin of that name provides one`);
   await Promise.all([started, heard, dispatcher.start()]);
-  terminals.ready();
 
   return {
     url,
@@ -334,16 +330,15 @@ export async function serve(options: ServeOptions): Promise<Running> {
     checks,
     operatorToken: token,
     plugins,
-    terminals,
     stopRequested: gate.stopNow,
     async close() {
       gate.close();
       storage.close();
       await Promise.all([backups.close(), push.close()]);
       automations.stop();
+      clients.closeAll();
       await Promise.all([dispatcher.stop(), runner.stop()]);
       await desk.close();
-      await terminals.closeAll();
       // Checks and plugins get a moment to finish. A hanging one must not keep the server from stopping.
       await within(Promise.all([checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));
       await plugins.close();

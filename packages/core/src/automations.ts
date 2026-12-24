@@ -51,7 +51,7 @@ export class Automations {
     this.now = options.now ?? (() => new Date());
     this.findings = new Findings(engine);
     runners.keep({
-      open: (runner) => this.probesAt(runner).map(({ run }) => run),
+      open: (runner) => this.probesAt(runner).map(({ run }) => ({ run, stop: null })),
       take: (runner, record, boot) => this.hear(runner, record, boot),
       giveUp: (runner, run, why) => this.probesAt(runner, run).forEach(({ automation, id }) => this.finish(automation, id, "error", { output: why })),
       lost: (runner) => this.probesAt(runner).forEach(({ automation, id }) => this.finish(automation, id, "error", { output: "its runner was declared lost" })),

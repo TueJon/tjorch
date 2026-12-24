@@ -832,6 +832,24 @@ export const MIGRATIONS: string[] = [
     create unique index automation_runs_run on automation_runs(run);
     create index runner_records_probes on runner_records(rev) where kind = 'run' and body ->> 'purpose' = 'probe';
   `,
+  // So is a terminal.
+  `
+    insert into runner_records (kind, name, rev, body)
+      select 'run', terminal_marker, (select coalesce(max(rev), 0) from runner_records) + row_number() over (order by id), json_object('purpose', 'terminal', 'task', null, 'mark', terminal_marker, 'places', json('[]'), 'resume', native_id, 'phase', 'begun', 'at', 0,
+        'nativeId', null, 'usage', null, 'contextTokens', null, 'silentSince', null, 'left', null, 'notes', null, 'ending', null, 'outcome', null)
+      from sessions where terminal_marker is not null;
+    insert into runner_boots (first, boot) select 1, 'before' where exists (select 1 from runner_records) and not exists (select 1 from runner_boots);
+    alter table sessions drop column terminal_marker;
+    drop index runner_records_probes;
+    create index runner_records_others on runner_records(rev) where kind = 'run' and body ->> 'purpose' <> 'turn';
+    create table terminals (
+      run text primary key, -- its name at the runner
+      session_id integer not null unique references sessions(id),
+      runner_id text not null references runners(id),
+      stop_at text, -- when its end was ordered
+      left text -- why it does not count as ended although its program has
+    );
+  `,
 ];
 
 /** Why this version cannot work with a database, null if it can. */

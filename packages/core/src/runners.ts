@@ -5,8 +5,7 @@ import type { AgentCalls } from "./calls.js";
 import type { Engine } from "./engine.js";
 import { untilStored } from "./patience.js";
 import { OVER } from "./protocol.js";
-import type { AccountSaid, Answered, Ask, Call, End, FromRunner, Hello, Questions, Recorded, RunnerRecord, RunRecord, StartOrder, StopOrder, TaskRef, ToRunner } from "./protocol.js";
-import type { AccountReading, Stop } from "./services.js";
+import type { AccountReading, AccountSaid, Answered, Ask, AtScreen, End, FromRunner, Hello, Questions, Recorded, RunnerRecord, RunOutcome, RunRecord, ScreenSize, StartOrder, Stop, StopOrder, TaskRef, ToRunner } from "./protocol.js";
 import type { Looked, ToLookAt } from "./writes.js";
 
 /** A runner that can take orders. */
@@ -19,14 +18,30 @@ export interface Ready {
 
 /** Whoever has runs at the runners that are no turns. */
 export interface Keeper {
-  /** The names of those that are open at a runner. */
-  open(runner: string): string[];
+  /** Those that are open at a runner, and why one is to end. */
+  open(runner: string): Array<{ run: string; stop: Stop | null }>;
   /** Takes in what a runner says of a run, false if none of this name is open there. `boot` is the start of the runner that says it. */
   take(runner: string, run: RunRecord, boot: string): boolean;
   /** The end of a run cannot be stored as it is. */
   giveUp(runner: string, run: string, why: string): void;
   /** A runner does not come back. */
   lost(runner: string): void;
+}
+
+/** Who sees the screen of a terminal. */
+export interface Watcher {
+  data(text: string): void;
+  /** It is over, as its runner says. Null if that cannot say how. */
+  ended(outcome: RunOutcome | null): void;
+  /** The connection to its runner is lost. */
+  gone(): void;
+}
+
+/** The screen of a terminal, as one of those who see it has it. */
+export interface Screen extends ScreenSize {
+  type(data: string): void;
+  resize(size: ScreenSize): void;
+  close(): void;
 }
 
 /** The connection of a runner. */
@@ -56,6 +71,8 @@ export class Runners {
   private readonly keepers: Keeper[] = [];
   /** Who waits until a runner has said what it had to say. */
   private awaited: Array<{ runner: string; resolve: () => void }> = [];
+  /** Who sees which run, by the question that asked for it. */
+  private readonly watchers = new Map<number, Watcher & { runner: string; run: string }>();
   private asked = 0;
 
   constructor(private readonly engine: Engine, private readonly accounts: Accounts, private readonly calls: AgentCalls, private readonly log: (message: string) => void = () => {}) {
@@ -63,7 +80,7 @@ export class Runners {
       if (event.kind === "task.done" || event.kind === "task.closed") for (const runner of engine.worktrees.runnersWith(event.taskId!)) this.release(runner, engine.refOf(event.taskId!));
       if (event.kind !== "turn.stop_requested" || event.turnId === null) return;
       const { runner_id, run } = engine.one("select runner_id, run from turns where id = ?", event.turnId)!;
-      this.stop(runner_id as string, run as string, STOPPED);
+      this.stop(runner_id as string, run as string);
     });
   }
 
@@ -101,6 +118,26 @@ export class Runners {
     });
   }
 
+  /** Shows a watcher what a terminal has printed, first all that is kept of it. Then this resolves with the size of its screen. One watches a run at a time: whoever comes later takes its place. */
+  async watch(runner: string, run: string, watcher: Watcher): Promise<Screen> {
+    const answer = this.ask(runner, "screen", { run });
+    const id = this.asked;
+    this.watchers.set(id, { ...watcher, runner, run });
+    // Whoever sees nothing more is not heard either: what they type is not for a screen they do not see.
+    const tell = (message: AtScreen) => this.watchers.has(id) && this.links.get(runner)?.end.send(message);
+    try {
+      return {
+        ...(await answer),
+        type: (data) => void tell({ type: "input", run, data }),
+        resize: (size) => void tell({ type: "resize", run, size }),
+        close: () => (tell({ type: "close", id }), void this.watchers.delete(id)),
+      };
+    } catch (err) {
+      this.watchers.delete(id);
+      throw err;
+    }
+  }
+
   /** What a turn has printed. Its runner keeps that. */
   output(turn: number, page: Omit<Questions["output"]["body"], "turn">): Promise<Questions["output"]["answer"]> {
     return this.ask(this.engine.one("select runner_id from turns where id = ?", turn)!.runner_id as string, "output", { turn, ...page });
@@ -129,7 +166,7 @@ export class Runners {
   }
 
   /** Has a run ended. What does not reach the runner now, it hears when it connects. */
-  private stop(runner: string, run: string, stop: Stop): void {
+  stop(runner: string, run: string, stop: Stop = STOPPED): void {
     this.links.get(runner)?.end.send({ ...stop, type: "stop", run });
   }
 
@@ -179,6 +216,7 @@ export class Runners {
         for (const { failed } of link.questions.values()) failed(new CommandError("busy", "the connection to the runner was lost"));
         link.questions.clear();
         this.calls.dropped(link.hello.runner);
+        for (const watcher of this.leave(({ runner }) => runner === link!.hello.runner)) watcher.gone();
       },
     });
   }
@@ -205,20 +243,25 @@ export class Runners {
     this.links.set(runner, link);
     other?.end.close(); // the runner has given it up
     const turns = engine.all("select run, stop_at from turns where runner_id = ? and ended_at is null order by id", runner);
+    const open = [...turns.map((turn) => ({ run: turn.run as string, stop: turn.stop_at === null ? null : STOPPED })), ...this.keepers.flatMap((keeper) => keeper.open(runner))];
     end.send({
       type: "welcome",
       have,
       texts: engine.texts,
-      open: [...turns.map((turn) => turn.run as string), ...this.keepers.flatMap((keeper) => keeper.open(runner))],
-      stop: turns.filter((turn) => turn.stop_at !== null).map((turn): StopOrder => ({ ...STOPPED, type: "stop", run: turn.run as string })),
+      open: open.map(({ run }) => run),
+      stop: open.flatMap(({ run, stop }): StopOrder[] => (stop ? [{ ...stop, type: "stop", run }] : [])),
     });
     // Its description was unreadable here and is gone; the runner has no reason of its own to repeat it.
     if (have > 0 && !machine) this.ask(runner, "machine", null).catch(() => {});
     return link;
   }
 
-  private hear(link: Link, message: Recorded | { type: "current" } | Answered<number> | Call): void {
+  private hear(link: Link, message: Exclude<FromRunner, Hello>): void {
     if (message.type === "answer") return this.answered(link, message);
+    if (message.type === "chunk") {
+      this.watchers.get(message.id)?.data(message.data);
+      return link.end.send({ type: "more", id: message.id, length: message.data.length });
+    }
     if (message.type === "call") return this.calls.take(link.hello.runner, message, (answer) => link.end.send(answer));
     const was = isReady(link);
     if (message.type === "current") {
@@ -230,6 +273,13 @@ export class Runners {
       for (const { resolve } of heard) resolve();
     } else this.take(link, message);
     if (!was && isReady(link)) for (const listener of this.listeners) listener();
+  }
+
+  /** Those who see some runs. They will see nothing more of them. */
+  private leave(some: (watched: { runner: string; run: string }) => boolean): Watcher[] {
+    const leaving = [...this.watchers].filter(([, watcher]) => some(watcher));
+    for (const [id] of leaving) this.watchers.delete(id);
+    return leaving.map(([, watcher]) => watcher);
   }
 
   private answered({ questions }: Link, { id, ok, error }: Answered<number>): void {
@@ -285,7 +335,10 @@ export class Runners {
       return () => void (!record.over && !this.isOpen(record.task) && this.release(runner, record.task));
     }
     const turn = engine.one("select id, boot, ended_at from turns where run = ? and runner_id = ?", record.run, runner);
-    const after = () => void (link.refused ||= record.outcome?.refused?.lasting === false);
+    const after = () => {
+      link.refused ||= record.outcome?.refused?.lasting === false;
+      if (OVER.includes(record.phase)) for (const watcher of this.leave(({ run }) => run === record.run)) watcher.ended(record.outcome);
+    };
     if (!turn && this.keepers.some((keeper) => keeper.take(runner, record, link.hello.boot))) return after;
     if (!turn || turn.ended_at !== null) return this.stray(link, record, turn ? (turn.id as number) : null);
     const id = turn.id as number;

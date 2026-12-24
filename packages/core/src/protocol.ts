@@ -1,7 +1,6 @@
 import type { TurnOutcome } from "./engine.js";
-import type { Stop } from "./services.js";
 import type { AgentState, Entry, OfferedAgent } from "@tjorch/client";
-import type { Attachment, ChildTask, Checkout, CommandError, Credits, DockInfo, Ending, Quota, Reference, ReferenceInput, SentMessageResponse, TaskResponse, TextLimits, Usage, Write } from "./types.js";
+import type { Attachment, ChildTask, Checkout, CommandError, Credits, DockInfo, Ending, Failure, Quota, Reference, ReferenceInput, SentMessageResponse, TaskResponse, TextLimits, TurnExit, Usage, Write } from "./types.js";
 import type { Place } from "./writes.js";
 
 /**
@@ -14,6 +13,20 @@ import type { Place } from "./writes.js";
 export interface TaskRef {
   id: number;
   key: string;
+}
+
+/** What a provider says about an account. */
+export interface AccountReading {
+  quotas: Quota[];
+  credits?: Credits | null;
+}
+
+/** Why a running agent is ended from here. */
+export interface Stop {
+  exit: TurnExit;
+  why: string;
+  raw?: string;
+  failure?: Failure;
 }
 
 export interface Hello {
@@ -58,7 +71,7 @@ export type RunPhase = "accepted" | "begun" | "ended" | "unknown" | "forgotten";
 export interface RunRecord {
   kind: "run";
   run: string;
-  /** Null for a name the runner had never heard of. */
+  /** The task of a turn. Null for a probe, a terminal, and a name the runner had never heard of. */
   task: TaskRef | null;
   phase: RunPhase;
   nativeId: string | null;
@@ -182,7 +195,20 @@ export interface Questions {
    * runner wait up to 20 seconds for some. `at` is what the answer before said, 0 at first: where to read on.
    */
   output: { body: { turn: number; after: number; at: number; wait: boolean }; answer: { entries: Entry[]; at: number; /** There will never be more. */ over: boolean } };
+  /**
+   * Shows the screen of a terminal from now on, as soon as its program has started, and says how large it is. What it has
+   * printed so far is sent before the answer.
+   */
+  screen: { body: { run: string }; answer: ScreenSize };
 }
+
+export interface ScreenSize {
+  cols: number;
+  rows: number;
+}
+
+/** So much of what a terminal has printed is kept for whoever looks later, and so much may be on its way to the server. More is not read from its program. */
+export const SCREEN = 256 * 1024;
 
 /** An agent as its program says it is. What only the server knows, such as a quota that is used up, is not in it. */
 export type AgentFound = Omit<AgentState, "usable">;
@@ -241,7 +267,14 @@ export interface Calls {
 
 export type Call = { [Name in keyof Calls]: { type: "call"; id: string; run: string; name: Name; body: Calls[Name]["body"] } }[keyof Calls];
 
-export type FromRunner = Hello | Recorded | { type: "current" } | Answered<number> | Call;
+/** What a terminal has printed, for the question that asked to see it. */
+export interface Chunk {
+  type: "chunk";
+  id: number;
+  data: string;
+}
+
+export type FromRunner = Hello | Recorded | { type: "current" } | Answered<number> | Call | Chunk;
 
 export interface TurnOrder {
   type: "start";
@@ -278,7 +311,20 @@ export interface ProbeOrder {
   event: string | null;
 }
 
-export type StartOrder = TurnOrder | ProbeOrder;
+/** To open the session of an agent for a person. It stands where the next turn would: the same docks, the same worktrees. */
+export interface TerminalOrder extends Prepare {
+  type: "start";
+  purpose: "terminal";
+  run: string;
+  account: string;
+  model: string | null;
+  /** The agent's own session. */
+  resume: string;
+  /** What the server calls it. */
+  session: number;
+}
+
+export type StartOrder = TurnOrder | ProbeOrder | TerminalOrder;
 
 export type StopOrder = { type: "stop"; run: string } & Stop;
 
@@ -288,7 +334,16 @@ export interface Release {
   task: TaskRef;
 }
 
-export type ToRunner = Welcome | Refused | { type: "ack"; rev: number } | StartOrder | StopOrder | Release | Ask | Answered<string>;
+/** What a person does at a terminal. It is said once: what is lost with the connection was never typed. */
+export type AtScreen =
+  | { type: "input"; run: string; data: string }
+  | { type: "resize"; run: string; size: ScreenSize }
+  /** So much of what was sent for a question has been taken. */
+  | { type: "more"; id: number; length: number }
+  /** Nobody looks any more. */
+  | { type: "close"; id: number };
+
+export type ToRunner = Welcome | Refused | { type: "ack"; rev: number } | StartOrder | StopOrder | Release | Ask | Answered<string> | AtScreen;
 
 /** One end of a connection. */
 export interface End<Sent, Got> {

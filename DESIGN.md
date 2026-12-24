@@ -388,10 +388,14 @@ enforced: the program may know better a minute later ([docs/agents.md](docs/agen
 A person takes the session after the running turn or now. From then on the task waits with the kind
 `takeover`, whatever happens to connections or to the CLI. Only a hand-back with a note ends it.
 
-The terminal is a PTY of the server. It starts when the first client connects, keeps running without clients,
-and replays its last 256 KB to whoever connects. Only the person who holds the session can type, from one
-client at a time; others watch. The hand-back ends the CLI and everything it started before the agent may
-continue, so a session never has two writers.
+The terminal is a PTY of the runner on whose machine the session lies, and a run like a turn. It starts when the
+first client connects, keeps running without clients, and replays its last 256 KB to whoever connects. Only the
+person who holds the session can type, from one client at a time; others watch. The hand-back orders its end, and
+no turn of the task starts before the runner has said that the CLI and everything it started are gone. So a session
+never has two writers.
+
+The server can stop and start while a terminal is open: the CLI goes on, and the session stays taken over. If the runner
+stops, the CLI ends with it; whoever connects next gets a new one in the same session.
 
 ## Automations
 
@@ -473,8 +477,8 @@ packages/
   client/            types of every record and route, and a small HTTP client; no dependencies
   plugin-api/        the plugin contract (types only)
   core/              engine, store, brief, dispatcher, checks, automations; starts no program and reads no repository
-  runner/            the runner with its records, adapters, catalogue of agents, processes, output, worktrees: what the
-                     core orders (core/src/protocol.ts) and asks for (core/src/services.ts)
+  runner/            the runner with its records, adapters, catalogue of agents, processes, output, worktrees,
+                     terminals: what the core orders and asks for by the messages of core/src/protocol.ts
   server/            HTTP API, people and login, terminal, plugins, the small reference UI or another one, serve()
   cli/               the `tjorch` binary
   agentdock/         a pinned copy of agentdock, and how docks are found and agents started in them

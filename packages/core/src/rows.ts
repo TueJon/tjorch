@@ -135,7 +135,7 @@ export function rowToMessage(r: Row): Message {
   };
 }
 
-export function rowToSession(r: Row): Session {
+export function rowToSession(r: Row, terminal: boolean): Session {
   return {
     id: r.id as number,
     taskId: r.task_id as number,
@@ -148,7 +148,7 @@ export function rowToSession(r: Row): Session {
     lastUsedAt: r.last_used_at as string,
     contextTokens: num(r.context_tokens),
     createdAt: r.created_at as string,
-    terminal: r.terminal_marker !== null,
+    terminal,
   };
 }
 

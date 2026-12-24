@@ -854,6 +854,200 @@ describe("a probe", () => {
   });
 });
 
+describe("a terminal", () => {
+  /** A task whose session a person has taken over. */
+  const takenOver = async () => {
+    const { task, agent } = await begin();
+    world.engine.takeOver(task, "now", PEOPLE.jo);
+    await world.settle();
+    agent.exit({ exit: "ok" });
+    await world.settle();
+    return task;
+  };
+  /** Somebody looks at the terminal of a task. */
+  const look = async (task: number) => {
+    const viewer = world.sees(task);
+    await world.settle();
+    return (await viewer)!;
+  };
+  const open = async () => {
+    const task = await takenOver();
+    const viewer = await look(task);
+    return { task, viewer, sitting: world.sittings.at(-1)! };
+  };
+  const handBack = async (task: number) => {
+    world.engine.handBack(task, "n", PEOPLE.jo);
+    await world.settle();
+    await tick();
+  };
+  const ended = () => events("session.terminal_ended").map(({ task, why }: Record<string, unknown>) => ({ task, why }));
+  const blocked = (task: number) => world.rows("select blocked from tasks where id = ?", task)[0]!.blocked;
+
+  it("goes on while the line is away, and whoever comes back sees what it printed meanwhile", async () => {
+    const { task, viewer, sitting } = await open();
+    sitting.print("one ");
+    await world.settle();
+    expect(viewer.seen).toBe("one ");
+    world.cut(there);
+    await world.settle();
+    expect(viewer.over).toBe("the line is lost");
+    sitting.print("two ");
+    expect(await look(task)).toMatchObject({ run: viewer.run, seen: "", over: "the runner is not connected" });
+    await back();
+    expect(await look(task)).toMatchObject({ run: viewer.run, seen: "one two ", over: null });
+    expect(world.sittings).toHaveLength(1);
+  });
+
+  it("takes no keys from somebody who lost sight of it, even when the line is there again", async () => {
+    const { task, viewer, sitting } = await open();
+    const screen = viewer.screen!;
+    screen.type("ls ");
+    await world.settle();
+    expect(sitting.printed).toBe("ls ");
+    world.cut(there);
+    screen.type("rm ");
+    await back();
+    screen.type("rm ");
+    (await look(task)).screen!.type("pwd ");
+    screen.type("rm ");
+    await world.settle();
+    expect(sitting.printed).toBe("ls pwd ");
+  });
+
+  it("goes on while the server is started again, and so does the take-over", async () => {
+    const { task, viewer, sitting } = await open();
+    sitting.print("one ");
+    world.crash();
+    sitting.print("two ");
+    await world.start();
+    await world.pass(AGAIN);
+    expect(waits(task)).toMatchObject({ kind: "takeover" });
+    expect(await look(task)).toMatchObject({ run: viewer.run, seen: "one two " });
+    expect(sitting).toMatchObject({ alive: true, stop: null });
+  });
+
+  it("whose session is handed back while the line is away ends as soon as it is there again, and only then the agent goes on", async () => {
+    const { task, sitting } = await open();
+    world.cut(there);
+    await world.settle();
+    await handBack(task);
+    expect(state(task)).toBe("queued");
+    await back();
+    await tick();
+    expect(sitting.stop).toMatchObject({ exit: "stopped", why: "the session was handed back" });
+    expect(startedOf(task)).toBe(1);
+    sitting.exit({ exit: "ok" });
+    await world.settle();
+    await tick();
+    expect(startedOf(task)).toBe(2);
+    expect(working(task).order.resume).toBe(sitting.order.resume);
+    expect(ended()).toEqual([{ task, why: "the session was handed back" }]);
+  });
+
+  it("that has left something running keeps the agent waiting, and the task says for what", async () => {
+    const { task, sitting } = await open();
+    await handBack(task);
+    expect(blocked(task)).toBe("the terminal of its session has not ended yet");
+    sitting.tell.progress({ left: "sleep 60 (4711)" });
+    await world.settle();
+    await tick();
+    expect(blocked(task)).toBe("the terminal of its session has not ended yet: sleep 60 (4711)");
+    expect(startedOf(task)).toBe(1);
+  });
+
+  it("ends with its runner; the session stays with the person, who opens a new one", async () => {
+    const { task, viewer, sitting } = await open();
+    world.kill(there);
+    world.startRunner(there);
+    await world.pass(AGAIN);
+    expect(sitting.alive).toBe(false);
+    expect(viewer.over).toBe("the line is lost");
+    expect(ended()).toEqual([{ task, why: "its runner stopped" }]);
+    expect(waits(task)).toMatchObject({ kind: "takeover" });
+    expect((await look(task)).run).not.toBe(viewer.run);
+    expect(world.sittings.map(({ alive }) => alive)).toEqual([false, true]);
+  });
+
+  it("whose order was lost with the line is opened by the next one who looks, not by itself", async () => {
+    const task = await takenOver();
+    order("waits");
+    const viewer = world.sees(task);
+    await world.settle();
+    there.life!.wire!.break();
+    await world.pass(AGAIN);
+    expect((await viewer)!.over).toEqual(expect.any(String));
+    expect(ended()).toEqual([{ task, why: "its runner knows nothing of it" }]);
+    expect(world.sittings).toEqual([]);
+    await look(task);
+    expect(world.sittings).toHaveLength(1);
+  });
+
+  it("of a runner declared lost has ended for its task, and really ends before anything starts there", async () => {
+    const { task, sitting } = await open();
+    world.cut(there);
+    await world.settle();
+    world.runners.declareLost(there.id, PEOPLE.jo);
+    expect(ended()).toEqual([{ task, why: "its runner was declared lost" }]);
+    const other = create();
+    await back();
+    await tick();
+    expect(sitting.stop).toMatchObject({ exit: "stopped" });
+    expect(startedOf(other)).toBe(0);
+    sitting.exit({ exit: "ok" });
+    await world.settle();
+    await tick();
+    expect(startedOf(other)).toBe(1);
+    expect(ended()).toHaveLength(1);
+  });
+
+  it("opened after the copy a server is brought back from ends before a new one is opened", async () => {
+    const task = await takenOver();
+    world.save();
+    await look(task);
+    const [sitting] = world.sittings;
+    world.crash();
+    world.bringBack();
+    await world.start();
+    await world.pass(AGAIN);
+    expect(sitting!.stop).toMatchObject({ exit: "stopped" });
+    expect(await look(task)).toBeUndefined();
+    sitting!.exit({ exit: "ok" });
+    await world.settle();
+    expect(await look(task)).toMatchObject({ over: null });
+    expect(world.sittings).toHaveLength(2);
+  });
+
+  it("is not opened by a runner on which an agent is at work in the same session, whatever the server believes", async () => {
+    const { task, agent } = await begin();
+    const session = world.engine.currentSession(task)!;
+    world.engine.run("insert into terminals (run, session_id, runner_id) values ('r', ?, ?)", session.id, there.id);
+    world.runners.start(there.id, { type: "start", purpose: "terminal", run: "r", ...world.engine.placeOf(world.engine.getTask(task)), account: session.account, model: null, resume: session.nativeId!, session: session.id });
+    await world.settle();
+    expect(ended()).toEqual([{ task, why: expect.stringContaining("another turn of the same session has not ended yet") }]);
+    expect(world.sittings).toEqual([]);
+    expect(agent.alive).toBe(true);
+  });
+
+  it("whose end cannot be stored has ended all the same", async () => {
+    const { task, sitting } = await open();
+    world.db.exec("create trigger bad before insert on events when new.payload ->> '$.why' = 'bad' begin select raise(abort, 'this end cannot be stored'); end");
+    sitting.exit({ exit: "failed", diagnostic: "bad" });
+    await world.settle();
+    expect(ended()).toEqual([{ task, why: expect.stringContaining("the end of the run cannot be stored") }]);
+    await handBack(task);
+    expect(startedOf(task)).toBe(2);
+  });
+
+  it("says all it has printed before it says that it has ended, however slowly it is taken", async () => {
+    const { viewer, sitting } = await open();
+    sitting.print("x".repeat(400_000));
+    sitting.exit({ exit: "ok" });
+    await world.settle();
+    expect(viewer).toMatchObject({ over: "it has ended" });
+    expect(viewer.seen).toHaveLength(400_000);
+  });
+});
+
 describe("a runner declared lost", () => {
   it("gives its tasks to whoever says so; if it comes back, its agents end before anything starts, and have no effect", async () => {
     const { task, agent } = await begin();

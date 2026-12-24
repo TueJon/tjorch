@@ -1,7 +1,7 @@
-import { inWords, type AccountReading, type Failure, type ProcessEnd, type RunOutcome, type Stop } from "@tjorch/core";
+import { inWords, type AccountReading, type Failure, type RunOutcome, type Stop } from "@tjorch/core";
 import type { AgentConfig, OutputParser } from "./adapters/types.js";
 import type { Recorder } from "./output.js";
-import { signalExitCode, supervise, type endMarked } from "./process.js";
+import { signalExitCode, supervise, type endMarked, type ProcessEnd } from "./process.js";
 import type { Outcome, Progress, Running } from "./runner.js";
 
 /** The finished command line of a turn, as the adapter and the docks built it. */

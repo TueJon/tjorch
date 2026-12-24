@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { accountsOf, CommandError, within, type AccountReading, type AgentThere, type Docks, type Ended, type NamedCommit, type Prepare, type Prepared, type ProbeOrder, type Services, type TaskRef, type TurnOrder } from "@tjorch/core";
+import { accountsOf, CommandError, within, type AccountReading, type AgentThere, type Docks, type NamedCommit, type Prepare, type Prepared, type ProbeOrder, type TaskRef, type TerminalOrder, type TurnOrder } from "@tjorch/core";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
 import { Agents } from "./agents.js";
 import { commitNamed, lookAt, startDirectory, type Checkouts } from "./checkouts.js";
@@ -8,8 +8,9 @@ import { Inquiries } from "./inquiries.js";
 import { envOf, type Login } from "./logins.js";
 import { Outputs } from "./output.js";
 import { runProbe } from "./probe.js";
-import { endMarked, markersOf } from "./process.js";
-import type { Launcher, Start } from "./runner.js";
+import { endMarked, markersOf, type Ended } from "./process.js";
+import type { Launcher, Start, Tell } from "./runner.js";
+import { runTerminal } from "./terminal.js";
 import { runTurn } from "./turn.js";
 import { asUser, checkUser } from "./user.js";
 
@@ -46,7 +47,7 @@ export interface HereOptions {
 }
 
 /** The runner on the machine of the server: agents, docks, repositories and programs, as the core asks for them. */
-export class Here implements Services, Launcher {
+export class Here implements Launcher {
   private readonly checked = new Map<string, Promise<{ home: string }>>();
 
   private readonly known: Agents;
@@ -163,6 +164,20 @@ export class Here implements Services, Launcher {
     return (tell) => runProbe({ command, args, marker, cwd, env, timeoutMs: probeTimeoutMs }, (left) => tell.progress({ left }));
   }
 
+  /** It comes from the same adapter and the same dock as a turn, so a person works under the same rules as the agent. */
+  async terminal(order: TerminalOrder, marker: string) {
+    const { agents, logins, url, killGraceMs } = this.options;
+    const config = agents[order.agent];
+    const args = config && adapterOf(config)?.terminal?.(config, { nativeId: order.resume, model: order.model });
+    if (!args) throw new Error(`the session of task ${order.task.id} cannot be opened in a terminal`);
+    const { cwd } = await this.prepare(order);
+    const argv = await this.command(order, cwd, { command: config.command, args, mode: "terminal", sessionId: order.session });
+    const user = config.user ?? null;
+    // A person at the terminal is not a turn: there is no turn token.
+    const env = agentEnvironment(this.environment(user), config.env, envOf(logins, order.account), argv.env, { TJORCH_URL: url(), TJORCH_TASK: String(order.task.id) });
+    return (tell: Tell) => runTerminal({ ...argv, env, user, marker, killGraceMs }, (left) => tell.progress({ left }));
+  }
+
   output(turn: number, after: number, at: number, ends?: Promise<unknown>) {
     return this.outputs.read(turn, after, at, ends);
   }
@@ -177,17 +192,6 @@ export class Here implements Services, Launcher {
 
   marks(user: string | null) {
     return markersOf(user);
-  }
-
-  /** It comes from the same adapter and the same dock as a turn, so a person works under the same rules as the agent. */
-  async terminal(task: Prepare, session: { id: number; nativeId: string; model: string | null; account: string }) {
-    const config = this.options.agents[task.agent];
-    const args = config && adapterOf(config)?.terminal?.(config, session);
-    if (!args) throw new Error(`the session of task ${task.task.id} cannot be opened in a terminal`);
-    const { cwd } = await this.prepare(task);
-    const argv = await this.command(task, cwd, { command: config.command, args, mode: "terminal", sessionId: session.id });
-    // A person at the terminal is not a turn: there is no turn token.
-    return { ...argv, env: agentEnvironment(this.environment(config.user ?? null), config.env, envOf(this.options.logins, session.account), argv.env, { TJORCH_URL: this.options.url(), TJORCH_TASK: String(task.task.id) }) };
   }
 
   end(markers: string[]): Promise<Ended> {

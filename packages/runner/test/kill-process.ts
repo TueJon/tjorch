@@ -51,7 +51,7 @@ let dial = () => new Promise<End<FromRunner, ToRunner>>((resolve, reject) => {
 });
 const own = open(role === "runner" ? "runner.db" : "server.db");
 if (role !== "runner") {
-  const { engine, accounts, here } = own;
+  const { engine, accounts } = own;
   const runners = new Runners(engine, accounts, new AgentCalls(engine, { full: () => null, log }), log);
   if (role === "both") {
     dial = async () => {
@@ -63,7 +63,7 @@ if (role !== "runner") {
     rmSync("line", { force: true });
     createServer((socket) => runners.accept(end(socket))).listen("line");
   }
-  const dispatcher = new Dispatcher(engine, { accounts, runners, services: here, tickMs: 30, onTick: () => answer(engine), log });
+  const dispatcher = new Dispatcher(engine, { accounts, runners, tickMs: 30, onTick: () => answer(engine), log });
   void dispatcher.start();
   stops.push(() => dispatcher.stop());
 }

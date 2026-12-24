@@ -470,31 +470,6 @@ describe("take over and hand back", () => {
     expect(renderBrief(engine.briefs.of(c.turn.id))).toContain("handed it back with this note:\nI fixed the merge conflict by hand; run the tests again");
   });
 
-  it("survives a restart of the server: the task stays with the person, and the old terminal is forgotten", () => {
-    const { engine, create, again } = setup();
-    const task = create();
-    again(task.id);
-    engine.takeOver(task.id, "now", jo);
-    engine.setTerminal(engine.currentSession(task.id)!.id, "marker-1");
-    engine.recover(["marker-1"]);
-    expect(engine.activeWait(task.id)!.kind).toBe("takeover");
-    expect(engine.currentSession(task.id)).toMatchObject({ heldBy: "jo", terminal: false });
-    expect(engine.handBack(task.id, "after the restart", jo).state).toBe("queued");
-  });
-
-  it("refuses the hand-back while the terminal still runs", () => {
-    const { engine, create, turn } = setup();
-    const task = create();
-    turn(task.id, fresh);
-    engine.takeOver(task.id, "now", jo);
-    const session = engine.currentSession(task.id)!;
-    engine.setTerminal(session.id, "marker-1");
-    expect(engine.leftoverMarkers()).toEqual(["marker-1"]);
-    expect(() => engine.handBack(task.id, "done", jo)).toThrow(/terminal is still running/);
-    engine.setTerminal(session.id, null);
-    expect(engine.handBack(task.id, "done", jo).state).toBe("queued");
-  });
-
   it("does not send the reminder for a missing ending after a person has worked on the task", () => {
     const { engine, create, claim } = setup();
     const task = create();

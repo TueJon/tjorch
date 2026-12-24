@@ -94,13 +94,13 @@ export class RunnerRecords {
   }
 
   /**
-   * The server has everything up to a number, so nobody needs any longer what a probe has found, or that there was one. Only the
-   * highest number stays where it is, since the next one is counted from there.
+   * The server has everything up to a number, so nobody needs any longer what a probe has found, or that there was one, and the
+   * same goes for a terminal. Only the highest number stays where it is, since the next one is counted from there.
    */
-  forgetProbes(have: number): void {
-    const over = "kind = 'run' and body ->> 'purpose' = 'probe' and body ->> 'phase' in ('ended', 'forgotten')";
+  forgetOthers(have: number): void {
+    const over = "kind = 'run' and body ->> 'purpose' <> 'turn' and body ->> 'phase' in ('ended', 'forgotten')";
     this.db.prepare(`delete from runner_records where ${over} and rev < min(?, (select max(rev) from runner_records))`).run(have);
-    this.db.prepare(`update runner_records set body = json_object('phase', 'forgotten', 'purpose', 'probe', 'task', null, 'at', body -> 'at') where ${over} and rev <= ? and body ->> 'phase' = 'ended'`).run(have);
+    this.db.prepare(`update runner_records set body = json_object('phase', 'forgotten', 'purpose', body -> 'purpose', 'task', null, 'at', body -> 'at') where ${over} and rev <= ? and body ->> 'phase' = 'ended'`).run(have);
   }
 
   /**

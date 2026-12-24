@@ -33,6 +33,9 @@ it("a database of the first version goes through every migration with all that i
   insert(old, "tasks", { ...task, title: "Both", goal: "g", state: "waiting", writes });
   insert(old, "tasks", { ...task, title: "Later", goal: "g", state: "queued", writes });
   insert(old, "turns", { task_id: 3, seq: 1, agent: "a", account: "a", token_hash: "h", marker: "123@agent", started_at: at, ended_at: at, exit: "ok" });
+  // Its terminal was open when that version ended.
+  insert(old, "sessions", { task_id: 3, adapter: "claude", account: "a", native_id: "s1", held_by: "jo", terminal_marker: "456@agent", created_at: at, last_used_at: at });
+  insert(old, "sessions", { task_id: 2, adapter: "claude", account: "a", native_id: "s2", created_at: at, last_used_at: at });
   insert(old, "waits", { task_id: 3, kind: "time", reason: "later", until: decision.until, created_at: at });
   for (const created_at of ["2025-12-31T00:00:00.000Z", at]) insert(old, "messages", { task_id: 3, actor: "person:jo", text: "go on", created_at, effective_at: at });
   insert(old, "attachments", { task_id: 3, message_id: 1, name: "shot.png", media_type: "image/png", size: 5, actor: "person:jo", created_at: at });
@@ -56,6 +59,10 @@ it("a database of the first version goes through every migration with all that i
   expect(engine.one("select min(r.rev) > (select max(rev) from runners) as unheard from runner_records r where kind = 'tree'")).toEqual({ unheard: 1 });
   const trees = engine.all("select body from runner_records where kind = 'tree' order by rev").map(({ body }) => JSON.parse(body as string));
   expect(trees).toEqual(places.map((place) => expect.objectContaining({ ...own, ...place, task: engine.refOf(3), over: false, user: "agent", mark: expect.stringMatching(/^[0-9a-f]{16}$/) })));
+  // So it has the terminal, whose program it ends before it starts anything, and which this server knows nothing of.
+  const open = engine.all("select name, body from runner_records where kind = 'run' and body ->> 'purpose' = 'terminal'").map(({ name, body }) => ({ name, ...JSON.parse(body as string) }));
+  expect(open).toMatchObject([{ name: "456@agent", mark: "456@agent", resume: "s1", phase: "begun" }]);
+  expect(engine.one("select count(*) n from terminals")).toEqual({ n: 0 });
   expect(engine.one("select after_message from waits where task_id = 3")).toEqual({ after_message: 1 }); // the second one was said during the wait
   expect(engine.all("select * from attachments")).toEqual([{ id: 1, task_id: 3, message_id: 1, name: "shot.png", media_type: "image/png", size: 5, hash: null, gone: 0, actor: "person:jo", created_at: at }]);
   for (const id of [1, 2]) expect(engine.references.of(id)).toMatchObject([{ kind: "pull_request", id: "acme/web#1", title: "Login", state: "open" }]);

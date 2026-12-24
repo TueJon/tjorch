@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type Ended, type FromRunner, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type Stop, type TaskRef, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
+import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type FromRunner, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type Stop, type TaskRef, type TerminalOrder, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
 import { Desk } from "./desk.js";
 import { newest, overspends } from "./logins.js";
 import type { Page } from "./output.js";
+import type { Ended } from "./process.js";
 import type { RunnerRecords, Tree } from "./records.js";
+import { Screens, type Screen } from "./screens.js";
 
 /** What is known of a run while its agent works. */
 export interface Progress {
@@ -59,6 +61,8 @@ export interface Launcher {
   ready(order: TurnOrder, mark: string, token: string): Promise<Start>;
   /** The same for the program of a probe. */
   probe(order: ProbeOrder, mark: string): Promise<Start>;
+  /** The same for the terminal of a session, which has a screen. */
+  terminal(order: TerminalOrder, mark: string): Promise<(tell: Tell) => Running & { screen: Screen }>;
   /** What a turn has printed after an entry. If that is nothing yet, it waits a while for more, as long as `ends` has not happened. */
   output(turn: number, after: number, at: number, ends?: Promise<unknown>): Promise<Page>;
   /** The OS user an agent runs as; null for the runner's own. */
@@ -86,7 +90,7 @@ export interface RunnerOptions {
 /** A run as it is written down. Its times are those of this machine. */
 interface Run {
   purpose: StartOrder["purpose"];
-  /** Null for a probe, and for a name this runner had never heard of. */
+  /** Null for a probe, for a terminal of a version before this one, and for a name this runner had never heard of. */
   task: TaskRef | null;
   /** What all of its processes carry. */
   mark: string;
@@ -163,6 +167,7 @@ const restarted = (planned: boolean, unstarted: boolean): Outcome => ({
 export class Runner {
   /** Where agents turn to while they work. */
   readonly desk: Desk;
+  private readonly screens = new Screens((chunk) => this.link?.end.send(chunk));
   private readonly records: RunnerRecords;
   private readonly boot = randomUUID();
   private readonly living = new Map<string, Living>();
@@ -267,6 +272,7 @@ export class Runner {
         closed: () => {
           if (this.link === link) this.link = null;
           this.desk.connected(false);
+          this.screens.lost();
           this.idle.splice(0).forEach((told) => told());
           resolve(link.welcomed);
         },
@@ -284,9 +290,10 @@ export class Runner {
     if (message.type === "answer") return this.desk.hear(message);
     if (message.type === "ack") {
       for (const [key, rev] of link.flying) if (rev === message.rev) link.flying.delete(key);
-      this.tryTo("that the server knows the findings of a probe", () => this.records.forgetProbes(message.rev));
+      this.tryTo("that the server knows how a probe or a terminal has ended", () => this.records.forgetOthers(message.rev));
       return this.send(link);
     }
+    if (message.type !== "refused") return this.screens.hear(message);
     this.options.log?.(`the server does not let this runner in: ${message.text}`);
     link.end.close();
   }
@@ -296,7 +303,7 @@ export class Runner {
     this.desk.texts = texts;
     this.records.forgetBoots(have);
     this.records.forgetRuns(have, Date.now() - KEPT_MS);
-    this.records.forgetProbes(have);
+    this.records.forgetOthers(have);
     const found = open.map((name) => ({ name, rev: this.records.read("run", name)?.rev ?? null }));
     const again = new Map([...found, ...[...this.living.keys()].map((name) => ({ name, rev: this.records.read("run", name)?.rev ?? null }))].flatMap(({ name, rev }) => (rev !== null && rev <= have ? [[name, rev]] : [])));
     for (const [name] of [...again].sort(([, a], [, b]) => a - b)) link.pending.set(`run ${name}`, { kind: "run", name });
@@ -404,6 +411,14 @@ export class Runner {
         const page = await launcher.output(turn, after, at, wait ? living?.done : undefined);
         return { ...page, over: !living && !page.entries.length };
       }
+      case "screen": {
+        const { run } = ask.body;
+        if (!this.screens.has(run)) {
+          const outcome = this.records.read<Partial<Run>>("run", run)?.body.outcome;
+          throw new CommandError(outcome?.refused?.lasting === false ? "busy" : "invalid_state", outcome?.diagnostic ?? "the terminal has ended");
+        }
+        return this.screens.show(ask.id, run);
+      }
     }
   }
 
@@ -428,7 +443,7 @@ export class Runner {
     const { launcher, id } = this.options;
     const user = launcher.user(order.agent);
     const mark = `${order.run}/${id}${user === null ? "" : `@${user}`}`;
-    const run: Run = { ...UNKNOWN, purpose: order.purpose, mark, phase: "accepted", at: Date.now(), ...(order.purpose === "turn" && { task: order.task, places: order.locks, resume: order.resume }) };
+    const run: Run = { ...UNKNOWN, purpose: order.purpose, mark, phase: "accepted", at: Date.now(), ...(order.purpose === "turn" && { places: order.locks }), ...(order.purpose !== "probe" && { task: order.task, resume: order.resume }) };
     const why = this.whyNot(order);
     if (why) {
       this.write("run", order.run, { ...run, phase: "ended", outcome: notNow(why) });
@@ -439,6 +454,19 @@ export class Runner {
     if (order.purpose === "probe") {
       const living = this.watch(order.run, run);
       living.done = this.run(order.run, living, () => launcher.probe(order, mark));
+      return;
+    }
+    if (order.purpose === "terminal") {
+      this.screens.expect(order.run);
+      const living = this.watch(order.run, run);
+      living.done = this.run(order.run, living, async () => {
+        const start = await launcher.terminal(order, mark);
+        return (tell) => {
+          const running = start(tell);
+          this.screens.opened(order.run, running.screen);
+          return running;
+        };
+      });
       return;
     }
     const living = this.watch(order.run, run, order);
@@ -461,23 +489,23 @@ export class Runner {
     this.send(link);
   }
 
-  /** What is in the way of an order for now. */
+  /** What is in the way of an order for now. A probe works in no checkout, and a person at a terminal sees what else goes on there; neither is one of the agents that are counted. */
   private whyNot(order: StartOrder): string | null {
     if (this.stopping) return "tjorch is being stopped on the agent's machine";
     // An agent nobody knows of may be at work, in any checkout.
     for (const why of this.unseen.values()) return `what an earlier start left behind cannot be looked for: ${why}`;
-    if (order.purpose === "probe") return null; // it takes no place of an agent, and works in no checkout
-    const { resume, locks } = order;
+    if (order.purpose === "probe") return null;
     const { places } = this.options;
-    const agents = [...this.living.values()].filter(({ run }) => run.purpose !== "probe");
-    if (agents.length >= places) return `all ${places} places for agents are taken`;
+    const runs = [...this.living.values()].map(({ run }) => run);
+    const agents = runs.filter(({ purpose }) => purpose === "turn");
+    if (order.purpose === "turn" && agents.length >= places) return `all ${places} places for agents are taken`;
+    if (runs.some(unknown)) return "an agent nothing is known of has not ended yet";
+    const same = order.resume !== null && runs.find(({ resume, nativeId }) => [resume, nativeId].includes(order.resume));
+    if (same) return `another ${same.purpose} of the same session has not ended yet`;
+    if (order.purpose === "terminal") return null;
     const inUse = new PerCheckout<true>();
-    for (const { run } of agents) {
-      if (!run.task) return "an agent nothing is known of has not ended yet";
-      if (resume !== null && run.resume === resume) return "another turn of the same session has not ended yet";
-      for (const place of run.places) inUse.add(place, true);
-    }
-    const taken = locks.find((place) => inUse.near(place).length > 0);
+    for (const run of agents) for (const place of run.places) inUse.add(place, true);
+    const taken = order.locks.find((place) => inUse.near(place).length > 0);
     return taken ? `another turn in ${taken.path} has not ended yet` : null;
   }
 
@@ -550,8 +578,10 @@ export class Runner {
     await this.desk.close(name);
     const { nativeId = living.run.nativeId, usage = living.run.usage, contextTokens = living.run.contextTokens, ...rest } = outcome ?? {};
     const run: Run = { ...living.run, nativeId, usage, contextTokens, phase: outcome ? "ended" : "unknown", at: Date.now(), silentSince: null, left: null, outcome: outcome && (rest as RunOutcome) };
+    this.screens.flush(name);
     await insist("the end of a run is not written down", () => this.closed || this.write("run", name, run), this.options.log);
     this.living.delete(name);
+    this.screens.ended(name, outcome?.diagnostic);
     // Only now: said before it, the server would hear of the refusal last and wait for room for ever.
     this.refused ||= outcome?.refused?.lasting === false;
     if (run.purpose !== "probe") this.tidy(run.task?.key);
@@ -656,7 +686,7 @@ export class Runner {
 const UNKNOWN: Run = { purpose: "turn", task: null, mark: "", places: [], resume: null, phase: "begun", at: 0, nativeId: null, usage: null, contextTokens: null, silentSince: null, left: null, notes: null, ending: null, outcome: null };
 
 /** Nothing but its name is known of it. It may be anything. */
-const unknown = ({ purpose, task }: Run): boolean => purpose !== "probe" && !task;
+const unknown = ({ purpose, task }: Run): boolean => purpose === "turn" && !task;
 
 const text = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -668,7 +698,8 @@ const aged = ({ quotas, credits }: AccountReading): AccountSaid => ({ quotas: qu
 
 /** What is stored, as it is sent. */
 const RECORD: Record<RunnerRecord["kind"], (name: string, body: Run & Account & Machine & Tree) => RunnerRecord> = {
-  run: (run, { task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, notes = null, ending = null, outcome = null }) => ({ kind: "run", run, task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, notes, ending, outcome }),
+  // The server gives up a turn it does not know, and with it the task. A terminal it does not know is only ended.
+  run: (run, { purpose, task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, notes = null, ending = null, outcome = null }) => ({ kind: "run", run, task: purpose === "terminal" ? null : task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, notes, ending, outcome }),
   account: (account, { quotas, credits }) => ({ kind: "account", account, ...aged({ quotas, credits }) }),
   machine: (_, { places, worktrees, agents, docks, dock }) => ({ kind: "machine", places, worktrees, agents, docks, dock }),
   tree: (_, { task, checkout, path, branch, base, outdated, state, over, uncommitted, why }) => ({ kind: "tree", task, checkout, path, branch, base, outdated, state, over, uncommitted, why }),

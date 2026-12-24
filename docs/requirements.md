@@ -83,9 +83,9 @@ that every test named here exists.
 
 | # | Requirement | Answer |
 |---|---|---|
-| 23 | The port is bound first, recovery comes after | **Yes** `terminal › does not start before the server has cleaned up` |
+| 23 | The port is bound first, recovery comes after | **Yes** `faults › ends the agents it knows nothing of before anything starts there` `dispatcher › ends agents left by a crashed server before it recovers their turns` |
 | 24 | A stop during the start is an orderly one | **Yes**: the handlers are the first thing `tjorch serve` sets up. No test, because the moment cannot be hit reliably |
-| 25 | A failed recovery does not keep the server down | **Yes** `dispatcher › a failed recovery` |
+| 25 | A failed recovery does not keep the server down | **Yes** `dispatcher › a failed start of the server` |
 | 26 | No turn before recovery is through | **Yes** `dispatcher › before it recovers their turns` |
 | 27 | Recovery looks at open turns only | **Yes**: the server compares its open turns with what the runner has written down `faults › finds the agents of another machine at work` `faults › together with the server leaves nothing behind either` |
 | 28 | A crash during recovery is harmless | **Yes**: each turn is closed in a transaction of its own, and the next start goes on with the rest |
@@ -249,4 +249,4 @@ cannot handle does not hold up the later ones (`robust › that cannot handle on
 | # | Requirement | Answer |
 |---|---|---|
 | 166 | A fixed command, no shell, nothing from the client; only the holder, only with a session, never beside a turn | **Yes** `terminal › is refused until the session is taken over` `people › others watch, only the holder types and hands back` |
-| 167 | A lost connection ends nothing and lets no agent go on; the take-over survives a restart | **Yes** `terminal › survives a lost connection` `terminal › never lets the agent continue` `sessions › survives a restart of the server` |
+| 167 | A lost connection ends nothing and lets no agent go on; the take-over survives a restart | **Yes** `terminal › survives a lost connection` `terminal › never lets the agent continue` `faults › goes on while the server is started again, and so does the take-over` |

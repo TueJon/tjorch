@@ -121,14 +121,16 @@ type ToRunner =
       resume: string | null; brief: string; tokensLeft: number | null; purpose: "turn";
       locks: Place[] }                                           // the checkouts it works in: { path, git }
   | { type: "start"; run: string; purpose: "probe"; agent: string; command: string[]; dock: string | null; event: string | null }
-  | { type: "start"; run: string; purpose: "terminal"; /* … */ }
+  | { type: "start"; run: string; purpose: "terminal"; task: TaskRef; directories: string[]; dock: string; docks: string[];
+      agent: string; account: string; model: string | null; resume: string; session: number }
   | Stop                                                         // { type: "stop"; run; why; failure? }
   | { type: "release"; task: TaskRef }                           // the task is over: take its worktrees back
-  | { type: "ask"; id: number; name: "look" | "prepare" | "models" | "agents" | "commit" | "output"; body: unknown }
+  | { type: "ask"; id: number; name: "look" | "prepare" | "models" | "agents" | "commit" | "output" | "screen"; body: unknown }
   | Answer
-  | { type: "open"; run: string } | { type: "close"; run: string }   // the screen of a terminal
-  | { type: "more"; run: string; bytes: number }                 // room for so much more of it
-  | { type: "input"; run: string; data: string } | { type: "resize"; run: string; cols: number; rows: number };
+  // The screen of a terminal is asked for with "screen"; its pieces and these two carry the number of that question.
+  | { type: "more"; id: number; length: number }                 // so much of it was taken
+  | { type: "close"; id: number }
+  | { type: "input"; run: string; data: string } | { type: "resize"; run: string; size: { cols: number; rows: number } };
 
 type Answer = { type: "answer"; id: number | string; ok?: unknown; error?: { code: string; message: string } };
 type Chunk = { type: "chunk"; run: string; data: string };
@@ -151,8 +153,8 @@ interface Run {
 `Tree` is one worktree: task, checkout, path, branch, the commit it began from, how far it is, whether its task is over, and
 what keeps it then. `Account` is what was last said about one: its quotas and credits, each with its own age; that a login
 was refused is told by the end of the turn it was refused to. `Machine` is the rest: places, agents, docks, disk, the
-directory of the worktrees. A runner that is being stopped says `null` for its places and
-is sent nothing; one with 0 runs no agents, but still looks for automations and opens terminals.
+directory of the worktrees. A runner that is being stopped says `null` for its places and is sent nothing; one with 0 runs
+no agents, but still looks for automations and opens terminals.
 
 `ageMs` is the age of what the record tells: for a run that has ended, of its end. The runner stores its own times and turns
 them into ages when it sends.
@@ -359,6 +361,23 @@ What building step 6 decided:
   person is there; while the runner is away it is refused at once.
 - **What a probe has found is sent within its record**, at most 2 MB of it, and the runner drops it as soon as the server has it.
   The marker of a probe, and the looking for processes a dead server has left, went from the server with this.
+- **A terminal runs where its session lies**, on the runner of the session and not on that of the space, which may have
+  changed since. It takes no place of an agent and locks no checkout for itself: its task holds what it holds while it is taken
+  over. A runner refuses it, like a turn, while anything else of the same session is alive there.
+- **The hand-back waits for nothing.** It is stored with the order to end the terminal, and the task says that it waits for that
+  end, and for which process if one does not go. Before, the hand-back itself was refused then, and could not be done at all
+  while the machine was away.
+- **A restart of the server ends no terminal any more**, only one of the runner does, because the screen belongs to its
+  process. The take-over outlasts both, and whoever connects next gets a new terminal in the same session.
+- **The server sees a screen once, however many people look.** It shows it to each of them and keeps no copy: when it looks
+  itself, it gets the end of what was printed, and the others go on where they are. Who may type is decided by the server alone.
+- **Keys are sent only for a screen that is seen.** When the line is lost, everybody who looked is let go with a word that says so
+  (code 4503) and comes again by itself; what was typed in between is not kept, and what comes from the old connection after that
+  goes nowhere, although the terminal is the same.
+- **A terminal the server does not know is ended as a stray**, as after the server was brought back from a copy. For the person it
+  is as if the runner had stopped.
+- **What follows from an event is logged when it goes wrong.** The order to end a terminal follows from the event of the hand-back;
+  if it fails, the next connect makes up for it, since the end is among what the server says then.
 
 ## 5. Security
 
@@ -450,11 +469,11 @@ lines, without what is only moved.
 | | Step | Files | New | Gone | Tests |
 |---|---|---|---|---|---|
 | 1 | Writes stored as given and looked at apart; locks without a look at the disk (built) | 9 | 350 | 200 | 250 |
-| 2 | `packages/runner`: move what starts programs there (about 2,300 lines), no change in what it does; a test refuses `child_process` and `node-pty` in `core`, except where the database is copied. The PTY stays in the server until step 6, which makes it a run like any other (built) | 25 | 100 | 50 | 50 |
+| 2 | `packages/runner`: move what starts programs there (about 2,300 lines), no change in what it does; a test refuses `child_process` and `node-pty` in `core`, except where the database is copied. The PTY stayed in the server until step 6 (built) | 25 | 100 | 50 | 50 |
 | 3 | Turns through records: the runner's tables, names, `key` of tasks, boots, the channel in memory that passes JSON, comparing after a connect, refused starts, places per runner; `locks` in the order. The simulator, grown out of the model, comes with it (built) | 12 | 1,050 | 500 | 750 |
 | 4 | Worktrees through the runner: prepare, release (built) | 6 | 350 | 150 | 250 |
 | 5 | The agents' listener, kept ends, ids of calls, tokens out of the server (built) | 9 | 450 | 200 | 400 |
-| 6 | Terminals, probes with their markers, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go | 17 | 800 | 650 | 500 |
+| 6 | Terminals, probes with their markers, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go (built) | 17 | 800 | 650 | 500 |
 | 7 | WebSocket, pairing, keys, several connections, `tjorch runner`, settings of server and machine told apart; the runner checks each order against its settings; declaring lost, which the engine can do since step 3, for people | 14 | 1,150 | 100 | 850 |
 | 8 | What people see: offline, away, late; the runner of a space; web interface and CLI | 10 | 600 | 50 | 400 |
 | 9 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, the image, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs | 15 | 1,000 | 50 | 600 |

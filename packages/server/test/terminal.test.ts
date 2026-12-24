@@ -3,13 +3,13 @@ import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { person } from "@tjorch/core";
+import { CommandError, person, type Runners, type Screen, type ScreenSize, type Terminals, type Watcher } from "@tjorch/core";
 import { TjorchClient, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
 import { readEntries } from "../../runner/test/helpers.js";
 import { EventEmitter } from "node:events";
 import WS from "ws";
 import { directoryDocks } from "../../core/test/docks.js";
-import { serve, Terminals, type Running } from "../src/index.js";
+import { serve, TerminalClients, type Running } from "../src/index.js";
 
 const jo = person("jo");
 let server: Running | undefined;
@@ -20,6 +20,14 @@ afterEach(async () => {
   await server?.close();
   server = undefined;
 });
+
+const alive = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
 
 async function until(check: () => boolean, what: string, ms = 8000) {
   const end = Date.now() + ms;
@@ -104,7 +112,7 @@ describe("terminal of a taken-over session", () => {
     await takeOver();
     expect(engine.listTurns(task.id)[0]).toMatchObject({ exit: "stopped" });
     const terminal = await connect();
-    expect(terminal.hello()).toMatchObject({ controller: true, running: true });
+    expect(terminal.hello()).toMatchObject({ controller: true });
     // The CLI's resume command, the adapter's terminal arguments, the task's directory, and no turn token.
     await until(() => terminal.screen().includes("interactive"), "the CLI's greeting");
     expect(terminal.screen()).toContain(`interactive --fast --resume sess-${task.id} in ${directory} turn-token=none task=${task.id}`);
@@ -122,7 +130,7 @@ describe("terminal of a taken-over session", () => {
     first.socket.close();
     await until(() => first.closed() !== null, "the connection to drop");
     await new Promise((r) => setTimeout(r, 100));
-    expect(engine.currentSession(task.id)!.terminal).toBe(true); // the CLI is still running on the server
+    expect(engine.currentSession(task.id)!.terminal).toBe(true); // the CLI is still running
     const second = await connect();
     expect(second.hello().replay).toContain("you said: before the tunnel");
     expect(second.hello().controller).toBe(true);
@@ -163,8 +171,7 @@ describe("terminal of a taken-over session", () => {
     expect(engine.listTurns(task.id)).toHaveLength(1);
     // Opening the terminal again starts the CLI again on the same session.
     const again = await connect();
-    expect(again.hello().running).toBe(true);
-    expect(again.hello().replay).toContain("interactive");
+    await until(() => again.screen().includes("interactive"), "the CLI, once more");
   });
 
   it("ends the terminal on hand-back and gives the note to the agent, which continues the same session", async () => {
@@ -172,15 +179,16 @@ describe("terminal of a taken-over session", () => {
     await takeOver();
     const terminal = await connect();
     await until(() => terminal.screen().includes("interactive"), "the CLI");
-    expect(engine.leftoverMarkers()).toHaveLength(1);
-    expect(() => engine.handBack(task.id, "note", jo)).toThrow(/terminal is still running/);
     await expect(api.handBack(session.id, " ")).rejects.toThrow(/with a note/);
     expect(engine.currentSession(task.id)!.terminal).toBe(true); // an empty note ends nothing
     const detail = await api.handBack(session.id, "Rebased by hand. Run the tests, then finish.");
     expect(detail.task.state).toBe("queued");
-    expect(engine.currentSession(task.id)!.terminal).toBe(false); // the CLI is gone before the agent may continue
     await until(() => terminal.closed() !== null, "the client to be disconnected");
+    expect(terminal.closed()).toEqual({ code: 1000, reason: "the session was handed back" });
     await until(() => engine.listTurns(task.id).length === 2 && readEntries(home, engine.listTurns(task.id)[1]!.id).length > 0, "the next turn");
+    // The CLI is gone before the agent goes on.
+    const kinds = engine.all("select kind from events where task_id = ? order by id", task.id).map(({ kind }) => kind as string);
+    expect(kinds.filter((kind) => ["session.handed_back", "session.terminal_ended", "turn.started"].includes(kind))).toEqual(["turn.started", "session.handed_back", "session.terminal_ended", "turn.started"]);
     const turn = engine.listTurns(task.id)[1]!;
     expect(turn).toMatchObject({ mode: "resume", sessionId: session.id });
     const said = readEntries(home, turn.id).map((e) => ("text" in e ? e.text : "")).join("\n");
@@ -208,7 +216,7 @@ describe("terminal of a taken-over session", () => {
   });
 
   it("ends everything the CLI started, also a helper that ignores the hang-up", async () => {
-    const { api, session, connect, takeOver } = await start();
+    const { engine, api, task, session, connect, takeOver } = await start();
     await takeOver();
     const terminal = await connect();
     await until(() => terminal.screen().includes("interactive"), "the CLI");
@@ -216,8 +224,9 @@ describe("terminal of a taken-over session", () => {
     await until(() => /helper=\d+/.test(terminal.screen()), "the helper");
     const helper = Number(/helper=(\d+)/.exec(terminal.screen())![1]);
     await api.handBack(session.id, "done");
-    await new Promise((r) => setTimeout(r, 100));
-    expect(() => process.kill(helper, 0)).toThrow();
+    await until(() => !alive(helper), "the helper to be gone");
+    // The person had gone on to other things by then; the agent has not.
+    await until(() => engine.listTurns(task.id).length === 2, "the next turn");
   });
 
   it("lets go of a client that does not read, and does not keep for it what the CLI prints", async () => {
@@ -324,68 +333,118 @@ function fakeSocket() {
     readyState: 1,
     sent: [] as Array<Record<string, unknown>>,
     closedWith: null as number | null,
+    closedFor: "",
     send(text: string) {
       socket.sent.push(JSON.parse(text));
     },
-    close(code = 1000) {
+    close(code = 1000, reason = "") {
       if (socket.readyState !== 1) return;
       socket.readyState = 3;
       socket.closedWith = code;
+      socket.closedFor = reason;
       socket.emit("close");
     },
   });
   return socket;
 }
 
-describe("terminal lifecycle", () => {
-  /** Terminals on a running server's engine, with a command that takes a while to prepare. */
-  async function slow() {
-    const s = await start();
-    await s.takeOver();
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
-    const terminals = new Terminals({ engine: s.engine, killGraceMs: 100, command: async () => (await gate, { command: "sh", args: ["-c", "echo ready; cat"], cwd: s.directory, env: {} }) });
-    return { ...s, terminals, release };
+describe("the people at a terminal", () => {
+  /** A session that is taken over, and a runner of which a test says when and how it shows the terminal. */
+  async function setup() {
+    const { engine, session, takeOver } = await start();
+    await takeOver();
+    const views: Array<{ watcher: Watcher; shows(): Promise<void>; fails(err: Error): Promise<void>; typed: string[]; sizes: ScreenSize[]; closed: boolean }> = [];
+    const watch = (_runner: string, _run: string, watcher: Watcher) =>
+      new Promise<Screen>((resolve, reject) => {
+        const settled = () => new Promise<void>((done) => setImmediate(done));
+        const view = { watcher, typed: [] as string[], sizes: [] as ScreenSize[], closed: false, shows: () => (resolve(screen), settled()), fails: (err: Error) => (reject(err), settled()) };
+        const screen: Screen = { cols: 100, rows: 30, type: (data) => void view.typed.push(data), resize: (size) => void view.sizes.push(size), close: () => void (view.closed = true) };
+        views.push(view);
+      });
+    let refusal: Error | null = null;
+    const open = () => {
+      if (refusal) throw refusal;
+      return { runner: "own", run: "r" };
+    };
+    const clients = new TerminalClients({ engine, terminals: { open } as unknown as Terminals, runners: { watch } as unknown as Runners });
+    const attach = (id = "jo") => {
+      const socket = fakeSocket();
+      clients.attach(session.id, socket as never, { kind: "person", id });
+      return Object.assign(socket, { say: (message: TerminalClientMessage) => void socket.emit("message", JSON.stringify(message)) });
+    };
+    return { engine, session, clients, views, attach, refuse: (err: Error | null) => (refusal = err) };
   }
-  const attach = (terminals: Terminals, sessionId: number) => {
-    const socket = fakeSocket();
-    return { socket, attached: terminals.attach(sessionId, socket as never, { kind: "person", id: "jo" }) };
-  };
 
-  it("does not start before the server has cleaned up after its predecessor", async () => {
-    const { terminals, session, release } = await slow();
-    release();
-    const { socket, attached } = attach(terminals, session.id);
-    await attached;
-    expect(socket.closedWith).toBe(4503);
-    expect(terminals.running(session.id)).toBe(false);
+  it("gives control to a client that is still there when the one that opened the terminal has left", async () => {
+    const { views, attach } = await setup();
+    const gone = attach();
+    const here = attach();
+    gone.close(); // the phone went to the background while the CLI was starting
+    await views[0]!.shows();
+    expect(views).toHaveLength(1);
+    expect(here.sent[0]).toEqual({ type: "hello", replay: "", controller: true, cols: 100, rows: 30 });
+    expect(gone.sent).toEqual([]);
   });
 
-  it("gives control to a client that is still there when the one that started the terminal has left", async () => {
-    const { terminals, session, release } = await slow();
-    terminals.ready();
-    const gone = attach(terminals, session.id);
-    gone.socket.close(); // the phone went to the background while the CLI was starting
-    release();
-    await gone.attached;
-    const here = attach(terminals, session.id);
-    await here.attached;
-    expect(here.socket.sent[0]).toMatchObject({ type: "hello", controller: true, running: true });
-    await terminals.closeAll();
+  it("has a runner show a terminal only as long as somebody looks", async () => {
+    const { views, attach } = await setup();
+    const first = attach();
+    first.close();
+    await views[0]!.shows();
+    expect(views[0]!.closed).toBe(true); // everybody had left before it came
+    const second = attach();
+    await views[1]!.shows();
+    expect(views[1]!.closed).toBe(false);
+    second.close();
+    expect(views[1]!.closed).toBe(true);
   });
 
-  it("starts nothing after shutdown has begun, and waits for a start that was under way", async () => {
-    const { terminals, engine, task, session, release } = await slow();
-    terminals.ready();
-    const pending = attach(terminals, session.id);
-    const closing = terminals.closeAll();
-    release();
-    await closing;
-    await pending.attached;
-    expect(terminals.running(session.id)).toBe(false);
-    expect(engine.currentSession(task.id)!.terminal).toBe(false);
-    const late = attach(terminals, session.id);
-    await late.attached;
-    expect(late.socket.closedWith).toBe(4503);
+  it("passes on what was sent before the screen came, and only sizes a screen can have", async () => {
+    const { views, attach } = await setup();
+    const client = attach();
+    client.say({ type: "input", data: "early" });
+    client.say({ type: "resize", cols: 9999, rows: 24.2 });
+    client.say({ type: "resize", cols: 0, rows: -1 });
+    await views[0]!.shows();
+    expect(views[0]).toMatchObject({ typed: ["early"], sizes: [{ cols: 500, rows: 25 }] });
+  });
+
+  it("are told why they see nothing more, and whether it helps to come again", async () => {
+    const { views, attach, refuse } = await setup();
+    const ending = async (end: (view: (typeof views)[number]) => unknown) => {
+      const client = attach();
+      const view = views.at(-1)!;
+      await view.shows();
+      await end(view);
+      return [client.closedWith, client.closedFor];
+    };
+    expect(await ending(({ watcher }) => watcher.gone())).toEqual([4503, "the connection to the agent's machine was lost; the terminal goes on there"]);
+    expect(await ending(({ watcher }) => watcher.ended({ exit: "stopped", diagnostic: "the session was handed back" }))).toEqual([1000, "the session was handed back"]);
+    expect(await ending(({ watcher }) => watcher.ended({ exit: "interrupted", diagnostic: "the runner stopped" }))).toEqual([4503, "the runner stopped"]);
+    expect(await ending(({ watcher }) => watcher.ended(null))).toEqual([4503, "the terminal has ended"]);
+    // The program ended by itself: they stay, and see what it has printed last.
+    const client = attach();
+    await views.at(-1)!.shows();
+    views.at(-1)!.watcher.data("bye");
+    views.at(-1)!.watcher.ended({ exit: "ok" });
+    expect(client.closedWith).toBeNull();
+    expect(client.sent.slice(1)).toEqual([{ type: "output", data: "bye" }, { type: "exit" }]);
+    // It never came to a screen.
+    const early = attach();
+    await views.at(-1)!.fails(new CommandError("invalid_state", "there is no such program"));
+    expect([early.closedWith, early.closedFor]).toEqual([4409, "there is no such program"]);
+    refuse(new CommandError("busy", "the runner of this session cannot be reached"));
+    expect(attach().closedWith).toBe(4503);
+  });
+
+  it("are let go when the server stops, and nobody opens a terminal from then on", async () => {
+    const { clients, views, attach } = await setup();
+    const client = attach();
+    clients.closeAll();
+    expect([client.closedWith, client.closedFor]).toEqual([1001, "the server stops; the session stays taken over"]);
+    await views[0]!.shows();
+    expect(client.sent).toEqual([]);
+    expect(attach().closedWith).toBe(4503);
+    expect(views).toHaveLength(1);
   });
 });

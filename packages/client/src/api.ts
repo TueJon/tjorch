@@ -484,8 +484,10 @@ export interface TurnSaid {
 /**
  * GET /sessions/:id/terminal (WebSocket, subprotocol `tjorch-terminal`, and `token.<operator token>` for the operator).
  * Only the person who holds the session can control the terminal; others can watch.
- * The terminal lives on the server: it starts with the first connection after a take-over and stays
- * until the hand-back, whatever happens to connections.
+ * The terminal lives where the agent runs: it starts with the first connection after a take-over and stays until the
+ * hand-back, whatever happens to connections. The server closes one with 1000 when the session is handed back, 1001 when it
+ * stops, 4401 when the person is signed out, 4409 when the session has no terminal to show, and 4503 when there is none now,
+ * for example because the machine of the agent cannot be reached: then it is worth to connect again.
  */
 export type TerminalClientMessage =
   | { type: "input"; data: string }
@@ -495,8 +497,8 @@ export type TerminalClientMessage =
 
 export type TerminalServerMessage =
   /** First message: the screen so far, and whether this client controls the terminal. */
-  | { type: "hello"; replay: string; controller: boolean; cols: number; rows: number; running: boolean }
+  | { type: "hello"; replay: string; controller: boolean; cols: number; rows: number }
   | { type: "output"; data: string }
   | { type: "control"; controller: boolean }
-  /** The CLI ended. The session stays taken over until it is handed back. */
-  | { type: "exit"; code: number | null };
+  /** The CLI ended by itself. The session stays taken over until it is handed back; who connects again starts it again. */
+  | { type: "exit" };

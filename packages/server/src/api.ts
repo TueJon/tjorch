@@ -27,8 +27,6 @@ export interface ApiOptions {
   accounts: Accounts;
   runners: Runners;
   dispatcher: () => Dispatcher;
-  /** Ends the terminal of a session, if one runs. */
-  terminals: { end(sessionId: number): Promise<void> };
   /** The version of agentdock that comes along. */
   agentdock: string;
   authentication: Authentication;
@@ -342,24 +340,7 @@ export function createApi(options: ApiOptions): Server {
     return answer(task.id);
   });
   route("POST", "/sessions/:id/takeover/cancel", (r) => answer(engine.cancelTakeOver(sessionTask(id(r)).id, r.by).id));
-  route(
-    "POST",
-    "/sessions/:id/handback",
-    async (r) => {
-      // A repeat of a hand-back that already happened must not touch the terminal of a later take-over.
-      const seen = engine.receipt<TaskResponse>(r.by, r.key, r.fingerprint);
-      if (seen) return seen.result;
-      const task = sessionTask(id(r));
-      const { note } = r.body;
-      if (engine.activeWait(task.id)?.kind !== "takeover") throw new CommandError("invalid_state", "this task's session is not taken over");
-      engine.requireHolder(engine.getSession(id(r)), r.by);
-      if (!note.trim()) throw new CommandError("invalid_input", "hand back with a note that says what you did and what comes next");
-      // Never two writers on one session: the terminal is gone before the agent may continue.
-      await options.terminals.end(id(r));
-      return engine.once(r.by, r.key, r.fingerprint, () => (engine.handBack(task.id, note, r.by), answer(task.id)));
-    },
-    { external: true },
-  );
+  route("POST", "/sessions/:id/handback", (r) => answer(engine.handBack(sessionTask(id(r)).id, r.body.note, r.by).id));
 
   // ---- automations
   /** Whoever makes a webhook gets its secret with the answer. */

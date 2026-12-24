@@ -242,7 +242,7 @@ tjorch session attach 1            # the agent's own CLI session, in your termin
 tjorch session handback 1 "Rebased by hand. Run the tests, then finish."
 ```
 
-The terminal lives on the server: closing the window or losing the connection ends nothing, and attaching
+The terminal runs where the agent does: closing the window or losing the connection ends nothing, and attaching
 again shows the screen as it is. The agent continues only after the hand-back, with your note and in the
 same session. Claude Code and Codex ask once whether you trust a folder you have never opened with them;
 answer that in the terminal.

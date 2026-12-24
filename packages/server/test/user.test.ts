@@ -2,6 +2,7 @@
 // one: in a user namespace a process gets one of the account's subordinate user ids. To the files of
 // the server it is a stranger, exactly as a user of its own would be. Only `sudo` itself is played.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
@@ -154,18 +155,18 @@ describe.skipIf(!possible)("an agent that runs as another user", () => {
       screen += m.type === "hello" ? m.replay : m.type === "output" ? m.data : "";
     });
     await until(() => screen.includes("at the terminal as 2000"), "the CLI");
-    const { marker } = engine.one("select terminal_marker marker from sessions where id = ?", id)! as { marker: string };
+    const { marker } = engine.one("select run || '/' || runner_id || '@agent' marker from terminals where session_id = ?", id)! as { marker: string };
     expect(left(marker)).not.toBe("");
     await api.handBack(id, "done");
+    await until(() => engine.one("select 1 from terminals") === undefined, "the end of the terminal");
     expect(left(marker)).toBe("");
     socket.close();
   });
 
   it("is found and ended by the next server when this one is killed", async () => {
     const { engine, home } = await start();
-    const { newMarker } = await import("@tjorch/core");
     const { supervise, endMarked } = await import("@tjorch/runner");
-    const marker = newMarker("agent");
+    const marker = `${randomUUID()}/own@agent`;
     const running = supervise({ command: "sleep", args: ["300"], cwd: "/", env: { PATH: "/usr/bin" }, stdin: null, marker, killGraceMs: 100, onLine() {} });
     await until(() => left(marker) !== "", "the process");
     expect(await endMarked([marker])).toEqual({ killed: expect.any(Number), left: [] });
