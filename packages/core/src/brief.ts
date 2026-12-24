@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { describeActor } from "./actors.js";
 import type { BriefData } from "./briefs.js";
 import type { Checkout, LeftBehind, TextLimits, Turn } from "./types.js";
@@ -26,12 +25,11 @@ const RESUMED = "## How to end this turn\nAs before: exactly one `tjorch turn` c
 /**
  * The brief of a turn. A fresh agent gets the goal, the saved notes and the instructions. A resumed
  * one already has them in its context and gets only what is new: why it runs and what changed.
- * `checkouts` says where the task writes, `binDir` where the `tjorch` command is, `user` as which other
- * user the agent runs; it cannot read files of the server then and has them sent.
+ * `checkouts` says where the task writes. It names no file of the server: the agent may be on another machine.
  */
-export function renderBrief(data: BriefData, checkouts?: Checkout[], { binDir, user = null }: { binDir?: string; user?: string | null } = {}): string {
+export function renderBrief(data: BriefData, checkouts?: Checkout[]): string {
   const { task, turn, previous } = data;
-  const file = (f: BriefData["files"][number]) => (user === null ? f.path : `${f.name}; get it with: tjorch turn fetch ${f.id}`);
+  const file = (f: BriefData["files"][number]) => `${f.name}; get it with: tjorch turn fetch ${f.id}`;
   const fresh = turn.mode === "fresh";
   const parts: string[] = [`# Task ${task.id}: ${task.title}`, `Turn ${turn.seq}. It is ${data.now}.`];
   if (fresh) {
@@ -46,7 +44,7 @@ export function renderBrief(data: BriefData, checkouts?: Checkout[], { binDir, u
 
   const why = reasons(data);
   // The likeliest cause besides forgetting it: a login shell that sets its own PATH.
-  if (turn.reminder && binDir) why.push(`If your shell does not find \`tjorch\`, run ${join(binDir, "tjorch")}.`);
+  if (turn.reminder) why.push('If your shell does not find `tjorch`, run "$TJORCH_COMMAND" instead.');
   if (why.length) parts.push("", "## Why you are running", ...why);
   if (data.messages.length) parts.push("", "## New messages", ...data.messages.map((m) => [`- ${describeActor(m.from)}, ${m.createdAt}: ${m.text}`, ...data.files.filter((f) => f.messageId === m.id).map((f) => `  with the file ${file(f)}`)].join("\n")));
 

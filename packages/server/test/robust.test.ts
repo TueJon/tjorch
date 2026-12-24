@@ -118,13 +118,13 @@ describe("agents and the database", () => {
     const { api, server, engine, create } = await start({
       binDir: "/opt/tjorch/bin",
       passEnv: ["MY_AGENT_*"],
-      agents: { a: { adapter: "claude", command: script(`[ "$1" = -p ] && { cat >/dev/null; echo '{"type":"system","session_id":"x"}'; }; echo "PATH=$PATH BOT=$MY_BOT_TOKEN KEY=$MY_AGENT_KEY TURN=$TJORCH_TURN"; [ "$1" = -p ] || sleep 5`), env: { PATH: "/opt/agent/bin:/usr/bin:/bin" } } },
+      agents: { a: { adapter: "claude", command: script(`[ "$1" = -p ] && { cat >/dev/null; echo '{"type":"system","session_id":"x"}'; }; echo "PATH=$PATH BOT=$MY_BOT_TOKEN KEY=$MY_AGENT_KEY TURN=$TJORCH_TURN COMMAND=$TJORCH_COMMAND"; [ "$1" = -p ] || sleep 5`), env: { PATH: "/opt/agent/bin:/usr/bin:/bin" } } },
     });
     delete process.env.MY_BOT_TOKEN;
     const id = await create("a");
     await until(() => engine.listTurns(id)[0]?.endedAt != null, "the turn");
     const said = (await api.output(1)).entries.map((e) => ("text" in e ? e.text : "")).join("\n");
-    expect(said).toContain("PATH=/opt/tjorch/bin:/opt/agent/bin:/usr/bin:/bin BOT= KEY=wanted TURN=1");
+    expect(said).toContain("PATH=/opt/tjorch/bin:/opt/agent/bin:/usr/bin:/bin BOT= KEY=wanted TURN=1 COMMAND=/opt/tjorch/bin/tjorch");
     await until(() => engine.activeWait(id)?.kind === "person", "the reminder turn to pass");
     engine.takeOver(id, "now", jo);
     const { url, protocols } = api.terminal(engine.currentSession(id)!.id);

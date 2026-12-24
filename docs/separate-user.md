@@ -57,8 +57,6 @@ Try it: `tjorch task new "Run id and say what it prints" --agent claude --writes
 
 ## What is different then
 
-- Files you attach to a task are not read where they lie. The brief names a command that writes them to
-  where the agent works: `tjorch turn fetch <id>`.
 - An agent creates child tasks only for agents of the same user.
 - The context size, tokens and quota of Codex come from its session files. If the server cannot read
   `~tjorch-agent/.codex/sessions`, they are unknown.

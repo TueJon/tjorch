@@ -251,7 +251,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
   dispatcher = new Dispatcher(engine, {
     runners,
     accounts,
-    binDir: options.binDir,
     tickMs: options.tickMs,
     log,
     hold: () => gate.reason,

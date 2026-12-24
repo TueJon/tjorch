@@ -188,7 +188,14 @@ export class Here implements Launcher {
     const headless = adapter.headless(config, { brief, resume, model });
     const argv = await this.command(order, cwd, { command: config.command, args: headless.args, mode: "headless", sessionId: order.session });
     // The identity of the turn comes last: it replaces whatever the layers before it carried.
-    const env = agentEnvironment(this.environment(user), config.env, envOf(this.options.logins, order.account), argv.env, { TJORCH_URL: this.options.url(), TJORCH_RUNNER: this.options.desk(), TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token });
+    const env = agentEnvironment(this.environment(user), config.env, envOf(this.options.logins, order.account), argv.env, {
+      ...(binDir && { TJORCH_COMMAND: join(binDir, "tjorch") }), // a login shell may set a PATH of its own
+      TJORCH_URL: this.options.url(),
+      TJORCH_RUNNER: this.options.desk(),
+      TJORCH_TASK: String(task.id),
+      TJORCH_TURN: String(turn.id),
+      TJORCH_TOKEN: token,
+    });
     const launch = { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env }, config, brief, model, cwd }), limits: config };
     const { killGraceMs, endProcesses, log } = this.options;
     return (tell) => {
@@ -203,6 +210,7 @@ export class Here implements Launcher {
     const { docks, probeTimeoutMs = 300_000 } = this.options;
     if (!this.probes) throw new Error("no probe may run on this machine (`probes` in its config.toml)");
     const user = this.configOf(agent).user ?? null;
+    const { binDir } = this.options;
     await this.homeOf(user);
     const cwd = docks.list().find(({ id }) => id === dock)?.directory;
     if (cwd === undefined) throw new Error(`there is no dock "${dock}" on this machine`);

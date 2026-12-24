@@ -250,12 +250,11 @@ export function createApi(options: ApiOptions): Server {
     const task = number(r, "task");
     if (task !== undefined) spaces.require(r.by, "tasks", task);
     const space = task !== undefined ? engine.getTask(task).space : engine.spaceFor(text(r, "space"), r.by).id;
-    const user = task === undefined ? null : (machines.agent(engine.runnerOf(space), engine.getTask(task).agent)?.user ?? null);
     const sized = <T extends { text: string }>(part: T) => ({ ...part, bytes: Buffer.byteLength(part.text) });
     return {
       space,
       parts: { protocol: sized({ text: protocol(engine.texts) }), installation: sized(engine.instructions.get(null)), space: sized(engine.instructions.get(space)) },
-      brief: sized({ text: renderBrief(engine.briefs.preview(task !== undefined ? { task } : { space }), task === undefined ? undefined : engine.worktrees.of(engine.getTask(task)), { user }) }),
+      brief: sized({ text: renderBrief(engine.briefs.preview(task !== undefined ? { task } : { space }), task === undefined ? undefined : engine.worktrees.of(engine.getTask(task))) }),
     };
   });
   route("GET", "/instructions/:name/versions", (r) => engine.instructions.versions(partOf(r, text(r, "space")), paging(r)));
