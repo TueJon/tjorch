@@ -32,7 +32,7 @@ it("a database of the first version goes through every migration with all that i
   const writes = [{ directory: "/src/api", worktree: true, base: null }, { directory: "/src/the shop", worktree: true, base: null }, { directory: "/src/web", worktree: false, base: null }];
   insert(old, "tasks", { ...task, title: "Both", goal: "g", state: "waiting", writes });
   insert(old, "tasks", { ...task, title: "Later", goal: "g", state: "queued", writes });
-  insert(old, "turns", { task_id: 3, seq: 1, agent: "a", account: "a", token_hash: "h", marker: "123@agent", started_at: at, ended_at: at, exit: "ok" });
+  insert(old, "turns", { task_id: 3, seq: 1, agent: "a", account: "a", token_hash: "h", marker: "123@agent", started_at: at, ended_at: at, exit: "ok", ending: { kind: "ask", decision: { question: "Now?", evidence: { reasoning: "a long one" } } } });
   // Its terminal was open when that version ended.
   insert(old, "sessions", { task_id: 3, adapter: "claude", account: "a", native_id: "s1", held_by: "jo", terminal_marker: "456@agent", created_at: at, last_used_at: at });
   insert(old, "sessions", { task_id: 2, adapter: "claude", account: "a", native_id: "s2", created_at: at, last_used_at: at });
@@ -63,6 +63,8 @@ it("a database of the first version goes through every migration with all that i
   const open = engine.all("select name, body from runner_records where kind = 'run' and body ->> 'purpose' = 'terminal'").map(({ name, body }) => ({ name, ...JSON.parse(body as string) }));
   expect(open).toMatchObject([{ name: "456@agent", mark: "456@agent", resume: "s1", phase: "begun" }]);
   expect(engine.one("select count(*) n from terminals")).toEqual({ n: 0 });
+  // What a turn has asked is a question of its own, and that has the evidence.
+  expect(engine.one("select ending ->> '$.decision' asked from turns")).toEqual({ asked: '{"question":"Now?"}' });
   expect(engine.one("select after_message from waits where task_id = 3")).toEqual({ after_message: 1 }); // the second one was said during the wait
   expect(engine.all("select * from attachments")).toEqual([{ id: 1, task_id: 3, message_id: 1, name: "shot.png", media_type: "image/png", size: 5, hash: null, gone: 0, actor: "person:jo", created_at: at }]);
   for (const id of [1, 2]) expect(engine.references.of(id)).toMatchObject([{ kind: "pull_request", id: "acme/web#1", title: "Login", state: "open" }]);

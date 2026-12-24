@@ -1006,9 +1006,9 @@ question with a diff of 8 KB):
 | | Size | For 50 turns a day, in a year |
 |---|---|---|
 | A turn with its events | about 6 KB | 110 MB |
-| A question with its diff | about 32 KB | 175 MB |
+| A question with its diff | about 24 KB | 130 MB |
 | A task, with its text in the search | about 12 KB | 22 MB |
-| All of it, on average for a turn | 17 KB | 310 MB |
+| All of it, on average for a turn | 14 KB | 260 MB |
 | A copy of the database, compressed | about a third | 100 MB each |
 | Attachments | as they are, 25 MB each at most | the only thing that can become large quickly |
 
@@ -1018,7 +1018,10 @@ by far. They go when their task is over and nothing in them is nowhere else.
 **As built:**
 
 - **Stored once.** An attachment is kept under the SHA-256 of its content, and equal files are one file. It goes with the
-  last attachment that names it, `keepFilesDays` after the end of its task.
+  last attachment that names it, `keepFilesDays` after the end of its task. The evidence of a question, its
+  diffs above all, is with the question only; the ending of the turn that asked it does not repeat it. Notes are there
+  twice, because these are two things: the latest with the task, which the next turn begins with, and the older ones with
+  the events, which go after `keepEventsDays`.
 - **A limit for the whole**, `maxStorageGb = 20`: database, attachments and copies together. The disk has its own rule,
   `minFreeGb`, which stays: with less than that no turn starts. A machine with agents has it for its own disk, with the
   output of its turns and the worktrees on it.

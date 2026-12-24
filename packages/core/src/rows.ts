@@ -43,7 +43,7 @@ export function rowToTask(r: Row): Task {
   };
 }
 
-/** The evidence of a question is on the decision; a list of turns must not carry it along. */
+/** While a turn runs, its ending holds the evidence of the question; a list of turns must not carry it along. */
 const withoutEvidence = (ending: Ending | null): Ending | null => (ending?.kind === "ask" ? { ...ending, decision: { ...ending.decision, evidence: undefined } } : ending);
 
 export function rowToTurn(r: Row): Turn {

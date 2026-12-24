@@ -892,6 +892,7 @@ export class Engine extends Records {
       // A turn that did not end cleanly may not have read its brief: its messages are delivered again.
       if (exit !== "ok") this.run("update messages set state = 'queued', turn_id = null, delivered_at = null where turn_id = ?", turnId);
       this.afterTurn(turn, exit, failure, outcome.diagnostic ?? null, held, !!outcome.unstarted);
+      this.dropEvidence(turnId);
       this.settling.waits();
       return this.getTask(taskId);
     });
@@ -912,7 +913,13 @@ export class Engine extends Records {
       this.leaveCheckouts(taskId);
       this.emit(taskId, turnId, TJORCH, "turn.ended", { exit: "failed", diagnostic: why, failure: { kind: "error" }, usage: null });
       this.park(taskId, { kind: "person", cause: "failed", reason: why }, TJORCH);
+      this.dropEvidence(turnId);
     });
+  }
+
+  /** What a turn asked is a question by now, with its evidence, or was never asked. The turn need not keep up to 400 KB of it. */
+  private dropEvidence(turnId: number): void {
+    this.run("update turns set ending = json_remove(ending, '$.decision.evidence') where id = ? and json_valid(ending)", turnId);
   }
 
   /**

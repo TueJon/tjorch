@@ -307,7 +307,7 @@ describe("evidence", () => {
     expect((await api.decision(1)).decision.evidence).toEqual({ ...evidence, attachments: [] });
     expect((await api.decisions()).items[0]).toMatchObject({ hasEvidence: true });
     expect((await api.decisions()).items[0]).not.toHaveProperty("evidence");
-    expect(JSON.stringify(engine.events({ limit: 100 }))).not.toContain("231 green");
+    expect(JSON.stringify([engine.events({ limit: 100 }), engine.one("select * from turns")])).not.toContain("231 green"); // it is stored once
   });
 
   it("that no client could show is refused", async () => {
