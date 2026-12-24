@@ -24,7 +24,7 @@ function setup({ maxOutputBytes, ...options }: Partial<RunContext> & { maxOutput
     const running = runClaimed(
       engine,
       claim,
-      { command: agent.command, args: args ?? headless.args, cwd: dir, env, stdin: headless.stdin, parser: adapter.parser({ resume: null, env }), limits: agent },
+      { command: agent.command, args: args ?? headless.args, cwd: dir, directory: dir, env, stdin: headless.stdin, parser: adapter.parser({ resume: null, env }), limits: agent },
       { recorder: outputs.record(claim.turn.id), killGraceMs: 200, log: (m) => logs.push(m), ...options },
     );
     return { claim, running };

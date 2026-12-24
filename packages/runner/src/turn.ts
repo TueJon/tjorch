@@ -9,7 +9,10 @@ import type { Outcome, Progress, Running } from "./runner.js";
 export interface Launch {
   command: string;
   args: string[];
+  /** Where the command starts. With a program around the agent that need not be where the agent works. */
   cwd: string;
+  /** Where the agent works. */
+  directory: string;
   env: Record<string, string>;
   /** Text for the agent's stdin: the brief. Never part of the arguments unless the agent's configuration asks for it. */
   stdin: string | null;
@@ -122,7 +125,7 @@ export function runTurn(launch: Launch, ctx: RunContext): Running {
         const entries = parser.line(line, stream);
         for (const entry of entries) {
           if (entry.type === "error") (errorsSince++, (lastError = entry.text));
-          recorder.write(entry.type === "patch" ? { ...entry, files: entry.files.map((f) => ({ ...f, path: inside(launch.cwd, f.path) })) } : entry);
+          recorder.write(entry.type === "patch" ? { ...entry, files: entry.files.map((f) => ({ ...f, path: inside(launch.directory, f.path) })) } : entry);
         }
         // What it got over is not what it fails of later.
         if (sign && !entries.some((e) => e.type === "error")) lastError = "";

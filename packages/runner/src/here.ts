@@ -223,7 +223,7 @@ export class Here implements Launcher {
       TJORCH_TURN: String(turn.id),
       TJORCH_TOKEN: token,
     });
-    const launch = { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env }, config, brief, model, cwd }), limits: config };
+    const launch = { ...argv, directory: cwd, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env }, config, brief, model, cwd }), limits: config };
     const { killGraceMs, endProcesses, log } = this.options;
     return (tell) => {
       const running = runTurn(launch, { ...tell, turn: turn.id, marker, killGraceMs, endProcesses, recorder: this.outputs.record(turn.id), log });

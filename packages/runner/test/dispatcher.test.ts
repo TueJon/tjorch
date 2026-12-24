@@ -661,6 +661,20 @@ describe("docks", () => {
     expect(readEntries(root, engine.listTurns(id)[0]!.id)[0]).toMatchObject({ text: `wrapped yes in ${root}: my-agent --flag` });
     expect(requests[0]).toEqual([dock, { command: "my-agent", args: ["--flag"], mode: "headless", dock, docks: [], sessionId: 1 }]);
   });
+
+  it("may start the agent from elsewhere: a changed file is named from the directory it works in", async () => {
+    const said = (dir: string) => [
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "a", name: "Write", input: { file_path: join(dir, "src/a.ts"), content: "x" } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", content: "ok" }] } },
+    ];
+    const { engine, make, root, create } = setup({}, {
+      command: async (cwd) => ({ command: "printf", args: ["%s\\n", ...said(cwd).map((line) => JSON.stringify(line))], cwd: "/", env: {} }),
+    });
+    const { id } = create("inner", { writes: [] });
+    make({ agents: { a: { adapter: "claude", command: "claude" } } }).start();
+    await until(() => engine.listTurns(id)[0]?.endedAt != null, "the turn");
+    expect(readEntries(root, engine.listTurns(id)[0]!.id)[0]).toMatchObject({ type: "patch", files: [{ path: "src/a.ts" }] });
+  });
 });
 
 describe("worktrees", () => {
