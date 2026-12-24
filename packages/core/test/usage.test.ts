@@ -1,7 +1,7 @@
 // What turns have used, added up by day and by what they were for.
-import { createTask, nobodyThere } from "./docks.js";
+import { createTask, limited, nobodyThere } from "./docks.js";
 import { describe, expect, it } from "vitest";
-import { Accounts, Automations, usageReport, type UsageQuery } from "@tjorch/core";
+import { Automations, usageReport, type UsageQuery } from "@tjorch/core";
 import { jo, kim, setup, usage } from "./helpers.js";
 
 function start() {
@@ -68,7 +68,7 @@ describe("usage", () => {
 describe("quotas", () => {
   it("say of every window what is used, or that nobody knows any more", () => {
     const { engine, clock } = setup();
-    const accounts = new Accounts(engine, { main: { reserve: 0.2 } });
+    const accounts = limited(engine, { main: { reserve: 0.2 } });
     const at = (hours: number) => new Date(Date.parse("2026-01-01T00:00:00Z") + hours * 3_600_000).toISOString();
     accounts.note("main", { quotas: [{ window: "5h", used: 0.5, resetAt: at(5), seenAt: at(0) }, { window: "7d", used: 0.3, resetAt: at(100), seenAt: at(0) }] });
     accounts.note("old", { quotas: [{ window: "quota", used: 1, resetAt: null, seenAt: at(0) }] });
@@ -81,5 +81,17 @@ describe("quotas", () => {
       { ...nothing, account: "main", reserve: 0.2, state: "current", used: 0.3, windows: [{ window: "7d", state: "current", used: 0.3, resetAt: at(100), measuredAt: at(0) }, { window: "5h", state: "expired", used: null, resetAt: at(5), measuredAt: at(0) }] },
       { ...nothing, account: "old", state: "expired", windows: [{ window: "quota", state: "expired", used: null, resetAt: null, measuredAt: at(0) }] },
     ]);
+  });
+
+  it("are used on each machine as far as its own settings say, also by accounts of the same name", () => {
+    const { engine } = setup();
+    engine.run("insert into runners (id, name) values ('far', 'far')");
+    const near = limited(engine, { main: { parallel: 1 } });
+    limited(engine, { main: { reserve: 0.5 } }, "far");
+    const far = near.on("far");
+    for (const accounts of [near, far]) accounts.note("main", { quotas: [{ window: "7d", used: 0.6, resetAt: null, seenAt: engine.stamp() }] });
+    expect([near.refusal("main", 0), near.refusal("main", 1)]).toEqual([null, expect.anything()]);
+    expect([far.refusal("main", 0), far.refusal("main", 1)]).toEqual([expect.anything(), expect.anything()]);
+    expect([near, far].map((accounts) => accounts.quotas([{ name: "a", accounts: ["main"] }], () => 0).accounts[0]!.reserve)).toEqual([0, 0.5]);
   });
 });

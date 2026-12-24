@@ -1,18 +1,20 @@
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { TjorchError } from "@tjorch/client";
-import { BUILD, operatorToken, reportFullHeap, serve, type Running } from "@tjorch/server";
+import { BUILD } from "@tjorch/core";
+import { operatorToken, reportFullHeap, serve } from "@tjorch/server";
 import { TURN_HELP, turnCommand } from "./agent.js";
 import { dataDir, loadConfig } from "./config.js";
 import { personCommand, pluginCommand } from "./admin.js";
 import { inTurn, out, serverUrl, UsageError } from "./context.js";
 import { automationCommand } from "./automations.js";
 import { decisionCommand } from "./decisions.js";
+import { binDir, untilStopped } from "./foreground.js";
+import { hereCommand, pairCommand, runCommand } from "./machine.js";
 import { OPERATE, operateCommand } from "./operate.js";
 import { OVERVIEW, overviewCommand } from "./overview.js";
 import { instructionsCommand } from "./instructions.js";
 import { spaceCommand } from "./spaces.js";
 import { taskCommand } from "./tasks.js";
+import { runnerCommand } from "./runner.js";
 import { sessionCommand } from "./session.js";
 
 const HELP = `tjorch — run coding agents on tasks
@@ -34,6 +36,15 @@ const HELP = `tjorch — run coding agents on tasks
                                                  credits, and which account a new task gets
   tjorch person list | invite <id> [--name <name>] [--operator] | remove <id> | name <your name> | password
                                                  who may log in; the invitation is a link with which they set a password
+  tjorch runner list | invite [--name <name>] [--replaces <runner>] | revoke <runner> | lost <runner> [--yes]
+                                                 the machines with the agents; the invitation is a command that is run on one more
+                                                 of them, --replaces: instead of one that is gone or has lost its data;
+                                                 lost: end the turns of one that does not come back, here
+  tjorch runner pair <address> <code> [--name <name>] [--yes] [--json]
+                                                 on that machine: let the server at this address start agents here
+  tjorch runner                                  on that machine: run the agents the server gives work to
+  tjorch runner status [--json]                  on that machine: what runs, what the server does not have yet, and why there is no connection
+  tjorch runner stop [--when-idle <minutes>]     on that machine: end it and what runs there; --when-idle: let running turns end first
   tjorch plugin list | add <folder|package> | check [<id>|<folder>] | remove <id> [--data]
                                                  plugins run inside the server; adding one allows the version it has now
   tjorch release <account>                       lift what holds an account: somebody has logged in or paid, or there is more quota
@@ -123,16 +134,18 @@ ${TURN_HELP}`;
 
 export async function main(argv: string[]): Promise<number> {
   const [group, command, ...rest] = argv;
-  // Whoever reads the output may have seen enough, such as `head`. That ends a command, but never a server.
+  const runs = group === "serve" || (group === "runner" && !command);
+  // Whoever reads the output may have seen enough, such as `head`. That ends a command, but never a server or a runner.
   for (const stream of [process.stdout, process.stderr]) {
     stream.on("error", (err: NodeJS.ErrnoException) => {
       if (err.code !== "EPIPE") throw err;
-      if (group !== "serve") process.exit(0);
+      if (!runs) process.exit(0);
     });
   }
   try {
-    // Starting the server and printing the link that carries the operator token are not for agents.
-    if ((group === "serve" || group === "open" || (group && OPERATE.includes(group))) && inTurn()) throw new UsageError(`"tjorch ${group}" is for a person, not for use inside a turn`);
+    // Starting what runs agents, giving a machine to a server and printing the link that carries the operator token are not for agents.
+    const ofHere = group === "runner" && (command === "pair" || command === "stop");
+    if ((runs || ofHere || group === "open" || (group && OPERATE.includes(group))) && inTurn()) throw new UsageError(`"tjorch ${group}${ofHere ? ` ${command}` : ""}" is for a person, not for use inside a turn`);
     if (group === "--version") return out(`tjorch ${BUILD}`), 0;
     if (group === "serve") return await serveCommand();
     if (group === "open") return out(`${serverUrl()}/#token=${operatorToken(dataDir())}`), 0;
@@ -144,6 +157,9 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "space" && command) return await spaceCommand(command, rest);
     if (group === "session" && command) return await sessionCommand(command, rest);
     if (group === "person" && command) return await personCommand(command, rest);
+    if (group === "runner" && command === "pair") return await pairCommand(rest);
+    if (group === "runner" && (command === "status" || command === "stop")) return await hereCommand(command, rest);
+    if (group === "runner") return await (command ? runnerCommand(command, rest) : runCommand());
     if (group === "plugin" && command) return await pluginCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);
     if (group && OVERVIEW.includes(group)) return await overviewCommand(group, argv.slice(1));
@@ -159,33 +175,15 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
-async function serveCommand(): Promise<number> {
+function serveCommand(): Promise<number> {
   const dir = dataDir();
   const config = loadConfig(dir);
   reportFullHeap(dir);
-  const binDir = resolve(dirname(fileURLToPath(import.meta.url)), "../bin");
-  // The signal handlers are in place before the server recovers anything, so a stop during startup is orderly too.
-  let running: Running | undefined;
-  let stopRequested = false;
-  let finished!: () => void;
-  const done = new Promise<void>((r) => (finished = r));
-  const shutdown = () => {
-    if (stopRequested) return;
-    stopRequested = true;
-    process.stdout.write("stopping running turns…\n");
-    if (running) void running.close().then(finished);
-  };
-  process.once("SIGINT", shutdown);
-  process.once("SIGTERM", shutdown);
-  running = await serve({ dataDir: dir, binDir, ...config }).catch((err: Error) => {
-    // What is wrong with the machine is said in one line; a mistake of tjorch keeps its stack.
-    throw err.constructor === Error ? new UsageError(err.message) : err;
-  });
-  if (stopRequested) return await running.close(), 0;
-  out(
-    `tjorch is running at ${running.url}\n  data: ${dir}\n  agents: ${Object.keys(config.agents).join(", ") || "(none configured)"}\n  plugins: ${running.plugins.names.join(", ") || "(none)"}\n  web UI: run \`tjorch open\` for the link`,
+  return untilStopped(
+    () => serve({ dataDir: dir, binDir, ...config }),
+    ({ url, plugins }) =>
+      out(
+        `tjorch is running at ${url}\n  data: ${dir}\n  agents: ${config.runner ? Object.keys(config.agents).join(", ") || "(none configured)" : "on other machines (`tjorch runner list`)"}\n  plugins: ${plugins.names.join(", ") || "(none)"}\n  web UI: run \`tjorch open\` for the link`,
+      ),
   );
-  void running.stopRequested.then(shutdown);
-  await done;
-  return 0;
 }

@@ -1,5 +1,5 @@
 /** What the writes of the API take: the schema of every body, and the types that follow from them. */
-import { cell, flag, kinds, list, maybe, name, nullable, number, object, oneOf, partial, record, text, whole, type Infer, type Schema } from "./schema.js";
+import { both, cell, flag, kinds, list, maybe, name, nullable, number, object, oneOf, partial, record, text, whole, type Infer, type Schema } from "./schema.js";
 
 const children = oneOf("close", "keep");
 
@@ -219,6 +219,21 @@ const pushSubscription = object({
 });
 export type PushSubscription = Infer<typeof pushSubscription>;
 
+const newRunner = object({
+  /** What it takes itself for: the id it has, or a new one. */
+  id: name,
+  /** The public half of its key. */
+  key: name,
+  /** What it is to be called, if that has been said there. Otherwise it is what the invitation says, or `host`. */
+  name: nullable(name),
+  host: name,
+  /** What it has written down so far: the number of its latest record, and which of its starts wrote from which number on. */
+  rev: whole,
+  boots: list(both(name, whole)),
+});
+/** A machine that wants to be a runner. */
+export type NewRunner = Infer<typeof newRunner>;
+
 /** What the body of every write holds. The server has no other writes than these, and refuses what does not fit. */
 export const BODIES = {
   "POST /accounts/release": object({ account: name, runner: maybe(name) }),
@@ -229,6 +244,10 @@ export const BODIES = {
   "POST /people/invite": object({ id: name, name: maybe(name), operator: maybe(flag) }),
   "POST /people/name": object({ name: text }),
   "POST /people/remove": object({ id: name }),
+  "POST /runners/invite": object({ name: maybe(name), replaces: maybe(name) }),
+  "POST /runners/revoke": object({ runner: name }),
+  "POST /runners/lost": object({ runner: name }),
+  "POST /runner/pair": object({ code: text, machine: maybe(newRunner) }),
   "POST /push/settings": object({ waiting: maybe(flag), finished: maybe(flag), content: maybe(flag) }),
   "POST /push/subscribe": pushSubscription,
   "POST /push/remove": object({ device: whole }),

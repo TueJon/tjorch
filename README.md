@@ -176,6 +176,11 @@ never logs in for you: subscriptions are used through the program their provider
 Agents get a short list of environment variables (`PATH`, `HOME` and the like). If yours needs more, for
 example an API key, name it: `passEnv = ["ANTHROPIC_API_KEY"]`.
 
+Three settings narrow what tasks can ask of the machine, whoever creates them. `directories = ["~/code"]` lets them name only
+directories in there, besides those of the docks. `terminals = false` lets nobody open the session of an agent in a terminal,
+and `probes = false` lets no automation run a program of its own. They stop mistakes; what an agent can reach is decided by
+the user it runs as ([docs/separate-user.md](docs/separate-user.md)).
+
 `turnBudget` and `tokenBudget` limit what a task may use together with the tasks created from it. A spent
 budget is a question to you; it never ends a task. `tjorch pause "<reason>"` lets no new turn start.
 
@@ -272,7 +277,7 @@ A **probe** runs first, without an agent, and prints one JSON line per thing tha
 same key starts nothing; a key the probe stops reporting is over. A failing probe is reported after two
 failures in a row. Without a probe every run creates one task. A probe runs as the user and with the environment of the
 automation's agent (`passEnv` names what else it needs) and has five minutes. Only an operator
-can set one.
+can set one, and none at all with `probes = false`.
 
 An **event** starts one run, in the order of arrival. It carries a key, so that the same event starts nothing
 twice, and up to 16 KB of JSON that the agent gets as data:

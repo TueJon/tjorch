@@ -1,10 +1,6 @@
-import type { IncomingMessage, Server } from "node:http";
-import type { Duplex } from "node:stream";
-import { WebSocketServer, type WebSocket } from "ws";
-import { API_PREFIX, type Identity, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
+import type { WebSocket } from "ws";
+import type { Identity, TerminalClientMessage, TerminalServerMessage } from "@tjorch/client";
 import { CommandError, SCREEN, type Engine, type RunOutcome, type Runners, type Screen, type ScreenSize, type Terminals } from "@tjorch/core";
-import type { AllowedHosts } from "./hosts.js";
-import type { Authentication } from "./identity.js";
 import { socketStream, type Stream } from "./stream.js";
 
 export interface TerminalClientsOptions {
@@ -178,29 +174,4 @@ function told(client: Client, outcome: RunOutcome | null): void {
   if (outcome?.exit !== "ok") return close(client, outcome?.refused?.lasting ? REFUSED : LATER, why);
   client.greet();
   say(client, { type: "exit" });
-}
-
-/** Serves `GET /api/v1/sessions/:id/terminal` as a WebSocket with the subprotocol `tjorch-terminal`. */
-export function serveTerminals(server: Server, options: { terminals: TerminalClients; authentication: Authentication; allowed: AllowedHosts }): void {
-  // `closeTimeout`: whoever does not answer the end of a connection within a second is cut off; a server that stops would wait for them.
-  const settings = { noServer: true, maxPayload: 1_000_000, closeTimeout: 1000 };
-  const wss = new WebSocketServer({ ...settings, handleProtocols: (protocols) => (protocols.has("tjorch-terminal") ? "tjorch-terminal" : false) });
-  const path = new RegExp(`^${API_PREFIX}/sessions/(\\d+)/terminal$`);
-  server.on("upgrade", async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    // A connection that breaks is an event, not an exception, but Node ends the process if nobody listens.
-    socket.on("error", () => socket.destroy());
-    const refuse = (status: string) => void socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`, () => socket.destroy());
-    // Only pages the server itself or a configured public address serves may open the socket; clients that are no browser send no Origin.
-    if (!options.allowed.host(req.headers.host) || !options.allowed.page(req.headers.origin)) return refuse("403 Forbidden");
-    const match = path.exec((req.url ?? "").split("?")[0]!);
-    if (!match) return refuse("404 Not Found");
-    const caller = await options.authentication.identify(req);
-    if (!caller) return refuse("401 Unauthorized");
-    if (socket.destroyed) return;
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      ws.on("error", () => ws.terminate());
-      if (caller.login) ws.once("close", options.authentication.people.hold(caller.login, () => ws.close(4401, "you are signed out")));
-      options.terminals.attach(Number(match[1]), ws, caller.identity);
-    });
-  });
 }

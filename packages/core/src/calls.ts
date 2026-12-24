@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 import { agentOf } from "./actors.js";
 import type { Incoming } from "./attachments.js";
 import type { Engine } from "./engine.js";
+import { CALLS } from "./frames.js";
 import { untilStored } from "./patience.js";
 import { PIECE, type Answered, type Call, type Calls, type RunRecord } from "./protocol.js";
 import { References } from "./references.js";
@@ -43,6 +44,8 @@ export class AgentCalls {
       if (!known) this.options.log(`a call of an agent (${call.name}) has failed: ${inWords(err)}`);
       answer({ type: "answer", id: call.id, error: { code: known ? err.code : null, message: inWords(err) } });
     };
+    const wrong = CALLS[call.name].check(call.body, call.name);
+    if (wrong) return refused(new CommandError("invalid_input", wrong));
     const turn = this.engine.one("select id, task_id from turns where run = ? and runner_id = ?", call.run, runner);
     if (!turn) return refused(new CommandError("invalid_state", "the server knows no turn of this agent"));
     const id = turn.id as number;

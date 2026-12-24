@@ -39,6 +39,11 @@ export const oneOf = <T extends string>(...values: T[]): Schema<T> => {
   return simple<T>(quoted, (value) => values.includes(value as T), quoted);
 };
 
+export const both = <A, B>(first: Schema<A>, second: Schema<B>): Schema<[A, B]> => ({
+  says: `[${first.says}, ${second.says}]`,
+  check: (value, at) => (Array.isArray(value) && value.length === 2 ? (first.check(value[0], `${at}[0]`) ?? second.check(value[1], `${at}[1]`)) : `${at} must be a list of two`),
+});
+
 export const nullable = <T>(schema: Schema<T>): Schema<T | null> => ({ says: `${schema.says} or null`, check: (value, at) => (value === null ? null : schema.check(value, at)) });
 
 /** A field that can be left out. */

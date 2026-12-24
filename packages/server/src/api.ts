@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { pipeline } from "node:stream";
 import { API_PREFIX, type AccountResponse, type Actor, type Attachment, type Automation, type Body, type DocksResponse, type HealthResponse, type InstructionsResponse, type OutputResponse, type PluginsResponse, type QuotasResponse, type SearchHit, type Space, type StatusResponse, type StopResponse, type TaskCommand, type TaskDetail, type TaskEvent, type TaskResponse, type TaskState } from "@tjorch/client";
-import { CommandError, MAX_EVENT, pageLimit, passes, protocol, renderBrief, usageReport, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type Looked, type Machine, type PageRequest, type Runners, type ToLookAt } from "@tjorch/core";
+import { CommandError, MAX_EVENT, pageLimit, passes, protocol, renderBrief, usageReport, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type Looked, type Machine, type PageRequest, type Pairing, type Runners, type ToLookAt } from "@tjorch/core";
 import { fileHeaders, send } from "@tjorch/runner";
 import type { Backups } from "./backups.js";
 import type { Gate } from "./gate.js";
@@ -10,6 +10,7 @@ import type { AllowedHosts } from "./hosts.js";
 import { Router, type Request } from "./http.js";
 import { sameSecret, type Authentication } from "./identity.js";
 import { loginRoutes } from "./login.js";
+import { runnerRoutes } from "./runners.js";
 import type { PluginHttp } from "./plugin-http.js";
 import type { Plugins } from "./plugins.js";
 import type { Push } from "./push/push.js";
@@ -26,12 +27,12 @@ export interface ApiOptions {
   checks: Checks;
   accounts: Accounts;
   runners: Runners;
+  pairing: Pairing;
   dispatcher: () => Dispatcher;
   /** The version of agentdock that comes along. */
   agentdock: string;
   authentication: Authentication;
   allowed: AllowedHosts;
-  defaultAgent?: string;
   plugins: Plugins;
   pluginHttp: PluginHttp;
   push: Push;
@@ -157,7 +158,7 @@ export function createApi(options: ApiOptions): Server {
     warnings: identity?.operator ? [...options.storage.warnings, ...options.memory.warnings] : [],
     agents: perRunner(({ agents }) => agents.map(({ name, adapter, named, model, accounts, opensTerminal }) => ({ name, adapter: adapter ?? named ?? "generic", model, accounts, takeOver: opensTerminal }))),
     accounts: perRunner(accountStates),
-    defaultAgent: options.defaultAgent ?? machines.of(engine.firstRunner())?.agents[0]?.name ?? null,
+    defaultAgent: machines.of(engine.firstRunner())?.agent ?? null,
     lastBackup: options.backups.latest,
     agentdock: options.agentdock,
     texts: engine.texts,
@@ -174,6 +175,7 @@ export function createApi(options: ApiOptions): Server {
     return { account: { runner, ...options.accounts.on(runner).list(running(runner)).find((a) => a.name === account)! } };
   });
   loginRoutes(route, options);
+  runnerRoutes(route, options);
   pushRoutes(route, options.push);
   route("GET", "/agents", async (r) => {
     const runner = text(r, "runner") ?? engine.firstRunner();

@@ -30,6 +30,7 @@ import type {
   FoundPlugin,
   Identity,
   InstructionsText,
+  KnownRunner,
   LeftWorktree,
   Lock,
   LoginInfo,
@@ -43,6 +44,7 @@ import type {
   PushDevice,
   PushSettings,
   Reference,
+  RunnerInvitation,
   Session,
   Space,
   StorageUse,
@@ -147,6 +149,45 @@ export interface InviteResponse {
   person: Person;
   /** Secret; it lets whoever has it set the password. Shown once. */
   link: string;
+}
+
+/**
+ * GET /runners, and POST /runners/revoke { runner }, with its name or id: it is not let in any more, its open turns are given
+ * up, and if it is connected it ends them. The latter only for operators.
+ */
+export interface RunnersResponse {
+  runners: KnownRunner[];
+}
+/**
+ * POST /runners/lost { runner }, for one that does not come back: its open turns end as lost, and their tasks go to whoever says
+ * so. The agents may still be running there. Refused while the runner is connected. Only for operators.
+ */
+export interface DeclareLostResponse {
+  /** Whose turns have ended by it. */
+  tasks: number[];
+}
+/** POST /runners/invite { name?, replaces? }. `replaces` names a runner whose machine is gone or has lost its data. Only for operators. */
+export interface InviteRunnerResponse {
+  /** Secret, good for one machine and for ten minutes. */
+  code: string;
+  until: string;
+  /** Under which this server is reached. */
+  address: string;
+}
+/**
+ * POST /runner/pair { code }: what the code is good for. With `machine` it is used, and that machine can connect with its key
+ * from then on. With the same key it can be sent again.
+ */
+export interface PairResponse {
+  /** Who runs this server. */
+  operator: string;
+  /** The version of this server, and of what it speaks with runners; a runner needs the same. */
+  build: string;
+  protocol: number;
+  /** Null once the code has been used. */
+  invitation: RunnerInvitation | null;
+  /** What the machine is known as. Null as long as it was only asked. */
+  runner: { id: string; name: string } | null;
 }
 
 /**

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { protocol, renderBrief, TEXT_LIMITS } from "@tjorch/core";
+import { tokensLeft } from "../src/budgets.js";
 import { endWith, jo, kim, setup, usage } from "./helpers.js";
 
 const fresh = { kind: "fresh", notes: "more to do" } as const;
@@ -205,6 +206,39 @@ describe("budgets", () => {
     const next = claim(task.id);
     endWith(engine, next.turn.id, { kind: "done", result: "r" });
     expect(engine.noteProgress(next.turn.id, { nativeId: "n", usage: usage(5000) }).overBudget).toBeNull();
+  });
+
+  it("lets a task go on by itself whose turn was ended for one that a person has let count anew meanwhile", () => {
+    const { engine, create, claim } = setup();
+    const parent = create("parent", { budget: { tokens: 1000 } });
+    const first = claim(parent.id);
+    const [away, here] = ["away", "here"].map((goal) => engine.createChildTask(first.turn.id, { goal, writes: [] }));
+    endWith(engine, first.turn.id, { notes: "n", kind: "wait", reason: "children", forChildren: true });
+    engine.endTurn(first.turn.id, { exit: "ok" });
+    const [{ turn }, other] = [claim(away!.id), claim(here!.id)];
+    engine.endTurn(other.turn.id, { exit: "failed", usage: usage(1100), failure: { kind: "budget" } });
+    expect(engine.activeWait(parent.id)).toMatchObject({ kind: "person", reason: "the budget of 1000 tokens is used up" });
+    engine.resume(parent.id, jo);
+    engine.noteProgress(turn.id, { nativeId: "n", usage: usage(200) });
+    engine.endTurn(turn.id, { exit: "failed", usage: usage(200), diagnostic: "the token budget is used up", failure: { kind: "budget" } });
+    expect(engine.getTask(away!.id)).toMatchObject({ state: "queued", blocked: null });
+    expect(claim(away!.id).turn).toMatchObject({ seq: 2, mode: "resume" });
+  });
+
+  it("leaves a turn what the smallest of the budgets above it has left", () => {
+    const { engine, create, claim } = setup({ tokenBudget: null });
+    const parent = create("parent", { budget: { tokens: 10_000 } });
+    const c = claim(parent.id);
+    const [small, open] = ["small", "open"].map((goal) => engine.createChildTask(c.turn.id, { goal }));
+    engine.run("update tasks set budget_tokens = 500 where id = ?", small!.id);
+    const free = create("free");
+    const left = () => [parent, small!, open!, free].map(({ id }) => tokensLeft(engine as never, id));
+    expect(left()).toEqual([10_000, 500, 10_000, null]);
+    endWith(engine, c.turn.id, { notes: "n", kind: "wait", reason: "children", forChildren: true });
+    engine.endTurn(c.turn.id, { exit: "ok", usage: usage(9_000, 700) });
+    expect(left()).toEqual([300, 300, 300, null]);
+    engine.endTurn(claim(open!.id).turn.id, { exit: "failed", usage: usage(9_000) });
+    expect(left()).toEqual([0, 0, 0, null]);
   });
 
   it("is refilled only by a person sending the stopped task back to work", () => {

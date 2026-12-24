@@ -80,9 +80,14 @@ export class Records extends Store {
     return row ? rowToTurn(row) : null;
   }
 
-  /** The runner spaces get that name none: the one that was there first. */
+  /** The runner spaces get that name none: the one that was there first, of those that are let in. */
   firstRunner(): string {
-    return this.one("select id from runners order by rowid limit 1")!.id as string;
+    return this.one("select id from runners order by revoked_at is not null, rowid limit 1")!.id as string;
+  }
+
+  /** The runner within this server. If it has none, that is an empty place, which the first machine takes; null once it has. */
+  ownRunner(): string | null {
+    return (this.one("select value from meta where key = 'runner'")?.value as string | undefined) ?? null;
   }
 
   refOf(taskId: number): TaskRef {

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { canonicalDirectory, checkoutAt } from "../../runner/src/checkouts.js";
-import { Accounts, AgentCalls, person, Runners, service, type Actor, type AgentThere, type DockInfo, type Docks, type Engine, type NewTask, type Task } from "@tjorch/core";
+import { Accounts, AgentCalls, person, Runners, service, type AccountLimits, type Actor, type AgentThere, type DockInfo, type Docks, type Engine, type NewTask, type Task } from "@tjorch/core";
 
 export const lookedAt = (directories: string[]) => new Map(directories.map((directory) => [directory, checkoutAt(directory)]));
 /** Creates a task as the API does, which asks about its directories first. */
@@ -27,10 +27,18 @@ export const directoryDocks = <T extends Partial<Docks> & { first?: string }>(ot
 export const agentThere = (name: string, more: Partial<AgentThere> = {}): AgentThere => ({ name, adapter: "generic", named: undefined, accounts: [name], sharedSessions: false, model: null, models: true, quotas: false, user: null, opensTerminal: false, ...more });
 const AGENTS = ["fake", "a", "b", "c", "x", "codex", "other", "sh", "weird"].map((name) => agentThere(name));
 
+const machineOf = (engine: Engine, runner: string) => engine.machines.of(runner) ?? { places: 4, worktrees: "/worktrees", agents: AGENTS, agent: "fake", accounts: [], docks: [], dock: "", probes: true };
+
+/** Accounts with limits on a machine. */
+export function limited(engine: Engine, limits: Record<string, Partial<Omit<AccountLimits, "name">>>, runner = engine.firstRunner()): Accounts {
+  engine.machines.says(runner, { ...machineOf(engine, runner), accounts: Object.entries(limits).map(([name, given]) => ({ name, parallel: null, reserve: 0, credits: null, ...given })) });
+  return new Accounts(engine, runner);
+}
+
 /** Says what is on a machine, as its runner does: these directories are docks there, next to the ones it has named already. */
 export function dockedAt(engine: Engine, directories: string[], { runner = engine.firstRunner(), docks = directoryDocks() }: { runner?: string; docks?: Docks } = {}): void {
   for (const directory of directories) named.add(directory);
-  engine.machines.says(runner, { places: 4, worktrees: "/worktrees", agents: AGENTS, dock: "", ...engine.machines.of(runner), docks: docks.list() });
+  engine.machines.says(runner, { ...machineOf(engine, runner), docks: docks.list() });
 }
 
 /** The runners of a server whose machines are all away. */

@@ -2,20 +2,7 @@ import type { AccountQuotas, AccountState, AccountTrouble, ChooseAccount, Credit
 import type { AgentState } from "@tjorch/client";
 import type { Engine } from "./engine.js";
 import { within } from "./patience.js";
-import type { AgentFound } from "./protocol.js";
-import type { AccountReading } from "./protocol.js";
-
-export interface AccountConfig {
-  /** Turns that may run at the same time. Default: no limit of its own. */
-  parallel?: number;
-  /**
-   * The share of the provider's quota agents leave for the person, from 0 to 1. With 0.2 no turn
-   * starts once 80 % are used, until the quota starts anew.
-   */
-  reserve?: number;
-  /** Lets turns go beyond the quota while more prepaid credits than this are left. Default: credits are never spent. */
-  credits?: number;
-}
+import type { AccountLimits, AccountReading, AgentFound } from "./protocol.js";
 
 /** Why no turn may start on an account now, and when it is worth asking again. */
 export interface Refusal {
@@ -37,8 +24,9 @@ export interface AccountRequest {
   bound: boolean;
 }
 
-/** What was last said about an account. */
+/** What was last said about an account, and how far it may be used. */
 interface Known {
+  limits: Omit<AccountLimits, "name">;
   /** The window that starts anew last comes first. What was said about it holds `until` then. */
   windows: Array<Quota & { until: string; current: boolean }>;
   credits: Credits | null;
@@ -55,7 +43,7 @@ const UNDATED_MINUTES = 30;
 export const quotaUntil = ({ resetAt, seenAt }: Quota): string => resetAt ?? new Date(Date.parse(seenAt) + UNDATED_MINUTES * 60_000).toISOString();
 
 /** Whether turns may spend credits: only prepaid ones, and only while more than `kept` are left. Without that number they may spend none. */
-export const mayPay = (credits: Credits | null, kept: number | undefined): boolean => kept !== undefined && credits !== null && !credits.unlimited && credits.balance !== null && credits.balance > kept;
+export const mayPay = (credits: Credits | null, kept: number | null): boolean => kept !== null && credits !== null && !credits.unlimited && credits.balance !== null && credits.balance > kept;
 
 /** The accounts an agent can run on. */
 export const accountsOf = (name: string, agent: { accounts?: string[] }): string[] => agent.accounts ?? [name];
@@ -72,14 +60,14 @@ export class Accounts {
   private readonly began = new Map<string, number>();
   private turns = 0;
 
-  /** Of the first runner, if none is named. All runners share the configuration and the plugin. */
-  constructor(private readonly engine: Engine, private readonly config: Record<string, AccountConfig> = {}, private readonly runner = engine.firstRunner(), private readonly shared = { plugin: null as ChooseAccount | null, all: new Map<string, Accounts>() }) {
+  /** Of the first runner, if none is named. All runners share the plugin. */
+  constructor(private readonly engine: Engine, private readonly runner = engine.firstRunner(), private readonly shared = { plugin: null as ChooseAccount | null, all: new Map<string, Accounts>() }) {
     shared.all.set(runner, this);
   }
 
   /** The accounts of another runner: an account of the same name there is another login. */
   on(runner: string): Accounts {
-    return this.shared.all.get(runner) ?? new Accounts(this.engine, this.config, runner, this.shared);
+    return this.shared.all.get(runner) ?? new Accounts(this.engine, runner, this.shared);
   }
 
   /** Returns the function that takes it away again. */
@@ -125,6 +113,11 @@ export class Accounts {
     return !windows.length || windows.some((w) => !w.current);
   }
 
+  /** Set where the accounts are, on the machine of the runner. */
+  private get limits(): AccountLimits[] {
+    return this.engine.machines.of(this.runner)?.accounts ?? [];
+  }
+
   private known(account: string, seen?: KnownAccounts): Known {
     const before = seen?.get(account);
     if (before) return before;
@@ -140,7 +133,7 @@ export class Accounts {
       .sort((x, y) => (x.until < y.until ? 1 : -1));
     const credits = this.engine.one("select credits from accounts where runner_id = ? and account = ?", this.runner, account)?.credits;
     const { heldUntil, trouble } = this.engine.holds.of(this.runner, account);
-    const known = { windows, credits: credits ? (JSON.parse(credits as string) as Credits) : null, heldUntil: heldUntil !== null && heldUntil > now ? heldUntil : null, trouble };
+    const known = { limits: this.limits.find(({ name }) => name === account) ?? { parallel: null, reserve: 0, credits: null }, windows, credits: credits ? (JSON.parse(credits as string) as Credits) : null, heldUntil: heldUntil !== null && heldUntil > now ? heldUntil : null, trouble };
     seen?.set(account, known);
     return known;
   }
@@ -148,14 +141,13 @@ export class Accounts {
   /** The accounts that are configured, that agents use, or of which something is known. */
   private names(used: string[]): string[] {
     const known = this.engine.all("select account from quotas where runner_id = ? union select account from accounts where runner_id = ?", this.runner, this.runner).map((r) => r.account as string);
-    return [...new Set([...used, ...Object.keys(this.config), ...known])].sort();
+    return [...new Set([...used, ...this.limits.map(({ name }) => name), ...known])].sort();
   }
 
   /** Everything known, for the plugin that chooses and for people. `running` counts the turns per account. */
   list(running: (account: string) => number, used: string[] = []): AccountState[] {
     return this.names(used).map((name) => {
-      const { parallel = null, reserve = 0 } = this.config[name] ?? {};
-      const { windows, credits, heldUntil, trouble } = this.known(name);
+      const { limits: { parallel, reserve }, windows, credits, heldUntil, trouble } = this.known(name);
       const quotas = windows.filter((q) => q.current).map(({ window, used, resetAt, seenAt }) => ({ window, used, resetAt, seenAt }));
       return { name, running: running(name), parallel, reserve, quotas, credits, heldUntil, trouble };
     });
@@ -172,7 +164,7 @@ export class Accounts {
       accounts: this.names(agents.flatMap((a) => a.accounts)).map((account) => {
         const known = this.known(account);
         const windows = known.windows.map(({ window, used, resetAt, seenAt, current }): QuotaWindow => ({ window, state: current ? "current" : "expired", used: current ? used : null, resetAt, measuredAt: seenAt }));
-        const { reserve = 0, credits: creditsDownTo = null } = this.config[account] ?? {};
+        const { reserve, credits: creditsDownTo } = known.limits;
         const refusal = this.refusal(account, running(account), known);
         return { account, reserve, state: windows.some((w) => w.state === "current") ? "current" : windows.length ? "expired" : "unknown", used: usedOf(known), windows, credits: known.credits, creditsDownTo, heldUntil: known.heldUntil, trouble: known.trouble, problem: refusal && describeRefusal(refusal) };
       }),
@@ -182,8 +174,7 @@ export class Accounts {
 
   /** What keeps an account from starting another turn, or null if nothing does. Every window of its quota has to allow it. */
   refusal(account: string, running: number, known = this.known(account)): Refusal | null {
-    const { parallel, reserve = 0, credits } = this.config[account] ?? {};
-    const { heldUntil, trouble } = known;
+    const { limits: { parallel, reserve, credits }, heldUntil, trouble } = known;
     if (trouble && heldUntil !== null) return { reason: `the account "${account}" is held, because ${trouble.text}`, until: heldUntil };
     if (trouble && running > 0) return { reason: `one turn tries whether the account "${account}" works again`, until: null };
     const full = known.windows.find((q) => q.current && q.used >= 1 - reserve && !(q.used >= 1 && mayPay(known.credits, credits)));
@@ -193,7 +184,7 @@ export class Accounts {
       return { reason: used >= 100 ? `the quota of the account "${account}" (${full.window}) is used up` : `${used} % of the quota of the account "${account}" (${full.window}) is used; the rest is kept for you`, until };
     }
     if (heldUntil !== null) return { reason: `the quota of the account "${account}" is used up`, until: heldUntil };
-    if (parallel !== undefined && running >= parallel) return { reason: `the account "${account}" already runs ${running} turns`, until: null };
+    if (parallel !== null && running >= parallel) return { reason: `the account "${account}" already runs ${running} turns`, until: null };
     return null;
   }
 

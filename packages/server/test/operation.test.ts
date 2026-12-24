@@ -278,9 +278,10 @@ describe("copies of the database", () => {
   });
 
   it("bring a server back to what it was, as docs/operation.md says", async () => {
-    const { home, create } = await start();
+    const { home, create, engine, logs } = await start();
     const kept = create();
     await until(() => existsSync(join(home, "began")), "the agent");
+    engine.run("insert into runners (id, name, key, paired_at) values ('far', 'laptop', 'k', '2026-01-01T00:00:00.000Z')");
     const copy = join(home, "backups", "daily-2026-01-31.db.gz");
     await packDbAside(join(home, "tjorch.db"), copy, new AbortController().signal);
     const lost = create();
@@ -297,10 +298,16 @@ describe("copies of the database", () => {
     const again = await start({ dataDir: home });
     expect(again.engine.db.prepare("pragma integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
     expect(() => again.engine.getTask(lost)).toThrow();
+    // It says once that whoever was revoked since then is let in again.
+    const said = (lines: string[]) => lines.filter((line) => line.startsWith("this database is a copy from "));
+    expect(said(logs)).toEqual([]);
+    expect(said(again.logs)).toEqual([expect.stringMatching(/^this database is a copy from \d{4}-\d\d-\d\dT.*: laptop$/)]);
     // The turn that ran while the copy was made was cut off, as after a crash.
     await until(() => again.engine.lastTurn(kept)?.endedAt, "what the runner knows of it");
     expect(again.engine.listTurns(kept).at(-1)).toMatchObject({ exit: "interrupted" });
     expect(statSync(join(home, "tjorch.db")).mode & 0o077).toBe(0);
+    await server!.close();
+    expect(said((await start({ dataDir: home })).logs)).toEqual([]);
   });
 
   it("do not give the number of a task or turn again whose files are still there", async () => {

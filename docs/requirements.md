@@ -14,7 +14,7 @@ Each answer begins with one word:
 
 Beyond the single cases, `random.test.ts` drives server and runners together through random steps, with crashes, connections
 that break, refused writes and copies that are brought back, and looks after each one whether the promises still hold.
-`kill.test.ts` does the same to real processes.
+`kill.test.ts` does the same to real processes, and to the line between two machines.
 
 Tests are written as `file › title`. The files are `packages/*/test/<file>.test.ts`, without a leading
 `engine.`; a title may be shortened. `requirements.test.ts` checks that all 167 numbers are here and

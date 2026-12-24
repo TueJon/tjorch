@@ -76,31 +76,31 @@ class MortalEngine extends Engine {
 
 /** The line between a runner (0) and the server (1). It loses nothing and changes no order, but it can break, and whoever is at its ends does not notice at once. */
 class Wire {
-  private readonly ends = [0, 1].map(() => ({ on: null as { message(message: unknown): void; closed(): void } | null, inbox: [] as string[], told: false }));
+  private readonly ends = [0, 1].map(() => ({ on: null as Parameters<End<never>["open"]>[0] | null, inbox: [] as string[], told: false }));
   broken = false;
   /** Nothing gets through for now, and nobody knows. */
   held = false;
 
   constructor(public fate: (message: { type: string }) => "arrives" | "breaks before" | "breaks after" | "waits", public noticed: () => number) {}
 
-  end(own: 0 | 1): End<never, never> {
+  end(own: 0 | 1): End<unknown> {
     const here = this.ends[own]!;
     return {
       send: (message) => void (this.broken || this.ends[1 - own]!.inbox.push(JSON.stringify(message))),
-      close: () => this.break(own),
-      open: (on) => void (here.on = on as typeof here.on),
+      close: (why) => this.break(own, why),
+      open: (on) => void (here.on = on),
     };
   }
 
   /** Whoever broke it knows; the other side may take a while. */
-  break(by?: 0 | 1): void {
+  break(by?: 0 | 1, why = "the line was cut"): void {
     this.broken = true;
     for (const [i, end] of this.ends.entries()) {
       end.inbox = [];
       if (end.told) continue;
       end.told = true;
       const wait = i === by ? 0 : this.noticed();
-      const tell = () => end.on?.closed();
+      const tell = () => end.on?.closed(why);
       if (wait) setTimeout(tell, wait);
       else setImmediate(tell);
     }
@@ -111,7 +111,7 @@ class Wire {
     const { on } = this.ends[own]!;
     this.ends[own]!.on = null;
     this.ends[own]!.told = true;
-    on?.closed();
+    on?.closed("the process is gone");
     this.break(own);
   }
 
@@ -120,13 +120,11 @@ class Wire {
     let moved = false;
     for (const end of this.ends) {
       if (this.broken || this.held || !end.on || end.inbox.length === 0) continue;
-      const message = JSON.parse(end.inbox[0]!) as { type: string };
-      const fate = this.fate(message);
+      const fate = this.fate(JSON.parse(end.inbox[0]!) as { type: string });
       if (fate === "waits") this.held = true;
       if (fate === "breaks before") this.break();
       if (fate === "arrives" || fate === "breaks after") {
-        end.inbox.shift();
-        end.on.message(message);
+        end.on.message(end.inbox.shift()!);
         if (fate === "breaks after") this.break();
       }
       moved = true;
@@ -337,8 +335,8 @@ export class World {
   }
 
   /** Lets everything happen that is under way, without the clock moving. */
-  async settle(): Promise<void> {
-    for (let quiet = 0, n = 0; quiet < 4; n++) {
+  async settle(enough = 4): Promise<void> {
+    for (let quiet = 0, n = 0; quiet < enough; n++) {
       await new Promise((r) => setImmediate(r));
       const moved = this.machines.filter(({ life }) => life?.wire?.deliver()).length > 0;
       quiet = moved ? 0 : quiet + 1;
@@ -355,7 +353,7 @@ export class World {
       setTimeout(() => (over = true), part);
       while (!over) {
         vi.advanceTimersToNextTimer();
-        for (let i = 0; i < 2; i++) await new Promise((r) => setImmediate(r));
+        await this.settle(2);
       }
       await this.settle();
     }
@@ -364,7 +362,11 @@ export class World {
   private answers<T>(what: string, of: Machine, answer: (well: boolean, resolve: (value: T | PromiseLike<T>) => void, reject: (err: Error) => void) => void): Promise<T> {
     return new Promise((resolve, reject) => {
       if (this.atOnce) return answer(true, resolve, reject);
-      this.open.push({ what, of, answer: (well) => answer(well, resolve, reject) });
+      const question = { what, of, answer: (well: boolean) => answer(well, resolve, reject) };
+      this.open.push(question);
+      // Most take a moment. The others take until a step lets them come, and whoever has asked may have given up by then.
+      const { seed, r } = this;
+      if (seed !== null && r.chance(0.75)) setTimeout(() => this.open.includes(question) && this.open.splice(this.open.indexOf(question), 1)[0]!.answer(r.chance(0.9)), r.int(1, 3000));
     });
   }
 
@@ -393,7 +395,7 @@ export class World {
     }
     begun = true;
     engine.onEvent((e) => this.heard(e));
-    const accounts = new Accounts(engine, { fake: { parallel: 2 } });
+    const accounts = new Accounts(engine);
     if (this.seed !== null && r.chance(0.5)) {
       accounts.register(() => {
         if (r.chance(0.3)) return { refuse: "not now", until: new Date(Date.now() + r.int(1, 3600) * SECOND).toISOString() };
@@ -485,6 +487,7 @@ export class World {
     const records = new RunnerRecords(db);
     life.runner = new Runner({
       id: machine.id, records, get places() { return machine.places; }, launcher: { ...this.keeper(machine, life, records), ...this.launcher(machine, life) },
+      connection: (why) => life.dead || why === null || this.note(`  ${machine.name}: no connection: ${why}`),
       log: (m) => life.dead || this.note(`  ${machine.name}: ${m}`),
       dial: async () => {
         if (life.dead) return never();
@@ -494,7 +497,7 @@ export class World {
           () => (this.seed === null || r.chance(0.6) ? 0 : r.int(1, 60) * SECOND),
         );
         life.wire = wire;
-        this.runners.accept(wire.end(1));
+        this.runners.accept(wire.end(1), null);
         return wire.end(0);
       },
     });
@@ -641,6 +644,8 @@ export class World {
     };
     return {
       agents: () => [agentThere("fake", { quotas: true }), agentThere("other", { user: "agent" })],
+      agent: "fake",
+      accounts: () => [{ name: "fake", parallel: 2, reserve: 0, credits: null }],
       docks: () => {
         if (machine.unreadable || this.fails(20)) throw new Error("the list of docks cannot be read");
         return directoryDocks().list();
@@ -653,7 +658,8 @@ export class World {
         if (this.agents.some((agent) => agent.alive && agent.machine === machine && agent.order.account === account)) this.breaks(`the program of an agent is asked about the account ${account} beside a turn on it`);
         return this.answers<AccountReading>(`how much of the account ${account} is used`, machine, (well, resolve, reject) => (well ? resolve({ quotas: [{ window: "5h", used: 0.1, resetAt: null, seenAt: new Date().toISOString() }] }) : reject(new Error("it does not say it"))));
       },
-      creditsKept: () => undefined,
+      probes: true,
+      creditsKept: () => null,
       close: async () => {},
       user: (agent) => (agent === "other" ? "agent" : null),
       users: () => [null, "agent"],

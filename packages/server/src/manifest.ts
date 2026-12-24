@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { accessSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
-import { delimiter, isAbsolute, join, normalize, relative, sep } from "node:path";
+import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { PLUGIN_API_VERSION, type PluginManifest, type PluginPart } from "@tjorch/plugin-api";
+import { onPath } from "@tjorch/runner";
 
 export const MANIFEST = "tjorch-plugin.json";
 const PARTS: PluginPart[] = ["events", "checks", "automations", "accounts", "login", "http"];
@@ -44,19 +45,6 @@ export function missing({ id, needs }: PluginManifest, settings: Record<string, 
   const setting = needs?.settings?.find((name) => settings[name] === undefined);
   return setting ? `it needs the setting "${setting}" in [plugin.${id}] of config.toml, which is read when the server starts` : null;
 }
-
-/** Whether a program is on the PATH of this process. */
-export const onPath = (name: string): boolean => (process.env.PATH ?? "").split(delimiter).some((dir) => executable(join(dir, name)));
-
-function executable(file: string): boolean {
-  try {
-    accessSync(file, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 
 /** One value for all names and contents of a folder. */
 export async function digestOf(folder: string): Promise<string> {

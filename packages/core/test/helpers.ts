@@ -18,7 +18,7 @@ export function endWith(engine: Engine, turnId: number, { notes, ...ending }: En
 export function setup(options: EngineOptions = {}) {
   let t = Date.parse("2026-01-01T00:00:00Z");
   const clock = { advance: (ms: number) => (t += ms), now: () => new Date(t) };
-  const engine = new Engine(openDb(":memory:"), { defaultAgent: "fake", holdSeconds: 0, ...options, now: () => new Date((t += 1000)) });
+  const engine = new Engine(openDb(":memory:"), { holdSeconds: 0, ...options, now: () => new Date((t += 1000)) });
   engine.checkProblem = ({ name }) => (name.startsWith("test:") ? null : `no plugin provides a check named "${name}"`);
   const root = mkdtempSync(join(tmpdir(), "tjorch-engine-"));
   beginAt(engine, root);

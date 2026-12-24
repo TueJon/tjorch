@@ -92,6 +92,42 @@ export interface Person {
   invitedUntil: string | null;
 }
 
+/** What starts the agents of a machine. */
+export interface KnownRunner {
+  id: string;
+  name: string;
+  /** It is part of the server. */
+  builtIn: boolean;
+  connected: boolean;
+  /** How far its clock is ahead of the server's, as of the start of the connection. Null while there is none. */
+  clockMs: number | null;
+  /** When it was let in last. */
+  seenAt: string | null;
+  pairedAt: string | null;
+  revokedAt: string | null;
+  /** Why it was turned away when it tried last, if it has not been let in since. Another machine with a copy of its data may be the one that was. */
+  refused: TurnedAway | null;
+}
+
+export type RunnerRefusal = "protocol" | "unknown" | "revoked" | "behind" | "taken";
+
+export interface TurnedAway {
+  why: RunnerRefusal;
+  text: string;
+  /** The version of its tjorch. */
+  build: string;
+  at: string;
+}
+
+/** What a code for a runner is good for. */
+export interface RunnerInvitation {
+  /** What it is to be called. */
+  name: string | null;
+  /** The runner in whose place the machine comes. */
+  replaces: { id: string; name: string } | null;
+  until: string;
+}
+
 /** How people log in to this server. Exactly one way is active. */
 export interface LoginInfo {
   /** `password`, or the id of the plugin that does it. */

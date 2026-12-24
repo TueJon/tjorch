@@ -79,6 +79,11 @@ export class Spaces {
     if (space === undefined || !this.sees(by, space)) throw new CommandError("not_found", `${kind.slice(0, -1)} ${id} does not exist`);
   }
 
+  /** Everybody who comes has a space of their own, as soon as there is a machine it can be on. */
+  welcome(person: string): void {
+    if (this.firstDock() !== undefined) this.own(person);
+  }
+
   /** A person's own space. Whoever has none gets one, with the dock new spaces begin with. */
   own(person: string): Space {
     const { engine } = this;
@@ -86,7 +91,7 @@ export class Spaces {
     if (row) return this.toSpace(row);
     return engine.tx(() => {
       const dock = this.firstDock();
-      if (dock === undefined) throw new CommandError("invalid_state", "there is no dock yet that a space could begin with");
+      if (dock === undefined) throw new CommandError("invalid_state", "there is no machine with agents yet; `tjorch runner invite` at the server lets one in");
       return this.insert({ id: this.freeId(person), title: person, dock }, person, [person], { kind: "person", id: person });
     });
   }

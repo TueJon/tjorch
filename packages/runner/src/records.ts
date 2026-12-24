@@ -48,6 +48,11 @@ export class RunnerRecords {
     return row ? { rev: Number(row.rev), body: JSON.parse(String(row.body)) as T } : null;
   }
 
+  /** The dock this machine has named as its first one. */
+  get dock(): string | undefined {
+    return this.read<{ dock: string }>("machine", "")?.body.dock;
+  }
+
   write(kind: Kind, name: string, body: object): void {
     const row = this.db
       .prepare("insert into runner_records (kind, name, rev, body) values (?, ?, (select coalesce(max(rev), 0) + 1 from runner_records), ?) on conflict (kind, name) do update set rev = excluded.rev, body = excluded.body returning rev")

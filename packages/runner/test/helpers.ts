@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TjorchClient } from "@tjorch/client";
-import { AgentCalls, Dispatcher, pair, Runners, type Answered, type Call, type CallOptions, type ClaimedTurn, type DispatcherOptions, type Engine, type Entry, type FromRunner, type Prepare, type RunRecord, type Task, type ToRunner } from "@tjorch/core";
+import { AgentCalls, Dispatcher, pair, Runners, type Answered, type Call, type CallOptions, type ClaimedTurn, type DispatcherOptions, type Engine, type Entry, type Prepare, type RunRecord, type Task } from "@tjorch/core";
 import { Checkouts, Desk, Here, listen, Runner, RunnerRecords, runTurn, type HereOptions, type Launch, type Launcher, type RunContext, type Work } from "../src/index.js";
 
 export type Together = Omit<DispatcherOptions, "runners"> & { maxParallel?: number; runners?: Runners } & Omit<HereOptions, "dock" | "checkouts" | "logins" | "url" | "desk"> & Partial<Pick<HereOptions, "logins">>;
@@ -37,8 +37,8 @@ export const runnerOf = (engine: Engine, { runners, launcher, records, places = 
     id: engine.firstRunner(),
     records,
     dial: async () => {
-      const [there, end] = pair<FromRunner, ToRunner>();
-      runners.accept(end);
+      const [there, end] = pair();
+      runners.accept(end, null);
       return there;
     },
     launcher,

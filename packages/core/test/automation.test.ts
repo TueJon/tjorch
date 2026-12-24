@@ -167,6 +167,15 @@ describe("automations", () => {
     expect(create({ remindAfterHours: -1 })).toThrow(/remindAfterHours/);
   });
 
+  it("have no probe where the machine of their space allows none", async () => {
+    const { engine, automations, daily, connect } = setup({ probes: false });
+    await connect();
+    expect(() => automations.create({ ...daily, probe: ["true"] }, jo)).toThrow(`no probe may run on the machine of the space "${daily.space}" (\`probes\` in the config.toml there)`);
+    const { id, revision } = automations.create(daily, jo);
+    expect(() => automations.update(id, { probe: ["true"], revision }, jo)).toThrow("no probe may run");
+    expect(engine.all("select probe from automations")).toEqual([{ probe: null }]);
+  });
+
   it("are changed by people only, on the revision the edit was based on, keep what it does not name, and leave an event", () => {
     const { automations, daily, events } = setup();
     expect(() => automations.create(daily, { kind: "service", id: "bot" })).toThrow(/only a person/);

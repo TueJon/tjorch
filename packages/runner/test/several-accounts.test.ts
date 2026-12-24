@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
-import { Accounts, Engine, Inquiries, openDb, type AccountConfig } from "@tjorch/core";
+import { createTask, directoryDocks, limited, spaceAt } from "../../core/test/docks.js";
+import { Accounts, Engine, Inquiries, openDb } from "@tjorch/core";
 import type { AgentConfig, Login } from "../src/index.js";
 import { endWith, jo, setup as engineSetup } from "../../core/test/helpers.js";
 import { dispatcherOf } from "./helpers.js";
@@ -90,7 +90,7 @@ async function until<T>(look: () => T | undefined | null | false, what: string):
 }
 
 /** An agent "x" with the logins "one" and "two". */
-function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent = {}, programTimeoutMs }: { limits?: Record<string, Limits>; accounts?: Record<string, AccountConfig & Login>; agent?: Partial<AgentConfig>; programTimeoutMs?: number } = {}) {
+function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent = {}, programTimeoutMs }: { limits?: Record<string, Limits>; accounts?: Record<string, Login>; agent?: Partial<AgentConfig>; programTimeoutMs?: number } = {}) {
   const root = mkdtempSync(join(tmpdir(), "tjorch-several-"));
   const program = join(root, `${adapter}.cjs`);
   writeFileSync(program, `#!${process.execPath}\n${PROGRAM}`, { mode: 0o755 });
@@ -109,8 +109,8 @@ function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent 
   const agents: Record<string, AgentConfig> = { x: { adapter, command: program, accounts: ["one", "two"], silenceWarnMinutes: 0.004, ...agent } };
   /** A server; a second one is the first after a restart. */
   const server = () => {
-    const engine = new Engine(openDb(join(root, "tjorch.db")), { holdSeconds: 0, defaultAgent: "x", now: () => new Date(Date.now() + clock.ahead) });
-    const registry = new Accounts(engine, config);
+    const engine = new Engine(openDb(join(root, "tjorch.db")), { holdSeconds: 0, now: () => new Date(Date.now() + clock.ahead) });
+    const registry = new Accounts(engine);
     const dispatcher = dispatcherOf(engine, { agents, docks: directoryDocks(), accounts: registry, logins: config, dataDir: root, tickMs: 20, killGraceMs: 200, maxParallel: 10, programTimeoutMs });
     closing.push(() => dispatcher.stop());
     return { engine, registry, dispatcher };
@@ -295,7 +295,7 @@ describe("prepaid credits", () => {
 
   it("without an end are money: they never count as free", () => {
     const { engine } = engineSetup();
-    const accounts = new Accounts(engine, { plan: {}, billed: { credits: 0 } });
+    const accounts = limited(engine, { plan: {}, billed: { credits: 0 } });
     const choose = (...candidates: string[]) => accounts.choose({ agent: "x", candidates, session: null, bound: false }, () => 0);
     const seenAt = engine.stamp();
     accounts.note("billed", { quotas: [], credits: { balance: null, unlimited: true, seenAt } });
@@ -309,9 +309,9 @@ describe("prepaid credits", () => {
 });
 
 describe("the choice between accounts", () => {
-  const start = (config: Record<string, AccountConfig> = {}) => {
+  const start = (config: Record<string, Login> = {}) => {
     const { engine, clock } = engineSetup();
-    const accounts = new Accounts(engine, config);
+    const accounts = limited(engine, config);
     const running: Record<string, number> = {};
     const note = (name: string, ...used: number[]) => accounts.note(name, { quotas: used.map((u, i) => ({ window: `w${i}`, used: u, resetAt: new Date(clock.now().getTime() + 3_600_000).toISOString(), seenAt: engine.stamp() })) });
     const choose = (candidates: string[], more: { session?: string; bound?: boolean } = {}) => {

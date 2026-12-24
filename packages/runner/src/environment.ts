@@ -1,3 +1,5 @@
+import { accessSync, constants } from "node:fs";
+import { delimiter, join } from "node:path";
 /**
  * What an agent gets of the server's own environment. Everything else (tokens of bots, credentials
  * of plugins) stays with the server unless `passEnv` in the configuration names it.
@@ -29,4 +31,16 @@ export function agentEnvironment(options: EnvironmentOptions, ...layers: Array<R
   const env: Record<string, string> = Object.assign(Object.fromEntries(passed), ...layers);
   if (options.binDirs?.length) env.PATH = [...options.binDirs, env.PATH].filter(Boolean).join(":");
   return env;
+}
+
+/** Whether a program is on the PATH of this process. */
+export const onPath = (name: string): boolean => (process.env.PATH ?? "").split(delimiter).some((dir) => executable(join(dir, name)));
+
+function executable(file: string): boolean {
+  try {
+    accessSync(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }

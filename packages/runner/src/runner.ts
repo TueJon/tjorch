@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type FromRunner, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type Stop, type TaskRef, type TerminalOrder, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
+import { BUILD, CommandError, fits, insist, ORDERS, passes, PerCheckout, PROTOCOL, QUESTIONS, toRunner, userOf, type AccountLimits, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type FromRunner, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type Stop, type TaskRef, type TerminalOrder, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
+import type { Schema } from "@tjorch/client/schema";
 import { Desk } from "./desk.js";
 import { newest, overspends } from "./logins.js";
 import type { Page } from "./output.js";
@@ -41,6 +42,11 @@ export interface Launcher {
   /** The directory of all worktrees. */
   readonly worktrees: string;
   agents(): AgentThere[];
+  /** The agent of tasks that name none. */
+  readonly agent: string | null;
+  /** Whether probes may run. */
+  readonly probes: boolean;
+  accounts(): AccountLimits[];
   docks(): DockInfo[];
   /** The dock the first space begins with. */
   readonly dock: string;
@@ -51,8 +57,8 @@ export interface Launcher {
   models(agent: string): Promise<string[]>;
   /** Asks the program of an agent how much of an account is used. */
   quotas(agent: string, account: string): Promise<AccountReading>;
-  /** Down to how many credits turns on an account may go, once its quota is used up; undefined if they may spend none. */
-  creditsKept(account: string): number | undefined;
+  /** Down to how many credits turns on an account may go, once its quota is used up; null if they may spend none. */
+  creditsKept(account: string): number | null;
   /** A task is over. `busy` says of the key of a task whether an agent may still be in its worktrees; they stay as long. */
   release(task: TaskRef, busy: (key: string) => boolean): Promise<void>;
   /** Removes what the task with this key, or every one, has left that is over. */
@@ -80,7 +86,11 @@ export interface RunnerOptions {
   id: string;
   records: RunnerRecords;
   /** Opens a connection to the server. */
-  dial(): Promise<End<FromRunner, ToRunner>>;
+  dial(): Promise<End<FromRunner>>;
+  /** Proves to a server on another machine that this is the runner it was paired with. */
+  sign?(nonce: string): string;
+  /** Hears when the server has let this runner in, which is null, and why there is no connection, once for each reason. */
+  connection?(why: string | null): void;
   launcher: Launcher;
   /** So many agents may run at a time. */
   places: number;
@@ -124,6 +134,8 @@ interface Living {
   /** The turn it is, and its account. Null for one that an earlier start has left. */
   turn: number | null;
   account: string | null;
+  /** So many it may use; null without a limit. */
+  tokens: number | null;
   /** What it has seen of its account. */
   saw: AccountReading;
   /** Why it is to end. */
@@ -133,7 +145,7 @@ interface Living {
 }
 
 interface Link {
-  end: End<FromRunner, ToRunner>;
+  end: End<FromRunner>;
   welcomed: boolean;
   /** Records to send, by what they are about, in the order of their numbers. */
   pending: Map<string, { kind: RunnerRecord["kind"]; name: string }>;
@@ -144,6 +156,8 @@ interface Link {
   current: boolean;
 }
 
+/** The most time between two tries to reach the server. */
+const LONGEST_WAIT_MS = 30_000;
 const FLYING = 50;
 /** So long the end of a run stays here after the server has it. The records note as `heardAt` when that was seen. */
 const KEPT_MS = 30 * 24 * 3_600_000;
@@ -178,6 +192,7 @@ export class Runner {
   private readonly unseen = new Map<string | null, string>();
   private stopping = false;
   private closed = false;
+  private has: number | null = null;
   /** Ends the wait for the next connection. */
   private wake = () => {};
   private idle: Array<() => void> = [];
@@ -208,22 +223,37 @@ export class Runner {
     void this.stayConnected();
   }
 
+  /** The number of the latest record the server is known to have. Null as long as it has not said. */
+  get confirmed(): number | null {
+    return this.has;
+  }
+
+  /** Takes nothing more, and resolves when all that runs has ended by itself. `stop` need not wait for that. */
+  async drain(): Promise<void> {
+    await this.takeNothing();
+    await Promise.all([...this.living.values()].map((living) => living.done));
+  }
+
+  /** The server hears that there is no place left. An order that crosses this is refused, and the refusal arrives too: none is lost with the connection. */
+  private async takeNothing(): Promise<void> {
+    this.stopping = true;
+    await insist("that this machine takes nothing more is not written down", () => this.closed || this.sayMachine(), this.options.log);
+  }
+
   /** Ends all agents and says so, as far as that works within the limit. What is left then, or cannot be said without a connection, the next start ends and says. */
   async stop(limitMs = 30_000): Promise<void> {
-    this.stopping = true;
+    const full = this.takeNothing();
     clearInterval(this.tidying);
     clearInterval(this.looking);
     const { diagnostic: why, exit, failure } = restarted(true, false);
     for (const name of this.living.keys()) this.end(name, { exit, why: why!, failure });
-    // An order that crosses this is refused, and the refusal arrives too: none is lost with the connection.
-    const full = insist("that this machine takes nothing more is not written down", () => this.closed || this.sayMachine(), this.options.log);
     const quiet = Promise.all([full, this.options.launcher.close(), ...[...this.living.values()].map((living) => living.done)]).then(() => this.delivered());
     let limit: NodeJS.Timeout;
     await Promise.race([quiet, new Promise((r) => (limit = setTimeout(r, limitMs)))]);
     clearTimeout(limit!);
     this.closed = true;
     this.wake();
-    this.link?.end.close();
+    this.link?.end.close("the runner is being stopped");
   }
 
   /** Resolves when the server has everything, or nobody is there to tell. */
@@ -236,12 +266,18 @@ export class Runner {
   /* The connection */
 
   private async stayConnected(): Promise<void> {
-    for (let wait = 250; !this.closed; wait = Math.min(wait * 2, 10_000)) {
+    let said = "";
+    for (let wait = 250; !this.closed; wait = Math.min(wait * 2, LONGEST_WAIT_MS)) {
+      let why: string;
       try {
-        if (await this.talk(await this.options.dial())) wait = 125;
+        const talked = await this.talk(await this.options.dial());
+        why = talked.why;
+        if (talked.welcomed) [wait, said] = [125, ""];
       } catch (err) {
-        this.options.log?.(`no connection to the server: ${text(err)}`);
+        why = text(err);
       }
+      // Once for each reason: this may go on for days.
+      if (!this.closed && why !== said) this.options.connection?.((said = why));
       if (!this.closed) await this.rest(wait);
     }
   }
@@ -254,34 +290,33 @@ export class Runner {
     });
   }
 
-  /** Resolves when the connection is closed, with whether the server has let this runner in. */
-  private talk(end: End<FromRunner, ToRunner>): Promise<boolean> {
+  /** Resolves when the connection is closed, with whether the server had let this runner in. */
+  private talk(end: End<FromRunner>): Promise<{ welcomed: boolean; why: string }> {
     return new Promise((resolve) => {
       const link: Link = { end, welcomed: false, pending: new Map(), flying: new Map(), first: new Set(), current: false };
       this.link = link;
       end.open({
         message: (message) => {
           try {
-            this.hear(link, message);
+            this.hear(link, toRunner(message));
           } catch (err) {
             // What could not be written down has not been heard. The next connection compares anew.
-            this.options.log?.(`the connection to the server is closed: ${text(err)}`);
-            end.close();
+            end.close(text(err));
           }
         },
-        closed: () => {
+        closed: (why) => {
           if (this.link === link) this.link = null;
           this.desk.connected(false);
           this.screens.lost();
           this.idle.splice(0).forEach((told) => told());
-          resolve(link.welcomed);
+          resolve({ welcomed: link.welcomed, why });
         },
       });
-      end.send({ type: "hello", runner: this.options.id, boot: this.boot, rev: this.records.rev, boots: this.records.boots(), tasks: this.records.tasksWithTrees() });
     });
   }
 
   private hear(link: Link, message: ToRunner): void {
+    if (message.type === "challenge") return link.end.send({ type: "hello", protocol: PROTOCOL, build: BUILD, runner: this.options.id, signature: this.options.sign?.(message.nonce) ?? null, boot: this.boot, now: Date.now(), rev: this.records.rev, boots: this.records.boots(), tasks: this.records.tasksWithTrees() });
     if (message.type === "welcome") return this.compare(link, message);
     if (message.type === "start") return this.accept(message);
     if (message.type === "stop") return this.end(message.run, message);
@@ -289,18 +324,21 @@ export class Runner {
     if (message.type === "release") return this.free(message.task);
     if (message.type === "answer") return this.desk.hear(message);
     if (message.type === "ack") {
+      this.has = Math.max(this.has ?? 0, message.rev);
       for (const [key, rev] of link.flying) if (rev === message.rev) link.flying.delete(key);
       this.tryTo("that the server knows how a probe or a terminal has ended", () => this.records.forgetOthers(message.rev));
       return this.send(link);
     }
     if (message.type !== "refused") return this.screens.hear(message);
-    this.options.log?.(`the server does not let this runner in: ${message.text}`);
-    link.end.close();
+    // Whatever runs here has nobody any more whom it works for. What it has done so far stays where it is.
+    if (message.why === "revoked") for (const name of [...this.living.keys()]) this.end(name, { exit: "stopped", why: message.text });
+    link.end.close(message.text);
   }
 
   /** Says everything the server has not heard, and what became of the runs it takes for open. */
   private compare(link: Link, { have, open, stop, texts }: Welcome): void {
     this.desk.texts = texts;
+    this.has = have;
     this.records.forgetBoots(have);
     this.records.forgetRuns(have, Date.now() - KEPT_MS);
     this.records.forgetOthers(have);
@@ -311,6 +349,7 @@ export class Runner {
     link.first = new Set(link.pending.keys());
     link.welcomed = true;
     this.desk.connected(true);
+    this.options.connection?.(null);
     for (const { name, rev } of found) {
       if (rev !== null) continue;
       link.first.add(`run ${name}`);
@@ -349,7 +388,7 @@ export class Runner {
 
   private machine(): Omit<Machine, "at"> {
     const { launcher, places } = this.options;
-    return { places: this.stopping ? null : places, worktrees: launcher.worktrees, agents: launcher.agents(), docks: this.docks(), dock: launcher.dock };
+    return { places: this.stopping ? null : places, worktrees: launcher.worktrees, agents: launcher.agents(), agent: launcher.agent, accounts: launcher.accounts(), docks: this.docks(), dock: launcher.dock, probes: launcher.probes };
   }
 
   /** A list that cannot be read takes away nothing that is known. */
@@ -384,6 +423,7 @@ export class Runner {
 
   private async answerTo(ask: Ask): Promise<Questions[Ask["name"]]["answer"]> {
     const { launcher } = this.options;
+    fits(QUESTIONS[ask.name].body as Schema, ask.body, "the question");
     switch (ask.name) {
       case "look":
         return launcher.look(ask.body);
@@ -441,6 +481,8 @@ export class Runner {
     if (this.records.read("run", order.run)) return this.sayAgain(order.run);
     if (this.living.has(order.run)) return;
     const { launcher, id } = this.options;
+    const wrong = ORDERS[order.purpose].check(order, "the order");
+    if (wrong) return this.write("run", order.run, { ...UNKNOWN, purpose: order.purpose, phase: "ended", at: Date.now(), outcome: never(wrong) });
     const user = launcher.user(order.agent);
     const mark = `${order.run}/${id}${user === null ? "" : `@${user}`}`;
     const run: Run = { ...UNKNOWN, purpose: order.purpose, mark, phase: "accepted", at: Date.now(), ...(order.purpose === "turn" && { places: order.locks }), ...(order.purpose !== "probe" && { task: order.task, resume: order.resume }) };
@@ -475,7 +517,7 @@ export class Runner {
   }
 
   private watch(name: string, run: Run, order: TurnOrder | null = null): Living {
-    const living: Living = { run, turn: order && order.turn.id, account: order && order.account, saw: { quotas: [] }, stop: null, interrupt: null, done: Promise.resolve() };
+    const living: Living = { run, turn: order && order.turn.id, account: order && order.account, tokens: order && order.tokensLeft, saw: { quotas: [] }, stop: null, interrupt: null, done: Promise.resolve() };
     this.living.set(name, living);
     return living;
   }
@@ -514,7 +556,7 @@ export class Runner {
     try {
       outcome = await this.begin(name, living, await ready());
     } catch (err) {
-      outcome = { exit: "failed", unstarted: true, diagnostic: `could not start: ${text(err)}`, refused: { lasting: true } };
+      outcome = never(text(err));
     }
     await this.finish(name, living, outcome);
   }
@@ -528,7 +570,10 @@ export class Runner {
       return notNow(`it could not be written down: ${text(err)}`);
     }
     const running = start({
-      progress: (what) => this.tryTo("the state of a run", () => this.note(name, living, what)),
+      progress: (what) => {
+        this.tryTo("the state of a run", () => this.note(name, living, what));
+        this.endSpent(name, living);
+      },
       account: (said) => {
         const account = living.account!; // a probe says nothing of one
         this.tryTo(`what the provider said about the account ${account}`, () => this.noteAccount(account, said));
@@ -571,6 +616,12 @@ export class Runner {
     const over = overspends(newest(runs.map(([, { saw }]) => saw)), this.options.launcher.creditsKept(account));
     if (!over) return;
     for (const [name, { run }] of runs) if (!run.ending) this.end(name, { exit: "failed", why: "the account's quota is used up, and its credits are not to be spent", failure: { kind: "quota", resetAt: over.until } });
+  }
+
+  /** The same for a budget. The server counts all turns that share one, but only as long as it hears of them. */
+  private endSpent(name: string, { tokens, run: { usage, ending } }: Living): void {
+    if (tokens === null || ending || !usage || usage.inputTokens + usage.outputTokens < tokens) return;
+    this.end(name, { exit: "failed", why: "the token budget is used up", failure: { kind: "budget" } });
   }
 
   /** The end of a run, or that nothing is known of it, is written down however long that takes: nothing else would ever say so. */
@@ -690,6 +741,7 @@ const unknown = ({ purpose, task }: Run): boolean => purpose === "turn" && !task
 
 const text = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+const never = (why: string): Outcome => ({ exit: "failed", unstarted: true, diagnostic: `could not start: ${why}`, refused: { lasting: true } });
 const notNow = (why: string): Outcome => ({ exit: "interrupted", unstarted: true, diagnostic: `could not start: ${why}`, refused: { lasting: false } });
 
 const ago = <T extends { seenAt: string }>({ seenAt, ...rest }: T) => ({ ...rest, seenAgoMs: Math.max(0, Date.now() - Date.parse(seenAt)) });
@@ -701,6 +753,6 @@ const RECORD: Record<RunnerRecord["kind"], (name: string, body: Run & Account & 
   // The server gives up a turn it does not know, and with it the task. A terminal it does not know is only ended.
   run: (run, { purpose, task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, notes = null, ending = null, outcome = null }) => ({ kind: "run", run, task: purpose === "terminal" ? null : task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, notes, ending, outcome }),
   account: (account, { quotas, credits }) => ({ kind: "account", account, ...aged({ quotas, credits }) }),
-  machine: (_, { places, worktrees, agents, docks, dock }) => ({ kind: "machine", places, worktrees, agents, docks, dock }),
+  machine: (_, { places, worktrees, agents, agent, accounts, docks, dock, probes }) => ({ kind: "machine", places, worktrees, agents, agent, accounts, docks, dock, probes }),
   tree: (_, { task, checkout, path, branch, base, outdated, state, over, uncommitted, why }) => ({ kind: "tree", task, checkout, path, branch, base, outdated, state, over, uncommitted, why }),
 };

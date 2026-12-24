@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { CommandError, passes, untilStored, type Checkout, type Looked, type NamedCommit, type Place, type Prepare, type TaskRef, type Write } from "@tjorch/core";
 import type { RunnerRecords, Tree } from "./records.js";
 import { outputOf } from "./user.js";
@@ -16,12 +16,28 @@ const commitOf = (git: Git, dir: string, name: string): Promise<string | null> =
 /** The canonical path, so two spellings of one directory cannot be taken for two. */
 export function canonicalDirectory(path: string): string {
   try {
-    const real = realpathSync(path);
+    const real = realpathSync.native(path);
     if (!statSync(real).isDirectory()) throw new Error("not a directory");
     return real;
   } catch (err) {
     throw new CommandError("invalid_input", (err as NodeJS.ErrnoException).code === "EACCES" ? `the server is not allowed into "${path}"` : `"${path}" is not an existing directory`);
   }
+}
+
+/** Where a path leads, whatever links there are on the way, and as far as that can be seen from here. */
+function endOf(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    const above = dirname(path);
+    return above === path ? path : join(endOf(above), basename(path));
+  }
+}
+
+/** Whether a path leads to a directory or into it. */
+export function leadsInto(path: string, directory: string): boolean {
+  const way = relative(endOf(directory), endOf(path));
+  return way !== ".." && !way.startsWith(`..${sep}`);
 }
 
 /** As git sees it: a file that points to the repository, or a directory with a HEAD. Sandboxes leave empty `.git` directories behind. */

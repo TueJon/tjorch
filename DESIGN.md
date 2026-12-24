@@ -29,6 +29,7 @@ TJorch runs coding agents on tasks. One server process, one SQLite file, any age
 | Automation | what starts it, goal, probe, purpose, scope; its runs and findings |
 | Instructions | the text of the installation or of a space, every version |
 | Reference, attachment | what a task is about outside of TJorch; files it was given |
+| Runner | a machine that starts agents: its name, its public key unless it is built into the server, the number of its latest record, what it last said of itself, and when it was paired, revoked or replaced |
 | Worktree | what the runner says of each: task, checkout, path, branch, the commit it began from, whether it is there and what keeps it |
 | Event | increasing id, task, turn, actor, kind, payload: the audit log and the feed of clients and plugins |
 | Person, login, invitation | who may use the server, and the browsers they are logged in with |
@@ -86,14 +87,21 @@ a person: the next agent is told that the turn before was cut off, and looks at 
 that did not end cleanly does not take effect; the next brief names it. Why a turn failed is told in one sentence, also where the CLI wraps it in
 JSON; what it printed is kept beside it (`raw`) and shown on request.
 
-**The server decides, the runner runs.** The runner is the part that starts agents. It runs in the server's process, and
-the two talk only by messages, so that it can stand on another machine later ([docs/design/runner.md](docs/design/runner.md)
-has the protocol, and what follows from each thing that can go wrong). The server opens the turn, gives it a random name and
+**The server decides, the runner runs.** The runner is the part that starts agents. It runs in the server's process, or by
+itself on another machine (`tjorch runner`), from where it opens one WebSocket to the server. The two talk only by messages and
+the code is the same either way ([docs/design/runner.md](docs/design/runner.md) has the protocol, and what follows from each
+thing that can go wrong). The server opens the turn, gives it a random name and
 sends the order, once. The runner writes down that it has the order, then that it begins, and only then starts the
 agent; a name it has written down it never starts again. It keeps the latest state of every run, of every account and of
 its machine under a running number, and sends what the server has not acknowledged. The end of a turn is on its disk before it is
 sent. After every connect both compare what is open, and only then does anything new start. No timer of the server ends
 a turn: it is over when the runner says so, or when a person declares it lost.
+
+A runner on another machine has a key that never leaves it. A person at the server gives out a code that works once and for ten
+minutes, and a person at the machine agrees to what that server may start there; from then on the runner signs a new word of the
+server at every connection. What may run on a machine is written in its own settings, and the runner checks each order against
+them. That limits which programs run there, as whom and where, and no more: the server writes the briefs, so whoever has the
+server can have done what the user of those agents may do.
 
 What an agent wants done goes through the runner as well, under an id: over a new connection it is sent again, and done
 once. If the server does not answer for 30 seconds, how the turn ends and its notes are written down at the runner and count

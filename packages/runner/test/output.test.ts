@@ -38,6 +38,16 @@ describe("the output of a turn", () => {
     expect(texts(await outputs.read(1, 0, 0))).toEqual([long]);
   });
 
+  it("is handed on without the rest of a line of many megabytes, which says so and stays in the file", async () => {
+    const { outputs, file } = setup();
+    const entry = (seq: number, more: object) => JSON.stringify({ seq, at: "2026-01-01T00:00:00Z", ...more }) + "\n";
+    writeFileSync(file, entry(1, { type: "text", text: "ü".repeat(3_000_000) }) + entry(2, { type: "raw", line: "x".repeat(2_000_000) }) + entry(3, { type: "text", text: "after it" }));
+    const [first, second, third] = [await outputs.read(1, 0, 0), await outputs.read(1, 1, 0), await outputs.read(1, 2, 0)].map(({ entries }) => entries[0]!);
+    expect(first).toEqual({ seq: 1, at: "2026-01-01T00:00:00Z", type: "text", text: `${"ü".repeat(100_000)}\n… (3 MB; all of it is in the file of this turn)` });
+    expect(second).toMatchObject({ seq: 2, type: "text", text: expect.stringMatching(/x\n… \(2 MB; all of it is in the file of this turn\)$/) });
+    expect(third).toMatchObject({ seq: 3, text: "after it" });
+  });
+
   it("comes to whoever waits as soon as there is some, and not at all once the turn is over or the wait is", async () => {
     const { outputs } = setup();
     const recorder = outputs.record(1);

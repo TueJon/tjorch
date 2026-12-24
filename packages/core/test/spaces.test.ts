@@ -14,7 +14,7 @@ function setup() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "tjorch-spaces-")));
   const known = ["home", "team", "lab", "shop", "shut"].map((id) => (mkdirSync(join(root, id)), { id, title: id, directory: join(root, id), attachable: id !== "shut" }));
   const docks = directoryDocks({ list: () => known });
-  const engine = new Engine(openDb(":memory:"), { operator: "ann", defaultAgent: "a", holdSeconds: 0 });
+  const engine = new Engine(openDb(":memory:"), { operator: "ann", holdSeconds: 0 });
   dockedAt(engine, [], { docks });
   engine.spaces.begin("home");
   const team = (extra: Partial<NewSpace> = {}) => engine.spaces.create({ id: "team", title: "Team", dock: "team", docks: [{ id: "lab", attach: "always" }, { id: "shop", attach: "on_request" }], members: ["jo", "kim"], ...extra }, operator);
@@ -35,10 +35,20 @@ describe("a space", () => {
   it("gives its tasks their entry dock, the docks that are always there, the agent, and nothing else", () => {
     const { create, team } = setup();
     team({ agent: "codex", model: "big" });
-    expect(create()).toMatchObject({ space: "jo", dock: "home", docks: [], agent: "a", model: null });
+    expect(create()).toMatchObject({ space: "jo", dock: "home", docks: [], agent: "fake", model: null });
     expect(create({ space: "team" })).toMatchObject({ space: "team", dock: "team", docks: ["lab"], agent: "codex", model: "big" });
     expect(create({ space: "team", agent: "other" })).toMatchObject({ agent: "other", model: null }); // a model belongs to an agent
     expect(create({ space: "team", docks: ["shop"] }).docks).toEqual(["lab", "shop"]);
+  });
+
+  it("gives its tasks the first agent of its own machine, where neither they nor the space name one", () => {
+    const { engine, create, team, known } = setup();
+    team();
+    engine.run("insert into runners (id, name) values ('far', 'far')");
+    engine.machines.says("far", { ...engine.machines.of(engine.firstRunner())!, agent: "codex", docks: known });
+    expect(create({ space: "team" }).agent).toBe("fake");
+    engine.run("update spaces set runner_id = 'far' where id = 'team'");
+    expect([create({ space: "team" }).agent, create().agent]).toEqual(["codex", "fake"]);
   });
 
   it("refuses a dock outside of its list, to people and agents alike, and says which there are", () => {

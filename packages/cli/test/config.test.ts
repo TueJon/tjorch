@@ -1,11 +1,11 @@
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { CATALOGUE } from "@tjorch/runner";
 import { parse, stringify } from "smol-toml";
 import { describe, expect, it } from "vitest";
 import { TEXT_LIMITS } from "@tjorch/core";
-import { loadConfig, readConfig } from "../src/config.js";
+import { loadConfig, loadMachineConfig, machineConfig, readConfig, readMachineConfig } from "../src/config.js";
 
 describe("config.toml", () => {
   it("is written on first use, and says the defaults that apply without it", () => {
@@ -59,5 +59,34 @@ describe("config.toml", () => {
     expect(refusal("[texts]\nresultLine = 0")).toBe("config.toml: texts.resultLine must be a whole number of characters, 1 or more");
     expect(readConfig(parse("[texts]\nresultLine = 100")).texts).toEqual({ ...TEXT_LIMITS, resultLine: 100 });
     expect(refusal("turnBudget = 0\n[agents.x]\ncommand = 'x'")).toBe("accepted");
+  });
+
+  it("tells the settings of the server from those of the machine with the agents", () => {
+    const said = (read: () => unknown) => {
+      try {
+        return read();
+      } catch (err) {
+        return (err as Error).message;
+      }
+    };
+    const agents = "maxParallel = 4\n[agents.x]\ncommand = 'x'";
+    expect(said(() => readConfig(parse(`runner = false\n${agents}`)))).toBe("config.toml: with runner = false no agents work on this machine; maxParallel, agents belong into the config.toml of the machine they work on");
+    expect(readConfig(parse("runner = false\nport = 1"))).toMatchObject({ runner: false, port: 1, agents: {} });
+    expect(said(() => readMachineConfig(parse(`port = 1\n${agents}`)))).toBe("config.toml: the server of this machine is somewhere else; port belongs into the config.toml over there");
+    expect(readMachineConfig(parse(agents))).toEqual({ dock: undefined, maxParallel: 4, directories: ["/"], terminals: true, probes: true, passEnv: [], accounts: {}, defaultAgent: "x", agents: { x: { command: "x" } } });
+    expect(readMachineConfig(parse('directories = ["~/code", "~", "/srv"]\nterminals = false'))).toMatchObject({ directories: [join(homedir(), "code"), homedir(), "/srv"], terminals: false, probes: true });
+    expect(readMachineConfig(parse("directories = []")).directories).toEqual([]);
+    expect(said(() => readMachineConfig(parse('directories = ["code"]')))).toBe('config.toml: directories has "code", which must begin with / or ~/');
+    expect(said(() => readMachineConfig(parse('directories = "/srv"')))).toBe("config.toml: directories must be a list");
+    expect(said(() => readMachineConfig(parse('probes = "no"')))).toContain("probes must be");
+    expect(said(() => readMachineConfig(parse("[agents.x]")))).toBe("config.toml: agents.x.command is missing");
+    expect(said(() => readMachineConfig(parse("maxParalel = 4")))).toBe('config.toml: there is no setting "maxParalel"');
+
+    const dir = mkdtempSync(join(tmpdir(), "tjorch-config-"));
+    const before = machineConfig(dir);
+    expect(existsSync(join(dir, "config.toml"))).toBe(false);
+    expect(loadMachineConfig(dir)).toEqual(before);
+    expect(machineConfig(dir)).toEqual(before); // out of the file now
+    expect(before.agents).toEqual(loadConfig(mkdtempSync(join(tmpdir(), "tjorch-config-"))).agents);
   });
 });

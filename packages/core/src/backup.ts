@@ -18,8 +18,9 @@ export function copyDbFile(path: string, target: string): void {
   rmSync(part, { force: true });
   closeSync(openSync(part, "wx", 0o600)); // SQLite would create it by the umask; into an empty file it writes as well
   try {
-    using(path, (db) => db.prepare("vacuum into ?").run(part));
-    const [wrong] = using(part, (copy) => copy.prepare("pragma quick_check(1)").all()).map((row) => Object.values(row)[0]).filter((said) => said !== "ok");
+    using(path, true, (db) => db.prepare("vacuum into ?").run(part));
+    using(part, false, (copy) => copy.prepare("insert or replace into meta (key, value) values ('copied_at', ?)").run(new Date().toISOString()));
+    const [wrong] = using(part, true, (copy) => copy.prepare("pragma quick_check(1)").all()).map((row) => Object.values(row)[0]).filter((said) => said !== "ok");
     if (wrong) throw new Error(`the copy is damaged: ${String(wrong)}`);
     const file = openSync(part, "r+");
     fsyncSync(file);
@@ -32,8 +33,8 @@ export function copyDbFile(path: string, target: string): void {
 }
 
 /** Works with a database that is not open here; a server may be running on it. */
-function using<T>(path: string, work: (db: DatabaseSync) => T): T {
-  const db = new DatabaseSync(path, { readOnly: true, timeout: 5000 });
+function using<T>(path: string, readOnly: boolean, work: (db: DatabaseSync) => T): T {
+  const db = new DatabaseSync(path, { readOnly, timeout: 5000 });
   try {
     return work(db);
   } finally {
@@ -41,7 +42,12 @@ function using<T>(path: string, work: (db: DatabaseSync) => T): T {
   }
 }
 
-/** The same, compressed with gzip. What was written is unpacked once more and compared, before it takes the place of anything. */
+/** When the copy was made that this database is, or null if it is none, or has said so before. */
+export function broughtBack(db: DatabaseSync): string | null {
+  return (db.prepare("delete from meta where key = 'copied_at' returning value").get()?.value as string | undefined) ?? null;
+}
+
+/** Like `copyDbFile`, compressed with gzip. What was written is unpacked once more and compared, before it takes the place of anything. */
 export async function packDbFile(path: string, target: string): Promise<void> {
   const plain = `${target}.plain`;
   const part = `${target}.part`;

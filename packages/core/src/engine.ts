@@ -26,8 +26,6 @@ import { checkText, cut, TEXT_LIMITS } from "./texts.js";
 import { CommandError, type Actor, type CheckEvidence, type CheckRef, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type PersonCause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write, type WriteInput } from "./types.js";
 
 export interface EngineOptions {
-  /** What tasks run with when neither they nor their space name an agent. Default: the first agent of the machine. */
-  defaultAgent?: string;
   /** The person for whom services and automations work when nobody else is named. Default "operator". */
   operator?: string;
   /** Turns a task without a parent may use, together with the tasks created from it. Default 50; null for no limit. */
@@ -225,7 +223,7 @@ export class Engine extends Records {
 
   /** What a new record in a space runs with. The model of a space belongs to its agent. */
   agentFor(space: Space, given: { agent?: string; model?: string | null }): { agent: string; model: string | null } {
-    const agent = given.agent?.trim() || space.agent || this.options.defaultAgent || this.machines.of(this.runnerOf(space.id))?.agents[0]?.name;
+    const agent = given.agent?.trim() || space.agent || this.machines.of(this.runnerOf(space.id))?.agent;
     if (!agent) throw new CommandError("invalid_input", "agent must not be empty");
     return { agent, model: given.model?.trim() || (given.model === undefined && agent === space.agent ? space.model : null) };
   }
@@ -586,7 +584,7 @@ export class Engine extends Records {
     return true;
   }
 
-  private requirePerson(by: Actor, what: string): string {
+  requirePerson(by: Actor, what: string): string {
     if (by.kind !== "person") throw new CommandError("forbidden", `only a person can ${what}`);
     return by.id;
   }
@@ -902,7 +900,7 @@ export class Engine extends Records {
    * Gives up the turns on a runner that does not come back. Their agents may still be running: only a person can know that
    * nobody is hurt if the tasks go on elsewhere, and gets them.
    */
-  declareLost(runner: string, by: Actor): Task[] {
+  declareLost(runner: string, by: Actor, did = "declared the machine lost"): Task[] {
     const person = this.requirePerson(by, "declare the turns of a runner lost");
     return this.tx(() =>
       this.all("select id, task_id from turns where runner_id = ? and ended_at is null order by id", runner).map(({ id, task_id }) => {
@@ -911,7 +909,7 @@ export class Engine extends Records {
           this.run("update tasks set person = ?, updated_at = ?, revision = revision + 1 where id = ?", person, this.stamp(), task.id);
           this.emit(task.id, null, by, "task.handed_over", { from: task.person, to: person });
         }
-        return this.endTurn(id as number, { exit: "interrupted", failure: { kind: "lost" }, diagnostic: `${describeActor(by)} has declared the machine lost on which its agent ran` });
+        return this.endTurn(id as number, { exit: "interrupted", failure: { kind: "lost" }, diagnostic: `${describeActor(by)} has ${did} on which its agent ran` });
       }),
     );
   }
@@ -970,6 +968,11 @@ export class Engine extends Records {
     if (spent) {
       this.setState(taskId, "queued");
       return this.stopForBudget(taskId, spent);
+    }
+    if (failure?.kind === "budget" && !turn.stopRequested) {
+      // Its runner has ended it for a budget that a person has let count anew in the meantime.
+      if (session?.nativeId) this.run("update sessions set resume_next = 1 where id = ?", session.id);
+      return this.setState(taskId, "queued");
     }
     // Anything else is a person's call. What the agent wanted is kept on the turn and named here.
     const refused = exit === "ok" ? this.refusedEnding(turn.id) : null;

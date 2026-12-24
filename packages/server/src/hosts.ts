@@ -17,6 +17,11 @@ export class AllowedHosts {
     for (const host of hosts) if (!this.origins.has(host)) this.origins.set(host, `http://${host}`), this.pages.add(`http://${host}`);
   }
 
+  /** All of them. */
+  get hosts(): string[] {
+    return [...this.origins.keys()];
+  }
+
   host(header: string | undefined): boolean {
     return header !== undefined && this.origins.has(header);
   }

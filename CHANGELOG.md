@@ -14,6 +14,11 @@ What is there:
 - Tasks that run in turns, each with an explicit ending; questions to people; waits for a time, a task or a condition.
 - Agents: Claude Code, Codex, OpenCode, everything that speaks the Agent Client Protocol, and any other CLI. Several accounts for one agent.
 - Spaces with members, docks, instructions with their history, automations with schedules, events, webhooks and probes.
+- Agents on another machine than the server: `tjorch runner` works there and opens the one connection, so that machine needs no
+  open port. It is let in with a code (`tjorch runner invite` and `pair`), has its own settings for what may run there, keeps
+  what has happened until the server has it, and its agents go on while the connection is gone. One machine for everything
+  stays the default. The design is in [docs/design/runner.md](docs/design/runner.md); there is no guide yet, and the web UI
+  does not say yet that a machine is away.
 - A command line, an HTTP API with a client for TypeScript, a small web UI, a terminal to take a session over.
 - People with passwords or a login of your own.
 - Push to the devices of a person when a question waits for them or a task of theirs is done, without the content if they want it

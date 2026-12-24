@@ -1,8 +1,8 @@
 import { join } from "node:path";
-import { accountsOf, CommandError, within, type AccountReading, type AgentThere, type Docks, type NamedCommit, type Prepare, type Prepared, type ProbeOrder, type TaskRef, type TerminalOrder, type TurnOrder } from "@tjorch/core";
+import { accountsOf, CommandError, within, type AccountLimits, type AccountReading, type AgentThere, type Docks, type NamedCommit, type Prepare, type Prepared, type ProbeOrder, type TaskRef, type TerminalOrder, type TurnOrder } from "@tjorch/core";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
 import { Agents } from "./agents.js";
-import { commitNamed, lookAt, startDirectory, type Checkouts } from "./checkouts.js";
+import { commitNamed, leadsInto, lookAt, startDirectory, type Checkouts } from "./checkouts.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { Inquiries } from "./inquiries.js";
 import { envOf, type Login } from "./logins.js";
@@ -20,6 +20,8 @@ export interface HereOptions {
   /** The one the first space begins with. */
   dock: string;
   checkouts: Checkouts;
+  /** The agent of tasks that name none. Default: the first one. */
+  defaultAgent?: string;
   /** The accounts of this machine. */
   logins: Record<string, Login>;
   /** Turn output is written to `<dataDir>/turns/<turnId>.jsonl`. */
@@ -34,6 +36,12 @@ export interface HereOptions {
   secrets?: string[];
   /** Names of further environment variables of the server that agents get. */
   passEnv?: string[];
+  /** Tasks may only name directories that lie in one of these, besides those of the docks. Default: any. */
+  directories?: string[];
+  /** Whether people may open the sessions of agents in a terminal. Default true. */
+  terminals?: boolean;
+  /** Whether the probes of automations may run here. Default true. */
+  probes?: boolean;
   killGraceMs?: number;
   /** How long agentdock, or git, may take to answer. Default 60 seconds. */
   answerTimeoutMs?: number;
@@ -46,7 +54,11 @@ export interface HereOptions {
   log?: (message: string) => void;
 }
 
-/** The runner on the machine of the server: agents, docks, repositories and programs, as the core asks for them. */
+/**
+ * The agents, docks, repositories and programs of this machine, as the server asks for them. The server decides what is
+ * done, the settings of the machine what may be: each request is held against them here, whatever the server believes them
+ * to be, and refused for good if they do not allow it.
+ */
 export class Here implements Launcher {
   private readonly checked = new Map<string, Promise<{ home: string }>>();
 
@@ -55,9 +67,9 @@ export class Here implements Launcher {
   private readonly outputs: Outputs;
 
   constructor(private readonly options: HereOptions) {
-    const { agents, logins, dataDir } = options;
+    const { agents, logins, dataDir, terminals } = options;
     this.outputs = new Outputs(join(dataDir, "turns"));
-    this.known = new Agents({ agents, logins, environment: (user) => this.environment(user), timeoutMs: this.programTimeoutMs });
+    this.known = new Agents({ agents, logins, terminals, environment: (user) => this.environment(user), timeoutMs: this.programTimeoutMs });
   }
 
   private get programTimeoutMs() {
@@ -72,6 +84,18 @@ export class Here implements Launcher {
     return this.options.dock;
   }
 
+  get agent() {
+    return this.options.defaultAgent ?? Object.keys(this.options.agents)[0] ?? null;
+  }
+
+  get probes() {
+    return this.options.probes !== false;
+  }
+
+  accounts(): AccountLimits[] {
+    return Object.entries(this.options.logins).map(([name, { parallel = null, reserve = 0, credits = null }]) => ({ name, parallel, reserve, credits }));
+  }
+
   docks() {
     return this.options.docks.list();
   }
@@ -79,7 +103,7 @@ export class Here implements Launcher {
   agents(): AgentThere[] {
     return Object.entries(this.options.agents).map(([name, config]) => {
       const adapter = adapterOf(config);
-      return { name, adapter: adapter?.id ?? null, named: config.adapter, accounts: accountsOf(name, config), sharedSessions: !!config.sharedSessions, model: config.model ?? null, models: !!adapter?.models, quotas: !!adapter?.inquire, user: config.user ?? null, opensTerminal: opensTerminal(config) };
+      return { name, adapter: adapter?.id ?? null, named: config.adapter, accounts: accountsOf(name, config), sharedSessions: !!config.sharedSessions, model: config.model ?? null, models: !!adapter?.models, quotas: !!adapter?.inquire, user: config.user ?? null, opensTerminal: this.options.terminals !== false && opensTerminal(config) };
     });
   }
 
@@ -92,8 +116,8 @@ export class Here implements Launcher {
   }
 
   async quotas(agent: string, account: string): Promise<AccountReading> {
-    const config = this.options.agents[agent];
-    const inquiry = config && adapterOf(config)?.inquire?.();
+    const config = this.configOf(agent, account);
+    const inquiry = adapterOf(config)?.inquire?.();
     if (!inquiry) throw new CommandError("invalid_state", `the program of "${agent}" does not say how much of an account is used`);
     const user = config.user ?? null;
     const env = agentEnvironment(this.environment(user), config.env, envOf(this.options.logins, account));
@@ -101,7 +125,7 @@ export class Here implements Launcher {
   }
 
   creditsKept(account: string) {
-    return this.options.logins[account]?.credits;
+    return this.options.logins[account]?.credits ?? null;
   }
 
   close() {
@@ -109,18 +133,24 @@ export class Here implements Launcher {
   }
 
   async look(directories: string[]) {
-    return [...(await this.answer(lookAt(directories), "looking at its directories"))];
+    this.allow(directories);
+    const found = await this.answer(lookAt(directories), "looking at its directories");
+    // The checkout a directory is in may lie further up.
+    this.allow([...found.values()].map(({ path }) => path));
+    return [...found];
   }
 
   async prepare({ agent, dock, docks, ...task }: Prepare): Promise<Prepared> {
-    const user = this.user(agent);
+    const user = this.configOf(agent).user ?? null;
+    this.allow(task.writes.map(({ directory }) => directory));
     await this.homeOf(user);
     const { directory } = await this.answer(this.options.docks.open(dock, docks), "agentdock (open)");
     const checkouts = await this.answer(this.options.checkouts.prepare(task, user), "git");
     return { cwd: startDirectory(directory, checkouts), checkouts };
   }
 
-  commit(named: NamedCommit) {
+  async commit(named: NamedCommit) {
+    this.allow([named.directory]);
     return this.answer(commitNamed(named), "git");
   }
 
@@ -134,9 +164,10 @@ export class Here implements Launcher {
 
   async ready(order: TurnOrder, marker: string, token: string): Promise<Start> {
     const { task, turn, brief, resume, model, cwd } = order;
-    const config = this.options.agents[order.agent];
-    const adapter = config && adapterOf(config);
-    if (!adapter) throw new Error(`no agent named "${order.agent}" is configured on this machine`);
+    const config = this.configOf(order.agent, order.account);
+    const adapter = adapterOf(config);
+    if (!adapter) throw new Error(`the agent "${order.agent}" has an adapter that tjorch does not know, "${config.adapter}"`);
+    this.allow([cwd]);
     const user = config.user ?? null;
     const home = await this.homeOf(user);
     const headless = adapter.headless(config, { brief, resume, model });
@@ -154,21 +185,22 @@ export class Here implements Launcher {
 
   /** Its program gets the user and the environment of the agent, and starts in the dock of its space. */
   async probe({ agent, command: [command = "", ...args], dock, event }: ProbeOrder, marker: string): Promise<Start> {
-    const { agents, docks, probeTimeoutMs = 300_000 } = this.options;
-    const config = agents[agent];
-    if (!config) throw new Error(`no agent named "${agent}" is configured on this machine`);
-    const user = config.user ?? null;
+    const { docks, probeTimeoutMs = 300_000 } = this.options;
+    if (!this.probes) throw new Error("no probe may run on this machine (`probes` in its config.toml)");
+    const user = this.configOf(agent).user ?? null;
     await this.homeOf(user);
-    const cwd = docks.list().find(({ id }) => id === dock)?.directory ?? null;
+    const cwd = docks.list().find(({ id }) => id === dock)?.directory;
+    if (cwd === undefined) throw new Error(`there is no dock "${dock}" on this machine`);
     const env = agentEnvironment(this.environment(user), event === null ? {} : { TJORCH_EVENT: event });
     return (tell) => runProbe({ command, args, marker, cwd, env, timeoutMs: probeTimeoutMs }, (left) => tell.progress({ left }));
   }
 
   /** It comes from the same adapter and the same dock as a turn, so a person works under the same rules as the agent. */
   async terminal(order: TerminalOrder, marker: string) {
-    const { agents, logins, url, killGraceMs } = this.options;
-    const config = agents[order.agent];
-    const args = config && adapterOf(config)?.terminal?.(config, { nativeId: order.resume, model: order.model });
+    const { logins, url, killGraceMs, terminals } = this.options;
+    if (terminals === false) throw new Error("no session may be opened in a terminal on this machine (`terminals` in its config.toml)");
+    const config = this.configOf(order.agent, order.account);
+    const args = adapterOf(config)?.terminal?.(config, { nativeId: order.resume, model: order.model });
     if (!args) throw new Error(`the session of task ${order.task.id} cannot be opened in a terminal`);
     const { cwd } = await this.prepare(order);
     const argv = await this.command(order, cwd, { command: config.command, args, mode: "terminal", sessionId: order.session });
@@ -196,6 +228,28 @@ export class Here implements Launcher {
 
   end(markers: string[]): Promise<Ended> {
     return (this.options.endProcesses ?? endMarked)(markers);
+  }
+
+  /**
+   * An agent of this machine, on an account of its own or on any other of the settings, which a plugin may choose.
+   * In the place of an account that is not there no other one is taken.
+   */
+  private configOf(agent: string, account?: string): AgentConfig {
+    const { agents } = this.options;
+    const config = Object.hasOwn(agents, agent) ? agents[agent] : undefined;
+    if (!config) throw new CommandError("invalid_input", `no agent named "${agent}" is configured on this machine`);
+    if (account !== undefined && !accountsOf(agent, config).includes(account) && !Object.hasOwn(this.options.logins, account)) throw new CommandError("invalid_input", `the agent "${agent}" has no account "${account}" on this machine`);
+    return config;
+  }
+
+  /** Beside the directories of the settings those of the docks are open, which nobody can set up from afar, and the worktrees that are made here. */
+  private allow(paths: string[]): void {
+    const { directories = ["/"], docks } = this.options;
+    const others = paths.filter((path) => !directories.some((directory) => leadsInto(path, directory)));
+    if (!others.length) return;
+    const own = [this.worktrees, ...docks.list().map(({ directory }) => directory)];
+    const outside = others.find((path) => !own.some((directory) => leadsInto(path, directory)));
+    if (outside !== undefined) throw new CommandError("invalid_input", `"${outside}" is outside of the \`directories\` that the config.toml of its machine allows`);
   }
 
   /** The home directory of the user an agent runs as, once it is certain that the user cannot read the server's secrets. Null for the server's own user. */

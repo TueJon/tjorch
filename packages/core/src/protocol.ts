@@ -1,6 +1,6 @@
 import type { TurnOutcome } from "./engine.js";
 import type { AgentState, Entry, OfferedAgent } from "@tjorch/client";
-import type { Attachment, ChildTask, Checkout, CommandError, Credits, DockInfo, Ending, Failure, Quota, Reference, ReferenceInput, SentMessageResponse, TaskResponse, TextLimits, TurnExit, Usage, Write } from "./types.js";
+import type { Attachment, ChildTask, Checkout, CommandError, Credits, DockInfo, Ending, Failure, Quota, Reference, ReferenceInput, RunnerRefusal, SentMessageResponse, TaskResponse, TextLimits, TurnExit, Usage, Write } from "./types.js";
 import type { Place } from "./writes.js";
 
 /**
@@ -29,14 +29,40 @@ export interface Stop {
   failure?: Failure;
 }
 
-export interface Hello {
-  type: "hello";
-  runner: string;
-  boot: string;
-  /** Of its latest record. */
+/**
+ * The version of all this. It goes up with every change by which the two sides would no longer understand each other, and both
+ * must have the same: that a runner of one version works with a server of another is not something anybody could test.
+ */
+export const PROTOCOL = 1;
+
+/** The first word is the server's. This, `Refused`, and the first fields of `Hello` stay as they are in every version. */
+export interface Challenge {
+  type: "challenge";
+  protocol: number;
+  /** The version of tjorch, for people. */
+  build: string;
+  /** What the runner signs, new for each connection. */
+  nonce: string;
+}
+
+/** What a runner has written down so far. */
+export interface Written {
+  /** The number of its latest record. */
   rev: number;
   /** Which start of the runner wrote from which number on: a clone counts on under the same numbers. */
   boots: Array<[boot: string, from: number]>;
+}
+
+export interface Hello extends Written {
+  type: "hello";
+  protocol: number;
+  build: string;
+  runner: string;
+  /** See `Greeted`. Null within the process of the server. */
+  signature: string | null;
+  boot: string;
+  /** What its clock says, in ms. */
+  now: number;
   /** The tasks it keeps worktrees for, as far as it knows they are not over. */
   tasks: TaskRef[];
 }
@@ -54,7 +80,7 @@ export interface Welcome {
 
 export interface Refused {
   type: "refused";
-  why: "unknown" | "behind" | "taken";
+  why: RunnerRefusal;
   text: string;
 }
 
@@ -111,7 +137,7 @@ export interface AgentThere {
   name: string;
   /** Who knows its command line; null for a name nobody knows, which is `named`. */
   adapter: string | null;
-  named: string | undefined;
+  named?: string;
   /** The accounts it can run on, and whether these keep their sessions in one place. */
   accounts: string[];
   sharedSessions: boolean;
@@ -126,6 +152,17 @@ export interface AgentThere {
   opensTerminal: boolean;
 }
 
+/** How far the turns of agents may use an account. */
+export interface AccountLimits {
+  name: string;
+  /** Turns that may run at the same time; null for no limit of its own. */
+  parallel: number | null;
+  /** The share of the provider's quota that is kept for the person, from 0 to 1. */
+  reserve: number;
+  /** Beyond the quota turns go on while more prepaid credits than this are left; null if none are ever spent. */
+  credits: number | null;
+}
+
 /**
  * What there is on the machine. Written with every start, when some of it has changed, when the server asks, and when something
  * that made the runner refuse has passed: the server then tries again.
@@ -137,9 +174,15 @@ export interface MachineRecord {
   /** The directory of all worktrees. */
   worktrees: string;
   agents: AgentThere[];
+  /** The one a task gets that names none; null without any. */
+  agent: string | null;
+  /** The accounts that are configured. */
+  accounts: AccountLimits[];
   docks: DockInfo[];
   /** The dock the first space begins with. */
   dock: string;
+  /** Whether the probes of automations may run here. */
+  probes: boolean;
 }
 
 /** A worktree of a task. */
@@ -288,6 +331,8 @@ export interface TurnOrder {
   /** The agent's own session to go on with. */
   resume: string | null;
   brief: string;
+  /** So many tokens are left of the budgets the task hangs on; null without any. The runner ends the turn when they are used up, whether the server can be reached or not. */
+  tokensLeft: number | null;
   /** The checkouts the turn works in: no two turns in one. */
   locks: Place[];
   /** What the server calls the turn: its agent names it with every call, and the file of its output is named after it. */
@@ -343,23 +388,23 @@ export type AtScreen =
   /** Nobody looks any more. */
   | { type: "close"; id: number };
 
-export type ToRunner = Welcome | Refused | { type: "ack"; rev: number } | StartOrder | StopOrder | Release | Ask | Answered<string> | AtScreen;
+export type ToRunner = Challenge | Welcome | Refused | { type: "ack"; rev: number } | StartOrder | StopOrder | Release | Ask | Answered<string> | AtScreen;
 
-/** One end of a connection. */
-export interface End<Sent, Got> {
+/** One end of a connection. What arrives is handed on as it came: whoever gets it reads it with `fromRunner` or `toRunner`. */
+export interface End<Sent> {
   send(message: Sent): void;
-  close(): void;
-  /** Must be called before the first message can arrive. `closed` comes once, whoever closed. */
-  open(on: { message(message: Got): void; closed(): void }): void;
+  /** The other side hears why. */
+  close(why: string): void;
+  /** Nothing is lost that arrives before this is called. `closed` comes once, whoever closed. */
+  open(on: { message(text: string): void; closed(why: string): void }): void;
 }
 
 /**
  * A connection within one process. The messages cross as text and in turns with everything else the process does,
  * as they would over a network: nobody can hold on to an object of the other side.
  */
-export function pair<A, B>(): [End<A, B>, End<B, A>] {
-  type On = { message(message: unknown): void; closed(): void };
-  const ends: Array<{ on: On | null; inbox: string[] }> = [
+export function pair(): [End<FromRunner>, End<ToRunner>] {
+  const ends: Array<{ on: Parameters<End<never>["open"]>[0] | null; inbox: string[] }> = [
     { on: null, inbox: [] },
     { on: null, inbox: [] },
   ];
@@ -369,7 +414,7 @@ export function pair<A, B>(): [End<A, B>, End<B, A>] {
     due = false;
     if (!open) return;
     // All that is there, as from a socket: one message a round would keep an order waiting behind what everybody else says.
-    for (const end of ends) for (let n = end.on ? end.inbox.length : 0; n > 0 && open; n--) end.on!.message(JSON.parse(end.inbox.shift()!));
+    for (const end of ends) for (let n = end.on ? end.inbox.length : 0; n > 0 && open; n--) end.on!.message(end.inbox.shift()!);
     soon();
   };
   const soon = () => {
@@ -378,23 +423,23 @@ export function pair<A, B>(): [End<A, B>, End<B, A>] {
     // Right after what runs now, not in a round of the event loop: on a busy server each round is a wait, and a start takes several.
     queueMicrotask(deliver);
   };
-  const end = (own: number): End<unknown, unknown> => ({
+  const end = (own: number): End<unknown> => ({
     send(message) {
       if (!open) return;
       ends[1 - own]!.inbox.push(JSON.stringify(message));
       soon();
     },
-    close() {
+    close(why) {
       if (!open) return;
       open = false;
       setImmediate(() => {
-        for (const each of ends) each.on?.closed();
+        for (const each of ends) each.on?.closed(why);
       });
     },
     open(on) {
-      ends[own]!.on = on as On;
+      ends[own]!.on = on;
       soon();
     },
   });
-  return [end(0) as End<A, B>, end(1) as End<B, A>];
+  return [end(0), end(1)];
 }
