@@ -44,6 +44,8 @@ export interface Launcher {
   agents(): AgentThere[];
   /** The agent of tasks that name none. */
   readonly agent: string | null;
+  /** Whether probes may run. */
+  readonly probes: boolean;
   accounts(): AccountLimits[];
   docks(): DockInfo[];
   /** The dock the first space begins with. */
@@ -132,6 +134,8 @@ interface Living {
   /** The turn it is, and its account. Null for one that an earlier start has left. */
   turn: number | null;
   account: string | null;
+  /** So many it may use; null without a limit. */
+  tokens: number | null;
   /** What it has seen of its account. */
   saw: AccountReading;
   /** Why it is to end. */
@@ -366,7 +370,7 @@ export class Runner {
 
   private machine(): Omit<Machine, "at"> {
     const { launcher, places } = this.options;
-    return { places: this.stopping ? null : places, worktrees: launcher.worktrees, agents: launcher.agents(), agent: launcher.agent, accounts: launcher.accounts(), docks: this.docks(), dock: launcher.dock };
+    return { places: this.stopping ? null : places, worktrees: launcher.worktrees, agents: launcher.agents(), agent: launcher.agent, accounts: launcher.accounts(), docks: this.docks(), dock: launcher.dock, probes: launcher.probes };
   }
 
   /** A list that cannot be read takes away nothing that is known. */
@@ -495,7 +499,7 @@ export class Runner {
   }
 
   private watch(name: string, run: Run, order: TurnOrder | null = null): Living {
-    const living: Living = { run, turn: order && order.turn.id, account: order && order.account, saw: { quotas: [] }, stop: null, interrupt: null, done: Promise.resolve() };
+    const living: Living = { run, turn: order && order.turn.id, account: order && order.account, tokens: order && order.tokensLeft, saw: { quotas: [] }, stop: null, interrupt: null, done: Promise.resolve() };
     this.living.set(name, living);
     return living;
   }
@@ -548,7 +552,10 @@ export class Runner {
       return notNow(`it could not be written down: ${text(err)}`);
     }
     const running = start({
-      progress: (what) => this.tryTo("the state of a run", () => this.note(name, living, what)),
+      progress: (what) => {
+        this.tryTo("the state of a run", () => this.note(name, living, what));
+        this.endSpent(name, living);
+      },
       account: (said) => {
         const account = living.account!; // a probe says nothing of one
         this.tryTo(`what the provider said about the account ${account}`, () => this.noteAccount(account, said));
@@ -591,6 +598,12 @@ export class Runner {
     const over = overspends(newest(runs.map(([, { saw }]) => saw)), this.options.launcher.creditsKept(account));
     if (!over) return;
     for (const [name, { run }] of runs) if (!run.ending) this.end(name, { exit: "failed", why: "the account's quota is used up, and its credits are not to be spent", failure: { kind: "quota", resetAt: over.until } });
+  }
+
+  /** The same for a budget. The server counts all turns that share one, but only as long as it hears of them. */
+  private endSpent(name: string, { tokens, run: { usage, ending } }: Living): void {
+    if (tokens === null || ending || !usage || usage.inputTokens + usage.outputTokens < tokens) return;
+    this.end(name, { exit: "failed", why: "the token budget is used up", failure: { kind: "budget" } });
   }
 
   /** The end of a run, or that nothing is known of it, is written down however long that takes: nothing else would ever say so. */
@@ -722,6 +735,6 @@ const RECORD: Record<RunnerRecord["kind"], (name: string, body: Run & Account & 
   // The server gives up a turn it does not know, and with it the task. A terminal it does not know is only ended.
   run: (run, { purpose, task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, notes = null, ending = null, outcome = null }) => ({ kind: "run", run, task: purpose === "terminal" ? null : task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, notes, ending, outcome }),
   account: (account, { quotas, credits }) => ({ kind: "account", account, ...aged({ quotas, credits }) }),
-  machine: (_, { places, worktrees, agents, agent, accounts, docks, dock }) => ({ kind: "machine", places, worktrees, agents, agent, accounts, docks, dock }),
+  machine: (_, { places, worktrees, agents, agent, accounts, docks, dock, probes }) => ({ kind: "machine", places, worktrees, agents, agent, accounts, docks, dock, probes }),
   tree: (_, { task, checkout, path, branch, base, outdated, state, over, uncommitted, why }) => ({ kind: "tree", task, checkout, path, branch, base, outdated, state, over, uncommitted, why }),
 };

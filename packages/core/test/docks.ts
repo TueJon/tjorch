@@ -27,7 +27,7 @@ export const directoryDocks = <T extends Partial<Docks> & { first?: string }>(ot
 export const agentThere = (name: string, more: Partial<AgentThere> = {}): AgentThere => ({ name, adapter: "generic", named: undefined, accounts: [name], sharedSessions: false, model: null, models: true, quotas: false, user: null, opensTerminal: false, ...more });
 const AGENTS = ["fake", "a", "b", "c", "x", "codex", "other", "sh", "weird"].map((name) => agentThere(name));
 
-const machineOf = (engine: Engine, runner: string) => engine.machines.of(runner) ?? { places: 4, worktrees: "/worktrees", agents: AGENTS, agent: "fake", accounts: [], docks: [], dock: "" };
+const machineOf = (engine: Engine, runner: string) => engine.machines.of(runner) ?? { places: 4, worktrees: "/worktrees", agents: AGENTS, agent: "fake", accounts: [], docks: [], dock: "", probes: true };
 
 /** Accounts with limits on a machine. */
 export function limited(engine: Engine, limits: Record<string, Partial<Omit<AccountLimits, "name">>>, runner = engine.firstRunner()): Accounts {

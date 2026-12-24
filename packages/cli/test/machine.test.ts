@@ -118,7 +118,7 @@ describe("tjorch runner pair", () => {
     const pair = await server.invite();
     const { code, text } = await laptop.tjorch(...pair);
     expect(code).toBe(2);
-    expect(text).toMatch(/^http:\S+ is run by jo\. It could start fake \(as \S+\) here, in a dock that is made for it, and have done with them what their user may do on this machine\. Let this server start agents here\?\n--yes says yes; without a terminal nobody is asked\n$/);
+    expect(text).toMatch(/^http:\S+ is run by jo\. It could start fake \(as \S+\) here, in a dock that is made for it and in every directory their user may use, and have done with them what their user may do on this machine\. Let this server start agents here\?\n--yes says yes; without a terminal nobody is asked\n$/);
     const told = await laptop.tjorch(...pair, "--json");
     expect(told.code).toBe(2);
     expect(JSON.parse(told.text)).toEqual({ ok: false, layout: "runner", done: [], missing: [{ flag: "--yes", values: [], question: expect.stringContaining("is run by jo") }], problems: [], next: [] });

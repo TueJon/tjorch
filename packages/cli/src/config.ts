@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { parse } from "smol-toml";
 import { TEXT_LIMITS } from "@tjorch/core";
 import { accountsProblem, adapterOf, type AgentConfig, type Login } from "@tjorch/runner";
@@ -38,6 +38,9 @@ const SERVER = {
 const MACHINE = {
   dock: undefined as string | undefined,
   maxParallel: 2,
+  directories: ["/"],
+  terminals: true,
+  probes: true,
   passEnv: [] as string[],
   accounts: {} as Record<string, Login>,
   defaultAgent: "claude",
@@ -77,6 +80,9 @@ plugins = []               # npm packages or paths (relative to this directory) 
 const MACHINE_LINES = `maxParallel = 2            # turns running at the same time
 # dock = "work"            # the dock your tasks start in; needed only if there are several (\`tjorch docks\` lists them, or \`dock list\`)
 defaultAgent = "claude"
+directories = ["/"]        # tasks can only name directories in these, besides those of the docks, e.g. ["~/code"]
+terminals = true           # people may open the session of an agent in a terminal; false = nobody can
+probes = true              # automations may run a program here before they create a task; false = none can
 passEnv = []               # environment variables of tjorch that agents get besides PATH, HOME and the like, e.g. ["ANTHROPIC_API_KEY"]
 `;
 
@@ -246,6 +252,10 @@ function machineOf(raw: Record<string, unknown>): MachineConfig {
   const given = Object.fromEntries(Object.entries(raw).filter(([key]) => key in MACHINE));
   const config: MachineConfig = { ...MACHINE, ...given };
   checkTexts("passEnv", config.passEnv);
+  checkTexts("directories", config.directories);
+  config.directories = config.directories.map((directory) => directory.replace(/^~(?=\/|$)/, homedir()));
+  const unclear = config.directories.find((directory) => !isAbsolute(directory));
+  if (unclear !== undefined) throw new UsageError(`config.toml: directories has "${unclear}", which must begin with / or ~/`);
   const names = Object.keys(config.agents);
   for (const name of names) {
     const agent = config.agents[name]!;

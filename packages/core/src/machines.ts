@@ -59,5 +59,6 @@ export class Machines {
     const agent = agents.find((a) => a.name === name);
     if (!agent) throw new CommandError("invalid_input", `no agent named "${name}"; configured: ${agents.map((a) => a.name).join(", ") || "none"}`);
     if (model && !agent.models) throw new CommandError("invalid_input", `the agent "${name}" cannot be told which model to use`);
+    if (model?.startsWith("-")) throw new CommandError("invalid_input", `no model is named "${model}"; it would be an option of the agent's program`);
   }
 }

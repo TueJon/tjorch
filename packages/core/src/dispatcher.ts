@@ -1,7 +1,7 @@
 import { describeRefusal, isRefusal, type AccountRequest, type Accounts, type ChosenAccount, type KnownAccounts, type Refusal } from "./accounts.js";
 import { renderBrief } from "./brief.js";
 import type { AccountState } from "@tjorch/plugin-api";
-import { spentBudgets, type Spent } from "./budgets.js";
+import { spentBudgets, tokensLeft, type Spent } from "./budgets.js";
 import type { Engine, Queued } from "./engine.js";
 import { Locks } from "./locks.js";
 import type { Machine } from "./machines.js";
@@ -331,15 +331,17 @@ export class Dispatcher {
       const brief = renderBrief(engine.briefs.of(claim.turn.id), checkouts, { binDir, user: agent.user });
       const length = Buffer.byteLength(JSON.stringify(brief));
       if (length > LONGEST_BRIEF) throw new Error(`the agent would have to read ${(length / 1e6).toFixed(1)} MB at once, and more than ${LONGEST_BRIEF / 1e6} MB are not sent`);
-      return { ...claim, brief };
+      return { ...claim, brief, tokensLeft: tokensLeft(engine, task.id) };
     });
     if (!begun) return false;
     this.slots.delete(task.id); // it is counted as an open one now
-    const { turn, session, run, key, brief } = begun;
+    const { turn, session, run, key, ...rest } = begun;
     runners.start(runner, {
       type: "start",
       purpose: "turn",
-      run, cwd, account, model, brief,
+      run, cwd, account, model,
+      brief: rest.brief,
+      tokensLeft: rest.tokensLeft,
       task: { id: task.id, key },
       agent: task.agent,
       resume: turn.mode === "resume" ? session.nativeId : null,

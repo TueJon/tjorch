@@ -26,6 +26,8 @@ export class Agents {
     private readonly options: {
       agents: Record<string, AgentConfig>;
       logins: Record<string, Login>;
+      /** Whether people may open sessions in a terminal here. Default true. */
+      terminals?: boolean;
       environment: (user: string | null) => EnvironmentOptions;
       timeoutMs: number;
     },
@@ -66,7 +68,7 @@ export class Agents {
       return { name: account, loggedIn, login, problem: loggedIn === false ? `not logged in${login ? `; a person does that with: ${login}` : ""}` : null };
     });
     const problem = path === null ? `not installed: there is no program "${config.command}"${config.user ? ` for the user ${config.user}` : ""}` : tooOldFor ? tooOld(tooOldFor) : null;
-    return { name, title: known?.title ?? null, adapter: config.adapter ?? "generic", command: config.command, model: config.model ?? null, user: config.user ?? null, takeOver: opensTerminal(config), listsModels: !!(config.listModels ?? known?.listModels), path, accounts, problem };
+    return { name, title: known?.title ?? null, adapter: config.adapter ?? "generic", command: config.command, model: config.model ?? null, user: config.user ?? null, takeOver: this.options.terminals !== false && opensTerminal(config), listsModels: !!(config.listModels ?? known?.listModels), path, accounts, problem };
   }
 
   /** What a person types to log in on an account. */

@@ -20,6 +20,8 @@ const having = <F extends Fields>(fields: F): Schema<Infer<ReturnType<typeof obj
 };
 /** What programs print and people type: it may hold any character. */
 const words: Schema<string> = { says: "text", check: (value, at) => (typeof value === "string" ? null : `${at} must be a text`) };
+/** It becomes an argument of the agent's program, and would be one of its options if it began with a dash. */
+const argument: Schema<string> = { says: "text", check: (value, at) => name.check(value, at) ?? ((value as string).startsWith("-") ? `${at} must not begin with "-"` : null) };
 /** An object that is only handed on. */
 const passedOn = <T>() => record as unknown as Schema<T>;
 const anything: Schema<unknown> = { says: "anything", check: () => null };
@@ -92,6 +94,7 @@ export const RECORDS: { [Kind in RunnerRecord["kind"]]: Schema<Extract<RunnerRec
     accounts: list(having({ name, parallel: nullable(whole), reserve: number, credits: nullable(number) })),
     docks: list(having({ id: words, title: words, directory: words, attachable: flag })),
     dock: words,
+    probes: flag,
   }),
 };
 
@@ -155,9 +158,10 @@ export const ORDERS: { [Purpose in StartOrder["purpose"]]: Schema<Extract<StartO
     cwd: words,
     agent: name,
     account: name,
-    model: nullable(name),
-    resume: nullable(words),
+    model: nullable(argument),
+    resume: nullable(argument),
     brief: words,
+    tokensLeft: nullable(whole),
     locks: list(place),
     turn: having({ id: whole, number: whole }),
     session: whole,
@@ -165,7 +169,7 @@ export const ORDERS: { [Purpose in StartOrder["purpose"]]: Schema<Extract<StartO
     docks: list(words),
   }),
   probe: having({ ...start, purpose: oneOf("probe"), agent: name, command: list(words, 1), dock: words, event: nullable(words) }),
-  terminal: having({ ...start, ...prepare, purpose: oneOf("terminal"), account: name, model: nullable(name), resume: words, session: whole }),
+  terminal: having({ ...start, ...prepare, purpose: oneOf("terminal"), account: name, model: nullable(argument), resume: argument, session: whole }),
 };
 
 const error = maybe(having({ code: nullable(name as Schema<never>), message: words }));

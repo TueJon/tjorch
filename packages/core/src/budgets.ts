@@ -7,11 +7,8 @@ export interface Spent {
   text: string;
 }
 
-/**
- * Which of some tasks hang on a budget that is used up: their own, or that of a task they were created from; the
- * nearest one counts. One calculation, however many tasks there are.
- */
-export function spentBudgets(records: Records, tasks: number[] | "queued", only?: "tokens"): Map<number, Spent> {
+/** Some tasks and all they were created from, with their budgets and what has been used of these. One calculation, however many tasks there are. */
+function budgets(records: Records, tasks: number[] | "queued") {
   const [from, ...args] = tasks === "queued" ? ["select id from tasks where state = 'queued'"] : ["select value from json_each(?)", JSON.stringify(tasks)];
   const up = `up(id) as (${from} union select t.parent_id from tasks t join up on t.id = up.id where t.parent_id is not null)`;
   const above = new Map(records.all(`with recursive ${up} select id, parent_id, budget_turns turns, budget_tokens tokens, budget_turns_base turns_base, budget_tokens_base tokens_base from tasks where id in up`, ...args).map((row) => [row.id as number, row]));
@@ -26,11 +23,17 @@ export function spentBudgets(records: Records, tasks: number[] | "queued", only?
       )
       .map((row) => [row.owner as number, row]),
   );
+  return { above, usedOf: (id: number, unit: "turns" | "tokens") => ((used.get(id)?.[unit] as number | undefined) ?? 0) - (above.get(id)![`${unit}_base`] as number) };
+}
+
+/** Which of some tasks hang on a budget that is used up: their own, or that of a task they were created from; the nearest one counts. */
+export function spentBudgets(records: Records, tasks: number[] | "queued", only?: "tokens"): Map<number, Spent> {
+  const { above, usedOf } = budgets(records, tasks);
   const spent = new Map<number, Spent>();
   for (const [id, row] of above) {
     for (const unit of only ? [only] : (["turns", "tokens"] as const)) {
       const limit = row[unit] as number | null;
-      if (limit === null || ((used.get(id)?.[unit] as number | undefined) ?? 0) - (row[`${unit}_base`] as number) < limit) continue;
+      if (limit === null || usedOf(id, unit) < limit) continue;
       spent.set(id, { of: id, text: `the budget of ${limit} ${unit} is used up` });
       break;
     }
@@ -45,6 +48,13 @@ export function spentBudgets(records: Records, tasks: number[] | "queued", only?
 
 /** The nearest budget a task hangs on, if that is used up. */
 export const spentBudget = (records: Records, taskId: number, only?: "tokens"): Spent | null => spentBudgets(records, [taskId], only).get(taskId) ?? null;
+
+/** How many tokens a task may still use: the least that is left of the budgets it hangs on. Null if none of them says. */
+export function tokensLeft(records: Records, taskId: number): number | null {
+  const { above, usedOf } = budgets(records, [taskId]);
+  const left = [...above].flatMap(([id, { tokens }]) => (tokens === null ? [] : [Math.max(0, (tokens as number) - usedOf(id, "tokens"))]));
+  return left.length ? Math.min(...left) : null;
+}
 
 /** Why a task does not start whose budget belongs to another one. */
 export const outOfBudget = (owner: number): string => `the budget of task ${owner} is used up`;

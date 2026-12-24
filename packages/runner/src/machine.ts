@@ -26,6 +26,12 @@ export interface MachineSettings {
   maxParallel?: number;
   /** Names of further environment variables of this process that agents and terminals get; `NAME_*` for all with that beginning. */
   passEnv?: string[];
+  /** Tasks may only name directories that lie in one of these, besides those of the docks. Default: any. */
+  directories?: string[];
+  /** Whether people may open the sessions of agents in a terminal. Default true. */
+  terminals?: boolean;
+  /** Whether the probes of automations may run here. Default true. */
+  probes?: boolean;
 }
 
 export interface MachineOptions extends MachineSettings, Pick<RunnerOptions, "id" | "dial" | "sign" | "connection"> {
@@ -57,14 +63,14 @@ export interface Machine {
 
 /** The same for a server with a runner of its own and for a runner by itself: they differ in the database and in how the server is reached. */
 export async function openMachine(options: MachineOptions): Promise<Machine> {
-  const { id, dial, sign, connection, db, dataDir, agents, defaultAgent, accounts = {}, maxParallel = 2, url, secrets, binDir, passEnv, killGraceMs, log } = options;
+  const { id, dial, sign, connection, db, dataDir, agents, defaultAgent, accounts = {}, maxParallel = 2, url, secrets, binDir, passEnv, directories, terminals, probes, killGraceMs, log } = options;
   const own = agentdock();
   const docks = options.docks ?? own;
   const records = new RunnerRecords(db);
   const dock = options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: records.dock ?? options.before, create: () => own.ensure(join(dataDir, "dock")) }));
   const checkouts = new Checkouts(records, join(dataDir, "worktrees"), log);
   let desk: Listener | undefined;
-  const launcher = new Here({ agents, defaultAgent, docks, dock, checkouts, logins: accounts, dataDir, url, desk: () => desk!.url, binDir, secrets, passEnv, killGraceMs, log });
+  const launcher = new Here({ agents, defaultAgent, docks, dock, checkouts, logins: accounts, dataDir, url, desk: () => desk!.url, binDir, secrets, passEnv, directories, terminals, probes, killGraceMs, log });
   const runner = new Runner({ id, records, dial, sign, connection, launcher, places: maxParallel, log });
   return {
     runner,
@@ -90,13 +96,15 @@ export interface SetupProblem {
  * What is wrong with the part of a machine that has agents, as far as that can be told without starting it. Changes
  * nothing. `notes` are no problems, but good to know before a start; `docks` are those a server could use.
  */
-export async function checkMachine({ agents, defaultAgent, dock, before }: MachineSettings & { before?: string }): Promise<{ problems: SetupProblem[]; notes: string[]; docks: string[] }> {
+export async function checkMachine({ agents, defaultAgent, dock, directories = [], before }: MachineSettings & { before?: string }): Promise<{ problems: SetupProblem[]; notes: string[]; docks: string[] }> {
   const problems: SetupProblem[] = [];
   const notes: string[] = [];
   const docks = agentdock();
   const stops = async (about: string, look: () => Promise<unknown>) => look().catch((err: Error) => void problems.push({ about, problem: err.message, stops: true }));
   await stops("agentdock", () => docks.check());
   await stops("the first dock", () => firstDock(docks, { named: dock, before, create: async () => "" }));
+
+  for (const directory of directories) if (!existsSync(directory)) problems.push({ about: "directories", problem: `there is no "${directory}"`, stops: false });
 
   // Another user has a PATH of their own; whether they can run it is found out when a turn starts.
   const absent = Object.entries(agents).filter(([, { command, user }]) => !user && !(command.includes("/") ? existsSync(command) : onPath(command)));
@@ -107,5 +115,5 @@ export async function checkMachine({ agents, defaultAgent, dock, before }: Machi
     if (!others.length) problems.push({ about: `agent ${name}`, problem, stops: false });
     else notes.push(`agent ${name}: ${problem}${name === defaultAgent ? `. Tasks that name no agent would get it; \`defaultAgent = "${others[0]}"\` in config.toml changes that` : ""}`);
   }
-  return { problems, notes, docks: problems.length ? [] : docks.list().map(({ id }) => id) };
+  return { problems, notes, docks: problems.some(({ stops }) => stops) ? [] : docks.list().map(({ id }) => id) };
 }

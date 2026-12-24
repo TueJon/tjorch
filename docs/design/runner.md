@@ -190,9 +190,8 @@ runner ignores what an old socket still delivers.
 
 **Requests** (`ask`, `call`) have an id. An `ask` ends with its answer or with the connection; how long the work behind it
 may take is known where it is done, so the runner has the limits, and the ping finds a machine that is gone. A `call` has 30
-seconds, and whoever asked goes on without an answer. All of `ask` can be repeated without harm. `resume` names a
-session; the runner takes only one it has recorded itself. `output` names a turn by its number, and the runner makes a path of
-nothing but a whole number. A `call` is done once for its id: the server keeps the receipt, as it does for `Idempotency-Key` today.
+seconds, and whoever asked goes on without an answer. All of `ask` can be repeated without harm. `output` names a turn by its
+number, and the runner makes a path of nothing but a whole number. A `call` is done once for its id: the server keeps the receipt, as it does for `Idempotency-Key` today.
 
 **Large things go in pages.** The output of a turn is read with `ask`: entries after a number, 256 KB at most, and if there
 are none yet the runner waits up to 20 seconds for some. Whoever reads slowly asks later, so nothing piles up anywhere.
@@ -423,13 +422,33 @@ every order:
 - which programs run as agents, with which arguments, environment and accounts;
 - as which OS user: the runner's own, or the one that is set there;
 - in which docks and below which directories (`directories`) an agent starts, and makes worktrees;
-- how many at once, how much quota is reserved, and that no credits are spent;
+- how many at once, and that no credits are spent;
 - whether there are `terminals` and `probes` at all; both are on unless its settings say otherwise;
 - that no worktree is removed with something in it that is nowhere else.
 
-The list of directories stops mistakes and says where an agent *starts*. It is no wall: an agent with a shell goes where its
-user may, and only another OS user, a container or a virtual machine changes that. Limits by space are kept by the server,
-and so are none against it.
+What the settings forbid is refused for good, with a sentence that names the setting, and the task goes to a person. In the
+place of an agent or an account that is not there no other one is taken: with the login a program finds by itself, the
+turn would run on somebody's subscription that nobody has chosen. A plugin may choose any account of the settings, also one
+that the agent does not list.
+
+**Directories.** One rule holds for everything an order names: it leads into a directory of the list, of a dock of the machine,
+or into a worktree that was made here. What counts is where a path really leads, past links and `..`, and the repository a
+directory belongs to has to lie inside as well, because the agent gets a worktree of all of it. The default is `["/"]`,
+which leaves out nothing; an empty list leaves the docks. The list stops mistakes and says where an agent *starts*. It is
+no wall: an agent with a shell goes where its user may, and only another OS user, a container or a virtual machine changes that.
+
+**Where the runner does not check, and why.** The `reserve` of an account is kept by the server, which knows it from the
+machine's record: a person may say that an account works again before its quota starts anew, and the runner could not tell
+that word from one of the server. Limits by space are the server's too. So neither holds against a server that was taken
+over. A session (`resume`) may be any: the runner's records of ended runs are thinned out in time, and are gone with a lost
+disk, while the sessions are still there, so asking for a record would stop honest tasks; and an agent with a shell can read
+the sessions of its user anyway. But neither a session nor a model may begin with a dash: it would be an option of the
+agent's program, and so arguments the server has chosen.
+
+**Budgets of tokens** come along with the order of a turn, as what is left of the smallest one above the task
+(`tokensLeft`). The runner ends the turn when it is used up, so a budget holds as well while the server is away. The
+server goes on checking by itself, because several turns can use the same budget. If a person has let the budget count anew
+in the meantime, the task goes on by itself in the same session.
 
 Whoever can log in at the server can therefore use the agents, and with them the machine. **The login of people** at a
 server on the internet belongs to a login service with a second factor, through a plugin for OpenID Connect; the core gets
@@ -512,9 +531,9 @@ Up to step 6 there is only the built-in runner. The single machine has gone the 
 step 7 is one more channel. Layout 2 can be used by hand after step 8.
 
 **Settings.** There is one `config.toml` per machine. `runner = false` on the server means: none built in. `[agents]`,
-`[accounts]`, `defaultAgent`, `dock`, `maxParallel`, `passEnv` belong to the machine with the agents and are refused where
-there is no runner, and the other way round. The limits of its accounts and its default agent are in the machine's record,
-because the server chooses by them.
+`[accounts]`, `defaultAgent`, `dock`, `maxParallel`, `passEnv`, `directories`, `terminals` and `probes` belong to the machine with
+the agents and are refused where there is no runner, and the other way round. The limits of its accounts, its default agent and
+whether it runs probes are in the machine's record, because the server chooses by them, and refuses a probe before it is stored.
 
 **A machine without a server** (`tjorch runner`) has in its data directory `config.toml`, `runner.db`, the output of its runs
 and the lock that keeps a second runner out. `runner.db` holds, beside the tables both kinds of runner have, one row that says who

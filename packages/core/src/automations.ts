@@ -146,6 +146,7 @@ export class Automations {
     if (input.probe != null && (!Array.isArray(input.probe) || input.probe.length === 0 || input.probe.some((part) => typeof part !== "string" || !part))) {
       fail('probe must be a program and its arguments, e.g. ["./check.sh", "--quick"]');
     }
+    if (input.probe && this.engine.machines.of(this.engine.runnerOf(space.id))?.probes === false) fail(`no probe may run on the machine of the space "${space.id}" (\`probes\` in the config.toml there)`);
     for (const name of ["remindAfterHours", "catchUpMinutes"] as const) if (input[name] !== undefined && !(input[name] >= 0)) fail(`${name} must be a number, 0 or more`);
     const text = (value: string | null | undefined) => value?.trim() || null;
     return {

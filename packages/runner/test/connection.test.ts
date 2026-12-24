@@ -12,7 +12,7 @@ afterEach(() => void vi.useRealTimers());
 async function alone(more: Partial<RunnerOptions> = {}) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   const nothing = async () => {};
-  const launcher = { worktrees: "/worktrees", dock: "", agents: () => [], agent: null, accounts: () => [], docks: () => [], users: () => [null], user: () => null, marks: async () => [], tidy: nothing, release: nothing, close: nothing, models: async (agent: string) => [`${agent}-1`] };
+  const launcher = { worktrees: "/worktrees", dock: "", probes: true, agents: () => [], agent: null, accounts: () => [], docks: () => [], users: () => [null], user: () => null, marks: async () => [], tidy: nothing, release: nothing, close: nothing, models: async (agent: string) => [`${agent}-1`] };
   const logs: Array<string | null> = [];
   /** Each connection it has opened: what it said there, why it was closed, and what the server says there. */
   const lines: Array<{ sent: FromRunner[]; closed: string[]; say(frame: object | string): Promise<void>; cut(why: string): void }> = [];
@@ -101,7 +101,7 @@ describe("the connection of a runner", () => {
     const { line, pass, welcome } = await alone({ launcher: { ready: async () => () => running } as unknown as Launcher });
     await line().say(CHALLENGE);
     await line().say(welcome);
-    await line().say({ type: "start", purpose: "turn", run: "r", task: { key: "1", id: 1 }, cwd: "/", agent: "a", account: "a", model: null, resume: null, brief: "b", locks: [], turn: { id: 1, number: 1 }, session: 1, dock: "/", docks: [] });
+    await line().say({ type: "start", purpose: "turn", run: "r", task: { key: "1", id: 1 }, cwd: "/", agent: "a", account: "a", model: null, resume: null, brief: "b", tokensLeft: null, locks: [], turn: { id: 1, number: 1 }, session: 1, dock: "/", docks: [] });
     await pass(0);
     expect((line().sent.at(-1) as any).record).toMatchObject({ run: "r", phase: "accepted", outcome: null });
     for (const why of ["behind", "revoked"]) {
@@ -122,6 +122,18 @@ describe("the connection of a runner", () => {
       expect(line().closed).toEqual([expect.stringMatching(why)]);
       expect(line().sent).toHaveLength(1);
       await pass(30_000);
+    }
+  });
+
+  it("brings no order whose model or session would be an option of the agent's program", async () => {
+    const { line, welcome } = await alone({ launcher: { ready: async () => expect.unreachable(), terminal: async () => expect.unreachable() } as unknown as Launcher });
+    await line().say(CHALLENGE);
+    await line().say(welcome);
+    const order = { type: "start", purpose: "turn", run: "r", task: { key: "1", id: 1 }, cwd: "/", agent: "a", account: "a", model: null, resume: null, brief: "b", tokensLeft: null, locks: [], turn: { id: 1, number: 1 }, session: 1, dock: "/", docks: [] };
+    const terminal = { ...order, purpose: "terminal", parent: null, writes: [], cwd: undefined, brief: undefined, tokensLeft: undefined, locks: undefined, turn: undefined };
+    for (const [run, wrong] of Object.entries({ a: { ...order, model: "--yolo" }, b: { ...order, resume: "-c" }, c: { ...terminal, resume: "--yolo" }, d: { ...terminal, resume: "s", model: "-m" } })) {
+      await line().say({ ...wrong, run });
+      expect(line().sent.at(-1)).toMatchObject({ type: "record", record: { run, phase: "ended", outcome: { refused: { lasting: true }, diagnostic: expect.stringMatching(/^could not start: the order\.(model|resume) .*"-"/) } } });
     }
   });
 

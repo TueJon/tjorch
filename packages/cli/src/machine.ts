@@ -53,7 +53,8 @@ async function pair(report: Report, { address, code, name, yes, json }: { addres
   report.problems.push(...problems.map(({ about, problem }) => ({ about, text: problem })));
   if (problems.some(({ stops }) => stops)) return;
 
-  const facts = `${origin} is run by ${operator}. It could start ${agentsOf(config)} here, in ${docks.length ? `the docks ${docks.join(", ")}` : "a dock that is made for it"}, and have done with them what their user may do on this machine.`;
+  const directories = config.directories.includes("/") ? "in every directory their user may use" : config.directories.length ? `in ${config.directories.join(", ")}` : "nowhere else";
+  const facts = `${origin} is run by ${operator}. It could start ${agentsOf(config)} here, in ${docks.length ? `the docks ${docks.join(", ")}` : "a dock that is made for it"} and ${directories}, and have done with them what their user may do on this machine.`;
   const question = "Let this server start agents here?";
   if (!yes) {
     if (json || !process.stdin.isTTY) return void report.missing.push({ flag: "--yes", values: [], question: `${facts} ${question}` });

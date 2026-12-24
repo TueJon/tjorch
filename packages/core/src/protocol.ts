@@ -179,6 +179,8 @@ export interface MachineRecord {
   docks: DockInfo[];
   /** The dock the first space begins with. */
   dock: string;
+  /** Whether the probes of automations may run here. */
+  probes: boolean;
 }
 
 /** A worktree of a task. */
@@ -327,6 +329,8 @@ export interface TurnOrder {
   /** The agent's own session to go on with. */
   resume: string | null;
   brief: string;
+  /** So many tokens are left of the budgets the task hangs on; null without any. The runner ends the turn when they are used up, whether the server can be reached or not. */
+  tokensLeft: number | null;
   /** The checkouts the turn works in: no two turns in one. */
   locks: Place[];
   /** What the server calls the turn: its agent names it with every call, and the file of its output is named after it. */

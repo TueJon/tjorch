@@ -969,6 +969,11 @@ export class Engine extends Records {
       this.setState(taskId, "queued");
       return this.stopForBudget(taskId, spent);
     }
+    if (failure?.kind === "budget" && !turn.stopRequested) {
+      // Its runner has ended it for a budget that a person has let count anew in the meantime.
+      if (session?.nativeId) this.run("update sessions set resume_next = 1 where id = ?", session.id);
+      return this.setState(taskId, "queued");
+    }
     // Anything else is a person's call. What the agent wanted is kept on the turn and named here.
     const refused = exit === "ok" ? this.refusedEnding(turn.id) : null;
     const what = refused ? `the agent chose "${refused.ending}" while the server could not be reached, and it was refused afterwards: ${refused.why}` : exit === "ok" ? "the agent ended twice without choosing how to end its turn" : `the turn ${exit === "failed" ? "failed" : "was " + exit}`;

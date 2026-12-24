@@ -377,6 +377,25 @@ describe("an account", () => {
   const usedUp = () => ({ window: "5h", used: 1, resetAt: new Date(Date.now() + HOUR).toISOString(), seenAt: seenAt() });
   const paid = () => ({ balance: 9, unlimited: false, seenAt: seenAt() });
 
+  it("whose agent has used up its budget ends the turn although the server is away", async () => {
+    const { task, agent } = await begin({ budget: { tokens: 5000 } });
+    const other = await begin({ budget: { tokens: 5000 } });
+    const used = (tokens: number) => ({ usage: { inputTokens: tokens, cachedTokens: 0, outputTokens: 100, contextTokens: 1000 } });
+    there.cut = true;
+    there.life!.wire!.break(0);
+    await choose(other.agent);
+    await world.pass(AGAIN); // it is kept by the runner now
+    agent.tell.progress(used(4800));
+    expect(agent.stop).toBeNull();
+    agent.tell.progress(used(4900));
+    other.agent.tell.progress(used(9000)); // has chosen how to end
+    expect([agent.stop, other.agent.stop]).toEqual([{ exit: "failed", why: "the token budget is used up", failure: { kind: "budget" } }, null]);
+    agent.exit({ exit: "interrupted" });
+    await back();
+    expect(turns(task)).toMatchObject([{ exit: "failed", failure: "budget" }]);
+    expect(waits(task)).toEqual({ kind: "person", reason: "the budget of 5000 tokens is used up" });
+  });
+
   it("whose credits nobody has allowed to be spent ends its turns although the server is away and the disk is full", async () => {
     const [{ task, agent }, { agent: second }] = [await begin(), await begin()];
     world.cut(there);
