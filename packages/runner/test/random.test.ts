@@ -29,7 +29,11 @@ describe("whatever happens, in whatever order", () => {
         { schedule: "45 */2 * * *", agent: "other", probe: ["look", "two"], space: world.elsewhere },
       ];
       for (const automation of automations) {
-        while (!world.tryTo("new automation", () => world.automations.create({ timezone: "Europe/Vienna", goal: "look", ...automation }, PEOPLE.jo))) await world.pass(60_000); // the docks may not have been readable; the runner looks again
+        // The docks may not have been readable; the runner looks again. What it says then may be held up on its line, which only a step would let go.
+        while (!world.tryTo("new automation", () => world.automations.create({ timezone: "Europe/Vienna", goal: "look", ...automation }, PEOPLE.jo))) {
+          if (world.there.life?.wire) world.there.life.wire.held = false;
+          await world.pass(60_000);
+        }
       }
       for (let i = 0; i < STEPS; i++) {
         await world.step();
