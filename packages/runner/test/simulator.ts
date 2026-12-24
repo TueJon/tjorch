@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { vi } from "vitest";
 import { directoryDocks } from "../../core/test/docks.js";
-import { Accounts, Automations, Checks, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, Runners, service, untilStored, userOf, type AccountReading, type Actor, type Answer, type Checkout, type End, type EndTurn, type EngineOptions, type RunRecord, type StartOrder, type Stop, type TaskEvent, type TreeRecord } from "@tjorch/core";
+import { Accounts, Automations, Checks, commitCheck, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, Runners, service, untilStored, userOf, type AccountReading, type Actor, type Answer, type Checkout, type End, type EndTurn, type EngineOptions, type RunRecord, type StartOrder, type Stop, type TaskEvent, type TreeRecord } from "@tjorch/core";
 import { Checkouts, Here, lookAt, Runner, RunnerRecords, type Launcher, type Outcome, type Progress, type RunningTurn } from "../src/index.js";
 import type { Caller, Desk } from "../src/desk.js";
 import type { Tree } from "../src/records.js";
@@ -20,6 +20,8 @@ export const PEOPLE = { jo: person("jo"), kim: person("kim"), ann: person("ann")
 export const SECOND = 1000;
 export const HOUR = 3600 * SECOND;
 export const DAY = 24 * HOUR;
+/** The commit all questions are about that name one. */
+export const HEAD = "0123456789";
 
 /** The clock of the test. What is under way without it goes on, but how long it takes here changes nothing. */
 export const stopTheClock = () => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"], now: Date.parse("2026-03-27T12:00:00Z") });
@@ -241,6 +243,8 @@ export class World {
   /** What has not been answered yet: agentdock, checks, the plugin that chooses accounts, what an agent needs before it starts. */
   open: Array<{ what: string; of: Machine; answer: (well: boolean) => void }> = [];
   copy: { at: number; file: string; books: Books; started: Set<string>; said: Map<string, Said> } | null = null;
+  /** Where every branch is, if the runner can say it. */
+  head = HEAD;
   books: Books = { held: new Map(), answered: new Map(), premises: new Map(), messages: new Map(), children: new Set() };
   /** By run. */
   said = new Map<string, Said>();
@@ -375,6 +379,7 @@ export class World {
     });
     const log = (m: string) => engine.dead || this.note(`  server: ${m}`);
     this.runners = new Runners(engine, accounts, callsOf(engine, { log }), log);
+    this.checks.register("git:commit", commitCheck(this.runners));
     this.dispatcher = new Dispatcher(engine, { runners: this.runners, services, accounts, tickMs: 2e9, onTick: () => (this.checks.poll(), this.automations.runDue()), log });
     void this.dispatcher.start();
     this.startRunner(here);
@@ -496,7 +501,7 @@ export class World {
   }
 
   /** Keeps the worktrees of a machine by the rules of `Checkouts`, on a disk that is only a list. What git makes of it is in `checkouts.test.ts`. */
-  private keeper(machine: Machine, life: Life, records: RunnerRecords): Pick<Launcher, "worktrees" | "look" | "prepare" | "release" | "tidy"> {
+  private keeper(machine: Machine, life: Life, records: RunnerRecords): Pick<Launcher, "worktrees" | "look" | "prepare" | "commit" | "release" | "tidy"> {
     const { r } = this;
     const worktrees = `/worktrees/${machine.name}`;
     const order = new Map<string, Promise<unknown>>();
@@ -561,6 +566,13 @@ export class World {
         });
         return { cwd: checkouts.find(({ branch }) => branch)?.path ?? this.root, checkouts };
       },
+      commit: ({ ref }) =>
+        this.answers(`the commit ${ref} is at`, machine, (well, resolve, reject) => {
+          const at = well || r.chance(0.3) ? this.head : r.chance(0.5) ? "fedcba9876" : null;
+          if (at === null) return reject(new Error("no such name"));
+          if (at === HEAD) this.books.premises.set(ref, Date.now());
+          resolve(at);
+        }),
       release: async (task, busy) => {
         await inOrder(task.key, () => untilStored("that a task is over is not written down", () => {
           if (!life.dead) for (const tree of records.trees(task.key)) if (!tree.over) set(tree, { over: true });
@@ -654,7 +666,7 @@ export class World {
     const d = this.engine.getDecision(id);
     if (JSON.stringify(this.books.held.get(id)) !== JSON.stringify(answer)) return `decision ${id} took an answer that was taken back or never given`;
     if (Date.now() < Date.parse(answer.effectiveAt)) return `the answer to decision ${id} took effect too early`;
-    if (d.premise && !((this.books.premises.get(String(d.premise.args.q)) ?? 0) >= Date.parse(answer.effectiveAt))) return `the premise of decision ${id} was not checked`;
+    if (d.premise && !((this.books.premises.get(String(d.premise.args.q ?? d.premise.args.ref)) ?? 0) >= Date.parse(answer.effectiveAt))) return `the premise of decision ${id} was not checked`;
     return answer.by.kind === "person" && answer.by.id === d.person ? null : `${answer.by.kind} ${answer.by.id} decided for ${d.person}`;
   }
 
@@ -678,7 +690,7 @@ export class World {
   question(): EndTurn {
     const { r } = this;
     const q = `Q${++this.questions}?`;
-    return { kind: "ask", decision: { title: q, background: "Why now.", options: [{ label: "Yes", effect: "It happens.", recommended: true }, { label: "No", effect: "It happens." }], premise: r.chance(0.6) ? { name: "test:it", args: { q } } : null } };
+    return { kind: "ask", decision: { title: q, background: "Why now.", options: [{ label: "Yes", effect: "It happens.", recommended: true }, { label: "No", effect: "It happens." }], premise: r.pick([{ name: "test:it", args: { q } }, { name: "git:commit", args: { directory: this.root, ref: q, commit: HEAD } }, null]) } };
   }
 
   /**

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { createTask, move, directoryDocks, spaceAt } from "../../core/test/docks.js";
 import { jo } from "../../core/test/helpers.js";
 import { Engine, openDb, type Task } from "@tjorch/core";
-import { Checkouts, RunnerRecords, startDirectory } from "../src/index.js";
+import { Checkouts, commitNamed, RunnerRecords, startDirectory } from "../src/index.js";
 import { placeOf } from "./helpers.js";
 
 const git = (dir: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always", ...args], { cwd: dir, encoding: "utf8", stdio: "pipe" }).trim();
@@ -35,6 +35,17 @@ function repository() {
   return { root, repo, install, branches: () => git(repo, "branch", "--list", "--format=%(refname:short)").split("\n") };
 }
 const subject = (dir: string, of = "HEAD") => git(dir, "log", "-1", "--format=%s", of);
+
+describe("a commit", () => {
+  it("is found by a name in the repository, and nothing else is taken for one", async () => {
+    const { repo } = repository();
+    const second = commit(repo, "file.txt", "more");
+    expect(await commitNamed({ directory: repo, ref: "main" })).toBe(second);
+    expect(await commitNamed({ directory: repo, ref: "main~1" })).toBe(git(repo, "rev-parse", "main~1"));
+    await expect(commitNamed({ directory: repo, ref: "gone" })).rejects.toThrow();
+    await expect(commitNamed({ directory: repo, ref: "--all" })).rejects.toThrow();
+  });
+});
 
 describe("the worktree of a task", () => {
   it("stays its own when the agent goes on on a branch of its own, on none, or in the middle of a rebase", async () => {

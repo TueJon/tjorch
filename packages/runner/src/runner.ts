@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type Ask, type Credits, type End, type Ended, type FromRunner, type Place, type Prepare, type Prepared, type Questions, type Quota, type RunnerRecord, type RunRecord, type RunOutcome, type RunPhase, type StartOrder, type Stop, type TaskRef, type ToRunner, type Usage, type Welcome } from "@tjorch/core";
+import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type Ask, type Credits, type End, type Ended, type FromRunner, type NamedCommit, type Place, type Prepare, type Prepared, type Questions, type Quota, type RunnerRecord, type RunRecord, type RunOutcome, type RunPhase, type StartOrder, type Stop, type TaskRef, type ToRunner, type Usage, type Welcome } from "@tjorch/core";
 import { Desk } from "./desk.js";
 import type { RunnerRecords, Tree } from "./records.js";
 
@@ -28,6 +28,7 @@ export interface Launcher {
   readonly worktrees: string;
   look(directories: string[]): Promise<Questions["look"]["answer"]>;
   prepare(task: Prepare): Promise<Prepared>;
+  commit(named: NamedCommit): Promise<string>;
   /** A task is over. `busy` says of the key of a task whether an agent may still be in its worktrees; they stay as long. */
   release(task: TaskRef, busy: (key: string) => boolean): Promise<void>;
   /** Removes what the task with this key, or every one, has left that is over. */
@@ -305,13 +306,24 @@ export class Runner {
   /* What is asked, and the worktrees */
 
   /** Whoever asked waits in this connection only. */
-  private async answer(link: Link, { id, ...ask }: Ask): Promise<void> {
-    const { launcher } = this.options;
+  private async answer(link: Link, ask: Ask): Promise<void> {
+    const { id } = ask;
     try {
-      const ok = ask.name === "look" ? await launcher.look(ask.body) : await launcher.prepare(ask.body);
-      link.end.send({ type: "answer", id, ok });
+      link.end.send({ type: "answer", id, ok: await this.answerTo(ask) });
     } catch (err) {
       link.end.send({ type: "answer", id, error: { code: passes(err) ? "busy" : err instanceof CommandError ? err.code : null, message: text(err) } });
+    }
+  }
+
+  private answerTo(ask: Ask): Promise<Questions[Ask["name"]]["answer"]> {
+    const { launcher } = this.options;
+    switch (ask.name) {
+      case "look":
+        return launcher.look(ask.body);
+      case "prepare":
+        return launcher.prepare(ask.body);
+      case "commit":
+        return launcher.commit(ask.body);
     }
   }
 

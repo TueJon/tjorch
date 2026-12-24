@@ -142,7 +142,7 @@ agent is woken and told that nothing has come true, with the last evidence. Wher
 agent is not started: the person is reminded, and the deadline moves on.
 
 A **check** is a condition a plugin provides (`<plugin>:<name>` with arguments), or the built-in `git:commit`:
-whether a branch is at a commit. The server looks once per interval, however many tasks hang on the same
+whether a branch is at a commit, which the runner of the space looks at. The server looks once per interval, however many tasks hang on the same
 condition, and at once when the plugin signals a change. What it sees is stored as evidence. A failing check
 counts as "not yet". The plugin says which spaces may ask what; the look is shared, but the answer reaches only
 those, which is decided anew with every answer. Arguments that can never be right are refused when the agent asks.

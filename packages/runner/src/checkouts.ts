@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { CommandError, passes, untilStored, type Checkout, type Looked, type Place, type Prepare, type TaskRef, type Write } from "@tjorch/core";
+import { CommandError, passes, untilStored, type Checkout, type Looked, type NamedCommit, type Place, type Prepare, type TaskRef, type Write } from "@tjorch/core";
 import type { RunnerRecords, Tree } from "./records.js";
 import { outputOf } from "./user.js";
 
@@ -51,6 +51,10 @@ export const checkoutAt = (directory: string): Place => checkoutOf(canonicalDire
 
 /** The same of several, as the machine answers it. */
 export const lookAt = async (directories: string[]): Promise<Looked> => new Map(directories.map((directory) => [directory, checkoutAt(directory)]));
+
+/** The commit a name stands for. The repository may belong to the user the agents run as; looking up a name in it runs nothing that lies there. */
+export const commitNamed = async ({ directory, ref }: NamedCommit): Promise<string> =>
+  (await outputOf(null, "git", ["-c", "safe.directory=*", "-C", directory, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`])).trim();
 
 /**
  * What tools make again from what is committed. It keeps no worktree. Everything else that git ignores does: a

@@ -1,7 +1,7 @@
 import { join } from "node:path";
-import { accountsOf, within, type AgentThere, type Docks, type Ended, type Prepare, type Prepared, type Probes, type Services, type StartOrder, type TaskRef } from "@tjorch/core";
+import { accountsOf, within, type AgentThere, type Docks, type Ended, type NamedCommit, type Prepare, type Prepared, type Probes, type Services, type StartOrder, type TaskRef } from "@tjorch/core";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
-import { lookAt, startDirectory, type Checkouts } from "./checkouts.js";
+import { commitNamed, lookAt, startDirectory, type Checkouts } from "./checkouts.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { turnOutputFile, type OutputHub } from "./output.js";
 import { endMarked, markersOf, supervise } from "./process.js";
@@ -62,6 +62,10 @@ export class Here implements Services, Probes, Launcher {
     const { directory } = await this.answer(this.options.docks.open(dock, docks), "agentdock (open)");
     const checkouts = await this.answer(this.options.checkouts.prepare(task, user), "git");
     return { cwd: startDirectory(directory, checkouts), checkouts };
+  }
+
+  commit(named: NamedCommit) {
+    return this.answer(commitNamed(named), "git");
   }
 
   release(task: TaskRef, busy: (key: string) => boolean) {

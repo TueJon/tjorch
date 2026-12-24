@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EndTurn } from "@tjorch/client";
 import { openDb, type NewTask } from "@tjorch/core";
-import { DAY, HOUR, PEOPLE, SECOND, stopTheClock, World, type Agent, type Machine } from "./simulator.js";
+import { DAY, HEAD, HOUR, PEOPLE, SECOND, stopTheClock, World, type Agent, type Machine } from "./simulator.js";
 
 const MINUTE = 60 * SECOND;
 /** Longer than a runner waits before it connects again. */
@@ -44,7 +44,7 @@ const begin = async (input: Partial<NewTask> = {}) => {
 };
 const DONE: EndTurn = { kind: "done", result: "r" };
 /** Says so to the runner. Whether an answer has come, is another matter. */
-const choose = async (agent: Agent, ending = DONE) => {
+const choose = async (agent: Agent, ending: EndTurn = DONE) => {
   void world.ends(agent, ending);
   await world.settle();
 };
@@ -53,7 +53,7 @@ const told = async <T>(answer: Promise<T>): Promise<T | "nothing yet"> => {
   await world.settle();
   return Promise.race([answer, "nothing yet" as const]);
 };
-const done = async (agent: Agent, ending = DONE) => {
+const done = async (agent: Agent, ending: EndTurn = DONE) => {
   await choose(agent, ending);
   agent.exit({ exit: "ok" });
   await world.settle();
@@ -464,6 +464,34 @@ describe("a server that was killed", () => {
     world.here.full = false;
     await world.pass(AGAIN);
     expect(state(task)).toBe("done");
+  });
+});
+
+describe("an answer about a commit", () => {
+  const merge: EndTurn = { kind: "ask", decision: { title: "Merge?", background: "Why now.", options: [{ label: "Yes", effect: "It is merged.", recommended: true }, { label: "No", effect: "It stays." }], premise: { name: "git:commit", args: { directory: "/repo", ref: "main", commit: HEAD.slice(0, 7) } } }, notes: "n" };
+  const answered = async () => {
+    const { task, agent } = await begin();
+    await done(agent, merge);
+    const decision = () => world.engine.getDecision(Number(world.rows("select id from decisions where task_id = ?", task)[0]!.id));
+    world.engine.decisions.answer([{ decision: decision().id, revision: 1, option: "1" }], PEOPLE.jo);
+    return { decision };
+  };
+
+  it("waits for the runner that has the repository, however long that is away", async () => {
+    const { decision } = await answered();
+    world.cut(there);
+    for (let minute = 0; minute < 10; minute++) await world.pass(MINUTE), await tick();
+    expect(decision()).toMatchObject({ state: "held", revision: 1 });
+    await back();
+    for (let minute = 0; minute < 2; minute++) await world.pass(MINUTE), await tick();
+    expect(decision().state).toBe("answered");
+  });
+
+  it("comes back as a question if the runner finds another one", async () => {
+    const { decision } = await answered();
+    world.head = "fedcba9876";
+    await world.pass(MINUTE), await tick();
+    expect(decision()).toMatchObject({ state: "open", revision: 2, changed: { evidence: { ref: "main", commit: "fedcba9876" } } });
   });
 });
 

@@ -129,6 +129,13 @@ export interface Questions {
   look: { body: string[]; answer: Array<[directory: string, place: Place]> };
   /** Opens the docks of a task and makes its worktrees. Repeatable: asked before every turn. */
   prepare: { body: Prepare; answer: Prepared };
+  /** Which commit a name stands for in a repository. */
+  commit: { body: NamedCommit; answer: string };
+}
+
+export interface NamedCommit {
+  directory: string;
+  ref: string;
 }
 
 export interface Prepare {

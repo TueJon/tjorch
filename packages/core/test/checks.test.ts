@@ -167,6 +167,28 @@ describe("checks", () => {
     expect(() => endWith(engine, c.turn.id, { notes: "n", ...wait({ pr: 2 }) })).toThrow(/may not ask the check "ci:run" about this; whoever runs the server can allow it/);
   });
 
+  it("looks on the runner of each space, and counts it as no look while one is away", async () => {
+    const { engine, checks, create, turn, later, time, ws } = harness();
+    let away = true;
+    const asked: string[] = [];
+    checks.register("git:commit", { spaces: "*", pollOn: async (runner) => (asked.push(runner), runner === "far" && away ? null : { done: runner === "far", evidence: runner }) });
+    const other = engine.spaces.create({ id: "other", title: "Other", dock: ws("other"), members: ["jo"] }, person(engine.operator)).id;
+    engine.run("insert into runners (id, name) values ('far', 'far')");
+    const tasks = [create("a", { writes: [] }), create("b", { writes: [] }), createTask(engine, { goal: "there", agent: "fake", space: other, writes: [] }, jo)].map((t) => t.id) as [number, number, number];
+    for (const id of tasks) turn(id, { kind: "wait", reason: "r", check: { name: "git:commit", args: {} }, until: later(3_600_000) });
+    engine.run("update spaces set runner_id = 'far' where id = ?", other);
+    checks.poll();
+    await checks.idle();
+    const near = engine.firstRunner();
+    expect(asked.sort()).toEqual([near, "far"].sort());
+    expect(tasks.map((id) => engine.activeWait(id)!.evidence as { polls: number; evidence: string } | null).map((e) => e && [e.polls, e.evidence])).toEqual([[1, near], [1, near], null]);
+    away = false;
+    time(30_000);
+    checks.poll();
+    await checks.idle();
+    expect(tasks.map((id) => engine.getTask(id).state)).toEqual(["waiting", "waiting", "queued"]);
+  });
+
   it("gives an answer to no task that was moved to another space while it was looked up", async () => {
     const { engine, checks, park, ws } = harness();
     let answer = (_: { done: boolean }) => {};

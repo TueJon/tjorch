@@ -5,8 +5,8 @@ import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, AgentCalls, Automations, Checks, Dispatcher, Engine, Runners, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
-import { Agents, checkAgent, Checkouts, Here, Inquiries, listen, OutputHub, Runner, RunnerRecords, gitCommitCheck, type AgentConfig, type Listener } from "@tjorch/runner";
+import { Accounts, AgentCalls, Automations, Checks, Dispatcher, Engine, Runners, commitCheck, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
+import { Agents, checkAgent, Checkouts, Here, Inquiries, listen, OutputHub, Runner, RunnerRecords, type AgentConfig, type Listener } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
@@ -199,7 +199,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const allowed = new AllowedHosts(options.publicUrls);
   const authentication = new Authentication(new People(engine, login, log), login, { token, person: engine.operator }, allowed, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
-  checks.register("git:commit", gitCommitCheck);
   const accounts = new Accounts(engine, options.accounts);
   const agents = { ...options.agents }; // plugins may add some
   const hub = new OutputHub();
@@ -210,6 +209,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const here = new Here({ agents, docks, checkouts, accountEnv: (account) => accounts.env(account), dataDir: options.dataDir, url: () => url, desk: () => desk.url, binDir: options.binDir, secrets, passEnv: options.passEnv, hub, killGraceMs: options.run?.killGraceMs, log });
   const calls = new AgentCalls(engine, { checkAgent: (agent, model) => checkAgent(agents, agent, model), userOf: (agent) => agents[agent]?.user ?? null, full: () => storage.full, log });
   const runners = new Runners(engine, accounts, calls, log);
+  checks.register("git:commit", commitCheck(runners));
   const runner = new Runner({
     id: engine.firstRunner(),
     records,

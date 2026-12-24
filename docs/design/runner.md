@@ -367,8 +367,8 @@ terminals. **Never leaves:** logins, environments, arguments, turn tokens, trans
   heard 14:02".
 - **Answers count at once.** Questions, messages, snoozes, holds, new tasks and automations live on the server. The answer
   says: "The task goes on when the machine is back."
-- **A premise about a repository waits.** `git:commit` cannot be looked at then. Today five failed looks send the question
-  back; an unreachable runner is not a failed look, and the answer stays held until there is one.
+- **A premise about a repository waits.** `git:commit` cannot be looked at then. Five failed looks send the question back;
+  an unreachable runner is not a failed look, and the answer stays held until there is one.
 - **Stop, take over, close** are noted and shown as asked for; they reach the agent with the next connection. Whoever cannot
   wait stops the runner on the machine itself.
 - **Hand back** works offline. The next turn starts only when the runner has ended the terminal; that follows from "one run
