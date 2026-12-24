@@ -897,6 +897,21 @@ describe("a terminal", () => {
     expect(world.sittings).toHaveLength(1);
   });
 
+  it("tells whoever looks on that the line is lost, even if the runner is back before the server notices", async () => {
+    const { task, viewer, sitting } = await open();
+    const first = there.life!.wire!;
+    first.noticed = () => MINUTE;
+    first.break(0);
+    sitting.print("one ");
+    await world.pass(AGAIN);
+    expect(there.life!.wire).not.toBe(first);
+    expect(viewer).toMatchObject({ seen: "", over: "the line is lost" });
+    // What the server hears late of the first connection is nothing to those who look on over the second one.
+    const next = await look(task);
+    await world.pass(MINUTE);
+    expect(next).toMatchObject({ run: viewer.run, seen: "one ", over: null });
+  });
+
   it("takes no keys from somebody who lost sight of it, even when the line is there again", async () => {
     const { task, viewer, sitting } = await open();
     const screen = viewer.screen!;

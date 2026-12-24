@@ -81,7 +81,7 @@ class Wire {
   /** Nothing gets through for now, and nobody knows. */
   held = false;
 
-  constructor(public fate: (message: { type: string }) => "arrives" | "breaks before" | "breaks after" | "waits", private readonly noticed: () => number) {}
+  constructor(public fate: (message: { type: string }) => "arrives" | "breaks before" | "breaks after" | "waits", public noticed: () => number) {}
 
   end(own: 0 | 1): End<unknown> {
     const here = this.ends[own]!;
@@ -457,7 +457,8 @@ export class World {
     this.db.exec("pragma synchronous = off");
     this.books = copyOf(books);
     const open = new Set(this.rows("select run from terminals").map(({ run }) => run));
-    for (const { order } of this.sittings) if (!open.has(order.run)) this.unknown.add(order.run);
+    // Also what the runner has been told to begin and has not begun yet.
+    for (const run of [...this.sittings.map(({ order }) => order.run), ...this.there.db.prepare("select name from runner_records where kind = 'run'").all().map(({ name }) => name as string)]) if (!open.has(run)) this.unknown.add(run);
     // The records of the first runner are as old as the copy. The other one still has its own.
     this.said = new Map([...saidIn(said), ...this.said].filter(([run, { machine }]) => machine !== this.here || said.has(run)).map(([run, it]) => [run, it.machine === this.here ? saidIn(said).get(run)! : { ...it, older: it.older || it.at > at, found: false }]));
     for (const [run, { machine }] of this.started) if (machine === this.here && !started.has(run)) this.forgotten.add(run);

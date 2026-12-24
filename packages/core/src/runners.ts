@@ -266,15 +266,21 @@ export class Runners {
       closed: () => {
         open = false;
         clearTimeout(late);
-        if (!link) return;
-        if (this.links.get(link.hello.runner) === link) this.links.delete(link.hello.runner);
-        for (const { failed } of link.questions.values()) failed(new CommandError("busy", "the connection to the runner was lost"));
-        link.questions.clear();
-        this.calls.dropped(link.hello.runner);
-        for (const watcher of this.leave(({ runner }) => runner === link!.hello.runner)) watcher.gone();
+        if (link) this.drop(link);
       },
     });
     end.send({ type: "challenge", protocol: PROTOCOL, build: BUILD, nonce });
+  }
+
+  /** Nothing more comes over a connection. The runner may have opened the next one before it is noticed that this one has closed. */
+  private drop(link: Link): void {
+    const { runner } = link.hello;
+    if (this.links.get(runner) !== link) return;
+    this.links.delete(runner);
+    for (const { failed } of link.questions.values()) failed(new CommandError("busy", "the connection to the runner was lost"));
+    link.questions.clear();
+    this.calls.dropped(runner);
+    for (const watcher of this.leave((watched) => watched.runner === runner)) watcher.gone();
   }
 
   /** Lets a runner in, if it is the one it says, and tells it what is known here. */
@@ -302,8 +308,11 @@ export class Runners {
     const link: Link = { end, hello, places: null, synced: false, refused: false, strays: new Set(), questions: new Map() };
     const machine = engine.machines.of(runner);
     link.places = machine?.places ?? null;
+    if (other) {
+      this.drop(other); // the runner has given it up
+      other.end.close("the runner has opened another connection");
+    }
     this.links.set(runner, link);
-    other?.end.close("the runner has opened another connection");
     const turns = engine.all("select run, stop_at from turns where runner_id = ? and ended_at is null order by id", runner);
     const open = [...turns.map((turn) => ({ run: turn.run as string, stop: turn.stop_at === null ? null : STOPPED })), ...this.keepers.flatMap((keeper) => keeper.open(runner))];
     end.send({
