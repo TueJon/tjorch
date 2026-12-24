@@ -31,7 +31,7 @@ async function go(route: string, selector: string) {
   await there(selector);
 }
 const there = (selector: string) => vi.waitUntil(() => page.run(`document.querySelector(${JSON.stringify(selector)}) !== null`), { timeout: 10_000 });
-const sees = (text: string) => vi.waitUntil(() => page.run(`document.body.textContent.includes(${JSON.stringify(text)})`), { timeout: 10_000 });
+const sees = (text: string) => vi.waitUntil(() => page.run(`document.body?.textContent.includes(${JSON.stringify(text)})`), { timeout: 10_000 });
 /** Waits until the page has been drawn anew by itself, which it does every three seconds. */
 async function refreshed() {
   await page.run("void (window.old = document.querySelector('#app > *'))");

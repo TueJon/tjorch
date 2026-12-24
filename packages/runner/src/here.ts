@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { accountsOf, CommandError, within, type AccountLimits, type AccountReading, type AgentThere, type Docks, type NamedCommit, type Prepare, type Prepared, type ProbeOrder, type TaskRef, type TerminalOrder, type TurnOrder } from "@tjorch/core";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
 import { Agents } from "./agents.js";
-import { hasBattery } from "./battery.js";
+import { battery } from "./battery.js";
 import { commitNamed, leadsInto, lookAt, startDirectory, type Checkouts } from "./checkouts.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { Inquiries } from "./inquiries.js";
@@ -55,13 +55,16 @@ export interface HereOptions {
   log?: (message: string) => void;
 }
 
+/** With less than this in the battery no agent is started any more. */
+const LOW = 0.2;
+
 /**
  * The agents, docks, repositories and programs of this machine, as the server asks for them. The server decides what is
  * done, the settings of the machine what may be: each request is held against them here, whatever the server believes them
  * to be, and refused for good if they do not allow it.
  */
 export class Here implements Launcher {
-  readonly battery = hasBattery();
+  readonly battery = battery() !== null;
   private readonly checked = new Map<string, Promise<{ home: string }>>();
 
   private readonly known: Agents;
@@ -76,6 +79,11 @@ export class Here implements Launcher {
 
   private get programTimeoutMs() {
     return this.options.programTimeoutMs ?? 20_000;
+  }
+
+  low() {
+    const now = battery();
+    return now !== null && now.drains && now.left < LOW;
   }
 
   get worktrees() {

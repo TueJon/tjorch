@@ -189,6 +189,20 @@ describe("an order", () => {
     expect(startedOf(task)).toBe(1);
   });
 
+  it("is not sent to a machine whose battery is nearly empty before that is charged; what runs there goes on", async () => {
+    const { agent } = await begin();
+    there.low = true;
+    await world.pass(60_000);
+    const task = create();
+    await tick();
+    expect(world.engine.getTask(task)).toMatchObject({ state: "queued", blocked: 'the machine "there" runs on a battery that is nearly empty, and starts no turn before it is charged' });
+    expect(world.runners.ready().has("there")).toBe(true); // for probes and terminals
+    await done(agent);
+    there.low = false;
+    await world.pass(60_000);
+    expect(startedOf(task)).toBe(1);
+  });
+
   it("that two agents could not begin with, because the disk was full, does not keep the runner from getting others", async () => {
     world.atOnce = false;
     const tasks = [create(), create()];

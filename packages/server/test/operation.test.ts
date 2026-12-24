@@ -190,6 +190,30 @@ describe("a planned stop", () => {
   });
 });
 
+describe("the machine an agent works on", () => {
+  it("is kept awake from the start of the first turn, and no longer than the server runs", async () => {
+    const home = folder();
+    const held = join(home, "held");
+    const path = process.env.PATH;
+    mkdirSync(join(home, "bin"));
+    for (const name of ["systemd-inhibit", "caffeinate"]) writeFileSync(join(home, "bin", name), `#!/bin/sh\necho held >> "${held}"\ncat\necho let go >> "${held}"\n`, { mode: 0o755 });
+    process.env.PATH = `${join(home, "bin")}:${path}`;
+    try {
+      const { create } = await start({ dataDir: home });
+      expect(existsSync(held)).toBe(false);
+      create();
+      await until(() => existsSync(held), "the hold");
+      await until(() => existsSync(join(home, "began")), "the turn");
+      expect(readFileSync(held, "utf8")).toBe("held\n");
+      await server!.close();
+      server = undefined;
+      await until(() => readFileSync(held, "utf8") === "held\nlet go\n", "its end");
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+});
+
 describe("copies of the database", () => {
   it("are whole, however much is written meanwhile, and closed to others", async () => {
     const { engine, home } = await start();

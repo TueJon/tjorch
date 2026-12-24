@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { agentdock } from "@tjorch/agentdock";
 import type { Docks } from "@tjorch/core";
 import type { AgentConfig } from "./adapters/index.js";
+import { Awake } from "./awake.js";
 import { Checkouts } from "./checkouts.js";
 import { onPath } from "./environment.js";
 import { firstDock } from "./first-dock.js";
@@ -71,7 +72,8 @@ export async function openMachine(options: MachineOptions): Promise<Machine> {
   const checkouts = new Checkouts(records, join(dataDir, "worktrees"), log);
   let desk: Listener | undefined;
   const launcher = new Here({ agents, defaultAgent, docks, dock, checkouts, logins: accounts, dataDir, url, desk: () => desk!.url, binDir, secrets, passEnv, directories, terminals, probes, killGraceMs, log });
-  const runner = new Runner({ id, records, dial, sign, connection, launcher, places: maxParallel, log });
+  const awake = new Awake();
+  const runner = new Runner({ id, records, dial, sign, connection, launcher, places: maxParallel, busy: (busy) => awake.look(busy), log });
   return {
     runner,
     async start() {
@@ -80,6 +82,7 @@ export async function openMachine(options: MachineOptions): Promise<Machine> {
     },
     async stop() {
       await runner.stop();
+      awake.look(false);
       await desk?.close();
     },
   };

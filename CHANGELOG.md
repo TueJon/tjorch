@@ -16,7 +16,8 @@ What is there:
 - Spaces with members, docks, instructions with their history, automations with schedules, events, webhooks and probes.
 - Agents on another machine than the server: `tjorch runner` works there and opens the one connection, so that machine needs no
   open port. It is let in with a code (`tjorch runner invite` and `pair`), has its own settings for what may run there, keeps
-  what has happened until the server has it, and its agents go on while the connection is gone. One machine for everything
+  what has happened until the server has it, and its agents go on while the connection is gone. A laptop does not fall asleep
+  for lack of input while an agent works on mains power, and starts none below 20 percent of its battery. One machine for everything
   stays the default. The design is in [docs/design/runner.md](docs/design/runner.md); there is no guide yet.
 - Several such machines: a space is on one of them, and as soon as there are two, lists name them. If one is not connected, one line
   says what waits for it; what people do counts at once and takes effect when it is back.

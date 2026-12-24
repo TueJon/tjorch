@@ -154,7 +154,8 @@ interface Run {
 what keeps it then. `Account` is what was last said about one: its quotas and credits, each with its own age; that a login
 was refused is told by the end of the turn it was refused to. `Machine` is the rest: places, agents, docks, disk, the
 directory of the worktrees. A runner that is being stopped says `null` for its places and is sent nothing; one with 0 runs
-no agents, but still looks for automations and opens terminals.
+no agents, but still looks for automations and opens terminals. One whose battery is nearly empty says 0 as well, and that
+this is why.
 
 **Who is let in.** The server looks in this order, and says the first thing that is wrong. If it does not know the id, or the
 signature does not fit, it says `unknown` and nothing else, so nobody learns which runners there are. Then `revoked`, `protocol`,
@@ -245,8 +246,8 @@ starts from what holds now, not from the old order. If it is another process, it
 and nobody knows; then the turn goes to a person. That is rarely more than was needed: connection and runner have to fail
 within the moment between order and record. On a single machine a kill in that moment is enough.
 
-**A start the runner refuses** has the outcome `refused`. For a passing reason (all places taken, disk, battery, a run still
-in the checkout) the task goes back to the queue, and nothing is tried on that runner before its next `Machine` record. It
+**A start the runner refuses** has the outcome `refused`. For a passing reason (all places taken, disk, a run still in the
+checkout) the task goes back to the queue, and nothing is tried on that runner before its next `Machine` record. It
 writes one as soon as the reason may have passed, and at each start: the refusal may reach the server only after a kill. For
 a lasting one (no such agent, directory not allowed) it goes to a person. A turn that was never begun does not count for a
 budget, and the next one does not take it for the turn before.
@@ -801,10 +802,15 @@ event for a chat app; only what waits for it says so. A turn that is still open 
 same, because every wait ends. If the server does not let the machine in, that is no lid that was closed, and it is missed like any other.
 
 **Sleep by itself.** While a turn runs and the machine has mains power, the runner keeps it from falling asleep for lack of
-input (`systemd-inhibit --what=idle`, `caffeinate -i`). It does not fight a closed lid, and nothing is held on battery.
+input (`systemd-inhibit --what=idle`, `caffeinate -i`): from the start of the turn until at most a minute after the last
+one, and never longer than the runner itself lives. It does not fight a closed lid, and nothing is held on battery. Where
+the program is missing or not let to do it, as in a container, nothing is held and nothing fails. A desktop whose own timer
+does not ask systemd has to be told by its user.
 
-**Battery.** On battery everything goes on. Below 20 percent no turn starts, in the same way and with the same kind of
-reason as with a nearly full disk; running turns go on.
+**Battery.** On battery everything goes on. Below 20 percent the runner says that it has no places, and that the battery is
+why. So no turn starts, a waiting task names the reason, and running turns go on, as do quotas, automations and terminals:
+they cost little, and a refusal would have stopped them too. An order that is already on its way is still carried out; the
+last fifth of a battery lasts longer than that.
 
 **Somebody works there too.** A person has the same checkouts open. Spaces of a laptop should therefore give their tasks
 worktrees; `docs/setup.md` says so at layout 1 and 2.

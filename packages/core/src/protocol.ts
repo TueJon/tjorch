@@ -185,6 +185,8 @@ export interface MachineRecord {
   probes: boolean;
   /** Whether it has a battery, so that it is normal for it to be away. */
   battery: boolean;
+  /** It lives on a battery that is nearly empty. That is why it has no places now. */
+  low: boolean;
 }
 
 /** A worktree of a task. */
