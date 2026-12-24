@@ -95,6 +95,7 @@ export const RECORDS: { [Kind in RunnerRecord["kind"]]: Schema<Extract<RunnerRec
     docks: list(having({ id: words, title: words, directory: words, attachable: flag })),
     dock: words,
     probes: flag,
+    battery: flag,
   }),
 };
 

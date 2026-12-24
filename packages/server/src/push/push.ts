@@ -15,8 +15,8 @@ const DEVICES = 20;
 const LANES = 6;
 /** Every message is filled up to this many bytes; with all around it stays below the 4096 a push service has to take. */
 const SIZE = 2048;
-/** What operators are told about the server itself. */
-const WARNINGS = ["server.storage_high", "server.memory_high", "server.memory_exceeded"];
+/** What operators are told about the server itself and its machines. */
+const WARNINGS = ["server.storage_high", "server.memory_high", "server.memory_exceeded", "runner.away"];
 const DEFAULTS: PushSettings = { waiting: true, finished: true, content: true };
 /** Browsers that take the permission away from a page whose message showed nothing. There a notification cannot be taken back from here. */
 const SHOWS_EVERYTHING = /\.push\.apple\.com$/;

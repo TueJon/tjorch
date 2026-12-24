@@ -7,7 +7,7 @@ import { Locks } from "./locks.js";
 import type { Machine } from "./machines.js";
 import { passes } from "./mend.js";
 import type { AgentThere, Prepared } from "./protocol.js";
-import type { Ready, Runners } from "./runners.js";
+import { isForMachine, type Ready, type Runners } from "./runners.js";
 import type { Task } from "./types.js";
 import { insist, untilStored, within } from "./patience.js";
 import { lockedPlaces, PerCheckout, unlooked } from "./writes.js";
@@ -56,7 +56,7 @@ interface Round {
   /** Sessions somebody had in a terminal that has not ended, and why, if its program has. */
   terminals: Map<number, string | null>;
   /** Why tasks do not start, where that is new. */
-  blocked: Map<number, string>;
+  blocked: Map<number, string | null>;
 }
 
 /**
@@ -71,6 +71,8 @@ export class Dispatcher {
   private accounts = new Map<number, { choice?: ChosenAccount | Refusal; until: number }>();
   private timer: NodeJS.Timeout | undefined;
   private soon = false;
+  /** A machine is there again; what waited for it may say so still. */
+  private returned = false;
   private tookMs = 0;
   private stopping = false;
   /** When a tick last went through without an error; null before the first one. */
@@ -100,7 +102,7 @@ export class Dispatcher {
     await insist("what the server before was about to start cannot be forgotten", () => this.engine.forgetStarts(), this.options.log);
     if (this.stopping) return;
     this.timer = setInterval(() => this.tick(), this.options.tickMs ?? 1000);
-    this.options.runners.onReady(() => (this.lookAhead(), this.tickSoon()));
+    this.options.runners.onReady(() => (this.lookAhead(), (this.returned = true), this.tickSoon()));
     this.lookAhead();
     this.tick();
   }
@@ -134,13 +136,16 @@ export class Dispatcher {
   private startQueued(): void {
     const { engine } = this;
     const free = new Map([...this.options.runners.ready()].map(([runner, { places }]) => [runner, places - this.count({ runner })]));
-    if (![...free.values()].some((places) => places > 0)) return;
+    const inTheWay = this.options.runners.inTheWay();
+    if (!this.returned && inTheWay.size === 0 && ![...free.values()].some((places) => places > 0)) return;
     const queue = engine.queue();
     const queued = new Set(queue.map((task) => task.id));
     for (const id of this.accounts.keys()) if (!queued.has(id)) this.accounts.delete(id);
-    if (!queue.length) return;
+    if (!queue.length) return void (this.returned = false);
     const round: Round = { free, machines: new Map([...free.keys()].map((runner) => [runner, engine.machines.of(runner)])), spent: spentBudgets(engine, "queued"), locks: new Locks(engine), accounts: new Map(), choices: new Map(), states: new Map(), promised: new PerCheckout(), terminals: new Map(engine.all("select s.task_id, t.left from terminals t join sessions s on s.id = t.session_id").map((row) => [row.task_id as number, row.left as string | null])), blocked: new Map() };
     for (const task of queue) {
+      const reason = inTheWay.get(task.runner) ?? null;
+      if (reason !== task.blocked && (reason !== null || (this.returned && isForMachine(task.blocked)))) round.blocked.set(task.id, reason);
       // One that is full or away holds up nobody who works elsewhere.
       if ((free.get(task.runner) ?? 0) <= 0) continue;
       if (this.slots.has(task.id) || this.looking.has(task.id)) continue;
@@ -151,6 +156,7 @@ export class Dispatcher {
       }
     }
     if (round.blocked.size) engine.tx(() => round.blocked.forEach((reason, id) => engine.setBlocked(id, reason)));
+    this.returned = false;
   }
 
   /** Starts a queued task, or says why it does not start. One that cannot goes to a person and leaves the queue; it never blocks the tasks behind it. */

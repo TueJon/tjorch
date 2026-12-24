@@ -51,6 +51,22 @@ describe("a space", () => {
     expect([create({ space: "team" }).agent, create().agent]).toEqual(["codex", "fake"]);
   });
 
+  it("is on the machine it was made for, whose docks and agents count, and reaches nothing of another one", () => {
+    const { engine, team, known } = setup();
+    const near = engine.firstRunner();
+    engine.run("insert into runners (id, name) values ('far', 'far')");
+    expect(() => team({ runner: "far" })).toThrow("nothing is known of the machine with the agents");
+    engine.machines.says("far", { ...engine.machines.of(near)!, docks: known.filter(({ id }) => id !== "lab") });
+    expect(() => team({ runner: "far" })).toThrow('there is no dock "lab" on that machine; there are home, team, shop, shut');
+    expect(team({ runner: "far", docks: [] })).toMatchObject({ id: "team", runner: "far", dock: "team" });
+    expect(engine.spaces.create({ title: "Near", dock: "home" }, operator).runner).toBe(near);
+    // jo is in a space that begins in the dock "team" of the other machine; that says nothing about the one here.
+    expect(() => engine.spaces.create({ title: "Mine", dock: "team" }, jo)).toThrow('no space of yours reaches the dock "team"');
+    expect(engine.spaces.create({ title: "Mine", dock: "team", runner: "far" }, jo).runner).toBe("far");
+    const { revision } = engine.spaces.get("team");
+    expect(() => engine.spaces.update("team", { revision, docks: [{ id: "lab", attach: "always" }] }, operator)).toThrow('there is no dock "lab" on that machine');
+  });
+
   it("refuses a dock outside of its list, to people and agents alike, and says which there are", () => {
     const { engine, create, claim, team } = setup();
     team();
@@ -210,7 +226,7 @@ describe("a space", () => {
 
   it("refuses docks that are not there, cannot be attached or are named twice", () => {
     const { team } = setup();
-    expect(() => team({ dock: "nope" })).toThrow('there is no dock "nope" here; there are home, team, lab, shop, shut');
+    expect(() => team({ dock: "nope" })).toThrow('there is no dock "nope" on that machine; there are home, team, lab, shop, shut');
     expect(() => team({ docks: [{ id: "shut" }] })).toThrow(/"shut" does not let itself be attached; allow it with: dock link shut/);
     expect(() => team({ docks: [{ id: "team" }] })).toThrow(/names each dock once/);
     expect(() => team({ language: "deutsch please" })).toThrow(/not a language tag/);

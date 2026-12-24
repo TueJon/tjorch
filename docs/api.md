@@ -108,6 +108,14 @@ What stands below `/turn` is for the agent of a running turn. The runner answers
 }
 ```
 
+### POST /runners/default
+
+```
+{
+  runner: name
+}
+```
+
 ### POST /runner/pair
 
 ```
@@ -217,6 +225,7 @@ What stands below `/turn` is for the agent of a running turn. The runner answers
 {
   id?: name
   title: name
+  runner?: name
   members?: [name, …]
   dock: name
   docks?: [{ id: name; attach?: "always" or "on_request" }, …]

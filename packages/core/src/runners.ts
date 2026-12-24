@@ -69,6 +69,15 @@ interface Link {
 /** So long a runner has to be let in. */
 const GREETING_MS = 10_000;
 
+/** So long a lost connection is nothing to talk about. */
+const MOMENT_MS = 60_000;
+
+/** How whatever is said of a machine begins. */
+const MACHINE = 'the machine "';
+
+/** Whether a task waits for its machine, by the reason it gives. */
+export const isForMachine = (reason: string | null): boolean => reason !== null && reason.startsWith(MACHINE);
+
 const REVOKED = "this runner was revoked at the server";
 
 const STOPPED: Stop = { exit: "stopped", why: "stopped on request" };
@@ -89,7 +98,10 @@ export class Runners {
   private readonly watchers = new Map<number, Watcher & { runner: string; run: string }>();
   private asked = 0;
 
+  private readonly startedAt: number;
+
   constructor(private readonly engine: Engine, private readonly accounts: Accounts, private readonly calls: AgentCalls, private readonly log: (message: string) => void = () => {}) {
+    this.startedAt = engine.now().getTime();
     engine.onEvent((event) => {
       if (event.kind === "task.done" || event.kind === "task.closed") for (const runner of engine.worktrees.runnersWith(event.taskId!)) this.release(runner, engine.refOf(event.taskId!));
       if (event.kind !== "turn.stop_requested" || event.turnId === null) return;
@@ -125,7 +137,7 @@ export class Runners {
   ask<Name extends keyof Questions>(runner: string, name: Name, body: Questions[Name]["body"]): Promise<Questions[Name]["answer"]> {
     return new Promise((resolve, reject) => {
       const link = this.links.get(runner);
-      if (!link) return reject(new CommandError("busy", "the runner is not connected"));
+      if (!link) return reject(this.away(runner));
       const id = ++this.asked;
       const answered = (answer: unknown) => {
         const { answer: schema }: { answer: Schema<Questions[Name]["answer"]> } = QUESTIONS[name];
@@ -196,6 +208,50 @@ export class Runners {
   connection(runner: string): { connected: boolean; clockMs: number | null; refused: TurnedAway | null } {
     const link = this.links.get(runner);
     return { connected: link !== undefined, clockMs: link?.clockMs ?? null, refused: this.refused.get(runner) ?? null };
+  }
+
+  /** For whoever needs a runner now that is not connected; null if it is. */
+  away(runner: string): CommandError | null {
+    return this.links.has(runner) ? null : new CommandError("away", this.missing(runner));
+  }
+
+  /** How long a runner has been away, as far as this server can know: since it has started itself, it was to be heard of. Null while it is connected. */
+  awayMs(runner: string): number | null {
+    if (this.links.has(runner)) return null;
+    const seen = this.engine.one("select seen_at from runners where id = ?", runner)!.seen_at as string | null;
+    return this.engine.now().getTime() - Math.max(this.startedAt, seen === null ? 0 : Date.parse(seen));
+  }
+
+  /**
+   * Why nothing starts at the runners that spaces are on, for those where something is in the way. A connection that is
+   * lost for a moment is none of that: every queued task would say so and take it back.
+   */
+  inTheWay(): Map<string, string> {
+    const reasons = new Map<string, string>();
+    for (const { runner_id } of this.engine.all("select distinct runner_id from spaces")) {
+      const runner = runner_id as string;
+      const link = this.links.get(runner);
+      if ((this.awayMs(runner) ?? 0) > MOMENT_MS) reasons.set(runner, this.missing(runner));
+      else if (link?.synced && link.places === null && this.engine.machines.of(runner)) reasons.set(runner, `${this.called(runner)} is being stopped and starts nothing more`);
+    }
+    return reasons;
+  }
+
+  /** Keeps the time at which the connected ones were heard of last. If this server is ended with no notice, no other time is known. */
+  note(): void {
+    for (const runner of this.links.keys()) this.engine.run("update runners set seen_at = ? where id = ?", this.engine.stamp(), runner);
+  }
+
+  private missing(runner: string): string {
+    const refused = this.refused.get(runner);
+    if (refused) return `${this.called(runner)} is not let in: ${refused.text}`;
+    const { seen_at: seen, revoked_at: revoked } = this.engine.one("select seen_at, revoked_at from runners where id = ?", runner) as { seen_at: string | null; revoked_at: string | null };
+    if (revoked !== null) return `${this.called(runner)} was revoked`;
+    return seen === null ? `${this.called(runner)} has not connected so far` : `${this.called(runner)} has not been connected since ${seen.slice(0, 16).replace("T", " ")} UTC`;
+  }
+
+  private called(runner: string): string {
+    return `${MACHINE}${this.engine.one("select name from runners where id = ?", runner)?.name}"`;
   }
 
   /** Ends the connection of a runner that was revoked. */
@@ -277,10 +333,17 @@ export class Runners {
 
   /** Nothing more comes over a connection. The runner may have opened the next one before it is noticed that this one has closed. */
   private drop(link: Link): void {
+    const { engine } = this;
     const { runner } = link.hello;
     if (this.links.get(runner) !== link) return;
     this.links.delete(runner);
-    for (const { failed } of link.questions.values()) failed(new CommandError("busy", "the connection to the runner was lost"));
+    try {
+      engine.run("update runners set seen_at = ? where id = ?", engine.stamp(), runner);
+    } catch (err) {
+      // This server has ended, or its database does not answer now.
+      this.log(`since when a runner is away cannot be stored: ${text(err)}`);
+    }
+    for (const { failed } of link.questions.values()) failed(new CommandError("away", "the connection to the machine was lost"));
     link.questions.clear();
     this.calls.dropped(runner);
     for (const watcher of this.leave((watched) => watched.runner === runner)) watcher.gone();
@@ -305,7 +368,7 @@ export class Runners {
     if (other && other.hello.boot !== boot) return refuse("taken", "the runner is already connected from somewhere else");
     // Numbers this server has seen, but written by another start: the runner's records were brought back from a copy, or there are two of it.
     const have = row.rev as number;
-    if (isBehind(hello, have, row.boot as string | null)) return refuse("behind", "the runner does not have all records that are known of it here; it was brought back from a copy, or there are two of it. If there is only this one, pair it again");
+    if (isBehind(hello, have, row.boot as string | null)) return refuse("behind", "the runner does not have all records that are known of it here; it was brought back from a copy, or there are two of it; if there is only this one, pair it again");
     this.refused.delete(runner);
     engine.run("update runners set seen_at = ? where id = ?", engine.stamp(), runner);
     const link: Link = { end, hello, clockMs: hello.now - engine.now().getTime(), places: null, synced: false, refused: false, strays: new Set(), questions: new Map() };
@@ -396,8 +459,7 @@ export class Runners {
     if (record.kind === "machine") {
       const { kind: _, ...machine } = record;
       engine.machines.says(runner, machine);
-      // The first space is made when there is a dock for it. A dock that has gone since must not keep the rest from being known.
-      if (runner === engine.firstRunner() && engine.machines.dock(runner, machine.dock)) engine.spaces.begin(machine.dock);
+      engine.spaces.follow();
       return () => {
         link.places = record.places;
         link.refused = false;

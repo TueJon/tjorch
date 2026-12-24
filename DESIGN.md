@@ -103,6 +103,12 @@ server at every connection. What may run on a machine is written in its own sett
 them. That limits which programs run there, as whom and where, and no more: the server writes the briefs, so whoever has the
 server can have done what the user of those agents may do.
 
+A space is on one machine, with its docks, agents and accounts, and stays there. A new one begins on the machine that an operator
+has chosen for that. The queue is one for all: what waits for a machine that is full or away is passed over. A machine that is
+away is normal and no fault of a task. Everything a person does counts at once, the answer says that the agent hears of it when the
+machine is back, and only what must be looked at over there is refused (`away`). After ten minutes the machine is missed: one line and one
+event for all its tasks. One with a battery is missed only when a turn has been open on it for a day.
+
 What an agent wants done goes through the runner as well, under an id: over a new connection it is sent again, and done
 once. If the server does not answer for 30 seconds, how the turn ends and its notes are written down at the runner and count
 later; everything else fails, and can be repeated without being done twice. If the server then refuses such an ending, the task gets

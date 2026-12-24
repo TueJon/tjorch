@@ -8,6 +8,7 @@ import { Accounts, AgentCalls, Automations, broughtBack, BUILD, Checks, Dispatch
 import { lockDirectory, openMachine, protect, serverOf, type Machine, type MachineOptions, type MachineSettings } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
+import { Absences } from "./absences.js";
 import { createApi } from "./api.js";
 import { Backups, damagedDatabase } from "./backups.js";
 import { Gate } from "./gate.js";
@@ -206,6 +207,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const gate = new Gate({ engine, dataDir, minFreeGb: options.minFreeGb ?? 0, running: () => dispatcher.activeTurns, log });
   const storage = new Storage({ engine, dataDir, maxGb: options.maxStorageGb ?? 0, copies: () => backups.bytes(), log });
   const memory = new Memory(engine, dataDir, log);
+  const absences = new Absences(engine, runners, log);
   const inquiries = new Inquiries({ engine, runners, accounts, running: (runner, account) => dispatcher.running(runner, account), log });
 
   const api: Server = createApi({
@@ -227,6 +229,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     backups,
     storage,
     memory,
+    absences,
     metricsToken: options.metricsToken,
     version: VERSION,
     build: BUILD,
@@ -257,6 +260,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
       gate.look();
       storage.look();
       memory.look();
+      absences.look();
       backups.daily(engine);
       push.tick();
       if (Date.now() - prunedAt > 3_600_000) {

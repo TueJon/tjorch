@@ -154,7 +154,7 @@ it("a machine is invited, listed and revoked", async () => {
   expect(invited).toMatchObject({ code: 0, text: expect.stringMatching(/^tjorch runner pair http:\/\/127\.0\.0\.1:\d+ (\w{4}-){4}\w{4}\n\nRun this on the machine with the agents within ten minutes\./) });
   const { address, code } = JSON.parse((await tjorch("runner", "invite", "--json")).text) as { address: string; code: string };
   await new TjorchClient({ url: address }).pairRunner(code, { id: "far", key: newKey().public, name: null, host: "far.local", rev: 0, boots: [] });
-  expect((await tjorch("runner", "list")).text).toBe("here: connected; part of the server\nfar.local: has not connected so far\n");
+  expect((await tjorch("runner", "list")).text).toBe("here: connected; part of the server; new spaces begin here\nfar.local: has not connected so far\n");
   expect(await tjorch("runner", "revoke")).toMatchObject({ code: 1, text: expect.stringContaining("needs the name of a runner") });
   expect(await tjorch("runner", "revoke", "tower")).toMatchObject({ code: 1, text: expect.stringContaining('there is no runner "tower"; there are: here, far.local') });
   expect(await tjorch("runner", "revoke", "far.local")).toMatchObject({ code: 0, text: expect.stringMatching(/^far\.local is not let in any more/) });

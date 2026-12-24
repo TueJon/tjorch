@@ -119,9 +119,11 @@ describe("API v1", () => {
     server.engine.db.prepare("insert into quotas (runner_id, account, window, used, reset_at, seen_at) values (?, 'slow', '5h', 1, ?, ?)").run(server.engine.firstRunner(), new Date(Date.now() + 60_000).toISOString(), server.engine.stamp());
     expect((await api.agents()).agents).toMatchObject([{ name: "slow", usable: false, problem: expect.stringContaining('the quota of the account "slow" (5h) is used up') }]);
     expect((await api.agentModels("slow")).models).toEqual(["large"]);
-    // At the same time: the client asks again for some seconds.
-    const refused = await Promise.allSettled([api.agents(false, "elsewhere"), api.agentModels("slow", "elsewhere")]);
-    expect(refused).toMatchObject([{ reason: { code: "busy" } }, { reason: { code: "busy" } }]);
+    await expect(api.agents(false, "far")).rejects.toMatchObject({ code: "not_found", message: 'there is no runner "far"; there is: here' });
+    server.engine.run("insert into runners (id, name, key) values ('f', 'far', 'k')");
+    const away = { code: "away", status: 409, message: 'the machine "far" has not connected so far' };
+    await expect(api.agents(false, "far")).rejects.toMatchObject(away);
+    await expect(api.agentModels("slow", "far")).rejects.toMatchObject(away);
   });
 
   it("shows an account that does not work, and lets a person open it again", async () => {
@@ -323,8 +325,8 @@ describe("API v1", () => {
     const line = accept.mock.lastCall![0];
     accept.mockImplementation((end) => end.close("cut"));
     line.close("cut");
-    await until(() => api.output(1).then(() => false, (err) => err.code === "busy" && err.message === "the runner is not connected"), "the refusal");
-    await expect(api.followOutput(1).next()).rejects.toMatchObject({ code: "busy" });
+    await until(() => api.output(1).then(() => false, (err) => err.code === "away" && err.message.startsWith('the machine "here" has not been connected since ')), "the refusal");
+    await expect(api.followOutput(1).next()).rejects.toMatchObject({ code: "away" });
     go();
     accept.mockRestore();
     await following;

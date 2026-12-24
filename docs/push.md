@@ -28,6 +28,7 @@ On iPhone and iPad push exists from version 16.4 on, and only for a web app that
 | A task does not go on without a person: it failed, is stuck, has used up its budget | the person it works for |
 | A task is done | whoever created it, if that was a person |
 | The storage, the disk or the memory of the server gets tight, or a lack of memory has ended it | every operator |
+| A machine with agents has not been connected for ten minutes ([when exactly](operation.md#what-tells-you-before-something-is-full)) | every operator |
 
 A message has the title of the question or task and the name of its space, never the background, evidence or
 result; one about the server has the sentence that `tjorch status` shows. Each person says for all their devices which of

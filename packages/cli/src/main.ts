@@ -28,7 +28,7 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch open                                    print the link to the web UI
   tjorch status                                  agents, accounts, checks, plugins, and what about the server gets tight
   tjorch storage                                 what is stored, by space and task, how fast it grows, and what would make room
-  tjorch agents [<name>]                         which agents are installed, logged in and usable, and how to add others;
+  tjorch agents [<name>] [--runner <runner>]     which agents are installed, logged in and usable, and how to add others;
                                                  with a name: the models it can be told to use
   tjorch usage [--by day|project|space|task|automation|agent|model] [--from <day>] [--to <day>] [--space <id>] [--limit <n>]
                                                  tokens and turns; --by day,project combines a day with one other. Default: the last 30 days, by day
@@ -36,9 +36,10 @@ const HELP = `tjorch — run coding agents on tasks
                                                  credits, and which account a new task gets
   tjorch person list | invite <id> [--name <name>] [--operator] | remove <id> | name <your name> | password
                                                  who may log in; the invitation is a link with which they set a password
-  tjorch runner list | invite [--name <name>] [--replaces <runner>] | revoke <runner> | lost <runner> [--yes]
+  tjorch runner list | invite [--name <name>] [--replaces <runner>] | default <runner> | revoke <runner> | lost <runner> [--yes]
                                                  the machines with the agents; the invitation is a command that is run on one more
                                                  of them, --replaces: instead of one that is gone or has lost its data;
+                                                 default: where new spaces begin, that of a new person among them;
                                                  lost: end the turns of one that does not come back, here
   tjorch runner pair <address> <code> [--name <name>] [--yes] [--json]
                                                  on that machine: let the server at this address start agents here
@@ -47,7 +48,7 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch runner stop [--when-idle <minutes>]     on that machine: end it and what runs there; --when-idle: let running turns end first
   tjorch plugin list | add <folder|package> | check [<id>|<folder>] | remove <id> [--data]
                                                  plugins run inside the server; adding one allows the version it has now
-  tjorch release <account>                       lift what holds an account: somebody has logged in or paid, or there is more quota
+  tjorch release <account> [--runner <runner>]   lift what holds an account: somebody has logged in or paid, or there is more quota
   tjorch pause "<reason>"                        let no turn start; running ones go on
   tjorch unpause [<whose>]                       somebody else's pause is lifted by naming them
 
@@ -94,7 +95,7 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch worktrees                               what finished tasks have left behind because it is nowhere else; commit it, move
                                                  it or throw it away, and the worktree goes by itself
   tjorch space list
-  tjorch space new <id> --entry <dock> [--with <dock> …] [--on-request <dock> …] [--member <person> …]
+  tjorch space new <id> --entry <dock> [--runner <runner>] [--with <dock> …] [--on-request <dock> …] [--member <person> …]
         [--title <text>] [--agent <name> [--model <name>]] [--language <tag>] [--worktree | --in-place]
                                                  where tasks live: every one starts in the entry dock and has those named by
                                                  --with; one that asks for it gets those named by --on-request. Members see it.

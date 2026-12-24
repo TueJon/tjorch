@@ -3,7 +3,7 @@ import { agreed, client, out, readOptions, UsageError } from "./context.js";
 
 /** `tjorch runner …`: the machines with the agents, as the server knows them. */
 export async function runnerCommand(command: string, args: string[]): Promise<number> {
-  const { positionals, values } = readOptions("runner", command, args, { name: { type: "string" }, replaces: { type: "string" }, json: { type: "boolean" }, yes: { type: "boolean" } }, { list: [0, "json"], invite: [0, "name", "replaces", "json"], revoke: [1], lost: [1, "yes"] });
+  const { positionals, values } = readOptions("runner", command, args, { name: { type: "string" }, replaces: { type: "string" }, json: { type: "boolean" }, yes: { type: "boolean" } }, { list: [0, "json"], default: [1], invite: [0, "name", "replaces", "json"], revoke: [1], lost: [1, "yes"] });
   const api = client();
   const named = () => {
     if (!positionals[0]) throw new UsageError(`\`tjorch runner ${command}\` needs the name of a runner; \`tjorch runner list\` shows them`);
@@ -14,7 +14,14 @@ export async function runnerCommand(command: string, args: string[]): Promise<nu
       const answer = await api.runners();
       if (values.json) return out(JSON.stringify(answer, null, 2)), 0;
       if (answer.runners.length === 0) out("there is no machine with agents yet; `tjorch runner invite` lets one in");
-      for (const runner of answer.runners) out(`${runner.name}: ${stateOf(runner)}`);
+      const several = answer.runners.filter(({ revokedAt }) => !revokedAt).length > 1;
+      for (const runner of answer.runners) out(`${runner.name}: ${stateOf(runner)}${several && runner.default ? "; new spaces begin here" : ""}`);
+      return 0;
+    }
+    case "default": {
+      const name = named();
+      await api.makeRunnerDefault(name);
+      out(`new spaces begin on ${name}; those that exist stay where they are`);
       return 0;
     }
     case "invite": {
@@ -49,7 +56,7 @@ export async function runnerCommand(command: string, args: string[]): Promise<nu
 
 function stateOf({ builtIn, connected, clockMs, seenAt, revokedAt, refused }: KnownRunner): string {
   if (revokedAt) return `revoked on ${revokedAt.slice(0, 10)}`;
-  const parts = [connected ? "connected" : seenAt ? `not connected; let in last at ${seenAt}` : "has not connected so far"];
+  const parts = [connected ? "connected" : seenAt ? `not connected; heard of last at ${seenAt}` : "has not connected so far"];
   if (builtIn) parts.push("part of the server");
   if (Math.abs(clockMs ?? 0) > 60_000) parts.push(`its clock is ${Math.round(Math.abs(clockMs!) / 60_000)} min ${clockMs! > 0 ? "ahead" : "behind"}`);
   if (refused) parts.push(`turned away at ${refused.at} (tjorch ${refused.build}): ${refused.text}`);

@@ -928,7 +928,7 @@ describe("a terminal", () => {
     await world.settle();
     expect(viewer.over).toBe("the line is lost");
     sitting.print("two ");
-    expect(await look(task)).toMatchObject({ run: viewer.run, seen: "", over: "the runner is not connected" });
+    expect(await look(task)).toMatchObject({ run: viewer.run, seen: "", over: expect.stringMatching(/^the machine "there" has not been connected since /) });
     await back();
     expect(await look(task)).toMatchObject({ run: viewer.run, seen: "one two ", over: null });
     expect(world.sittings).toHaveLength(1);

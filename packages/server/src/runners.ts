@@ -12,6 +12,7 @@ export function runnerRoutes(route: Router["add"], { engine, pairing, authentica
   route("POST", "/runners/invite", (r): InviteRunnerResponse => ({ ...pairing.invite(r.body, r.by), address: allowed.best(r.req.headers.host) }), operator);
   route("POST", "/runners/revoke", (r) => (pairing.revoke(r.body.runner, r.by), list()), operator);
   route("POST", "/runners/lost", (r): DeclareLostResponse => ({ tasks: pairing.declareLost(r.body.runner, r.by).map(({ id }) => id) }), operator);
+  route("POST", "/runners/default", (r) => (pairing.makeDefault(r.body.runner, r.by), list()), operator);
   // The code is all a new machine has.
   route("POST", "/runner/pair", ({ body: { code, machine } }): PairResponse => ({
     operator: authentication.people.nameOf(engine.operator) || engine.operator,

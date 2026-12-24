@@ -46,6 +46,8 @@ export interface Launcher {
   readonly agent: string | null;
   /** Whether probes may run. */
   readonly probes: boolean;
+  /** Whether the machine has a battery. */
+  readonly battery: boolean;
   accounts(): AccountLimits[];
   docks(): DockInfo[];
   /** The dock the first space begins with. */
@@ -388,7 +390,7 @@ export class Runner {
 
   private machine(): Omit<Machine, "at"> {
     const { launcher, places } = this.options;
-    return { places: this.stopping ? null : places, worktrees: launcher.worktrees, agents: launcher.agents(), agent: launcher.agent, accounts: launcher.accounts(), docks: this.docks(), dock: launcher.dock, probes: launcher.probes };
+    return { places: this.stopping ? null : places, worktrees: launcher.worktrees, agents: launcher.agents(), agent: launcher.agent, accounts: launcher.accounts(), docks: this.docks(), dock: launcher.dock, probes: launcher.probes, battery: launcher.battery };
   }
 
   /** A list that cannot be read takes away nothing that is known. */
@@ -753,6 +755,6 @@ const RECORD: Record<RunnerRecord["kind"], (name: string, body: Run & Account & 
   // The server gives up a turn it does not know, and with it the task. A terminal it does not know is only ended.
   run: (run, { purpose, task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, notes = null, ending = null, outcome = null }) => ({ kind: "run", run, task: purpose === "terminal" ? null : task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, notes, ending, outcome }),
   account: (account, { quotas, credits }) => ({ kind: "account", account, ...aged({ quotas, credits }) }),
-  machine: (_, { places, worktrees, agents, agent, accounts, docks, dock, probes }) => ({ kind: "machine", places, worktrees, agents, agent, accounts, docks, dock, probes }),
+  machine: (_, { places, worktrees, agents, agent, accounts, docks, dock, probes, battery }) => ({ kind: "machine", places, worktrees, agents, agent, accounts, docks, dock, probes, battery }),
   tree: (_, { task, checkout, path, branch, base, outdated, state, over, uncommitted, why }) => ({ kind: "tree", task, checkout, path, branch, base, outdated, state, over, uncommitted, why }),
 };

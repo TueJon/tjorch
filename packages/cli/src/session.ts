@@ -1,4 +1,5 @@
 import type { Session, TerminalClientMessage, TerminalServerMessage, TjorchClient } from "@tjorch/client";
+import { sayIfAway } from "./away.js";
 import { client, inTurn, needId, needText, out, readOptions, UsageError } from "./context.js";
 
 const DETACH = "\x1d"; // Ctrl-]
@@ -19,12 +20,15 @@ export async function sessionCommand(command: string, args: string[]): Promise<n
     case "takeover": {
       const { task, wait } = await api.takeOver(session.id, values.now ? "now" : "after_turn");
       out(wait?.kind === "takeover" ? `session taken over. Open it with: tjorch session attach ${task.id}` : `the take-over happens when the running turn ends${values.now ? "; it was asked to stop" : ""}. Then: tjorch session attach ${task.id}`);
+      await sayIfAway(api, [task]);
       return 0;
     }
-    case "handback":
-      await api.handBack(session.id, needText(positionals[1], "a note that says what you did and what comes next"));
+    case "handback": {
+      const { task } = await api.handBack(session.id, needText(positionals[1], "a note that says what you did and what comes next"));
       out("session handed back; the agent continues with your note");
+      await sayIfAway(api, [task]);
       return 0;
+    }
     case "attach":
       return attach(api, session.id, taskId);
     default:

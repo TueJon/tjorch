@@ -1,6 +1,6 @@
 import type { WebSocket } from "ws";
 import type { Identity, TerminalClientMessage, TerminalServerMessage } from "@tjorch/client";
-import { CommandError, SCREEN, type Engine, type RunOutcome, type Runners, type Screen, type ScreenSize, type Terminals } from "@tjorch/core";
+import { CommandError, passes, SCREEN, type Engine, type RunOutcome, type Runners, type Screen, type ScreenSize, type Terminals } from "@tjorch/core";
 import { socketStream, type Stream } from "./stream.js";
 
 export interface TerminalClientsOptions {
@@ -166,7 +166,7 @@ const say = ({ stream }: Client, message: TerminalServerMessage) => stream.send(
 /** A reason has at most 123 bytes. */
 const close = ({ socket }: Client, code: number, reason: string) => socket.close(code, Buffer.from(reason).subarray(0, 120).toString());
 
-const refuse = (client: Client, err: unknown) => close(client, err instanceof CommandError && err.code === "busy" ? LATER : REFUSED, err instanceof Error ? err.message : String(err));
+const refuse = (client: Client, err: unknown) => close(client, passes(err) ? LATER : REFUSED, err instanceof Error ? err.message : String(err));
 
 function told(client: Client, outcome: RunOutcome | null): void {
   const why = outcome?.diagnostic ?? "the terminal has ended";

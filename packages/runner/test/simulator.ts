@@ -659,6 +659,7 @@ export class World {
         return this.answers<AccountReading>(`how much of the account ${account} is used`, machine, (well, resolve, reject) => (well ? resolve({ quotas: [{ window: "5h", used: 0.1, resetAt: null, seenAt: new Date().toISOString() }] }) : reject(new Error("it does not say it"))));
       },
       probes: true,
+      battery: false,
       creditsKept: () => null,
       close: async () => {},
       user: (agent) => (agent === "other" ? "agent" : null),

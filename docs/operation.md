@@ -90,9 +90,10 @@ events, for a chat or whatever else you use. Each is told once, when it begins; 
 | `server.memory_exceeded` | the server was ended for lack of memory | shown for a day |
 | `server.disk_low` | less than `minFreeGb` are free, so no turn starts | `server.disk_ok` |
 | `server.backup_failed` | today's copy of the database could not be made; it is tried again every hour | |
+| `runner.away` | a machine that spaces are on has not been connected for ten minutes; one with a battery only when a turn has been open on it for a day | `runner.ok`: it is connected again, or no space is on it any more |
 
-The first three are the ones that come by push. They have a `text` for people, and `of` says what they are about:
-`storage`, `disk`, `memory` or `ended`.
+The first three and `runner.away` are the ones that come by push. They have a `text` for people, and `of` says what they
+are about: `storage`, `disk`, `memory`, `ended` or `runner`. A machine that is missing is shown to everybody whose spaces are on it.
 
 ### Numbers for monitoring
 
