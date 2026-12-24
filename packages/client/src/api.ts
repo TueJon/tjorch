@@ -286,13 +286,13 @@ export interface HealthResponse {
 export interface StorageResponse extends StorageUse {
   /** Since the day `since`, 30 days ago at most; null in the first day. If it goes on like that, the limit is reached `limitOn`; null if it is not, or not within ten years. */
   growth: { since: string; bytes: number; limitOn: string | null } | null;
-  /** What tasks have left on the machines their agents run on; `here` is the server's own. `worktrees` is null if measuring them took too long. */
-  runners: Array<{ name: string; output: number; worktrees: number | null }>;
+  /** What tasks have left on the machines their agents run on; `here` is the server's own. Both are null for a machine that was not connected, or did not answer, `worktrees` alone if measuring them took too long. What is null is missing in `spaces` and `tasks`. */
+  runners: Array<{ name: string; output: number | null; worktrees: number | null }>;
   /** The largest first. */
   spaces: Array<StoredFor & { space: string }>;
   /** The twenty largest. `title` is null if you do not see its space. */
   tasks: Array<StoredFor & { id: number; space: string; title: string | null }>;
-  /** What a setting in config.toml would free: `days` is a proposal, `stored` counts for the limit, `output` is freed on the machines of the agents. */
+  /** What a setting in config.toml would free: `days` is a proposal, `stored` counts for the limit, `output` does not. For the output on other machines, each has the setting itself. */
   room: Array<{ setting: "keepFilesDays" | "keepEventsDays"; days: number; stored: number; output: number }>;
   measuredAt: string;
 }

@@ -2,11 +2,12 @@ import { execFile } from "node:child_process";
 import { statfsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { Actor, StorageResponse, StorageUse, Warning } from "@tjorch/client";
-import type { Engine } from "@tjorch/core";
+import type { Engine, Pairing, Runners } from "@tjorch/core";
 import { Level } from "./level.js";
-import type { Measured } from "./measure.js";
+import type { Measured, There } from "./measure.js";
 
 const GB = 1e9;
 const DAY = 86_400_000;
@@ -16,9 +17,13 @@ const [HIGH, OVER, FULL] = [0.8, 0.75, 0.95];
 /** How long what was measured is good enough. */
 const MEASURED_MS = 10 * 60_000;
 const GROWTH_DAYS = 30;
+/** A machine that has not said by then what it has counts as if it was not connected. */
+const TOLD_MS = 90_000;
 
 export interface StorageOptions {
   engine: Engine;
+  pairing: Pairing;
+  runners: Runners;
   dataDir: string;
   /** For database, attachments and copies together; 0 is no limit. */
   maxGb: number;
@@ -99,12 +104,12 @@ export class Storage {
   /** What takes how much, and what would make room. The titles of tasks are for those who see their space. */
   async report(by: Actor): Promise<StorageResponse> {
     const { engine } = this.options;
-    const { at, output, worktrees, spaces, tasks, room } = await this.measure();
+    const { at, runners, spaces, tasks, room } = await this.measure();
     const use = this.use();
     return {
       ...use,
       growth: this.growth(use),
-      runners: [{ name: "here", output, worktrees }],
+      runners,
       spaces,
       tasks: tasks.map(({ space, ...task }) => ({ ...task, space, title: engine.spaces.sees(by, space) ? engine.getTask(task.id).title : null })),
       room,
@@ -125,11 +130,27 @@ export class Storage {
   /** It reads the whole database and looks at every file, so a process of its own does that, and not every time somebody asks. */
   private measure(): Promise<Measured> {
     if (this.measured && Math.abs(Date.now() - this.measured.at) < MEASURED_MS) return this.measured.result;
+    const others = this.others();
     const run = promisify(execFile)(process.execPath, ["--no-warnings", fileURLToPath(new URL("../dist/measure-process.js", import.meta.url)), this.options.dataDir], { signal: this.stopping.signal, maxBuffer: 1e8 });
+    const { stdin } = run.child;
+    stdin!.on("error", () => {}); // it has ended already, which `run` says
+    void others.then((said) => stdin!.end(JSON.stringify(said)));
     const result = run.then(({ stdout }) => JSON.parse(stdout) as Measured);
     this.measured = { at: Date.now(), result };
     result.catch(() => (this.measured = null));
     return result;
+  }
+
+  /** What the machines have that the server does not run on. */
+  private others(): Promise<There[]> {
+    const { pairing, runners } = this.options;
+    const there = pairing.list().filter(({ builtIn, revokedAt }) => !builtIn && revokedAt === null);
+    return Promise.all(
+      there.map(async ({ id, name }) => {
+        const late = setTimeout(TOLD_MS, null, { ref: false });
+        return { name, stored: await Promise.race([runners.ask(id, "storage", null), late]).catch(() => null) };
+      }),
+    );
   }
 
   close(): void {

@@ -1047,18 +1047,14 @@ by far. They go when their task is over and nothing in them is nowhere else.
   the room of the database; if that is not there, none is made, and it is reported. They are on the same disk;
   `docs/operation.md` says how to take them elsewhere.
 - **Numbers.** `GET /metrics` in the format of Prometheus: bytes for each kind, limit, free disk, memory and its limit,
-  age of the last copy, running turns, unfinished tasks by state. It needs a token of its own, `metricsToken`; without
-  one there is no such route. `/health` is public and gets only the memory. `docs/operation.md` has rules for alerts.
+  age of the last copy, running turns, unfinished tasks by state, runners that are connected or not. It needs a token of
+  its own, `metricsToken`; without one there is no such route. `/health` is public and gets only the memory.
+  `docs/operation.md` has rules for alerts.
 - **One page for operators**, "Storage", and `tjorch storage` with the same: what the database, attachments, copies and, for
   each runner, output and worktrees take; the same by space; the twenty largest tasks; growth in the last 30 days, and when
   the limit is reached if it goes on like that. Beside it stands what would make room, with the setting. Nothing is deleted
-  from there. It is measured in a process of its own, at most every ten minutes, because it reads the whole database.
-
-**Still open:**
-
-- A question's diff is stored twice, with the turn's ending and with the question, and notes up to twice; each gets one
-  place. That is in the engine's part around turns, which steps 3 to 5 change anyway.
-- The number of runners that are connected belongs into the metrics, and the output and worktrees of other machines into
-  the page. Since step 7 there are such runners.
+  from there. It is measured in a process of its own, at most every ten minutes, because it reads the whole database. The
+  other machines are asked meanwhile, and count their files themselves; one that is not connected, or has not answered after
+  90 seconds, is shown without numbers.
 
 What is deleted makes the file of the database no smaller, but its room is used again; the page shows both numbers.

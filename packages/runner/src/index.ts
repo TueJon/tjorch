@@ -13,6 +13,7 @@ export { Runner, type Launcher, type Outcome, type Progress, type RunnerOptions,
 export { endMarked, supervise } from "./process.js";
 export { agentEnvironment, onPath, type EnvironmentOptions } from "./environment.js";
 export { Outputs, Recorder, type Page } from "./output.js";
+export { storedIn } from "./stored.js";
 export { RunnerRecords } from "./records.js";
 export { askToStop, RUNNER_LOCK, statusOf, type RunAt, type RunnerStatus } from "./state.js";
 export { connectTo, LONGEST_FRAME, overSocket, type Pulse } from "./socket.js";

@@ -12,6 +12,7 @@ import { Outputs } from "./output.js";
 import { runProbe } from "./probe.js";
 import { endMarked, markersOf, type Ended } from "./process.js";
 import type { Launcher, Start, Tell } from "./runner.js";
+import { storedIn } from "./stored.js";
 import { loadPty, runTerminal } from "./terminal.js";
 import { runTurn } from "./turn.js";
 import { asUser, checkUser } from "./user.js";
@@ -62,6 +63,8 @@ export interface HereOptions {
 
 /** With less than this in the battery no agent is started any more. */
 const LOW = 0.2;
+/** Of so many turns and worktrees the server hears the size of each, which fits in a frame. */
+const SIZES_TOLD = 10_000;
 
 /**
  * The agents, docks, repositories and programs of this machine, as the server asks for them. The server decides what is
@@ -185,6 +188,10 @@ export class Here implements Launcher {
     // As whom an agent has worked that is not in the settings any more is not known: not simply as the user of the runner.
     const user = Object.hasOwn(agents, agent) ? (agents[agent]!.user ?? null) : undefined;
     return this.answer(checkouts.unpushed(directories, user), "git");
+  }
+
+  storage() {
+    return storedIn(this.options.dataDir, SIZES_TOLD);
   }
 
   release(task: TaskRef, busy: (key: string) => boolean) {

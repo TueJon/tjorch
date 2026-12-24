@@ -206,7 +206,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const clients = new TerminalClients({ engine, runners, terminals: new Terminals(engine, runners) });
 
   const gate = new Gate({ engine, dataDir, minFreeGb: options.minFreeGb ?? 0, running: () => dispatcher.activeTurns, log });
-  const storage = new Storage({ engine, dataDir, maxGb: options.maxStorageGb ?? 0, copies: () => backups.bytes(), log });
+  const storage: Storage = new Storage({ engine, pairing, runners, dataDir, maxGb: options.maxStorageGb ?? 0, copies: () => backups.bytes(), log });
   const memory = new Memory(engine, dataDir, log);
   const absences = new Absences(engine, runners, log);
   const inquiries = new Inquiries({ engine, runners, accounts, running: (runner, account) => dispatcher.running(runner, account), log });

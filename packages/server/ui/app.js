@@ -590,9 +590,9 @@ async function storageView() {
       ["Copies of the database", copies],
       ["Free on the disk", disk.free, `of ${size(disk.bytes)}`],
     ])),
-    room.length > 0 && [h("h2", null, "What would make room"), h("div", { class: "panel" }, table(room.map(({ setting, days, stored, output }) => [h("code", null, `${setting} = ${days}`), stored + output, output ? `${size(output)} of it output, on the machines of the agents` : "in config.toml"])))],
+    room.length > 0 && [h("h2", null, "What would make room"), h("div", { class: "panel" }, table(room.map(({ setting, days, stored, output }) => [h("code", null, `${setting} = ${days}`), stored + output, output ? `${size(output)} of it output of agents, which does not count` : "in config.toml"])))],
     h("h2", null, "On the machines of the agents"),
-    h("div", { class: "panel" }, table(runners.flatMap(({ name, output, worktrees }) => [[`Output (${name})`, output], [`Worktrees (${name})`, worktrees, worktrees === null && "They took too long to measure."]]))),
+    h("div", { class: "panel" }, table(runners.flatMap(({ name, output, worktrees }) => [[`Output (${name})`, output, output === null && "It was not connected when this was measured."], [`Worktrees (${name})`, worktrees, worktrees === null && output !== null && "They took too long to measure."]]))),
     spaces.length > 0 && [h("h2", null, "By space"), h("div", { class: "panel" }, table(spaces.map((stored) => of(stored.space, stored))))],
     tasks.length > 0 && [h("h2", null, "The largest tasks"), h("div", { class: "panel" }, table(tasks.map((stored) => of(stored.title === null ? `#${stored.id} in the space ${stored.space}, which you do not see` : h("a", { href: `#/task/${stored.id}` }, `#${stored.id} ${stored.title}`), stored))))],
   );

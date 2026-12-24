@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { BUILD, CommandError, fits, insist, ORDERS, passes, PerCheckout, PROTOCOL, QUESTIONS, toRunner, userOf, type AccountLimits, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type FromRunner, type LeftBehind, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type Stop, type TaskRef, type TerminalOrder, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
+import { BUILD, CommandError, fits, insist, ORDERS, passes, PerCheckout, PROTOCOL, QUESTIONS, toRunner, userOf, type AccountLimits, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type FromRunner, type LeftBehind, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type StoredThere, type Stop, type TaskRef, type TerminalOrder, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
 import type { Schema } from "@tjorch/client/schema";
 import { Desk } from "./desk.js";
 import { newest, overspends } from "./logins.js";
@@ -60,6 +60,8 @@ export interface Launcher {
   /** What checkouts an agent has worked in have that is nowhere else. */
   unpushed(agent: string, directories: string[]): Promise<LeftBehind[]>;
   programs(fresh: boolean): Promise<Questions["programs"]["answer"]>;
+  /** What the output of turns and the worktrees take. */
+  storage(): Promise<StoredThere>;
   models(agent: string): Promise<string[]>;
   /** Asks the program of an agent how much of an account is used. */
   quotas(agent: string, account: string): Promise<AccountReading>;
@@ -463,6 +465,8 @@ export class Runner {
         const page = await launcher.output(turn, after, at, wait ? living?.done : undefined);
         return { ...page, over: !living && !page.entries.length };
       }
+      case "storage":
+        return launcher.storage();
       case "screen": {
         const { run } = ask.body;
         if (!this.screens.has(run)) {

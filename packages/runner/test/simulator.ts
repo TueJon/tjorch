@@ -657,6 +657,7 @@ export class World {
       programs: async () => ({ agents: [], offered: [] }),
       models: async () => [],
       output: async () => ({ entries: [], at: 0 }),
+      storage: async () => ({ output: { bytes: 0, largest: [] }, worktrees: null }),
       quotas: (_, account) => {
         if (this.agents.some((agent) => agent.alive && agent.machine === machine && agent.order.account === account)) this.breaks(`the program of an agent is asked about the account ${account} beside a turn on it`);
         return this.answers<AccountReading>(`how much of the account ${account} is used`, machine, (well, resolve, reject) => (well ? resolve({ quotas: [{ window: "5h", used: 0.1, resetAt: null, seenAt: new Date().toISOString() }] }) : reject(new Error("it does not say it"))));

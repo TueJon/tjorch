@@ -138,6 +138,7 @@ titles, names or spaces, and the token opens nothing else.
 | `tjorch_memory_bytes`, `tjorch_memory_limit_bytes` | as in `/health` |
 | `tjorch_copy_age_seconds` | since the latest daily copy of the database |
 | `tjorch_turns_running` | turns that run now |
+| `tjorch_runners{connected}` | machines with agents that are connected, `true`, or are not, `false` |
 | `tjorch_tasks{state}` | unfinished tasks that are `queued`, `running` or `waiting` |
 
 What there is not is left out: a limit that is not set, the age of a copy before the first one.
@@ -167,6 +168,9 @@ groups:
         for: 5m
       - alert: TjorchCopy
         expr: tjorch_copy_age_seconds > 2 * 24 * 60 * 60
+      - alert: TjorchRunner # only if all machines with agents are always on
+        expr: tjorch_runners{connected="false"} > 0
+        for: 15m
 ```
 
 A server that is down tells nobody. The first of these alerts, or anything else that asks for `/health` from another
@@ -324,8 +328,10 @@ tjorch storage
 This and the page "Storage" of the web UI, both for operators only, say what takes the room: by kind, by space, and the
 twenty largest tasks; how much it was up to 30 days ago, and when the limit is reached if it goes on like that; and what
 `keepFilesDays` and `keepEventsDays` would free. Nothing is deleted from there. The output of the agents and the
-worktrees are shown beside it. They do not count: the output of a turn has its own limit, 32 MB, and worktrees go when
-their task is over. The shares of spaces and tasks in the database are estimates, by the length of their texts.
+worktrees are shown beside it, for each machine with agents; one that is not connected at this moment says nothing, and
+is missing in the numbers of spaces and tasks as well. They do not count: the output of a turn has its own limit, 32 MB,
+and worktrees go when their task is over. The shares of spaces and tasks in the database are estimates, by the length of
+their texts.
 
 What is deleted makes the file of the database no smaller, but the room in it is used again, so it does not count. Equal
 attachments are stored once, and go with the last task that has them.

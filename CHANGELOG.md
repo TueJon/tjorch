@@ -54,7 +54,8 @@ What is there:
 - Copies of the database, compressed, one a day and four weekly ones; a health address, a planned stop, and limits for
   how long files are kept, on each machine its own.
 - A limit for everything the server stores (`maxStorageGb`), a warning on every way there is long before it or the disk
-  is full, and `tjorch storage` and a page that say what takes the room and what would make some.
+  is full, and `tjorch storage` and a page that say what takes the room, also on the machines with the agents, and what would
+  make some.
 - Attachments go to the disk as they arrive and are stored once if they are equal, so the server needs little memory
   however large they are. An example for Docker Compose with a hard limit of 1 GB; a warning before it is reached, and a
   word about it when the server was ended by it.

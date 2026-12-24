@@ -154,6 +154,10 @@ export const QUESTIONS: { [Name in keyof Questions]: { body: Schema<Questions[Na
     answer: having({ entries: list(passedOn<Entry>()), at: whole, over: flag }),
   },
   screen: { body: having({ run }), answer: size },
+  storage: {
+    body: nothing,
+    answer: having({ output: having({ bytes: whole, largest: list(both(whole, whole)) }), worktrees: nullable(having({ bytes: whole, largest: list(both(words, whole)) })) }),
+  },
 };
 
 const start = { type: oneOf("start"), run };
