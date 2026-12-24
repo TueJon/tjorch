@@ -1,3 +1,4 @@
+import { isAbsolute, relative } from "node:path";
 import { inWords, type AccountReading, type Failure, type RunOutcome, type Stop } from "@tjorch/core";
 import type { AgentConfig, OutputParser } from "./adapters/types.js";
 import type { Recorder } from "./output.js";
@@ -121,7 +122,7 @@ export function runTurn(launch: Launch, ctx: RunContext): Running {
         const entries = parser.line(line, stream);
         for (const entry of entries) {
           if (entry.type === "error") (errorsSince++, (lastError = entry.text));
-          recorder.write(entry);
+          recorder.write(entry.type === "patch" ? { ...entry, files: entry.files.map((f) => ({ ...f, path: inside(launch.cwd, f.path) })) } : entry);
         }
         // What it got over is not what it fails of later.
         if (sign && !entries.some((e) => e.type === "error")) lastError = "";
@@ -207,3 +208,9 @@ function because(what: string, said: string): { why: string; raw?: string } {
   return { why: words ? `${what}: ${words}` : what, raw: rawOf(said) };
 }
 const rawOf = (said: string): string | undefined => (said.trim() && said.trim() !== inWords(said) ? said.trim().slice(0, 4000) : undefined);
+
+/** A path as it reads from the directory the agent works in; one outside of it as it is. */
+function inside(cwd: string, path: string): string {
+  const from = isAbsolute(path) ? relative(cwd, path) : "";
+  return !from || from.startsWith("..") || isAbsolute(from) ? path : from;
+}

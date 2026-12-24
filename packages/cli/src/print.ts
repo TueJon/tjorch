@@ -29,9 +29,13 @@ export function entryText(e: Entry): string {
     case "error":
       return `error: ${e.text}`;
     case "tool":
-      return e.output === undefined ? `$ ${e.name} ${typeof e.input === "string" ? e.input : JSON.stringify(e.input ?? "")}` : `  ${e.ok === false ? "failed: " : ""}${e.output}`;
+      // The call and its result come together or one after the other.
+      return [
+        (e.input !== undefined || e.output === undefined) && `$ ${e.name} ${typeof e.input === "string" ? e.input : JSON.stringify(e.input ?? "")}`,
+        e.output !== undefined && `  ${e.ok === false ? "failed: " : ""}${e.output}`,
+      ].filter((l) => l !== false).join("\n");
     case "patch":
-      return e.files.map((f) => `~ ${f.change} ${f.path}`).join("\n");
+      return e.files.map((f) => `~ ${f.change} ${f.path}${f.diff ? `\n${f.diff}` : ""}`).join("\n");
     case "usage":
       return `tokens: ${e.usage.inputTokens} in (${e.usage.cachedTokens} cached), ${e.usage.outputTokens} out`;
   }

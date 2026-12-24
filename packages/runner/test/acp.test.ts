@@ -75,7 +75,7 @@ describe("an agent that speaks the Agent Client Protocol", () => {
     expect(entries).toEqual([
       { type: "text", text: "I will look." },
       { type: "tool", name: "ls", input: { command: "ls" }, output: "a.txt", ok: true },
-      { type: "patch", files: [{ path: "/w/a.txt", change: "edit" }] },
+      { type: "patch", files: [{ path: "/w/a.txt", change: "edit", diff: "-a\n+b" }] },
       { type: "text", text: "Done." },
     ]);
     // Whether the tokens in its answer are those of the turn nobody can tell; the size of the context is clear.

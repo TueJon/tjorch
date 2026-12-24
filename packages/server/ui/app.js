@@ -337,8 +337,12 @@ function evidenceBlock({ reasoning, checks, comparison, files }) {
 function entryText(e) {
   if (e.type === "text") return e.text;
   if (e.type === "error") return `error: ${e.text}`;
-  if (e.type === "tool") return e.output === undefined ? `$ ${e.name} ${typeof e.input === "string" ? e.input : JSON.stringify(e.input ?? "")}` : `  ${e.ok === false ? "failed: " : ""}${e.output}`;
-  if (e.type === "patch") return e.files.map((f) => `~ ${f.change} ${f.path}`).join("\n");
+  if (e.type === "tool") {
+    // The call and its result come together or one after the other.
+    const call = (e.input !== undefined || e.output === undefined) && `$ ${e.name} ${typeof e.input === "string" ? e.input : JSON.stringify(e.input ?? "")}`;
+    return [call, e.output !== undefined && `  ${e.ok === false ? "failed: " : ""}${e.output}`].filter((l) => l !== false).join("\n");
+  }
+  if (e.type === "patch") return e.files.map((f) => `~ ${f.change} ${f.path}${f.diff ? `\n${f.diff}` : ""}`).join("\n");
   return `tokens: ${e.usage.inputTokens} in (${e.usage.cachedTokens} cached), ${e.usage.outputTokens} out`;
 }
 

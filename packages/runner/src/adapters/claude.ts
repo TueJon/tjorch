@@ -1,5 +1,5 @@
 import type { Failure, Quota, Usage } from "@tjorch/core";
-import { fromSeconds, jsonLine, modelArgs, plain, REFUSED, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
+import { diffOf, fromSeconds, jsonLine, modelArgs, plain, REFUSED, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
 
 const EDITING = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
@@ -31,7 +31,8 @@ class ClaudeParser implements OutputParser {
   nativeId: string | null = null;
   quotas: Quota[] = [];
   failure: Failure | undefined;
-  private tools = new Map<string, string>();
+  /** The calls whose result has not come yet. */
+  private calls = new Map<string, { name: string; input: any }>();
   /** What the results have said. */
   private totals: Tokens[] = [];
   /** Usage per request since the last result. One request can arrive in several messages, each repeating its usage. */
@@ -103,13 +104,27 @@ class ClaudeParser implements OutputParser {
     for (const part of content as Array<Record<string, any> | null>) {
       if (part?.type === "text" && part.text?.trim()) entries.push({ type: "text", text: part.text });
       else if (part?.type === "tool_use") {
-        this.tools.set(part.id, part.name);
-        if (EDITING.has(part.name)) entries.push({ type: "patch", files: [{ path: String(part.input?.file_path ?? part.input?.notebook_path ?? ""), change: part.name === "Write" ? "write" : "edit" }] });
-        else entries.push({ type: "tool", name: part.name, input: part.input });
+        this.calls.set(part.id, { name: part.name, input: part.input });
+        // A file is changed once the result says so.
+        if (!EDITING.has(part.name)) entries.push({ type: "tool", name: part.name, call: part.id, input: part.input });
       } else if (part?.type === "tool_result") {
-        entries.push({ type: "tool", name: this.tools.get(part.tool_use_id) ?? "tool", output: toolText(part.content), ok: part.is_error !== true });
+        const { tool_use_id: call } = part;
+        const { name = "tool", input } = this.calls.get(call) ?? {};
+        const ok = part.is_error !== true;
+        this.calls.delete(call);
+        if (!EDITING.has(name)) entries.push({ type: "tool", name, call, output: toolText(part.content), ok });
+        else if (ok) entries.push({ type: "patch", files: [edited(name, input)] });
+        else entries.push({ type: "tool", name, call, input: { file_path: pathOf(input) }, output: toolText(part.content), ok });
       }
     }
     return entries;
   }
+}
+
+const pathOf = (input: any) => String(input?.file_path ?? input?.notebook_path ?? "");
+/** What a call that succeeded has changed. It tells of the places it changed, not of the whole file. */
+function edited(name: string, input: any): { path: string; change: string; diff?: string } {
+  const parts: any[] = input?.edits ?? [input];
+  const diff = parts.map((e) => diffOf(e?.old_string, e?.new_string ?? e?.content ?? e?.new_source)).filter(Boolean).join("\n");
+  return { path: pathOf(input), change: name === "Write" ? "write" : "edit", ...(diff ? { diff } : {}) };
 }

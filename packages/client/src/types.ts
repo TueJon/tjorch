@@ -821,8 +821,10 @@ export interface TaskEvent {
 /** One entry of a turn's output, parsed from what the agent CLI printed. */
 export type Entry = { seq: number; at: string } & (
   | { type: "text"; text: string; stream?: "stderr" }
-  | { type: "tool"; name: string; input?: unknown; output?: string; ok?: boolean }
-  | { type: "patch"; files: Array<{ path: string; change: string }> }
+  /** Some agents tell of a call when it begins and of its result in a later entry; both then carry the same `call`. */
+  | { type: "tool"; name: string; call?: string; input?: unknown; output?: string; ok?: boolean }
+  /** `path` is relative to the directory the agent works in, if it is inside it. `diff` are the changed lines as git writes them, without line numbers, where the agent tells of them. */
+  | { type: "patch"; files: Array<{ path: string; change: string; diff?: string }> }
   | { type: "error"; text: string }
   | { type: "usage"; usage: Usage }
 );

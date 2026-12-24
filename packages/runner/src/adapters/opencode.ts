@@ -1,5 +1,5 @@
 import type { Failure, Usage } from "@tjorch/core";
-import { jsonLine, modelArgs, plain, REFUSED, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
+import { diffOf, jsonLine, modelArgs, plain, REFUSED, toolText, type AgentAdapter, type EntryBody, type OutputParser } from "./types.js";
 
 /** `--standalone`: OpenCode otherwise hands the work to a background service, which outlives the turn and whose shell knows nothing of it. */
 const ALONE = "--standalone";
@@ -73,6 +73,9 @@ function tool(part: Record<string, any>): EntryBody[] {
   const { status, input, output, error, metadata } = part.state ?? {};
   // A command that ran and failed is "completed"; its exit code is in the metadata.
   const ok = status === "completed" && !(metadata?.metadata?.exit ?? metadata?.exit);
-  if (ok && EDITING.has(part.tool)) return [{ type: "patch", files: [{ path: String(input?.path ?? input?.filePath ?? ""), change: part.tool === "write" ? "write" : "edit" }] }];
+  if (ok && EDITING.has(part.tool)) {
+    const diff = diffOf(input?.oldString, input?.newString ?? input?.content);
+    return [{ type: "patch", files: [{ path: String(input?.path ?? input?.filePath ?? ""), change: part.tool === "write" ? "write" : "edit", ...(diff ? { diff } : {}) }] }];
+  }
   return [{ type: "tool", name: String(part.tool ?? "tool"), input, output: toolText(output ?? error ?? ""), ok }];
 }

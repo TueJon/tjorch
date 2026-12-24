@@ -24,16 +24,21 @@ describe("claude adapter", () => {
     expect(parser.nativeId).toBeNull();
     const entries = feed(parser, [
       { type: "system", subtype: "init", session_id: "s-1" },
-      { type: "assistant", message: { content: [{ type: "text", text: "I will edit." }, { type: "tool_use", id: "a", name: "Edit", input: { file_path: "/w/a.ts" } }, { type: "tool_use", id: "b", name: "Bash", input: { command: "false" } }], usage: { input_tokens: 5, cache_read_input_tokens: 100, output_tokens: 7 } } },
+      { type: "assistant", message: { content: [{ type: "text", text: "I will edit." }, { type: "tool_use", id: "a", name: "Edit", input: { file_path: "/w/a.ts", old_string: "same\nold\nend", new_string: "same\nnew\nmore\nend" } }, { type: "tool_use", id: "b", name: "Bash", input: { command: "false" } }], usage: { input_tokens: 5, cache_read_input_tokens: 100, output_tokens: 7 } } },
       { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b", is_error: true, content: [{ type: "text", text: "exit 1" }] }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", content: "The file /w/a.ts has been updated." }] } },
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "c", name: "Write", input: { file_path: "/w/b.ts", content: "one\ntwo\n" } }, { type: "tool_use", id: "d", name: "Edit", input: { file_path: "/w/c.ts", old_string: "x", new_string: "y" } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "c", content: "File created successfully" }, { type: "tool_result", tool_use_id: "d", is_error: true, content: "String to replace not found in file." }] } },
       { type: "result", is_error: true, result: "API Error: overloaded", usage: { input_tokens: 9, cache_creation_input_tokens: 1, cache_read_input_tokens: 190, output_tokens: 12 } },
     ]);
     expect(parser.nativeId).toBe("s-1");
     expect(entries).toEqual([
       { type: "text", text: "I will edit." },
-      { type: "patch", files: [{ path: "/w/a.ts", change: "edit" }] },
-      { type: "tool", name: "Bash", input: { command: "false" } },
-      { type: "tool", name: "Bash", output: "exit 1", ok: false },
+      { type: "tool", name: "Bash", call: "b", input: { command: "false" } },
+      { type: "tool", name: "Bash", call: "b", output: "exit 1", ok: false },
+      { type: "patch", files: [{ path: "/w/a.ts", change: "edit", diff: " same\n-old\n+new\n+more\n end" }] },
+      { type: "patch", files: [{ path: "/w/b.ts", change: "write", diff: "+one\n+two" }] },
+      { type: "tool", name: "Edit", call: "d", input: { file_path: "/w/c.ts" }, output: "String to replace not found in file.", ok: false },
       { type: "error", text: "API Error: overloaded" },
       { type: "usage", usage: { inputTokens: 200, cachedTokens: 190, outputTokens: 12, contextTokens: 112 } },
     ]);
@@ -245,7 +250,7 @@ describe("opencode adapter", () => {
     expect(parser.nativeId).toBe("ses_d5c4");
     expect(entries.filter((e) => e.type !== "usage")).toEqual([
       { type: "error", text: "trying again: Can't reach opencode.ai." },
-      { type: "patch", files: [{ path: "note.txt", change: "write" }] },
+      { type: "patch", files: [{ path: "note.txt", change: "write", diff: "+hello" }] },
       { type: "tool", name: "shell", input: { command: "cat missing.txt" }, output: "cat: missing.txt: No such file or directory\n", ok: false },
       { type: "text", text: "done" },
     ]);

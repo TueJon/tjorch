@@ -131,6 +131,27 @@ const clip = (text: string, max = 8000) => (text.length > max ? `${text.slice(0,
 /** Output that is not part of the protocol (warnings, stderr) is kept as plain text. */
 export const plain = (text: string, stream: "stdout" | "stderr"): EntryBody[] => (text.trim() ? [{ type: "text", text: clip(text), ...(stream === "stderr" ? { stream } : {}) }] : []);
 
+/**
+ * What was taken out of a text and what was put in, as lines with `-` and `+`. What is the same at both ends stands around
+ * it, three lines at most. Undefined if the agent did not say what is there now.
+ */
+export function diffOf(before: unknown, after: unknown): string | undefined {
+  if (typeof after !== "string") return undefined;
+  const old = typeof before === "string" && before ? before.replace(/\n$/, "").split("\n") : [];
+  const now = after ? after.replace(/\n$/, "").split("\n") : [];
+  let start = 0;
+  let end = 0;
+  while (start < Math.min(old.length, now.length) && old[start] === now[start]) start++;
+  while (end < Math.min(old.length, now.length) - start && old.at(-1 - end) === now.at(-1 - end)) end++;
+  const lines = [
+    ...now.slice(Math.max(0, start - 3), start).map((l) => ` ${l}`),
+    ...old.slice(start, old.length - end).map((l) => `-${l}`),
+    ...now.slice(start, now.length - end).map((l) => `+${l}`),
+    ...now.slice(now.length - end).slice(0, 3).map((l) => ` ${l}`),
+  ];
+  return clip(lines.join("\n"));
+}
+
 /** Tool output as text, shortened: the full output lives in the agent's own transcript. */
 export function toolText(content: unknown): string {
   if (typeof content === "string") return clip(content);

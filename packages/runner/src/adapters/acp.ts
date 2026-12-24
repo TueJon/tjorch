@@ -1,5 +1,5 @@
 import type { Failure } from "@tjorch/core";
-import { jsonLine, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser, type ParsedTurn } from "./types.js";
+import { diffOf, jsonLine, plain, toolText, type AgentAdapter, type EntryBody, type OutputParser, type ParsedTurn } from "./types.js";
 
 /**
  * Any agent that speaks the Agent Client Protocol, version 1 (agentclientprotocol.com): JSON-RPC, one
@@ -167,7 +167,7 @@ class Conversation implements OutputParser {
 function tool(call: Json): EntryBody {
   const content = (call.content ?? []) as Json[];
   const ok = call.status === "completed";
-  const changed = content.flatMap((c) => (c.type === "diff" ? [{ path: String(c.path), change: c.oldText == null ? "write" : "edit" }] : []));
+  const changed = content.flatMap((c) => (c.type === "diff" ? [{ path: String(c.path), change: c.oldText == null ? "write" : "edit", diff: diffOf(c.oldText, c.newText) }] : []));
   if (ok && changed.length) return { type: "patch", files: changed };
   const text = content.flatMap((c) => (c.type === "content" && c.content?.type === "text" ? [String(c.content.text)] : [])).join("\n");
   return { type: "tool", name: String(call.name ?? call.title ?? "tool"), input: call.rawInput, output: toolText(text || (call.rawOutput ?? "")), ok };

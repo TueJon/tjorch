@@ -328,6 +328,23 @@ describe("runTurn with an adapter", () => {
     expect(engine.currentSession(task.id)!.contextTokens).toBe(5020);
   });
 
+  it("names a changed file from the directory the agent works in, one elsewhere in full", async () => {
+    const { start, result, dir } = setup();
+    const write = (id: string, file_path: string) => ({ type: "tool_use", id, name: "Write", input: { file_path, content: "x\n" } });
+    const { claim, running } = start(
+      withScript(
+        fakeClaude([
+          { type: "system", subtype: "init", session_id: "sess-1" },
+          { type: "assistant", message: { content: [write("a", join(dir, "src/a.ts")), write("b", `${dir}-other/b.ts`), write("c", "c.ts")] } },
+          { type: "user", message: { content: ["a", "b", "c"].map((id) => ({ type: "tool_result", tool_use_id: id, content: "ok" })) } },
+        ]),
+      ),
+    );
+    await running.done;
+    const files = result(claim.turn.id).entries.flatMap((e) => (e.type === "patch" ? e.files.map((f) => f.path) : []));
+    expect(files).toEqual(["src/a.ts", `${dir}-other/b.ts`, "c.ts"]);
+  });
+
   it("does not write the tokens of every message of a talkative agent, but the last ones in any case", async () => {
     const { start, engine, result } = setup();
     let written = 0;
