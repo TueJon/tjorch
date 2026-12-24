@@ -11,7 +11,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { vi } from "vitest";
 import { beginAt, dockedAt, directoryDocks, agentThere } from "../../core/test/docks.js";
 import { Accounts, Automations, Checks, commitCheck, CommandError, Dispatcher, Engine, Inquiries, isDue, openDb, parseCron, person, Runners, service, Terminals, untilStored, userOf, type AccountReading, type Actor, type Answer, type Checkout, type End, type EndTurn, type EngineOptions, type RunRecord, type ProbeOrder, type Screen as Seen, type Stop, type TaskEvent, type TerminalOrder, type TreeRecord, type TurnOrder } from "@tjorch/core";
-import { lookAt, Runner, RunnerRecords, type Launcher, type Outcome, type Progress, type Running, type Screen, type Tell } from "../src/index.js";
+import { lookAt, Runner, RunnerRecords, type Launcher, type Outcome, type Running, type Screen, type Tell } from "../src/index.js";
 import type { Caller, Desk } from "../src/desk.js";
 import type { Tree } from "../src/records.js";
 import { callsOf } from "./helpers.js";
@@ -381,7 +381,6 @@ export class World {
     this.note("the server starts");
     this.monthPassed = false;
     let begun = false; // a server that cannot even begin does not start
-    const docks = directoryDocks();
     const engine = (this.engine = new MortalEngine(this.db, { operator: "ann", holdSeconds: 8, waitHours: 12, personWaitHours: 72, log: (m) => engine.dead || m.includes(NO_WRITES) || this.breaks(m) }, () => begun && (here.full || this.fails())));
     here.db = this.db;
     here.id = engine.firstRunner();

@@ -1,5 +1,5 @@
 // Lists, search, references, attachments and evidence: what an app shows.
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -118,7 +118,7 @@ describe("lists", () => {
   });
 
   it("exist for automations with their last run, turns, messages and waits", async () => {
-    const { api, engine, automations, home, create, turn, done } = await start();
+    const { api, engine, automations, create, turn, done } = await start();
     const a = automations.create({ schedule: "0 0 1 1 *", goal: "look", agent: "a", writes: [] }, jo);
     await automations.run(a.id, jo);
     expect((await api.automations()).items).toMatchObject([{ id: a.id, lastRun: { outcome: "task" }, recent: ["task"], questionsThisMonth: 0 }]);
@@ -157,7 +157,7 @@ describe("commands", () => {
 
 describe("search", () => {
   it("finds tasks, questions and automations by beginnings of words, accents aside, the title before the text", async () => {
-    const { api, engine, automations, home, create, turn, done } = await start();
+    const { api, automations, create, turn, done } = await start();
     const invoice = create("Rechnungslauf auf Version 2 umstellen\nDie Größe der Datei prüfen");
     const mention = create("Something else\nmentions the Rechnungslauf only in passing");
     done(create("Old task").id, "the rechnungslauf was moved");

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AccountChoice, ChooseAccount } from "@tjorch/plugin-api";
 import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
 import { Accounts, Dispatcher, Engine, openDb, type AccountConfig } from "@tjorch/core";
-import { Checkouts, type AgentConfig, type Login } from "../src/index.js";
+import type { AgentConfig, Login } from "../src/index.js";
 import { ci, jo, kim, setup as engineSetup, usage } from "../../core/test/helpers.js";
 import { dispatcherOf } from "./helpers.js";
 

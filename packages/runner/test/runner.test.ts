@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createTask, spaceAt } from "../../core/test/docks.js";
-import { Engine, openDb, renderBrief, type Entry } from "@tjorch/core";
+import { Engine, openDb, renderBrief } from "@tjorch/core";
 import { Outputs, adapterOf, agentEnvironment, endMarked, type AgentConfig, type Progress, type RunContext, type Running } from "../src/index.js";
 import { markersOf } from "../src/process.js";
 import { jo } from "../../core/test/helpers.js";

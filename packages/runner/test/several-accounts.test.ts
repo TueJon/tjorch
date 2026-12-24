@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
-import { Accounts, Dispatcher, Engine, Inquiries, openDb, type AccountConfig } from "@tjorch/core";
-import { Checkouts, type AgentConfig, type Login } from "../src/index.js";
+import { Accounts, Engine, Inquiries, openDb, type AccountConfig } from "@tjorch/core";
+import type { AgentConfig, Login } from "../src/index.js";
 import { endWith, jo, setup as engineSetup } from "../../core/test/helpers.js";
 import { dispatcherOf } from "./helpers.js";
 

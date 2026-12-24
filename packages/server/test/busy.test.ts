@@ -79,7 +79,7 @@ describe("while another program writes to the database", () => {
   });
 
   it("the probe of an automation has not looked in vain", async () => {
-    const { api, engine, lock, unlock, dataDir } = await start();
+    const { api, lock, unlock, dataDir } = await start();
     writeFileSync(join(dataDir, "look.sh"), `#!/bin/sh\necho x >> '${dataDir}/looked'\nsleep 0.3\necho '{"key":"red","title":"The build is red"}'\n`, { mode: 0o755 });
     const { automation } = await api.createAutomation({ goal: "g", writes: [], probe: [join(dataDir, "look.sh")] });
     const run = api.runAutomation(automation.id);

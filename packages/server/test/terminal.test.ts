@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CommandError, person, type Runners, type Screen, type ScreenSize, type Terminals, type Watcher } from "@tjorch/core";
+import { CommandError, type Runners, type Screen, type ScreenSize, type Terminals, type Watcher } from "@tjorch/core";
 import { TjorchClient, type TerminalClientMessage, type TerminalServerMessage } from "@tjorch/client";
 import { readEntries } from "../../runner/test/helpers.js";
 import { EventEmitter } from "node:events";
@@ -11,7 +11,6 @@ import WS from "ws";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, TerminalClients, type Running } from "../src/index.js";
 
-const jo = person("jo");
 let server: Running | undefined;
 let sockets: WebSocket[] = [];
 afterEach(async () => {

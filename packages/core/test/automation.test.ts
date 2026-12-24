@@ -269,7 +269,7 @@ describe("findings of a probe", () => {
   });
 
   it("get one task per new key, with what the probe said; a known key starts nothing while its task is at work", async () => {
-    const { automations, report, hours, finding, a, dir } = probing();
+    const { automations, report, hours, finding, a } = probing();
     report("site-a", "site-b");
     const [one, two] = await hours(1);
     expect(one).toMatchObject({ title: "site-a failed", automationId: a.id });

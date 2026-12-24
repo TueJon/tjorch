@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTask, move, directoryDocks, spaceAt } from "../../core/test/docks.js";
-import { Accounts, CommandError, Dispatcher, Engine, MARKER, openDb, renderBrief, type Checkout, type DispatcherOptions, type Task, type Docks } from "@tjorch/core";
+import { Accounts, CommandError, Dispatcher, Engine, MARKER, openDb, renderBrief, type Checkout, type Task, type Docks } from "@tjorch/core";
 import { Checkouts, endMarked, RunnerRecords, type AgentConfig } from "../src/index.js";
 import type { Ended } from "../src/process.js";
 import { endWith, jo } from "../../core/test/helpers.js";

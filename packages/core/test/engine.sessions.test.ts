@@ -25,7 +25,7 @@ describe("sessions", () => {
   });
 
   it("starts fresh by default and resumes when the last turn is recent and the context small", () => {
-    const { engine, create, again, claim } = setup();
+    const { create, again, claim } = setup();
     const task = create();
     const first = again(task.id, { exit: "ok", usage: usage(20_000) });
     expect(first.turn.mode).toBe("fresh");
@@ -35,7 +35,7 @@ describe("sessions", () => {
   });
 
   it("starts fresh after 30 minutes", () => {
-    const { engine, create, again, claim, clock } = setup();
+    const { create, again, claim, clock } = setup();
     const task = create();
     const first = again(task.id, { exit: "ok", usage: usage(20_000) });
     clock.advance(31 * 60_000);

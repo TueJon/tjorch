@@ -75,7 +75,7 @@ describe("API v1", () => {
   });
 
   it("refuses every write without a request key", async () => {
-    const { raw, directory } = await start();
+    const { raw } = await start();
     const res = await raw("POST", "/tasks", { body: { goal: "g", agent: "slow" } });
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ code: "invalid_input", error: "every write needs an Idempotency-Key header" });
@@ -83,7 +83,7 @@ describe("API v1", () => {
   });
 
   it("applies a repeated request once and answers it the same way; the same key for another request is a conflict", async () => {
-    const { api, server, directory, go } = await start();
+    const { api, server, go } = await start();
     const first = await api.createTask({ goal: "only once", agent: "slow" }, { requestKey: "create-1" });
     go();
     await until(() => server.engine.getTask(first.task.id).state !== "running" && server.engine.listTurns(first.task.id).length > 0, "some progress");
@@ -105,7 +105,7 @@ describe("API v1", () => {
   });
 
   it("names the configured agents and the docks when a task asks for one that does not exist", async () => {
-    const { api, directory } = await start();
+    const { api } = await start();
     await expect(api.createTask({ goal: "g", agent: "nope" })).rejects.toThrow('no agent named "nope"; configured: slow');
     expect((await api.tasks()).items).toEqual([]); // a refused one leaves nothing behind
     await expect(api.createTask({ goal: "g", agent: "slow", docks: ["x"] })).rejects.toThrow('tasks in the space "jo" cannot reach the dock "x"');
