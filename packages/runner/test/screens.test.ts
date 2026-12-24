@@ -15,14 +15,18 @@ const seen = (id: number) => sent.filter((chunk) => chunk.id === id).map(({ data
 function program(run: string) {
   let listener = (_: string) => {};
   let size = { cols: 80, rows: 24 };
-  const state = { print: (data: string) => listener(data), typed: "", paused: false };
+  const state = { print: (data: string) => listener(data), typed: "", paused: false, held: "" };
   const screen: Screen = {
     size: () => size,
     onData: (told) => void (listener = told),
     write: (data) => void (state.typed += data),
     resize: (to) => void (size = to),
     pause: () => void (state.paused = true),
-    resume: () => void (state.paused = false),
+    resume: () => {
+      const { held } = state;
+      Object.assign(state, { paused: false, held: "" });
+      if (held) listener(held);
+    },
   };
   screens.expect(run);
   return Object.assign(state, { open: () => screens.opened(run, screen) });
@@ -103,8 +107,9 @@ describe("a screen", () => {
     void screens.show(1, "r");
     it.print("x".repeat(3 * SCREEN));
     expect(seen(1)).toHaveLength(SCREEN);
+    it.held = "the last words";
     screens.flush("r");
-    expect(seen(1)).toHaveLength(3 * SCREEN);
+    expect(seen(1)).toBe(`${"x".repeat(3 * SCREEN)}the last words`);
   });
 
   it("takes keys and sizes, and is not moved by a word for a screen that is gone", async () => {

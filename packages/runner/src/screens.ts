@@ -84,10 +84,12 @@ export class Screens {
     this.pass(shown);
   }
 
-  /** Sends all that a program has printed, whether it is taken or not: its end is said next. */
+  /** Sends all that a program has printed, with what it still held back while it waited, whether it is taken or not: its end is said next. */
   flush(run: string): void {
     const shown = this.shown.get(run);
-    if (shown) this.pass(shown, Infinity);
+    if (!shown?.view) return;
+    shown.view.untaken = -Infinity;
+    this.pass(shown);
   }
 
   ended(run: string, why = "the terminal has ended"): void {
@@ -108,10 +110,10 @@ export class Screens {
     view.opened(screen.size());
   }
 
-  private pass(shown: Shown, most = SCREEN): void {
+  private pass(shown: Shown): void {
     const { view, screen } = shown;
     if (!view || !screen) return;
-    while (view.waiting && view.untaken < most) {
+    while (view.waiting && view.untaken < SCREEN) {
       const data = view.waiting.slice(0, PIECE);
       view.waiting = view.waiting.slice(PIECE);
       view.untaken += data.length;
