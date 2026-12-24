@@ -77,10 +77,10 @@ cannot be repeated.
 **When a task is over** the server says `release`, and the runner writes that down with each worktree of the task before it
 removes any. From then on it needs nobody: it looks when the last agent of the task has ended, once an hour, and at its
 start, and removes what nothing keeps. It alone knows whether an agent may still be there, also one whose turn was given up
-long ago. A `release` that was lost is said again after the next connect, for every worktree the server knows without that
-mark. It also says it of a worktree whose task it does not know, as after a restored copy. Making and removing the worktrees
-of one task never happen at the same time, and an order comes after its answer in the same connection, so none is removed
-under an agent that begins.
+long ago. A `release` may be lost, so the runner names in `hello` the tasks it has worktrees of and does not know to be over,
+and the server says it again for each that is, or that it does not know, as after a restored copy. Making and removing the
+worktrees of one task never happen at the same time, and an order comes after its answer in the same connection, so none is
+removed under an agent that begins.
 
 ## 2. The protocol
 
@@ -99,8 +99,9 @@ type Challenge = { type: "challenge"; protocol: number; build: string; nonce: st
 type Hello = { type: "hello"; protocol: number; build: string; runner: string; signature: string;
                boot: string;   // new with every start of the process
                rev: number;    // the number of its latest record
-               boots: [boot: string, from: number][] };   // the starts that wrote one, each with its first number:
+               boots: [boot: string, from: number][];     // the starts that wrote one, each with its first number:
                                                    // all since the last ack, and 200 before
+               tasks: TaskRef[] };                 // those it has worktrees of and does not know to be over
 type Welcome = { type: "welcome"; have: number;   // up to here the server has everything
                open: string[];                    // runs that are open in its database
                stop: Stop[]; texts: TextLimits };

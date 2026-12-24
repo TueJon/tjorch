@@ -447,6 +447,27 @@ describe("a worktree", () => {
     world.checkRunners();
   });
 
+  it("of a task that the server does not know goes, also when the runner could not be told that", async () => {
+    world.save();
+    const { agent } = await inOne();
+    agent.exit({ exit: "ok" });
+    world.crash();
+    world.bringBack();
+    await world.start();
+    const { runners } = world;
+    const accept = runners.accept.bind(runners);
+    let lost = 0;
+    runners.accept = (end) => {
+      there.life!.wire!.fate = ({ type }) => (type === "release" && lost++ < 3 ? "breaks before" : "arrives");
+      accept(end);
+    };
+    await world.pass(AGAIN);
+    expect(there.trees.size).toBe(1);
+    await world.pass(3 * AGAIN);
+    expect([lost, there.trees.size]).toEqual([4, 0]);
+    world.checkRunners();
+  });
+
   it("is known to be needed as soon as the runner is there, before the task can start", async () => {
     world.kill(there);
     await world.pass(MINUTE);

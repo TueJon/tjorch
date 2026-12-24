@@ -84,7 +84,12 @@ export class Runners {
     return new Map(directories.length > 0 ? await this.ask(runner, "look", directories) : []);
   }
 
-  /** The worktrees of a finished task are to go. If this is lost, it is said again: the runner has not confirmed it. */
+  /** A task that is not known here is over as well: this server was brought back from a copy that is older than the task. */
+  private isOpen(task: TaskRef): boolean {
+    return this.engine.one("select id from tasks where id = ? and key = ? and finished_at is null", task.id, task.key) !== undefined;
+  }
+
+  /** The worktrees of a finished task are to go. If this is lost, it is said again: the runner names the task when it connects. */
   private release(runner: string, task: TaskRef): void {
     this.links.get(runner)?.end.send({ type: "release", task });
   }
@@ -176,7 +181,7 @@ export class Runners {
     if (message.type === "current") {
       // What it was to be told while there was no connection.
       this.stopOverspent(link);
-      for (const task of this.engine.worktrees.untold(link.hello.runner)) this.release(link.hello.runner, task);
+      for (const task of link.hello.tasks) if (!this.isOpen(task)) this.release(link.hello.runner, task);
       link.synced = true;
     } else this.take(link, message);
     if (!was && isReady(link)) for (const listener of this.listeners) listener();
@@ -227,11 +232,9 @@ export class Runners {
       return () => this.stopOverspent(link, record.account);
     }
     if (record.kind === "tree") {
-      const task = engine.one("select id, finished_at from tasks where id = ? and key = ?", record.task.id, record.task.key);
-      if (task) engine.worktrees.note(runner, record.task.id, record);
-      // It was made while the task was being closed, or this server was brought back from a copy that does not know the task.
-      const orphan = !record.over && (!task || task.finished_at !== null);
-      return () => void (orphan && this.release(runner, record.task));
+      if (engine.one("select id from tasks where id = ? and key = ?", record.task.id, record.task.key)) engine.worktrees.note(runner, record.task.id, record);
+      // It was made while the task was being closed.
+      return () => void (!record.over && !this.isOpen(record.task) && this.release(runner, record.task));
     }
     const turn = engine.one("select id, boot, ended_at from turns where run = ? and runner_id = ?", record.run, runner);
     if (!turn || turn.ended_at !== null) return this.stray(link, record, turn ? (turn.id as number) : null);

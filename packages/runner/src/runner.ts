@@ -226,7 +226,7 @@ export class Runner {
           resolve(link.welcomed);
         },
       });
-      end.send({ type: "hello", runner: this.options.id, boot: this.boot, rev: this.records.rev, boots: this.records.boots() });
+      end.send({ type: "hello", runner: this.options.id, boot: this.boot, rev: this.records.rev, boots: this.records.boots(), tasks: this.records.tasksWithTrees() });
     });
   }
 

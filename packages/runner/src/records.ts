@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { RunnerRecord, TreeRecord } from "@tjorch/core";
+import type { RunnerRecord, TaskRef, TreeRecord } from "@tjorch/core";
 
 type Kind = RunnerRecord["kind"];
 
@@ -82,6 +82,11 @@ export class RunnerRecords {
   treesOver(key?: string): Tree[] {
     const over = "body ->> 'over' = 1";
     return key === undefined ? this.treesWhere(over) : this.treesWhere(`name > ? and name < ? and ${over}`, `${key}/`, `${key}0`);
+  }
+
+  /** The tasks that have worktrees and are not known to be over. */
+  tasksWithTrees(): TaskRef[] {
+    return this.db.prepare("select distinct body ->> '$.task.id' id, body ->> '$.task.key' key from runner_records where kind = 'tree' and body ->> 'over' = 0 order by name").all().map((row) => ({ id: Number(row.id), key: String(row.key) }));
   }
 
   private treesWhere(where: string, ...values: Array<string | number>): Tree[] {

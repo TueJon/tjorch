@@ -23,6 +23,8 @@ export interface Hello {
   rev: number;
   /** Which start of the runner wrote from which number on: a clone counts on under the same numbers. */
   boots: Array<[boot: string, from: number]>;
+  /** The tasks it keeps worktrees for, as far as it knows they are not over. */
+  tasks: TaskRef[];
 }
 
 export interface Welcome {

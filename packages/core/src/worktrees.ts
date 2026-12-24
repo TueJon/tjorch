@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { Engine } from "./engine.js";
-import type { TaskRef, TreeRecord } from "./protocol.js";
+import type { TreeRecord } from "./protocol.js";
 import type { Checkout, LeftWorktree, Task } from "./types.js";
 
 /** What the runners have said about the worktrees of the tasks. They make and remove them; here it is only known. */
@@ -45,11 +45,6 @@ export class Worktrees {
   /** The runners that have worktrees of a task. */
   runnersWith(taskId: number): string[] {
     return this.engine.all("select distinct runner_id from worktrees where task_id = ?", taskId).map((row) => row.runner_id as string);
-  }
-
-  /** The finished tasks of which a runner has not said yet that it knows they are. */
-  untold(runner: string): TaskRef[] {
-    return this.engine.all("select distinct t.id, t.key from worktrees w join tasks t on t.id = w.task_id where w.runner_id = ? and w.over = 0 and t.finished_at is not null", runner).map((row) => ({ id: row.id as number, key: row.key as string }));
   }
 }
 
