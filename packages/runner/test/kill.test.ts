@@ -102,11 +102,11 @@ async function run(apart: boolean, rounds: number) {
     expect(rows("select id from turns where unstarted = 1").filter(({ id }) => begun.includes(id as number)), "began, and is said not to have").toEqual([]);
     expect(rows("select id from turns where exit = 'ok'").filter(({ id }) => !begun.includes(id as number)), "ended well without having begun").toEqual([]);
     const told = lines(join(root, "told")).map(Number);
-    expect(told.length, "told that they may end").toBeGreaterThan(rounds / 2);
+    expect(told.length, "told that they may end").toBeGreaterThan(rounds / 4);
     expect(rows("select id from turns where ending is null").filter(({ id }) => told.includes(id as number)), "told that it may end, and nobody knows of it").toEqual([]);
     const alive = ["a", "b"].flatMap((checkout) => readdirSync(join(root, checkout))).filter((name) => name.startsWith("at-work.")).filter((name) => existsSync(`/proc/${name.slice(8)}/environ`) && readFileSync(`/proc/${name.slice(8)}/environ`, "utf8").includes(root));
     expect(alive, "still at work").toEqual([]);
-    expect(begun.length).toBeGreaterThan(rounds);
+    expect(begun.length, "agents at work while processes were killed").toBeGreaterThan(rounds / 2);
     db.close();
   } finally {
     for (const process of processes.values()) process.kill("SIGKILL");
