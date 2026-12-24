@@ -133,10 +133,11 @@ export class Runner {
 
   /** Ends what an earlier start has left behind, and connects. */
   async start(): Promise<void> {
-    const { places, log } = this.options;
+    const { log } = this.options;
     await insist("the start of the runner is not written down", () => this.records.begin(this.boot), log);
     await this.endLeftovers();
-    if (this.records.read<Machine>("machine", "")?.body.places !== places) await insist("what this machine has room for is not written down", () => this.sayMachine(), log);
+    // Each start says so anew: the server may only hear now that an earlier one has refused an order, and waits for this.
+    await insist("what this machine has room for is not written down", () => this.sayMachine(), log);
     void this.stayConnected();
   }
 

@@ -284,6 +284,23 @@ describe("a runner that was killed", () => {
     expect(working(task).order.resume).toBe(`s${agent.order.session}-${agent.order.run.slice(0, 4)}`);
   });
 
+  it("before the server has heard that it refused an order gets the next ones all the same", async () => {
+    world.kill(there);
+    there.hidden = true;
+    world.startRunner(there);
+    await world.pass(AGAIN);
+    const task = create();
+    there.life!.wire!.fate = () => "breaks after";
+    await tick();
+    world.kill(there);
+    there.hidden = false;
+    world.startRunner(there);
+    await world.pass(AGAIN);
+    await tick();
+    expect(turns(task)).toMatchObject([{ exit: "interrupted", unstarted: 1, diagnostic: expect.stringContaining("cannot be looked for") }, { exit: null }]);
+    expect(startedOf(task)).toBe(1);
+  });
+
   it("together with the server leaves nothing behind either", async () => {
     const one = await begin();
     const two = await begin({ space: undefined });

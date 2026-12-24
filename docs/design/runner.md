@@ -219,7 +219,8 @@ and nobody knows; then the turn goes to a person. That is rarely more than was n
 within the moment between order and record. On a single machine a kill in that moment is enough.
 
 **A start the runner refuses** has the outcome `refused`. For a passing reason (all places taken, disk, battery, a run still
-in the checkout) the task goes back to the queue, and nothing is tried on that runner before its next `Machine` record. For
+in the checkout) the task goes back to the queue, and nothing is tried on that runner before its next `Machine` record. It
+writes one as soon as the reason may have passed, and at each start: the refusal may reach the server only after a kill. For
 a lasting one (no such agent, directory not allowed) it goes to a person. A turn that was never begun does not count for a
 budget, and the next one does not take it for the turn before.
 
