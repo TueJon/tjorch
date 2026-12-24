@@ -1,0 +1,83 @@
+// What a turn prints is kept in a file on the machine of its runner, and read from there page by page.
+import { appendFileSync, chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { Entry } from "@tjorch/core";
+import { Outputs } from "../src/index.js";
+
+function setup(options?: ConstructorParameters<typeof Outputs>[1]) {
+  const directory = mkdtempSync(join(tmpdir(), "tjorch-output-"));
+  return { outputs: new Outputs(directory, options), directory, file: join(directory, "1.jsonl") };
+}
+const numbers = ({ entries }: { entries: Entry[] }) => entries.map((entry) => entry.seq);
+const texts = ({ entries }: { entries: Entry[] }) => entries.map((entry) => "text" in entry && entry.text);
+const never = new Promise(() => {});
+
+describe("the output of a turn", () => {
+  it("is read piece by piece, whole lines only, and goes on when the file grows", async () => {
+    const { outputs, file } = setup();
+    expect(await outputs.read(1, 0, 0)).toEqual({ entries: [], at: 0 });
+    const line = (seq: number) => JSON.stringify({ seq, type: "text", text: "ü".repeat(5000) }) + "\n";
+    writeFileSync(file, Array.from({ length: 100 }, (_, i) => line(i + 1)).join("") + '{"seq": 101, "ty');
+    const seen: number[] = [];
+    let page = await outputs.read(1, 2, 0);
+    for (; page.entries.length; page = await outputs.read(1, seen.at(-1)!, page.at)) {
+      expect(page.entries.length).toBeLessThan(40);
+      seen.push(...numbers(page));
+    }
+    expect(seen).toEqual(Array.from({ length: 98 }, (_, i) => i + 3));
+    appendFileSync(file, 'pe": "text"}\n' + line(102));
+    expect(numbers(await outputs.read(1, 100, page.at))).toEqual([101, 102]);
+  });
+
+  it("has an entry that is longer than a piece whole, and passes over a line that a crash has cut off", async () => {
+    const { outputs, file } = setup();
+    const long = "ü".repeat(400_000);
+    writeFileSync(file, `{"seq": 1, "te\n${JSON.stringify({ seq: 2, type: "text", text: long })}\n`);
+    expect(texts(await outputs.read(1, 0, 0))).toEqual([long]);
+  });
+
+  it("comes to whoever waits as soon as there is some, and not at all once the turn is over or the wait is", async () => {
+    const { outputs } = setup();
+    const recorder = outputs.record(1);
+    const waiting = outputs.read(1, 0, 0, never);
+    recorder.write({ type: "text", text: "one" });
+    const page = await waiting;
+    expect(texts(page)).toEqual(["one"]);
+    let end = () => {};
+    const ended = outputs.read(1, 1, page.at, new Promise<void>((resolve) => (end = resolve)));
+    end();
+    expect(await ended).toEqual({ entries: [], at: page.at });
+    const hasty = setup({ waitMs: 20 });
+    hasty.outputs.record(1);
+    expect(await hasty.outputs.read(1, 0, 0, never)).toEqual({ entries: [], at: 0 });
+  });
+
+  it("can be read while the turn runs although the disk does not take it", async () => {
+    const { outputs, directory } = setup();
+    chmodSync(directory, 0o555);
+    const recorder = outputs.record(1);
+    const waiting = outputs.read(1, 0, 0, never);
+    recorder.write({ type: "text", text: "one" });
+    expect(texts(await waiting)).toEqual(["one"]);
+    recorder.write({ type: "text", text: "two" });
+    await recorder.close();
+    outputs.forget(1);
+    expect(texts(await outputs.read(1, 1, 0))).toEqual(["two"]);
+  });
+
+  it("begins anew with a turn that has the number of an earlier one", async () => {
+    const { outputs, file } = setup();
+    writeFileSync(file, `${JSON.stringify({ seq: 1, type: "text", text: "of a turn that nobody knows any more" })}\n`);
+    const recorder = outputs.record(1);
+    expect(await outputs.read(1, 0, 0)).toEqual({ entries: [], at: 0 });
+    recorder.write({ type: "text", text: "mine" });
+    await recorder.close();
+    expect(texts(await outputs.read(1, 0, 0))).toEqual(["mine"]);
+  });
+
+  it("is looked for under a number and nothing else", async () => {
+    await expect(setup().outputs.read("../secrets" as never, 0, 0)).rejects.toThrow("not the number of a turn");
+  });
+});

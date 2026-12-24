@@ -76,7 +76,7 @@ Agents can now wait for a text on a page. Tell them when to in the instructions 
 | `title` | One line for people. |
 | `apiVersion` | The version of the contract, now 2. |
 | `main` | The module, inside the folder. |
-| `provides` | The parts it uses: `events`, `checks`, `automations`, `accounts`, `agents`, `login`, `http`. It gets no others. |
+| `provides` | The parts it uses: `events`, `checks`, `automations`, `accounts`, `login`, `http`. It gets no others. |
 | `needs` | `programs` that have to be on the server's PATH, and `settings` that have to be in its table. Without them it does not start, and says what is missing. |
 
 A field TJorch does not know is refused.
@@ -381,15 +381,6 @@ removes it as well, also later.
 a restore the database may be older than what you have kept, or the other way round, so be able to live without
 it: ask TJorch what is so now, and use `api.once` for what must not happen twice.
 
-### Agents
-
-```ts
-api.agents.register("larkfield", { command: "larkfield-agent", args: ["--headless"], login: "larkfield-agent login", loginCheck: ["whoami"] });
-```
-
-The same settings as `[agents.<name>]` in `config.toml`. One of that name in `config.toml` stays: the operator
-decides which programs run.
-
 ### The choice of accounts
 
 ```ts
@@ -490,9 +481,6 @@ tjorch plugin remove website    # and what it has kept: --data
 tjorch check                    # looks at all of them without a server and without running them
 ```
 
-A dock can bring plugins along, in `tjorch-plugins/<name>/` of its directory. They appear in `tjorch plugin list` and
-run when you have added them.
-
 ## What a plugin may read
 
 - Every event and every task, question and result of **every space**, whoever is a member. If it passes something on,
@@ -541,7 +529,6 @@ tjorch plugin add ./plugin
 ```
 
 - Settings and secrets stay in `config.toml` of the server; the repository names them in `needs` and in its README.
-- If the company has a dock, the plugin can live there as `tjorch-plugins/larkfield/`, and every server with that dock offers it.
 - Let it do little: pass on, ask, compare. Work that needs judgement is a task for an agent.
 - Before an update of TJorch, `tjorch check` says whether it still fits; a new `apiVersion` is the only thing that can break it.
 

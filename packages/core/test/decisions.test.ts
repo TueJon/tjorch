@@ -1,7 +1,6 @@
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createTask, directoryDocks, spaceAt } from "./docks.js";
+import { createTask, spaceAt, nobodyThere } from "./docks.js";
 import { Automations, Checks, Engine, openDb, renderBrief, type EndTurn } from "@tjorch/core";
 import { ci, endWith, jo, kim, setup } from "./helpers.js";
 
@@ -85,8 +84,8 @@ describe("questions", () => {
   });
 
   it("show what was said when the same was asked before, by the task or another one of its automation", () => {
-    const { engine, create, turn } = setup();
-    const automations = new Automations(engine);
+    const { engine, turn } = setup();
+    const automations = new Automations(engine, nobodyThere(engine));
     const [a, b] = ["a", "b"].map((title) => automations.create({ title, goal: "g", agent: "fake", writes: [], schedule: "0 8 * * *" }, jo).id);
     const of = (automationId?: number) => createTask(engine, { goal: "g", writes: [], automationId }, jo).id;
     const asks = (task: number, title = "Restart the server?") => (turn(task, ask(title)), engine.activeDecision(task)!);
@@ -229,7 +228,7 @@ describe("the hold of an answer", () => {
 
   it("keeps what a check said about the premise of one answer from the next one, also within one millisecond", () => {
     let t = Date.parse("2026-01-01T00:00:00Z");
-    const engine = new Engine(openDb(":memory:"), { docks: directoryDocks(), holdSeconds: 0, now: () => new Date(t) });
+    const engine = new Engine(openDb(":memory:"), { holdSeconds: 0, now: () => new Date(t) });
     engine.checkProblem = () => null;
     const task = createTask(engine, { goal: "g", agent: "a", space: spaceAt(engine, tmpdir()), writes: [] }, jo);
     const { turn } = engine.claim(task.id, { adapter: "fake", account: "acc", cwd: "/" })!;
@@ -256,7 +255,7 @@ describe("the hold of an answer", () => {
     engine.tick();
     expect(state(0)).toBe("waiting");
     clock.advance(60_000);
-    engine.recover([]), engine.tick();
+    engine.tick();
     expect(state(0)).toBe("queued");
   });
 });

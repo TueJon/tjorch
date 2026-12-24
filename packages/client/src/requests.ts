@@ -221,7 +221,7 @@ export type PushSubscription = Infer<typeof pushSubscription>;
 
 /** What the body of every write holds. The server has no other writes than these, and refuses what does not fit. */
 export const BODIES = {
-  "POST /accounts/release": object({ account: name }),
+  "POST /accounts/release": object({ account: name, runner: maybe(name) }),
   "POST /login": object({ person: text, password: text }),
   "POST /login/invitation": object({ token: name, password: maybe(text), name: maybe(name) }),
   "POST /login/password": object({ old: maybe(text), new: text }),

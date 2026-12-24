@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { MIGRATIONS } from "../src/db.js";
 import { Automations, Engine, openDb } from "@tjorch/core";
-import { directoryDocks } from "./docks.js";
+import { beginAt, nobodyThere } from "./docks.js";
 import { jo } from "./helpers.js";
 
 /** Writes a row; what is not given is null or the default of the column. */
@@ -33,6 +33,9 @@ it("a database of the first version goes through every migration with all that i
   insert(old, "tasks", { ...task, title: "Both", goal: "g", state: "waiting", writes });
   insert(old, "tasks", { ...task, title: "Later", goal: "g", state: "queued", writes });
   insert(old, "turns", { task_id: 3, seq: 1, agent: "a", account: "a", token_hash: "h", marker: "123@agent", started_at: at, ended_at: at, exit: "ok" });
+  // Its terminal was open when that version ended.
+  insert(old, "sessions", { task_id: 3, adapter: "claude", account: "a", native_id: "s1", held_by: "jo", terminal_marker: "456@agent", created_at: at, last_used_at: at });
+  insert(old, "sessions", { task_id: 2, adapter: "claude", account: "a", native_id: "s2", created_at: at, last_used_at: at });
   insert(old, "waits", { task_id: 3, kind: "time", reason: "later", until: decision.until, created_at: at });
   for (const created_at of ["2025-12-31T00:00:00.000Z", at]) insert(old, "messages", { task_id: 3, actor: "person:jo", text: "go on", created_at, effective_at: at });
   insert(old, "attachments", { task_id: 3, message_id: 1, name: "shot.png", media_type: "image/png", size: 5, actor: "person:jo", created_at: at });
@@ -44,11 +47,11 @@ it("a database of the first version goes through every migration with all that i
   old.close();
 
   const db = openDb(path);
-  const engine = new Engine(db, { operator: "jo", docks: directoryDocks({ first: dir }) });
-  engine.spaces.begin(dir);
+  const engine = new Engine(db, { operator: "jo" });
+  beginAt(engine, dir);
   expect(engine.getTask(1)).toMatchObject({ space: "jo", dock: dir, docks: [], state: "waiting" });
   expect(engine.getTask(2)).toMatchObject({ space: "jo", dock: "shop", docks: ["lab"], result: "Repaired" });
-  expect(new Automations(engine).get(1)).toMatchObject({ space: "jo", trigger: "schedule", schedule: "0 3 * * *", docks: ["lab"], removedAt: null });
+  expect(new Automations(engine, nobodyThere(engine)).get(1)).toMatchObject({ space: "jo", trigger: "schedule", schedule: "0 3 * * *", docks: ["lab"], removedAt: null });
   const places = [{ checkout: "/src/api", path: "task-3/api" }, { checkout: "/src/the shop", path: "task-3/2-the shop" }];
   const own = { state: "there", branch: "tjorch/task-3" };
   // The runner has the worktrees among its records, as something the server has not heard of yet.
@@ -56,6 +59,10 @@ it("a database of the first version goes through every migration with all that i
   expect(engine.one("select min(r.rev) > (select max(rev) from runners) as unheard from runner_records r where kind = 'tree'")).toEqual({ unheard: 1 });
   const trees = engine.all("select body from runner_records where kind = 'tree' order by rev").map(({ body }) => JSON.parse(body as string));
   expect(trees).toEqual(places.map((place) => expect.objectContaining({ ...own, ...place, task: engine.refOf(3), over: false, user: "agent", mark: expect.stringMatching(/^[0-9a-f]{16}$/) })));
+  // So it has the terminal, whose program it ends before it starts anything, and which this server knows nothing of.
+  const open = engine.all("select name, body from runner_records where kind = 'run' and body ->> 'purpose' = 'terminal'").map(({ name, body }) => ({ name, ...JSON.parse(body as string) }));
+  expect(open).toMatchObject([{ name: "456@agent", mark: "456@agent", resume: "s1", phase: "begun" }]);
+  expect(engine.one("select count(*) n from terminals")).toEqual({ n: 0 });
   expect(engine.one("select after_message from waits where task_id = 3")).toEqual({ after_message: 1 }); // the second one was said during the wait
   expect(engine.all("select * from attachments")).toEqual([{ id: 1, task_id: 3, message_id: 1, name: "shot.png", media_type: "image/png", size: 5, hash: null, gone: 0, actor: "person:jo", created_at: at }]);
   for (const id of [1, 2]) expect(engine.references.of(id)).toMatchObject([{ kind: "pull_request", id: "acme/web#1", title: "Login", state: "open" }]);
@@ -92,9 +99,9 @@ it("values of the first version that cannot be read do not keep the server from 
   for (const id of [1, 2, 3]) insert(old, "waits", id === 2 ? { task_id: 2, kind: "decision", reason: "Now?", until: "2099-01-01T00:00:00.000Z", decision_id: 1, created_at: at } : { task_id: id, kind: "time", reason: "later", until: "2099-01-01T00:00:00.000Z", created_at: at });
   old.close();
 
-  const engine = new Engine(openDb(path), { operator: "jo", docks: directoryDocks({ first: dir }) });
+  const engine = new Engine(openDb(path), { operator: "jo" });
   expect(engine.mend()).toBe(5);
-  engine.spaces.begin(dir);
+  beginAt(engine, dir);
   expect(engine.listTasks().map((t) => t.id).sort()).toEqual([1, 2, 3]);
   expect(engine.activeWait(1)).toMatchObject({ kind: "person", reason: expect.stringContaining("tasks.docks was {one") });
   expect(engine.activeWait(3)).toMatchObject({ kind: "person", reason: expect.stringContaining("tasks.writes was [3") });

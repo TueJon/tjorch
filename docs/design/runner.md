@@ -120,22 +120,25 @@ type ToRunner =
   | { type: "start"; run: string; task: TaskRef; cwd: string; agent: string; account: string; model: string | null;
       resume: string | null; brief: string; tokensLeft: number | null; purpose: "turn";
       locks: Place[] }                                           // the checkouts it works in: { path, git }
-  | { type: "start"; run: string; purpose: "terminal" | "probe"; /* … */ }
+  | { type: "start"; run: string; purpose: "probe"; agent: string; command: string[]; dock: string | null; event: string | null }
+  | { type: "start"; run: string; purpose: "terminal"; task: TaskRef; directories: string[]; dock: string; docks: string[];
+      agent: string; account: string; model: string | null; resume: string; session: number }
   | Stop                                                         // { type: "stop"; run; why; failure? }
   | { type: "release"; task: TaskRef }                           // the task is over: take its worktrees back
-  | { type: "ask"; id: number; name: "look" | "prepare" | "models" | "agents" | "commit" | "output"; body: unknown }
+  | { type: "ask"; id: number; name: "look" | "prepare" | "models" | "agents" | "commit" | "output" | "screen"; body: unknown }
   | Answer
-  | { type: "open"; run: string } | { type: "close"; run: string }   // the screen of a terminal
-  | { type: "more"; run: string; bytes: number }                 // room for so much more of it
-  | { type: "input"; run: string; data: string } | { type: "resize"; run: string; cols: number; rows: number };
+  // The screen of a terminal is asked for with "screen"; its pieces and these two carry the number of that question.
+  | { type: "more"; id: number; length: number }                 // so much of it was taken
+  | { type: "close"; id: number }
+  | { type: "input"; run: string; data: string } | { type: "resize"; run: string; size: { cols: number; rows: number } };
 
 type Answer = { type: "answer"; id: number | string; ok?: unknown; error?: { code: string; message: string } };
 type Chunk = { type: "chunk"; run: string; data: string };
 
 /** Everything about one process the server ordered. A turn, a terminal and a probe are the same kind of thing. */
 interface Run {
-  kind: "run"; run: string; purpose: "turn" | "terminal" | "probe";
-  task: TaskRef | null;            // null for a name the runner had never heard of
+  kind: "run"; run: string;        // whose it is the server knows by the name: a runner cannot say it of one it never heard of
+  task: TaskRef | null;            // null for a probe, and for a name the runner had never heard of
   phase: "accepted" | "begun" | "ended" | "unknown" | "forgotten";
   nativeId: string | null; usage: Usage | null; contextTokens: number | null;
   silentForMs: number | null;
@@ -150,7 +153,8 @@ interface Run {
 `Tree` is one worktree: task, checkout, path, branch, the commit it began from, how far it is, whether its task is over, and
 what keeps it then. `Account` is what was last said about one: its quotas and credits, each with its own age; that a login
 was refused is told by the end of the turn it was refused to. `Machine` is the rest: places, agents, docks, disk, the
-directory of the worktrees. A runner that is being stopped has no places.
+directory of the worktrees. A runner that is being stopped says `null` for its places and is sent nothing; one with 0 runs
+no agents, but still looks for automations and opens terminals.
 
 `ageMs` is the age of what the record tells: for a run that has ended, of its end. The runner stores its own times and turns
 them into ages when it sends.
@@ -179,9 +183,9 @@ runner ignores what an old socket still delivers.
 
 **Requests** (`ask`, `call`) have an id. An `ask` ends with its answer or with the connection; how long the work behind it
 may take is known where it is done, so the runner has the limits, and the ping finds a machine that is gone. A `call` has 30
-seconds, and whoever asked goes on without an answer. All of `ask` can be repeated without harm. `resume` and `output` name
-a session and a run; the runner takes only those it has recorded itself, and makes no path and no argument from anything
-else. A `call` is done once for its id: the server keeps the receipt, as it does for `Idempotency-Key` today.
+seconds, and whoever asked goes on without an answer. All of `ask` can be repeated without harm. `resume` names a
+session; the runner takes only one it has recorded itself. `output` names a turn by its number, and the runner makes a path of
+nothing but a whole number. A `call` is done once for its id: the server keeps the receipt, as it does for `Idempotency-Key` today.
 
 **Large things go in pages.** The output of a turn is read with `ask`: entries after a number, 256 KB at most, and if there
 are none yet the runner waits up to 20 seconds for some. Whoever reads slowly asks later, so nothing piles up anywhere.
@@ -258,7 +262,8 @@ budget, and the next one does not take it for the turn before.
 | The server cannot store a record | If the database is busy or full, there is no acknowledgement, and it tries again: one place instead of nine today. If the record itself is the problem, it counts as received, or it would block all behind it, and it is not the end of the matter: an end that cannot be stored, even after the task was looked at for values nobody can read, closes the turn as failed, in a transaction that writes nothing else, and the task goes to a person. |
 | A person stops a turn that had already ended while nobody could know | The age of the end says so. If the agent had chosen `done`, `wait`, `ask` or `stuck`, that counts, and the person is told that the stop came too late. If there was nothing but to go on, the task is stopped. Closing the task and taking the session over win over an end, as today. |
 | The runner cannot write: its disk is full, its database busy | It accepts nothing it cannot write down. If it cannot store an order it was given, it closes the connection and compares anew: the server hears that the run is unknown to the very process it was meant for. If it cannot store that an agent begins, it starts none, and refuses the order for a passing reason. The end of a running turn is tried until it is stored. |
-| An account spends credits nobody has allowed, or a budget is used up | The server sees it in the records and sends a stop. As a runner sends the records of its living runs after every connect, a stop that was lost with the connection is given again. |
+| A budget is used up | The server sees it in the records and sends a stop. As a runner sends the records of its living runs after every connect, a stop that was lost with the connection is given again. |
+| An account spends credits nobody has allowed | The runner ends its turns on that account by itself, also without a connection or with a full disk: it goes by what they have said since they began, not by what is stored. |
 
 **When may the server declare a turn dead?** Never by itself. It may when the runner says so, when the machine was replaced,
 or when a person says so.
@@ -316,6 +321,65 @@ What building it decided:
   at most 25 MB, and there is nothing to remember on either side. The runner holds one file in memory while it crosses.
 - **What the server has answered it notes under the id of the call**, in the same transaction, and answers the same again.
 
+What building step 6 decided:
+
+- **A plugin adds no agents and gives no environment to an account, and docks bring no plugins.** What runs on a machine is
+  written in the settings of that machine and nowhere else; otherwise a plugin of the server would decide which programs run
+  there. A plugin still chooses the account of a turn, by its name.
+- **What is on a machine is one record, `machine`:** the agents with their adapter, model and accounts, the docks, the first dock,
+  the places. The server keeps the last one of each runner and answers from it, so that tasks can be written while the machine is
+  away; what it cannot know of a machine that was never connected it says in words. The runner looks every minute and sends the
+  record again when something changed; a request that names an agent or a dock asks for it at once (`ask machine`) and takes the
+  last known one when no answer comes. A dock that has gone within that minute is found when the turn starts, which fails with
+  that reason. A list of docks that cannot be read is no empty list: the last one holds.
+- **The first space is made when the first runner has said which dock is the first**, not when the server starts.
+- **An agent is checked against the machine of the space it is for.** A task that moves to a space on another machine keeps its
+  agent; if there is none of that name, its next turn does not start, says so, and a person gives it another.
+- **What a person has to type to log an agent in crosses the line, with the directory of the account in it**
+  (`CODEX_HOME=… codex login`), because people read it at the server. The rest of an account's environment and the arguments of
+  an agent stay on the machine.
+- **When a program is asked how much of an account is used is decided by the server, whether it may be asked now by the runner.**
+  Only the server knows what is unknown, because a person can say there that a quota is no longer true; only the runner knows for
+  certain that no turn runs on the account at this moment. As long as it cannot look for what an earlier start has left behind,
+  it does not know it either and refuses. One question at a time is open for each runner, so that a machine that
+  does not answer holds up no other.
+- **The limits of accounts (turns side by side, the reserve) stay in the settings of the server during this step.** They go into
+  the record of the machine in step 7, when the settings are split.
+- **The output of a turn is kept and asked for by the number of the turn, not by its run.** The runner reduces its record of a run
+  after 30 days, output may be kept for longer, and what was printed before there were runs stays readable. The file begins
+  anew with every turn: a server that was brought back from a copy gives a number a second time.
+- **An answer says where in the file it ended**, and whoever reads on gives that back, so that a long output is not read from its
+  beginning for every page. The runner keeps nothing about its readers.
+- **What the disk did not take can still be read while the turn runs and for a minute after**: the last 100 entries.
+- **Whoever asks for output while the runner is away is told so at once.** A stream that had begun stays open and goes on when the
+  runner is back.
+- **A run belongs to whoever keeps its book.** The dispatcher keeps that of the turns, the automations that of the probes; each
+  names its open runs when a runner connects, and takes the records of its own. A run nobody names is stopped, as before.
+- **A probe takes no place of an agent and works in no checkout**, so a machine whose places are all taken still looks. It starts
+  only where agents could: on a runner that is connected, has ended all strays and is not being stopped.
+- **A probe that was cut off happens once more, wherever it was cut off**, and has failed after that. One whose order was lost or
+  refused for now has not begun, and that does not count. Asked for by a person it does not happen again by itself, since that
+  person is there; while the runner is away it is refused at once.
+- **What a probe has found is sent within its record**, at most 2 MB of it, and the runner drops it as soon as the server has it.
+  The marker of a probe, and the looking for processes a dead server has left, went from the server with this.
+- **A terminal runs where its session lies**, on the runner of the session and not on that of the space, which may have
+  changed since. It takes no place of an agent and locks no checkout for itself: its task holds what it holds while it is taken
+  over. A runner refuses it, like a turn, while anything else of the same session is alive there.
+- **The hand-back waits for nothing.** It is stored with the order to end the terminal, and the task says that it waits for that
+  end, and for which process if one does not go. Before, the hand-back itself was refused then, and could not be done at all
+  while the machine was away.
+- **A restart of the server ends no terminal any more**, only one of the runner does, because the screen belongs to its
+  process. The take-over outlasts both, and whoever connects next gets a new terminal in the same session.
+- **The server sees a screen once, however many people look.** It shows it to each of them and keeps no copy: when it looks
+  itself, it gets the end of what was printed, and the others go on where they are. Who may type is decided by the server alone.
+- **Keys are sent only for a screen that is seen.** When the line is lost, everybody who looked is let go with a word that says so
+  (code 4503) and comes again by itself; what was typed in between is not kept, and what comes from the old connection after that
+  goes nowhere, although the terminal is the same.
+- **A terminal the server does not know is ended as a stray**, as after the server was brought back from a copy. For the person it
+  is as if the runner had stopped.
+- **What follows from an event is logged when it goes wrong.** The order to end a terminal follows from the event of the hand-back;
+  if it fails, the next connect makes up for it, since the end is among what the server says then.
+
 ## 5. Security
 
 **Pairing.** An operator asks the server for a code (`tjorch runner invite`, or in the web interface). It has 100 random
@@ -367,8 +431,8 @@ terminals. **Never leaves:** logins, environments, arguments, turn tokens, trans
   heard 14:02".
 - **Answers count at once.** Questions, messages, snoozes, holds, new tasks and automations live on the server. The answer
   says: "The task goes on when the machine is back."
-- **A premise about a repository waits.** `git:commit` cannot be looked at then. Today five failed looks send the question
-  back; an unreachable runner is not a failed look, and the answer stays held until there is one.
+- **A premise about a repository waits.** `git:commit` cannot be looked at then. Five failed looks send the question back;
+  an unreachable runner is not a failed look, and the answer stays held until there is one.
 - **Stop, take over, close** are noted and shown as asked for; they reach the agent with the next connection. Whoever cannot
   wait stops the runner on the machine itself.
 - **Hand back** works offline. The next turn starts only when the runner has ended the terminal; that follows from "one run
@@ -406,11 +470,11 @@ lines, without what is only moved.
 | | Step | Files | New | Gone | Tests |
 |---|---|---|---|---|---|
 | 1 | Writes stored as given and looked at apart; locks without a look at the disk (built) | 9 | 350 | 200 | 250 |
-| 2 | `packages/runner`: move what starts programs there (about 2,300 lines), no change in what it does; a test refuses `child_process` and `node-pty` in `core`, except where the database is copied. The PTY stays in the server until step 6, which makes it a run like any other (built) | 25 | 100 | 50 | 50 |
+| 2 | `packages/runner`: move what starts programs there (about 2,300 lines), no change in what it does; a test refuses `child_process` and `node-pty` in `core`, except where the database is copied. The PTY stayed in the server until step 6 (built) | 25 | 100 | 50 | 50 |
 | 3 | Turns through records: the runner's tables, names, `key` of tasks, boots, the channel in memory that passes JSON, comparing after a connect, refused starts, places per runner; `locks` in the order. The simulator, grown out of the model, comes with it (built) | 12 | 1,050 | 500 | 750 |
 | 4 | Worktrees through the runner: prepare, release (built) | 6 | 350 | 150 | 250 |
 | 5 | The agents' listener, kept ends, ids of calls, tokens out of the server (built) | 9 | 450 | 200 | 400 |
-| 6 | Terminals, probes with their markers, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go | 17 | 800 | 650 | 500 |
+| 6 | Terminals, probes with their markers, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go (built) | 17 | 800 | 650 | 500 |
 | 7 | WebSocket, pairing, keys, several connections, `tjorch runner`, settings of server and machine told apart; the runner checks each order against its settings; declaring lost, which the engine can do since step 3, for people | 14 | 1,150 | 100 | 850 |
 | 8 | What people see: offline, away, late; the runner of a space; web interface and CLI | 10 | 600 | 50 | 400 |
 | 9 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, the image, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs | 15 | 1,000 | 50 | 600 |

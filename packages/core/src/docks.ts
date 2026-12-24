@@ -22,17 +22,8 @@ export interface Docks {
   /** Directory with the `dock` command, for the PATH of agents. */
   readonly binDir?: string;
   list(): DockInfo[];
-  find(id: string): DockInfo | undefined;
   /** Refuses, with the reason, docks no session can be started in. `directory` is that of the entry dock. Called before every turn. */
   open(dock: string, docks: string[]): Promise<{ directory: string }>;
   /** The command line for a turn or a terminal; both go through here, so both get the same rules. `cwd` is where the agent should start. */
   command(cwd: string, request: DockRequest): Promise<Argv>;
 }
-
-/** For an engine that was given none. */
-export const noDocks: Docks = {
-  list: () => [],
-  find: () => undefined,
-  open: () => Promise.reject(new Error("there are no docks here")),
-  command: () => Promise.reject(new Error("there are no docks here")),
-};

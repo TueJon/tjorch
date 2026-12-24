@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AccountChoice, ChooseAccount } from "@tjorch/plugin-api";
 import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
 import { Accounts, Dispatcher, Engine, openDb, type AccountConfig } from "@tjorch/core";
-import { Checkouts, type AgentConfig } from "../src/index.js";
+import type { AgentConfig, Login } from "../src/index.js";
 import { ci, jo, kim, setup as engineSetup, usage } from "../../core/test/helpers.js";
 import { dispatcherOf } from "./helpers.js";
 
@@ -24,14 +24,14 @@ afterEach(async () => {
 });
 
 /** Agents that write down on which account they were started and then run until `go` exists. */
-function setup(accounts: Record<string, AccountConfig> = {}, agents: Record<string, Partial<AgentConfig>> = {}) {
+function setup(accounts: Record<string, AccountConfig & Login> = {}, agents: Record<string, Partial<AgentConfig>> = {}) {
   const root = mkdtempSync(join(tmpdir(), "tjorch-accounts-"));
-  const engine = new Engine(openDb(join(root, "tjorch.db")), { docks: directoryDocks(), holdSeconds: 0 });
+  const engine = new Engine(openDb(join(root, "tjorch.db")), { holdSeconds: 0 });
   const script = join(root, "agent.sh");
   writeFileSync(script, `#!/bin/sh\necho "$TJORCH_TASK on $ACCOUNT" >> ${root}/order\nwhile [ ! -e ${root}/go-$TJORCH_TASK ] && [ ! -e ${root}/go ]; do sleep 0.02; done\n`, { mode: 0o755 });
   const registry = new Accounts(engine, accounts);
   const configured = Object.fromEntries(Object.entries({ a: {}, ...agents }).map(([name, config]) => [name, { command: script, ...config }]));
-  const dispatcher = dispatcherOf(engine, { agents: configured, accounts: registry, dataDir: root, tickMs: 20, killGraceMs: 100, maxParallel: 10 });
+  const dispatcher = dispatcherOf(engine, { agents: configured, docks: directoryDocks(), accounts: registry, logins: accounts, dataDir: root, tickMs: 20, killGraceMs: 100, maxParallel: 10 });
   dispatchers.push(dispatcher);
   mkdirSync(join(root, "ws"));
   const create = (agent = "a") => createTask(engine, { goal: "g", agent, space: spaceAt(engine, join(root, "ws")), writes: [] }, jo);
@@ -99,15 +99,15 @@ describe("accounts", () => {
 });
 
 describe("a plugin that chooses accounts", () => {
-  const choosing = (choose: (request: Parameters<ChooseAccount>[0]) => AccountChoice | null, accounts: Record<string, AccountConfig> = {}) => {
+  const choosing = (choose: (request: Parameters<ChooseAccount>[0]) => AccountChoice | null, accounts: Record<string, AccountConfig & Login> = {}) => {
     const s = setup(accounts);
     const requests: Array<Parameters<ChooseAccount>[0]> = [];
     s.registry.register((request) => (requests.push(request), choose(request)));
     return { ...s, requests };
   };
 
-  it("names the account and its environment; null leaves it to the configuration", async () => {
-    const { dispatcher, create, order, requests } = choosing(({ task }) => (task.id === 1 ? { account: "second", env: { ACCOUNT: "second" } } : null), { a: { env: { ACCOUNT: "configured" } }, second: { parallel: 3 } });
+  it("names the account; null leaves it to the configuration", async () => {
+    const { dispatcher, create, order, requests } = choosing(({ task }) => (task.id === 1 ? { account: "second" } : null), { a: { env: { ACCOUNT: "configured" } }, second: { parallel: 3, env: { ACCOUNT: "second" } } });
     create(), create();
     await dispatcher.start();
     await until(() => order().length === 2, "both starts");
@@ -116,7 +116,7 @@ describe("a plugin that chooses accounts", () => {
   });
 
   it("can refuse with a reason and a time, and is not asked again before", async () => {
-    const until2 = new Date(Date.now() + 400).toISOString();
+    const until2 = new Date(Date.now() + 1500).toISOString();
     const { engine, dispatcher, create, order, requests } = choosing(({ task }) => (task.id === 1 && Date.now() < Date.parse(until2) ? { refuse: "jo needs the account now", until: until2 } : null));
     create(), create();
     await dispatcher.start();

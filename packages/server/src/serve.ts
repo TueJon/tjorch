@@ -5,8 +5,8 @@ import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, AgentCalls, Automations, Checks, Dispatcher, Engine, Runners, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
-import { Agents, checkAgent, Checkouts, Here, Inquiries, listen, OutputHub, Runner, RunnerRecords, gitCommitCheck, type AgentConfig, type Listener } from "@tjorch/runner";
+import { Accounts, AgentCalls, Automations, Checks, Dispatcher, Engine, Inquiries, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
+import { Checkouts, Here, listen, Runner, RunnerRecords, type AgentConfig, type Listener, type Login } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
@@ -21,7 +21,7 @@ import { PluginHttp } from "./plugin-http.js";
 import { PLUGIN_DATA, Plugins } from "./plugins.js";
 import { Push, type PushOptions } from "./push/push.js";
 import { Storage } from "./storage.js";
-import { serveTerminals, Terminals } from "./terminal.js";
+import { serveTerminals, TerminalClients } from "./terminal.js";
 import { createUi } from "./ui.js";
 
 export interface ServeOptions {
@@ -34,7 +34,7 @@ export interface ServeOptions {
   /** Turns running at the same time. Default 2. */
   maxParallel?: number;
   /** Limits, reserve and environment per agent account. */
-  accounts?: Record<string, AccountConfig>;
+  accounts?: Record<string, AccountConfig & Login>;
   /** Turns, and tokens, a task started by a person or an automation may use together with the tasks created from it. */
   turnBudget?: number | null;
   tokenBudget?: number | null;
@@ -76,7 +76,7 @@ export interface ServeOptions {
   keepBackups?: number;
   tickMs?: number;
   run?: { killGraceMs?: number };
-  /** How long a stopping server waits for probes, checks and plugins. Default 5000. */
+  /** How long a stopping server waits for checks and plugins. Default 5000. */
   stopWithinMs?: number;
   /** Seconds between polls of a check that names no interval. Default 30. */
   checkIntervalSeconds?: number;
@@ -99,7 +99,6 @@ export interface Running {
   checks: Checks;
   operatorToken: string;
   plugins: Plugins;
-  terminals: Terminals;
   /** Resolves when a stop was asked for through the API and the turns it waited for are over. Whoever started the server then closes it. */
   stopRequested: Promise<void>;
   close(): Promise<void>;
@@ -182,13 +181,14 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const turns = join(options.dataDir, "turns");
   const attachments = join(options.dataDir, "attachments");
   const worktrees = join(options.dataDir, "worktrees");
-  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  const engine = new Engine(db, { log, defaultAgent: options.defaultAgent, attachmentsDir: attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  let dock: string;
   try {
     const mended = engine.mend();
     if (mended) log(`${mended} stored values could not be read and are empty now; the events \`record.mended\` have them`);
     await countOn(engine, { turns, attachments, tasks: worktrees });
     engine.attachments.begin();
-    engine.spaces.begin(options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: engine.spaces.firstDock(), create: () => ownDocks!.ensure(join(options.dataDir, "dock")) })));
+    dock = options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: engine.spaces.firstDock(), create: () => ownDocks!.ensure(join(options.dataDir, "dock")) }));
   } catch (err) {
     db.close();
     unlock();
@@ -199,17 +199,16 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const allowed = new AllowedHosts(options.publicUrls);
   const authentication = new Authentication(new People(engine, login, log), login, { token, person: engine.operator }, allowed, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
-  checks.register("git:commit", gitCommitCheck);
   const accounts = new Accounts(engine, options.accounts);
-  const agents = { ...options.agents }; // plugins may add some
-  const hub = new OutputHub();
+  const { agents } = options;
   const records = new RunnerRecords(db);
   const checkouts = new Checkouts(records, worktrees, log);
   let url!: string;
   let desk!: Listener;
-  const here = new Here({ agents, docks, checkouts, accountEnv: (account) => accounts.env(account), dataDir: options.dataDir, url: () => url, desk: () => desk.url, binDir: options.binDir, secrets, passEnv: options.passEnv, hub, killGraceMs: options.run?.killGraceMs, log });
-  const calls = new AgentCalls(engine, { checkAgent: (agent, model) => checkAgent(agents, agent, model), userOf: (agent) => agents[agent]?.user ?? null, full: () => storage.full, log });
+  const here = new Here({ agents, docks, dock, checkouts, logins: options.accounts ?? {}, dataDir: options.dataDir, url: () => url, desk: () => desk.url, binDir: options.binDir, secrets, passEnv: options.passEnv, killGraceMs: options.run?.killGraceMs, log });
+  const calls = new AgentCalls(engine, { full: () => storage.full, log });
   const runners = new Runners(engine, accounts, calls, log);
+  checks.register("git:commit", commitCheck(runners));
   const runner = new Runner({
     id: engine.firstRunner(),
     records,
@@ -222,19 +221,17 @@ export async function serve(options: ServeOptions): Promise<Running> {
     places: options.maxParallel ?? 2,
     log,
   });
-  const automations = new Automations(engine, { probes: here });
+  const automations = new Automations(engine, runners);
   const pluginHttp = new PluginHttp({ engine, authentication, allowed, log, answerTimeoutMs: options.pluginAnswerMs });
-  const plugins = new Plugins({ engine, checks, automations, accounts, authentication, http: pluginHttp, publicUrl: allowed.public, agents, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
+  const plugins = new Plugins({ engine, checks, automations, accounts, authentication, http: pluginHttp, publicUrl: allowed.public, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   const push = new Push({ engine, keyFile: join(options.dataDir, PUSH_KEY), address: allowed.secure, log, post: options.sendPush });
   let dispatcher!: Dispatcher;
-  const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
+  const clients = new TerminalClients({ engine, runners, terminals: new Terminals(engine, runners) });
 
   const gate = new Gate({ engine, dataDir: options.dataDir, minFreeGb: options.minFreeGb ?? 0, running: () => dispatcher.activeTurns, log });
   const storage = new Storage({ engine, dataDir: options.dataDir, maxGb: options.maxStorageGb ?? 0, copies: () => backups.bytes(), log });
   const memory = new Memory(engine, options.dataDir, log);
-  const environment = { passEnv: options.passEnv, binDirs: [options.binDir, docks.binDir].filter((dir) => dir !== undefined) };
-  const running = (account: string) => dispatcher.running(account);
-  const inquiries = new Inquiries({ agents, accounts, running, environment, log });
+  const inquiries = new Inquiries({ engine, runners, accounts, running: (runner, account) => dispatcher.running(runner, account), log });
 
   const api: Server = createApi({
     engine,
@@ -242,19 +239,14 @@ export async function serve(options: ServeOptions): Promise<Running> {
     checks,
     accounts,
     runners,
-    hub,
     dispatcher: () => dispatcher,
-    terminals,
     agentdock: AGENTDOCK_VERSION,
     plugins,
     pluginHttp,
     push,
     ui,
-    dataDir: options.dataDir,
     authentication,
     allowed,
-    agents,
-    known: new Agents({ agents, accounts, running, environment }),
     defaultAgent: options.defaultAgent,
     gate,
     backups,
@@ -265,7 +257,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     build: BUILD,
     log,
   });
-  serveTerminals(api, { terminals, authentication, allowed });
+  serveTerminals(api, { terminals: clients, authentication, allowed });
   await new Promise<void>((resolve, reject) => {
     api.once("error", (err: NodeJS.ErrnoException) => reject(err.code === "EADDRINUSE" ? new Error(`another program listens on ${host}:${options.port ?? 4580}; end it, or name another \`port\` in config.toml`) : err));
     api.listen(options.port ?? 4580, host, resolve);
@@ -280,7 +272,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
   let forgetting = false;
   let sweptAt = 0;
   dispatcher = new Dispatcher(engine, {
-    services: here,
     runners,
     accounts,
     binDir: options.binDir,
@@ -320,14 +311,17 @@ export async function serve(options: ServeOptions): Promise<Running> {
     });
   };
   for (const event of mistakes) process.on(event, uncaught);
+  desk = await listen(runner.desk);
+  const heard = runners.heard(engine.firstRunner());
+  const started = runner.start();
+  // Without a machine there is no space yet, and a plugin could not create a task. Later it need not wait until what an earlier start has left behind is ended.
+  if (!engine.machines.of(engine.firstRunner())) await heard;
   await plugins.start();
   memory.begin();
   // So far there was time to wait for another program that writes. From now on everything would stand still meanwhile, and whatever is refused is tried again.
   db.exec("pragma busy_timeout = 250");
   if (!authentication.kind) log(`nobody but the operator can log in: config.toml names "${login}" as the login, and no plugin of that name provides one`);
-  desk = await listen(runner.desk);
-  await Promise.all([runner.start(), dispatcher.start()]);
-  terminals.ready();
+  await Promise.all([started, heard, dispatcher.start()]);
 
   return {
     url,
@@ -336,17 +330,17 @@ export async function serve(options: ServeOptions): Promise<Running> {
     checks,
     operatorToken: token,
     plugins,
-    terminals,
     stopRequested: gate.stopNow,
     async close() {
       gate.close();
       storage.close();
       await Promise.all([backups.close(), push.close()]);
-      await Promise.all([dispatcher.stop(), runner.stop(), inquiries.close()]);
+      automations.stop();
+      clients.closeAll();
+      await Promise.all([dispatcher.stop(), runner.stop()]);
       await desk.close();
-      await terminals.closeAll();
-      // Probes are ended like agents; checks and plugins get a moment to finish. A hanging one must not keep the server from stopping.
-      await within(Promise.all([automations.stop(), checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));
+      // Checks and plugins get a moment to finish. A hanging one must not keep the server from stopping.
+      await within(Promise.all([checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));
       await plugins.close();
       for (const event of mistakes) process.off(event, uncaught);
       api.closeAllConnections();

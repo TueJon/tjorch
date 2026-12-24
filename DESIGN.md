@@ -142,7 +142,7 @@ agent is woken and told that nothing has come true, with the last evidence. Wher
 agent is not started: the person is reminded, and the deadline moves on.
 
 A **check** is a condition a plugin provides (`<plugin>:<name>` with arguments), or the built-in `git:commit`:
-whether a branch is at a commit. The server looks once per interval, however many tasks hang on the same
+whether a branch is at a commit, which the runner of the space looks at. The server looks once per interval, however many tasks hang on the same
 condition, and at once when the plugin signals a change. What it sees is stored as evidence. A failing check
 counts as "not yet". The plugin says which spaces may ask what; the look is shared, but the answer reaches only
 those, which is decided anew with every answer. Arguments that can never be right are refused when the agent asks.
@@ -388,10 +388,14 @@ enforced: the program may know better a minute later ([docs/agents.md](docs/agen
 A person takes the session after the running turn or now. From then on the task waits with the kind
 `takeover`, whatever happens to connections or to the CLI. Only a hand-back with a note ends it.
 
-The terminal is a PTY of the server. It starts when the first client connects, keeps running without clients,
-and replays its last 256 KB to whoever connects. Only the person who holds the session can type, from one
-client at a time; others watch. The hand-back ends the CLI and everything it started before the agent may
-continue, so a session never has two writers.
+The terminal is a PTY of the runner on whose machine the session lies, and a run like a turn. It starts when the
+first client connects, keeps running without clients, and replays its last 256 KB to whoever connects. Only the
+person who holds the session can type, from one client at a time; others watch. The hand-back orders its end, and
+no turn of the task starts before the runner has said that the CLI and everything it started are gone. So a session
+never has two writers.
+
+The server can stop and start while a terminal is open: the CLI goes on, and the session stays taken over. If the runner
+stops, the CLI ends with it; whoever connects next gets a new one in the same session.
 
 ## Automations
 
@@ -409,21 +413,21 @@ shown once, and a new one ends the old. An event has a key, and the same key sta
 none is left out.
 
 On a schedule each minute is served once, also across restarts and when clocks change: which runs are due is
-stored together with how far the clock has been read. A run missed while the server was down is made up for
-within `catchUpMinutes` and recorded as missed after that, so that nobody takes silence for "all is well". One
-that was cut off happens once more. Without a probe a run is left out while the task of the one before is unfinished;
-three left out in a row are reported like a failure, with what that task waits for.
+stored together with how far the clock has been read. A run missed while the server was down, or the runner its
+probe needs, is made up for within `catchUpMinutes` and recorded as missed after that, so that nobody takes
+silence for "all is well". One that was cut off happens once more. Without a probe a run is left out while the
+task of the one before is unfinished; three left out in a row are reported like a failure, with what that task
+waits for.
 
-A **probe** is a program that runs first and prints one JSON line per finding, `{key, title, body}`. TJorch
-keeps the memory: one task per key; nothing new while that task is at work and for `remindAfterHours` after
-it; over when a complete look no longer shows it. With `settleMinutes` a finding counts only once it has
-lasted, and is over only once it has been missing as long. One run creates at most ten tasks, first for what
-has needed one the longest. Exit codes other
-than 0 are failed runs, reported after two in a row. A probe runs like an agent: as the user of its automation's agent,
-with the same environment and nothing else of the server's, marked, and over only when all it started is gone. After
-five minutes, or 4 MB of output, it is ended. Without a
-`user` that is the server's own, which can read the operator token; so only an operator sets, changes, copies or moves one, or gives it to
-another agent.
+A **probe** is a program that runs first, on the machine of the automation's space, and prints one JSON line per
+finding, `{key, title, body}`. TJorch keeps the memory: one task per key; nothing new while that task is at work
+and for `remindAfterHours` after it; over when a complete look no longer shows it. With `settleMinutes` a
+finding counts only once it has lasted, and is over only once it has been missing as long. One run creates at
+most ten tasks, first for what has needed one the longest. Exit codes other than 0 are failed runs, reported
+after two in a row. A probe runs like an agent: as the user of its automation's agent, with the same environment
+and nothing else of the server's, marked, and over only when all it started is gone. After five minutes, or 2 MB
+of output, it is ended. Without a `user` that is the server's own, which can read the operator token; so only an
+operator sets, changes, copies or moves one, or gives it to another agent.
 
 An automation states its purpose and its scope: what its tasks may do without asking. That is a text for
 their brief; the server compares nothing with it. How many questions its tasks have asked this month is
@@ -473,8 +477,8 @@ packages/
   client/            types of every record and route, and a small HTTP client; no dependencies
   plugin-api/        the plugin contract (types only)
   core/              engine, store, brief, dispatcher, checks, automations; starts no program and reads no repository
-  runner/            the runner with its records, adapters, catalogue of agents, processes, output, worktrees: what the
-                     core orders (core/src/protocol.ts) and asks for (core/src/services.ts)
+  runner/            the runner with its records, adapters, catalogue of agents, processes, output, worktrees,
+                     terminals: what the core orders and asks for by the messages of core/src/protocol.ts
   server/            HTTP API, people and login, terminal, plugins, the small reference UI or another one, serve()
   cli/               the `tjorch` binary
   agentdock/         a pinned copy of agentdock, and how docks are found and agents started in them

@@ -14,6 +14,8 @@ export type Looked = ReadonlyMap<string, Place>;
 export interface ToLookAt {
   runner: string;
   directories: string[];
+  /** Whether it is to say anew what there is on its machine: what follows names something that may just have been made there. */
+  machine?: boolean;
 }
 
 /** As it is stored. Before anybody has looked, `worktree: null` stands for "if there is git", which is then decided. */

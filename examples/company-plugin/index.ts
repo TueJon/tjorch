@@ -138,8 +138,6 @@ export default {
 
     api.accounts.register(({ task, candidates }) => (task.space === "workshop" && candidates.includes("workshop") ? { account: "workshop" } : null));
 
-    api.agents.register("larkfield", { command: "larkfield-agent", args: ["--headless"], login: "larkfield-agent login", loginCheck: ["whoami"] });
-
     if (proxySecret) {
       api.identity.register(({ headers }) => {
         const user = String(headers["x-larkfield-user"] ?? "");

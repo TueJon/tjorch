@@ -61,7 +61,7 @@ export class Briefs {
   }
 
   private surroundings(space: Space, docks: string[]): Pick<BriefData, "space" | "instructions" | "texts" | "docks" | "now"> {
-    return { space, instructions: [null, space.id].map((id) => this.engine.instructions.get(id).text).filter(Boolean), texts: this.engine.texts, docks: docks.flatMap((id) => this.engine.docks.find(id) ?? []), now: this.engine.stamp() };
+    return { space, instructions: [null, space.id].map((id) => this.engine.instructions.get(id).text).filter(Boolean), texts: this.engine.texts, docks: docks.flatMap((id) => this.engine.machines.dock(this.engine.runnerOf(space.id), id) ?? []), now: this.engine.stamp() };
   }
 
   /** What an agent would be told that starts now with an empty context, on a task or on a new one of a space. */

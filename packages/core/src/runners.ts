@@ -4,8 +4,8 @@ import { CommandError, type Actor, type Task } from "./types.js";
 import type { AgentCalls } from "./calls.js";
 import type { Engine } from "./engine.js";
 import { untilStored } from "./patience.js";
-import type { Answered, Ask, Call, End, FromRunner, Hello, Questions, Recorded, RunnerRecord, RunRecord, StartOrder, StopOrder, TaskRef, ToRunner } from "./protocol.js";
-import type { Stop } from "./services.js";
+import { OVER } from "./protocol.js";
+import type { AccountReading, AccountSaid, Answered, Ask, AtScreen, End, FromRunner, Hello, Questions, Recorded, RunnerRecord, RunOutcome, RunRecord, ScreenSize, StartOrder, Stop, StopOrder, TaskRef, ToRunner } from "./protocol.js";
 import type { Looked, ToLookAt } from "./writes.js";
 
 /** A runner that can take orders. */
@@ -14,6 +14,34 @@ export interface Ready {
   boot: string;
   /** How many agents it runs at a time. */
   places: number;
+}
+
+/** Whoever has runs at the runners that are no turns. */
+export interface Keeper {
+  /** Those that are open at a runner, and why one is to end. */
+  open(runner: string): Array<{ run: string; stop: Stop | null }>;
+  /** Takes in what a runner says of a run, false if none of this name is open there. `boot` is the start of the runner that says it. */
+  take(runner: string, run: RunRecord, boot: string): boolean;
+  /** The end of a run cannot be stored as it is. */
+  giveUp(runner: string, run: string, why: string): void;
+  /** A runner does not come back. */
+  lost(runner: string): void;
+}
+
+/** Who sees the screen of a terminal. */
+export interface Watcher {
+  data(text: string): void;
+  /** It is over, as its runner says. Null if that cannot say how. */
+  ended(outcome: RunOutcome | null): void;
+  /** The connection to its runner is lost. */
+  gone(): void;
+}
+
+/** The screen of a terminal, as one of those who see it has it. */
+export interface Screen extends ScreenSize {
+  type(data: string): void;
+  resize(size: ScreenSize): void;
+  close(): void;
 }
 
 /** The connection of a runner. */
@@ -40,6 +68,11 @@ const STOPPED: Stop = { exit: "stopped", why: "stopped on request" };
 export class Runners {
   private readonly links = new Map<string, Link>();
   private readonly listeners: Array<() => void> = [];
+  private readonly keepers: Keeper[] = [];
+  /** Who waits until a runner has said what it had to say. */
+  private awaited: Array<{ runner: string; resolve: () => void }> = [];
+  /** Who sees which run, by the question that asked for it. */
+  private readonly watchers = new Map<number, Watcher & { runner: string; run: string }>();
   private asked = 0;
 
   constructor(private readonly engine: Engine, private readonly accounts: Accounts, private readonly calls: AgentCalls, private readonly log: (message: string) => void = () => {}) {
@@ -47,13 +80,18 @@ export class Runners {
       if (event.kind === "task.done" || event.kind === "task.closed") for (const runner of engine.worktrees.runnersWith(event.taskId!)) this.release(runner, engine.refOf(event.taskId!));
       if (event.kind !== "turn.stop_requested" || event.turnId === null) return;
       const { runner_id, run } = engine.one("select runner_id, run from turns where id = ?", event.turnId)!;
-      this.stop(runner_id as string, run as string, STOPPED);
+      this.stop(runner_id as string, run as string);
     });
   }
 
   /** Called whenever a runner has become ready to take orders. */
   onReady(listener: () => void): void {
     this.listeners.push(listener);
+  }
+
+  /** From now on somebody else has runs at the runners. */
+  keep(keeper: Keeper): void {
+    this.keepers.push(keeper);
   }
 
   /** Those that can be given work now. */
@@ -80,8 +118,40 @@ export class Runners {
     });
   }
 
+  /** Shows a watcher what a terminal has printed, first all that is kept of it. Then this resolves with the size of its screen. One watches a run at a time: whoever comes later takes its place. */
+  async watch(runner: string, run: string, watcher: Watcher): Promise<Screen> {
+    const answer = this.ask(runner, "screen", { run });
+    const id = this.asked;
+    this.watchers.set(id, { ...watcher, runner, run });
+    // Whoever sees nothing more is not heard either: what they type is not for a screen they do not see.
+    const tell = (message: AtScreen) => this.watchers.has(id) && this.links.get(runner)?.end.send(message);
+    try {
+      return {
+        ...(await answer),
+        type: (data) => void tell({ type: "input", run, data }),
+        resize: (size) => void tell({ type: "resize", run, size }),
+        close: () => (tell({ type: "close", id }), void this.watchers.delete(id)),
+      };
+    } catch (err) {
+      this.watchers.delete(id);
+      throw err;
+    }
+  }
+
+  /** What a turn has printed. Its runner keeps that. */
+  output(turn: number, page: Omit<Questions["output"]["body"], "turn">): Promise<Questions["output"]["answer"]> {
+    return this.ask(this.engine.one("select runner_id from turns where id = ?", turn)!.runner_id as string, "output", { turn, ...page });
+  }
+
+  /** Resolves once a runner has said all that had happened before it connected. */
+  heard(runner: string): Promise<void> {
+    if (this.links.get(runner)?.synced) return Promise.resolve();
+    return new Promise((resolve) => this.awaited.push({ runner, resolve }));
+  }
+
   /** Which checkouts directories are in. */
-  async look({ runner, directories }: ToLookAt): Promise<Looked> {
+  async look({ runner, directories, machine }: ToLookAt): Promise<Looked> {
+    if (machine) await this.ask(runner, "machine", null);
     return new Map(directories.length > 0 ? await this.ask(runner, "look", directories) : []);
   }
 
@@ -96,14 +166,17 @@ export class Runners {
   }
 
   /** Has a run ended. What does not reach the runner now, it hears when it connects. */
-  private stop(runner: string, run: string, stop: Stop): void {
+  stop(runner: string, run: string, stop: Stop = STOPPED): void {
     this.links.get(runner)?.end.send({ ...stop, type: "stop", run });
   }
 
   /** Gives up the turns of a runner that does not come back; see `Engine.declareLost`. */
   declareLost(runner: string, by: Actor): Task[] {
     if (this.links.has(runner)) throw new CommandError("invalid_state", "this runner is connected; stop its tasks instead");
-    return this.engine.declareLost(runner, by);
+    return this.engine.tx(() => {
+      for (const keeper of this.keepers) keeper.lost(runner);
+      return this.engine.declareLost(runner, by);
+    });
   }
 
   /** A runner has opened a connection. */
@@ -138,13 +211,20 @@ export class Runners {
       },
       closed: () => {
         open = false;
-        if (!link) return;
-        if (this.links.get(link.hello.runner) === link) this.links.delete(link.hello.runner);
-        for (const { failed } of link.questions.values()) failed(new CommandError("busy", "the connection to the runner was lost"));
-        link.questions.clear();
-        this.calls.dropped(link.hello.runner);
+        if (link) this.drop(link);
       },
     });
+  }
+
+  /** Nothing more comes over a connection. The runner may have opened the next one before it is noticed that this one has closed. */
+  private drop(link: Link): void {
+    const { runner } = link.hello;
+    if (this.links.get(runner) !== link) return;
+    this.links.delete(runner);
+    for (const { failed } of link.questions.values()) failed(new CommandError("busy", "the connection to the runner was lost"));
+    link.questions.clear();
+    this.calls.dropped(runner);
+    for (const watcher of this.leave((watched) => watched.runner === runner)) watcher.gone();
   }
 
   /** Lets a runner in, if it is the one it says, and tells it what is known here. */
@@ -164,31 +244,51 @@ export class Runners {
     if (have > 0 && (hello.rev < have || writer(hello, have) !== row.boot)) return refuse("behind", "the runner does not have all records that are known of it here; it was brought back from a copy, or there are two of it");
     engine.run("update runners set seen_at = ? where id = ?", engine.stamp(), runner);
     const link: Link = { end, hello, places: null, synced: false, refused: false, strays: new Set(), questions: new Map() };
-    if (row.machine !== null) link.places = (JSON.parse(row.machine as string) as { places: number }).places;
+    const machine = engine.machines.of(runner);
+    link.places = machine?.places ?? null;
+    if (other) {
+      this.drop(other); // the runner has given it up
+      other.end.close();
+    }
     this.links.set(runner, link);
-    other?.end.close(); // the runner has given it up
     const turns = engine.all("select run, stop_at from turns where runner_id = ? and ended_at is null order by id", runner);
+    const open = [...turns.map((turn) => ({ run: turn.run as string, stop: turn.stop_at === null ? null : STOPPED })), ...this.keepers.flatMap((keeper) => keeper.open(runner))];
     end.send({
       type: "welcome",
       have,
       texts: engine.texts,
-      open: turns.map((turn) => turn.run as string),
-      stop: turns.filter((turn) => turn.stop_at !== null).map((turn): StopOrder => ({ ...STOPPED, type: "stop", run: turn.run as string })),
+      open: open.map(({ run }) => run),
+      stop: open.flatMap(({ run, stop }): StopOrder[] => (stop ? [{ ...stop, type: "stop", run }] : [])),
     });
+    // Its description was unreadable here and is gone; the runner has no reason of its own to repeat it.
+    if (have > 0 && !machine) this.ask(runner, "machine", null).catch(() => {});
     return link;
   }
 
-  private hear(link: Link, message: Recorded | { type: "current" } | Answered<number> | Call): void {
+  private hear(link: Link, message: Exclude<FromRunner, Hello>): void {
     if (message.type === "answer") return this.answered(link, message);
+    if (message.type === "chunk") {
+      this.watchers.get(message.id)?.data(message.data);
+      return link.end.send({ type: "more", id: message.id, length: message.data.length });
+    }
     if (message.type === "call") return this.calls.take(link.hello.runner, message, (answer) => link.end.send(answer));
     const was = isReady(link);
     if (message.type === "current") {
       // What it was to be told while there was no connection.
-      this.stopOverspent(link);
       for (const task of link.hello.tasks) if (!this.isOpen(task)) this.release(link.hello.runner, task);
       link.synced = true;
+      const heard = this.awaited.filter(({ runner }) => runner === link.hello.runner);
+      this.awaited = this.awaited.filter((other) => !heard.includes(other));
+      for (const { resolve } of heard) resolve();
     } else this.take(link, message);
     if (!was && isReady(link)) for (const listener of this.listeners) listener();
+  }
+
+  /** Those who see some runs. They will see nothing more of them. */
+  private leave(some: (watched: { runner: string; run: string }) => boolean): Watcher[] {
+    const leaving = [...this.watchers].filter(([, watcher]) => some(watcher));
+    for (const [id] of leaving) this.watchers.delete(id);
+    return leaving.map(([, watcher]) => watcher);
   }
 
   private answered({ questions }: Link, { id, ok, error }: Answered<number>): void {
@@ -206,12 +306,13 @@ export class Runners {
     engine.tx(() => {
       engine.run("update runners set rev = ?, boot = ?, seen_at = ? where id = ? and rev < ?", rev, writer(link.hello, rev) ?? null, engine.stamp(), runner, rev);
       const store = () => void (then = this.store(link, record, ageMs));
-      const lost = (err: unknown) => this.log(`a record of a runner is lost, because it cannot be stored: ${err instanceof Error ? err.message : err}`);
+      const lost = (err: unknown) => this.log(`a record of a runner is lost, because it cannot be stored: ${text(err)}`);
       // The runner would send it for ever. An end that cannot be stored as it is ends the turn all the same.
       const without = (err: unknown) => {
         lost(err);
         const turn = record.kind === "run" && OVER.includes(record.phase) && engine.one("select id from turns where run = ? and runner_id = ? and ended_at is null", record.run, runner);
-        if (turn) engine.apart(() => engine.giveUp(turn.id as number, `the end of the turn cannot be stored: ${err instanceof Error ? err.message : err}`), lost);
+        if (turn) engine.apart(() => engine.giveUp(turn.id as number, `the end of the turn cannot be stored: ${text(err)}`), lost);
+        else if (record.kind === "run" && OVER.includes(record.phase)) for (const keeper of this.keepers) engine.apart(() => keeper.giveUp(runner, record.run, `the end of the run cannot be stored: ${text(err)}`), lost);
       };
       engine.apart(store, (err) => (engine.mend(err) ? engine.apart(store, without) : without(err)));
     });
@@ -224,16 +325,18 @@ export class Runners {
     const { engine } = this;
     const { runner } = link.hello;
     if (record.kind === "machine") {
-      engine.run("update runners set machine = ? where id = ?", JSON.stringify({ places: record.places, worktrees: record.worktrees }), runner);
+      const { kind: _, ...machine } = record;
+      engine.machines.says(runner, machine);
+      // The first space is made when there is a dock for it. A dock that has gone since must not keep the rest from being known.
+      if (runner === engine.firstRunner() && engine.machines.dock(runner, machine.dock)) engine.spaces.begin(machine.dock);
       return () => {
         link.places = record.places;
         link.refused = false;
       };
     }
     if (record.kind === "account") {
-      const seen = <T extends { seenAgoMs: number }>({ seenAgoMs, ...rest }: T) => ({ ...rest, seenAt: new Date(engine.now().getTime() - seenAgoMs).toISOString() });
-      this.accounts.on(runner).note(record.account, { quotas: record.quotas.map(seen), credits: record.credits ? seen(record.credits) : undefined });
-      return () => this.stopOverspent(link, record.account);
+      this.accounts.on(runner).note(record.account, readingOf(record, engine.now()));
+      return () => {};
     }
     if (record.kind === "tree") {
       if (engine.one("select id from tasks where id = ? and key = ?", record.task.id, record.task.key)) engine.worktrees.note(runner, record.task.id, record);
@@ -241,6 +344,11 @@ export class Runners {
       return () => void (!record.over && !this.isOpen(record.task) && this.release(runner, record.task));
     }
     const turn = engine.one("select id, boot, ended_at from turns where run = ? and runner_id = ?", record.run, runner);
+    const after = () => {
+      link.refused ||= record.outcome?.refused?.lasting === false;
+      if (OVER.includes(record.phase)) for (const watcher of this.leave(({ run }) => run === record.run)) watcher.ended(record.outcome);
+    };
+    if (!turn && this.keepers.some((keeper) => keeper.take(runner, record, link.hello.boot))) return after;
     if (!turn || turn.ended_at !== null) return this.stray(link, record, turn ? (turn.id as number) : null);
     const id = turn.id as number;
     this.calls.settle(id, record);
@@ -255,7 +363,7 @@ export class Runners {
     // An order that was lost on its way to the runner that is still the same: nobody has begun anything. Of any other nobody knows.
     else if (record.phase === "unknown" && turn.boot === link.hello.boot) engine.endTurn(id, { exit: "interrupted", unstarted: true, diagnostic: "the order to start the agent was lost with the connection" });
     else engine.endTurn(id, { exit: "failed", diagnostic: "its runner knows nothing of this turn any more; the agent may have worked or not" });
-    return () => void (link.refused ||= record.outcome?.refused?.lasting === false);
+    return after;
   }
 
   /**
@@ -280,22 +388,17 @@ export class Runners {
       this.stop(link.hello.runner, run, { exit: "stopped", why: "the server has no open turn for this agent" });
     };
   }
-
-  /** Ends the turns that go on with credits nobody has allowed them to spend, unless they have already chosen how to end. */
-  private stopOverspent(link: Link, account?: string): void {
-    const { runner } = link.hello;
-    const turns = this.engine.all("select run, account from turns where runner_id = ? and account = coalesce(?, account) and ended_at is null and ending is null", runner, account ?? null);
-    for (const name of new Set(turns.map((turn) => turn.account as string))) {
-      const over = this.accounts.on(runner).overspends(name);
-      if (over) for (const { run } of turns.filter((turn) => turn.account === name)) this.stop(runner, run as string, { exit: "failed", why: "the account's quota is used up, and its credits are not to be spent", failure: { kind: "quota", resetAt: over.until } });
-    }
-  }
 }
 
-/** Phases after which nothing of a run is left. */
-const OVER: Array<RunRecord["phase"]> = ["ended", "unknown", "forgotten"];
+/** What a runner says about an account, by the clock of this machine. */
+export function readingOf({ quotas, credits }: AccountSaid, now: Date): AccountReading {
+  const seen = <T extends { seenAgoMs: number }>({ seenAgoMs, ...rest }: T) => ({ ...rest, seenAt: new Date(now.getTime() - seenAgoMs).toISOString() });
+  return { quotas: quotas.map(seen), credits: credits ? seen(credits) : undefined };
+}
 
 const isReady = (link: Link): boolean => link.synced && !link.refused && link.strays.size === 0 && link.places !== null;
 
 /** Which start of a runner has written the record with a number. */
 const writer = ({ boot, rev: latest, boots }: Hello, rev: number): string | undefined => (rev > latest ? boot : boots.findLast(([, from]) => from <= rev)?.[0]);
+
+const text = (err: unknown): string => (err instanceof Error ? err.message : String(err));

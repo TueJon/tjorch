@@ -34,7 +34,7 @@ export class Store {
   private pending: TaskEvent[] = [];
   private inTx = false;
 
-  constructor(readonly db: DatabaseSync, clock?: () => Date) {
+  constructor(readonly db: DatabaseSync, clock?: () => Date, private readonly log?: (message: string) => void) {
     this.clock = clock ?? (() => new Date());
   }
 
@@ -46,7 +46,7 @@ export class Store {
     return this.now().toISOString();
   }
 
-  /** Called after each committed event. Listener errors never affect the command. Returns the function that removes the listener. */
+  /** Called after each committed event. Listener errors never affect the command; they are logged. Returns the function that removes the listener. */
   onEvent(listener: (event: TaskEvent) => void): () => void {
     this.listeners.push(listener);
     return () => void (this.listeners = this.listeners.filter((l) => l !== listener));
@@ -85,8 +85,9 @@ export class Store {
       for (const listener of this.listeners) {
         try {
           listener(event);
-        } catch {
+        } catch (err) {
           // A listener must never break a committed command.
+          this.log?.(`what follows from ${event.kind} went wrong: ${(err as Error).message}`);
         }
       }
     }

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { acpAdapter, opensTerminal, type AgentConfig } from "../src/index.js";
+import { acpAdapter, opensTerminal, Recorder, type AgentConfig } from "../src/index.js";
 import { setup } from "../../core/test/helpers.js";
 import { readEntries, runClaimed } from "./helpers.js";
 
@@ -58,7 +58,7 @@ async function run(act: object = {}, { resume = null, model, ...config }: Partia
   const env = { PATH: process.env.PATH!, ACT: JSON.stringify(act), HEARD: heard };
   const agent: AgentConfig = { adapter: "acp", command: join(dir, "agent.cjs"), ...config };
   const parser = acpAdapter.parser({ resume, env, config: agent, brief: "THE BRIEF", model: model ?? null, cwd: dir });
-  await runClaimed(engine, claim, { command: agent.command, ...acpAdapter.headless(agent, { brief: "", resume, model: null }), cwd: dir, env, parser, limits: agent }, { outputFile: join(dir, "turns", `${runs}.jsonl`), killGraceMs: 200 }).done;
+  await runClaimed(engine, claim, { command: agent.command, ...acpAdapter.headless(agent, { brief: "", resume, model: null }), cwd: dir, env, parser, limits: agent }, { recorder: new Recorder(join(dir, "turns", `${runs}.jsonl`)), killGraceMs: 200 }).done;
   const messages = readFileSync(heard, "utf8").trim().split("\n").map((line) => JSON.parse(line));
   const entries = readEntries(dir, runs).map(({ seq: _, at: __, ...entry }) => entry);
   return { turn: engine.getTurn(claim.turn.id), session: engine.getSession(claim.session.id), entries, parser, messages, methods: messages.flatMap((m) => m.method ?? []) };

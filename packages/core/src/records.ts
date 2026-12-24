@@ -1,5 +1,5 @@
 import { inSpaces } from "./lists.js";
-import type { TaskRef } from "./protocol.js";
+import type { Prepare, TaskRef } from "./protocol.js";
 import { rowToDecision, rowToEvent, rowToMessage, rowToSession, rowToTask, rowToTurn, rowToWait, type Row } from "./rows.js";
 import { Store } from "./store.js";
 import { CommandError, type CheckRef, type Decision, type Message, type Session, type Task, type TaskEvent, type TaskState, type Turn, type Wait, type WaitGroup } from "./types.js";
@@ -90,6 +90,11 @@ export class Records extends Store {
     return { id: id as number, key: key as string };
   }
 
+  /** What a runner has to know of a task to make its place ready. */
+  placeOf({ id, parentId, writes, agent, dock, docks }: Task): Prepare {
+    return { task: this.refOf(id), parent: parentId === null ? null : this.refOf(parentId), writes, agent, dock, docks };
+  }
+
   /** Where the turns of a space run. */
   runnerOf(space: string): string {
     const row = this.one("select runner_id from spaces where id = ?", space);
@@ -164,13 +169,17 @@ export class Records extends Store {
   }
 
   getSession(id: number): Session {
-    return rowToSession(this.row("sessions", id));
+    return this.toSession(this.row("sessions", id));
   }
 
   /** The session the task's next turn would continue, if any. */
   currentSession(taskId: number): Session | null {
     const row = this.one("select * from sessions where task_id = ? order by id desc limit 1", taskId);
-    return row ? rowToSession(row) : null;
+    return row ? this.toSession(row) : null;
+  }
+
+  private toSession(row: Row): Session {
+    return rowToSession(row, this.one("select 1 from terminals where session_id = ?", row.id as number) !== undefined);
   }
 
   /** Turns and tokens used by a task and every task created from it. */

@@ -1,6 +1,6 @@
 import type { TurnOutcome } from "./engine.js";
-import type { Stop } from "./services.js";
-import type { Attachment, ChildTask, Checkout, CommandError, Credits, Ending, Quota, Reference, ReferenceInput, SentMessageResponse, TaskResponse, TextLimits, Usage, Write } from "./types.js";
+import type { AgentState, Entry, OfferedAgent } from "@tjorch/client";
+import type { Attachment, ChildTask, Checkout, CommandError, Credits, DockInfo, Ending, Failure, Quota, Reference, ReferenceInput, SentMessageResponse, TaskResponse, TextLimits, TurnExit, Usage, Write } from "./types.js";
 import type { Place } from "./writes.js";
 
 /**
@@ -13,6 +13,20 @@ import type { Place } from "./writes.js";
 export interface TaskRef {
   id: number;
   key: string;
+}
+
+/** What a provider says about an account. */
+export interface AccountReading {
+  quotas: Quota[];
+  credits?: Credits | null;
+}
+
+/** Why a running agent is ended from here. */
+export interface Stop {
+  exit: TurnExit;
+  why: string;
+  raw?: string;
+  failure?: Failure;
 }
 
 export interface Hello {
@@ -48,6 +62,8 @@ export interface Refused {
 export type RunOutcome = Omit<TurnOutcome, "nativeId" | "usage" | "contextTokens"> & {
   /** The runner did not take the order. A lasting reason is the same at the next try. */
   refused?: { lasting: boolean };
+  /** What a probe has printed. */
+  findings?: string;
 };
 
 export type RunPhase = "accepted" | "begun" | "ended" | "unknown" | "forgotten";
@@ -55,7 +71,7 @@ export type RunPhase = "accepted" | "begun" | "ended" | "unknown" | "forgotten";
 export interface RunRecord {
   kind: "run";
   run: string;
-  /** Null for a name the runner had never heard of. */
+  /** The task of a turn. Null for a probe, a terminal, and a name the runner had never heard of. */
   task: TaskRef | null;
   phase: RunPhase;
   nativeId: string | null;
@@ -74,21 +90,56 @@ export interface RunRecord {
   outcome: RunOutcome | null;
 }
 
+/** Phases after which nothing of a run is left. */
+export const OVER: RunPhase[] = ["ended", "unknown", "forgotten"];
+
 type Aged<T> = Omit<T, "seenAt"> & { seenAgoMs: number };
 
-export interface AccountRecord {
-  kind: "account";
-  account: string;
+/** What was last said about an account. */
+export interface AccountSaid {
   quotas: Array<Aged<Quota>>;
   credits: Aged<Credits> | null;
 }
 
-/** Written anew when something that made the runner refuse has passed: the server then tries again. */
+export interface AccountRecord extends AccountSaid {
+  kind: "account";
+  account: string;
+}
+
+/** An agent as it is configured on the machine of a runner. */
+export interface AgentThere {
+  name: string;
+  /** Who knows its command line; null for a name nobody knows, which is `named`. */
+  adapter: string | null;
+  named: string | undefined;
+  /** The accounts it can run on, and whether these keep their sessions in one place. */
+  accounts: string[];
+  sharedSessions: boolean;
+  model: string | null;
+  /** Whether it can be told which model to use. */
+  models: boolean;
+  /** Whether its program says without a turn how much of an account is used. */
+  quotas: boolean;
+  /** The OS user it runs as, if that is not the runner's. */
+  user: string | null;
+  /** Whether a person can open its sessions. */
+  opensTerminal: boolean;
+}
+
+/**
+ * What there is on the machine. Written with every start, when some of it has changed, when the server asks, and when something
+ * that made the runner refuse has passed: the server then tries again.
+ */
 export interface MachineRecord {
   kind: "machine";
-  places: number;
+  /** So many agents may run at a time. Null while the runner is being stopped and takes nothing at all. */
+  places: number | null;
   /** The directory of all worktrees. */
   worktrees: string;
+  agents: AgentThere[];
+  docks: DockInfo[];
+  /** The dock the first space begins with. */
+  dock: string;
 }
 
 /** A worktree of a task. */
@@ -129,6 +180,42 @@ export interface Questions {
   look: { body: string[]; answer: Array<[directory: string, place: Place]> };
   /** Opens the docks of a task and makes its worktrees. Repeatable: asked before every turn. */
   prepare: { body: Prepare; answer: Prepared };
+  /** Which commit a name stands for in a repository. */
+  commit: { body: NamedCommit; answer: string };
+  /** Has the runner look at its machine and write down what it is like now. The record is on its way before the answer. */
+  machine: { body: null; answer: null };
+  /** Whether the programs of its agents are there and logged in. `fresh`: not what they said a moment ago. */
+  programs: { body: { fresh: boolean }; answer: { agents: AgentFound[]; offered: OfferedAgent[] } };
+  /** The models an agent can be told to use. */
+  models: { body: { agent: string }; answer: string[] };
+  /** How much of an account is used, from the program of an agent. Not while a turn runs on it, which says so by itself and shares the login. */
+  quotas: { body: { agent: string; account: string }; answer: AccountSaid };
+  /**
+   * What a turn has printed after an entry: about 256 KB, or one entry that is longer. If that is nothing yet, `wait` has the
+   * runner wait up to 20 seconds for some. `at` is what the answer before said, 0 at first: where to read on.
+   */
+  output: { body: { turn: number; after: number; at: number; wait: boolean }; answer: { entries: Entry[]; at: number; /** There will never be more. */ over: boolean } };
+  /**
+   * Shows the screen of a terminal from now on, as soon as its program has started, and says how large it is. What it has
+   * printed so far is sent before the answer.
+   */
+  screen: { body: { run: string }; answer: ScreenSize };
+}
+
+export interface ScreenSize {
+  cols: number;
+  rows: number;
+}
+
+/** So much of what a terminal has printed is kept for whoever looks later, and so much may be on its way to the server. More is not read from its program. */
+export const SCREEN = 256 * 1024;
+
+/** An agent as its program says it is. What only the server knows, such as a quota that is used up, is not in it. */
+export type AgentFound = Omit<AgentState, "usable">;
+
+export interface NamedCommit {
+  directory: string;
+  ref: string;
 }
 
 export interface Prepare {
@@ -180,10 +267,18 @@ export interface Calls {
 
 export type Call = { [Name in keyof Calls]: { type: "call"; id: string; run: string; name: Name; body: Calls[Name]["body"] } }[keyof Calls];
 
-export type FromRunner = Hello | Recorded | { type: "current" } | Answered<number> | Call;
+/** What a terminal has printed, for the question that asked to see it. */
+export interface Chunk {
+  type: "chunk";
+  id: number;
+  data: string;
+}
 
-export interface StartOrder {
+export type FromRunner = Hello | Recorded | { type: "current" } | Answered<number> | Call | Chunk;
+
+export interface TurnOrder {
   type: "start";
+  purpose: "turn";
   run: string;
   task: TaskRef;
   cwd: string;
@@ -200,8 +295,36 @@ export interface StartOrder {
   session: number;
   dock: string;
   docks: string[];
-  env: Record<string, string>;
 }
+
+/** To run the probe of an automation. */
+export interface ProbeOrder {
+  type: "start";
+  purpose: "probe";
+  run: string;
+  /** It runs as the user of this agent, and with the environment that one gets. */
+  agent: string;
+  command: string[];
+  /** It runs in the directory of this dock. */
+  dock: string;
+  /** What came with the event that started it, as JSON. */
+  event: string | null;
+}
+
+/** To open the session of an agent for a person. It stands where the next turn would: the same docks, the same worktrees. */
+export interface TerminalOrder extends Prepare {
+  type: "start";
+  purpose: "terminal";
+  run: string;
+  account: string;
+  model: string | null;
+  /** The agent's own session. */
+  resume: string;
+  /** What the server calls it. */
+  session: number;
+}
+
+export type StartOrder = TurnOrder | ProbeOrder | TerminalOrder;
 
 export type StopOrder = { type: "stop"; run: string } & Stop;
 
@@ -211,7 +334,16 @@ export interface Release {
   task: TaskRef;
 }
 
-export type ToRunner = Welcome | Refused | { type: "ack"; rev: number } | StartOrder | StopOrder | Release | Ask | Answered<string>;
+/** What a person does at a terminal. It is said once: what is lost with the connection was never typed. */
+export type AtScreen =
+  | { type: "input"; run: string; data: string }
+  | { type: "resize"; run: string; size: ScreenSize }
+  /** So much of what was sent for a question has been taken. */
+  | { type: "more"; id: number; length: number }
+  /** Nobody looks any more. */
+  | { type: "close"; id: number };
+
+export type ToRunner = Welcome | Refused | { type: "ack"; rev: number } | StartOrder | StopOrder | Release | Ask | Answered<string> | AtScreen;
 
 /** One end of a connection. */
 export interface End<Sent, Got> {
@@ -243,7 +375,8 @@ export function pair<A, B>(): [End<A, B>, End<B, A>] {
   const soon = () => {
     if (due || !open || !ends.some((end) => end.on && end.inbox.length > 0)) return;
     due = true;
-    setImmediate(deliver);
+    // Right after what runs now, not in a round of the event loop: on a busy server each round is a wait, and a start takes several.
+    queueMicrotask(deliver);
   };
   const end = (own: number): End<unknown, unknown> => ({
     send(message) {

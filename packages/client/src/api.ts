@@ -27,31 +27,31 @@ import type {
   DockInfo,
   Entry,
   Finding,
+  FoundPlugin,
+  Identity,
   InstructionsText,
   LeftWorktree,
   Lock,
-  Message,
-  Identity,
   LoginInfo,
+  MemoryUse,
+  Message,
   OfferedAgent,
-  OfferedPlugin,
   Page,
   Pause,
   Person,
+  PluginState,
   PushDevice,
   PushSettings,
-  PluginState,
   Reference,
-  MemoryUse,
   Session,
+  Space,
   StorageUse,
   StoredFor,
-  Space,
   TakeBackResult,
   Task,
   TaskEvent,
-  TextLimits,
   TaskSummary,
+  TextLimits,
   Turn,
   UsageReport,
   Wait,
@@ -72,8 +72,9 @@ export interface StatusResponse {
   startedAt: string;
   /** Turns running right now. */
   activeTurns: number;
-  agents: Array<{ name: string; adapter: string; model: string | null; accounts: string[]; takeOver: boolean }>;
-  accounts: AccountState[];
+  /** The agents that are configured, with the runner each is on. */
+  agents: Array<{ runner: string; name: string; adapter: string; model: string | null; accounts: string[]; takeOver: boolean }>;
+  accounts: Array<{ runner: string } & AccountState>;
   /** Set while nothing is allowed to start. */
   pause: Pause | null;
   /** Why no turn starts although nobody has paused anything: the disk is nearly full, or the server is about to stop. */
@@ -101,18 +102,18 @@ export type UsageResponse = UsageReport;
 /** GET /quotas */
 export interface QuotasResponse {
   /** `next` is the account a new task would get now; null if none can start, or if a plugin chooses. */
-  agents: Array<{ name: string; accounts: string[]; next: string | null }>;
-  accounts: AccountQuotas[];
+  agents: Array<{ runner: string; name: string; accounts: string[]; next: string | null }>;
+  accounts: Array<{ runner: string } & AccountQuotas>;
   /** A plugin chooses the accounts. What it leaves open is chosen by what is said here. */
   chosenByPlugin: boolean;
 }
 
 /**
- * POST /accounts/release { account }: lets turns start on it again, because somebody has logged in or paid, or because there
+ * POST /accounts/release { account, runner? }: lets turns start on it again, because somebody has logged in or paid, or because there
  * is more quota than the provider last said → { account }
  */
 export interface AccountResponse {
-  account: AccountState;
+  account: { runner: string } & AccountState;
 }
 
 /** GET /login, open to everybody */
@@ -172,19 +173,20 @@ export interface PushSubscribedResponse {
  */
 export interface PluginsResponse {
   plugins: PluginState[];
-  /** Found in the folder `tjorch-plugins` of the docks of this machine. */
-  offered: OfferedPlugin[];
 }
 /** POST /plugins/inspect { source }: what is in a folder, without running any of it. */
-export type InspectPluginResponse = OfferedPlugin;
+export type InspectPluginResponse = FoundPlugin;
 
-/** GET /agents?fresh=true: asks every program anew instead of using what is known since a minute ago. */
+/**
+ * GET /agents?fresh=true&runner=<id>: the agents on the machine of a runner, without one of the first. `fresh` asks every
+ * program anew instead of using what is known since a minute ago. Refused as busy while the runner is away.
+ */
 export interface AgentsResponse {
   agents: AgentState[];
   /** Agents of the catalogue that are not configured. */
   offered: OfferedAgent[];
 }
-/** GET /agents/models?agent=<name> */
+/** GET /agents/models?agent=<name>&runner=<id> */
 export interface AgentModelsResponse {
   models: string[];
 }
@@ -352,9 +354,9 @@ export interface InstructionsSaved {
   instructions: InstructionsText;
 }
 
-/** GET /docks: the docks your spaces reach; for the operator all of this machine */
+/** GET /docks: the docks your spaces reach, each with the runner it is on; for the operator all there are */
 export interface DocksResponse {
-  docks: DockInfo[];
+  docks: Array<{ runner: string } & DockInfo>;
 }
 
 /** POST /tasks/:id/attachments, POST /attachments. GET /attachments/:id, and for a running agent GET /turn/attachments/:id, is the file itself. */
@@ -453,6 +455,7 @@ export interface EventsResponse {
 /**
  * GET /turns/:id/output?after= → the turn's entries after `after`. A list ends early where it gets long (4 MB).
  * With `Accept: text/event-stream`: the stored entries, then live ones, then `event: end`.
+ * The turn's runner keeps them: while it is away the answer is 503 `busy`; a stream that has begun waits for it.
  */
 export interface OutputResponse {
   entries: Entry[];
@@ -481,8 +484,10 @@ export interface TurnSaid {
 /**
  * GET /sessions/:id/terminal (WebSocket, subprotocol `tjorch-terminal`, and `token.<operator token>` for the operator).
  * Only the person who holds the session can control the terminal; others can watch.
- * The terminal lives on the server: it starts with the first connection after a take-over and stays
- * until the hand-back, whatever happens to connections.
+ * The terminal lives where the agent runs: it starts with the first connection after a take-over and stays until the
+ * hand-back, whatever happens to connections. The server closes one with 1000 when the session is handed back, 1001 when it
+ * stops, 4401 when the person is signed out, 4409 when the session has no terminal to show, and 4503 when there is none now,
+ * for example because the machine of the agent cannot be reached: then it is worth to connect again.
  */
 export type TerminalClientMessage =
   | { type: "input"; data: string }
@@ -492,8 +497,8 @@ export type TerminalClientMessage =
 
 export type TerminalServerMessage =
   /** First message: the screen so far, and whether this client controls the terminal. */
-  | { type: "hello"; replay: string; controller: boolean; cols: number; rows: number; running: boolean }
+  | { type: "hello"; replay: string; controller: boolean; cols: number; rows: number }
   | { type: "output"; data: string }
   | { type: "control"; controller: boolean }
-  /** The CLI ended. The session stays taken over until it is handed back. */
-  | { type: "exit"; code: number | null };
+  /** The CLI ended by itself. The session stays taken over until it is handed back; who connects again starts it again. */
+  | { type: "exit" };

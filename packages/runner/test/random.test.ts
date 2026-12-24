@@ -21,9 +21,20 @@ describe("whatever happens, in whatever order", () => {
     try {
       await world.start();
       world.startRunner(world.there);
-      world.crons.forEach((schedule, i) => {
-        for (let made = false; !made; ) made = !!world.tryTo("new automation", () => world.automations.create({ schedule, timezone: "Europe/Vienna", goal: "look", agent: "fake", writes: i ? [] : [{ directory: world.dirs[3]! }] }, PEOPLE.jo));
-      });
+      const automations = [
+        { schedule: "*/20 * * * *", agent: "fake", writes: [{ directory: world.dirs[3]! }] },
+        { schedule: "0 */3 * * *", agent: "fake" },
+        { schedule: "30 2 * * *", agent: "fake" },
+        { schedule: "15 * * * *", agent: "fake", probe: ["look", "one"] },
+        { schedule: "45 */2 * * *", agent: "other", probe: ["look", "two"], space: world.elsewhere },
+      ];
+      for (const automation of automations) {
+        // The docks may not have been readable; the runner looks again. What it says then may be held up on its line, which only a step would let go.
+        while (!world.tryTo("new automation", () => world.automations.create({ timezone: "Europe/Vienna", goal: "look", ...automation }, PEOPLE.jo))) {
+          if (world.there.life?.wire) world.there.life.wire.held = false;
+          await world.pass(60_000);
+        }
+      }
       for (let i = 0; i < STEPS; i++) {
         await world.step();
         world.check();

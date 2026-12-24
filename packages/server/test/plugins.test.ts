@@ -119,16 +119,6 @@ describe("a plugin", () => {
     await expect(api.addPlugin("@acme/other")).rejects.toThrow(/there is no package "@acme\/other"/);
   });
 
-  it("can bring an agent; one of the same name in config.toml stays", async () => {
-    const mine = { command: "mine" };
-    const { api } = await start({ agents: { helper: mine } });
-    await api.addPlugin(plugin("crew", 'api.agents.register("helper", { command: "theirs" }); api.agents.register("scout", { adapter: "acp", command: "scout", args: ["acp"] });', { provides: ["agents"] }));
-    expect((await api.status()).agents.map((a) => [a.name, a.adapter])).toEqual([["helper", "generic"], ["scout", "acp"]]);
-    expect((await api.agents()).agents).toMatchObject([{ command: "mine" }, { command: "scout" }]);
-    expect((await one(api, "crew"))!.note).toBe('there is an agent "helper" already, which stays');
-    await api.removePlugin("crew");
-    expect((await api.status()).agents.map((a) => a.name)).toEqual(["helper"]);
-  });
 });
 
 describe("a broken plugin", () => {
@@ -204,16 +194,3 @@ describe("a broken plugin", () => {
   });
 });
 
-describe("a dock", () => {
-  it("may bring plugins along: they are offered with what they are, and run only when added", async () => {
-    const place = temp("place");
-    const folder = plugin("local", CHECK, { title: "For this place" }, join(place, "tjorch-plugins", "local"));
-    mkdirSync(join(place, "tjorch-plugins", "notes"));
-    const { api } = await start({ docks: directoryDocks({ first: place, list: () => [place, "/no/such/place"].map((directory) => ({ id: directory, title: directory, directory, attachable: true })) }) });
-    expect(await api.plugins()).toMatchObject({ plugins: [], offered: [{ source: folder, manifest: { id: "local", title: "For this place" }, problem: null, added: null }] });
-    expect(await api.addPlugin(folder)).toMatchObject({ plugins: [{ id: "local", running: true }], offered: [] });
-    plugin("local", `${CHECK} /* more */`, { version: "1.1.0" }, folder);
-    expect((await api.plugins()).offered).toMatchObject([{ manifest: { version: "1.1.0" }, added: "1.0.0" }]);
-    expect(await one(api, "local")).toMatchObject({ version: "1.0.0", running: true });
-  });
-});

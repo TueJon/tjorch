@@ -128,8 +128,8 @@ export class TjorchClient {
 
   status = () => this.get<StatusResponse>("/status");
   /** The configured agents, whether each can work now, and those that could be added. */
-  agents = (fresh = false) => this.get<AgentsResponse>("/agents", { fresh });
-  agentModels = (agent: string) => this.get<AgentModelsResponse>("/agents/models", { agent });
+  agents = (fresh = false, runner?: string) => this.get<AgentsResponse>("/agents", { fresh, runner });
+  agentModels = (agent: string, runner?: string) => this.get<AgentModelsResponse>("/agents/models", { agent, runner });
   pause = (reason: string, o?: WriteOptions) => this.post<PauseResponse>("/pause", { reason }, o);
   /** Lets no turn start any more and stops the server when the running ones have ended, after `minutes` at the latest. */
   stop = (minutes: number) => this.post<StopResponse>("/stop", { minutes });
@@ -143,7 +143,8 @@ export class TjorchClient {
   quotas = () => this.get<QuotasResponse>("/quotas");
 
   /** Lifts what holds an account: it works again, or there is more quota. */
-  releaseAccount = (account: string, o?: WriteOptions) => this.post<AccountResponse>("/accounts/release", { account }, o);
+  /** On the machine of `runner`; the first one if none is named. */
+  releaseAccount = (account: string, runner?: string, o?: WriteOptions) => this.post<AccountResponse>("/accounts/release", { account, runner }, o);
 
   /** How people log in here, and who you are. */
   login = () => this.get<LoginResponse>("/login");

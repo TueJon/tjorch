@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { API_PREFIX, TjorchClient, type TaskEvent } from "@tjorch/client";
 import { person, renderBrief, service } from "@tjorch/core";
-import { directoryDocks } from "../../core/test/docks.js";
+import { directoryDocks, dockedAt } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
 import { endWith } from "../../core/test/helpers.js";
 import { deskFor } from "../../runner/test/helpers.js";
@@ -46,6 +46,38 @@ describe("spaces", () => {
     await expect(as("lee").space("team")).rejects.toMatchObject({ status: 404 });
     expect((await as("lee").docks()).docks.map((d) => d.id)).toEqual([first]);
     expect((await as("kim").docks()).docks.map((d) => d.id)).toEqual([first, team, lab]);
+  });
+
+  it("reach the docks and agents of the machine they are on, and no others", async () => {
+    const { as, engine, first, team, lab } = await start();
+    const near = engine.firstRunner();
+    engine.run("insert into runners (id, name) values ('far', 'far')");
+    dockedAt(engine, [], { runner: "far", docks: directoryDocks({ list: () => [team, lab].map((id) => ({ id, title: id, directory: id, attachable: true })) }) });
+    engine.run("update spaces set runner_id = 'far' where id = 'team'");
+    const places = async (who: string) => (await as(who).docks()).docks.map(({ runner, id }) => [runner, id]);
+    expect(await places("kim")).toEqual([[near, first], ["far", team], ["far", lab]]);
+    expect(await places("lee")).toEqual([[near, first]]);
+    const { agents, accounts } = await as("jo").status();
+    expect(agents.filter(({ runner }) => runner === near).map(({ name }) => name)).toEqual(["a", "b"]);
+    expect(agents.find(({ runner, name }) => runner === "far" && name === "fake")).toBeDefined();
+    expect(accounts.filter(({ name }) => name === "a").map(({ runner }) => runner)).toEqual([near, "far"]);
+    const { space } = await as("jo").space("team");
+    await expect(as("jo").updateSpace("team", { dock: first, revision: space.revision })).rejects.toMatchObject({ message: expect.stringContaining("there is no dock") });
+    await expect(as("kim").createTask({ goal: "g", space: "team", agent: "nope", writes: [] })).rejects.toMatchObject({ message: expect.stringContaining('no agent named "nope"') });
+    expect((await as("kim").createTask({ goal: "g", space: "team", agent: "fake", writes: [] })).task).toMatchObject({ dock: team, agent: "fake" });
+  });
+
+  it("know what is on the server's own machine as soon as it answers, also when that has changed while it was down", async () => {
+    const [home, first] = ["home", "first"].map((name) => mkdtempSync(join(tmpdir(), `tjorch-spaces-${name}-`))) as [string, string];
+    const run = async (agents: ServeOptions["agents"]) => {
+      server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, maxParallel: 0, docks: directoryDocks({ first }), agents, log: () => {} });
+      const status = await new TjorchClient({ url: server.url, token: server.operatorToken }).status();
+      return [status.defaultAgent, ...status.agents.map(({ name }) => name)];
+    };
+    expect(await run({ a: { command: "true" } })).toEqual(["a", "a"]);
+    expect(server!.engine.spaces.list(person("jo"))).toMatchObject([{ id: "jo", dock: first }]);
+    await server!.close();
+    expect(await run({ b: { command: "true" }, c: { command: "true" } })).toEqual(["b", "b", "c"]);
   });
 
   it("hide what is in them from everybody else, in every list and at every address", async () => {

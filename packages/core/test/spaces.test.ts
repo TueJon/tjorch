@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Automations, Engine, openDb, person, renderBrief, service, type EndTurn, type NewSpace, type TurnOutcome } from "@tjorch/core";
-import { createTask, lookedAt, move, directoryDocks } from "./docks.js";
+import { createTask, lookedAt, move, directoryDocks, dockedAt, nobodyThere } from "./docks.js";
 import { endWith, jo, kim } from "./helpers.js";
 
 const operator = person("ann");
@@ -13,8 +13,9 @@ const operator = person("ann");
 function setup() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "tjorch-spaces-")));
   const known = ["home", "team", "lab", "shop", "shut"].map((id) => (mkdirSync(join(root, id)), { id, title: id, directory: join(root, id), attachable: id !== "shut" }));
-  const docks = directoryDocks({ list: () => known, find: (id) => known.find((d) => d.id === id) });
-  const engine = new Engine(openDb(":memory:"), { docks, operator: "ann", defaultAgent: "a", holdSeconds: 0 });
+  const docks = directoryDocks({ list: () => known });
+  const engine = new Engine(openDb(":memory:"), { operator: "ann", defaultAgent: "a", holdSeconds: 0 });
+  dockedAt(engine, [], { docks });
   engine.spaces.begin("home");
   const team = (extra: Partial<NewSpace> = {}) => engine.spaces.create({ id: "team", title: "Team", dock: "team", docks: [{ id: "lab", attach: "always" }, { id: "shop", attach: "on_request" }], members: ["jo", "kim"], ...extra }, operator);
   const create = (extra: object = {}, by = jo) => createTask(engine, { goal: "g", writes: [], ...extra }, by);
@@ -76,13 +77,13 @@ describe("a space", () => {
     const { engine, create, claim, team } = setup();
     team();
     const task = create({ writes: undefined });
-    expect(task.writes).toMatchObject([{ directory: engine.docks.find("home")!.directory }]);
+    expect(task.writes).toMatchObject([{ directory: engine.machines.dock(engine.firstRunner(), "home")!.directory }]);
     expect(() => move(engine, task.id, { space: "team" }, service("bot"))).toThrow(/only a person can move a task/);
     const c = claim(task.id);
     expect(() => move(engine, task.id, { space: "team" }, jo)).toThrow(/running|turn/);
     endWith(engine, c.turn.id, { kind: "wait", reason: "r", until: "2099-01-01T00:00:00Z", notes: "n" });
     engine.endTurn(c.turn.id, { exit: "ok" });
-    expect(move(engine, task.id, { space: "team", docks: ["shop"] }, jo)).toMatchObject({ space: "team", dock: "team", docks: ["lab", "shop"], writes: [{ directory: engine.docks.find("team")!.directory }] });
+    expect(move(engine, task.id, { space: "team", docks: ["shop"] }, jo)).toMatchObject({ space: "team", dock: "team", docks: ["lab", "shop"], writes: [{ directory: engine.machines.dock(engine.firstRunner(), "team")!.directory }] });
     engine.resume(task.id, jo);
     expect(claim(task.id).turn.mode).toBe("fresh");
   });
@@ -155,7 +156,7 @@ describe("a space", () => {
   it("does not show an answer that was given in another one to the same question", () => {
     const { engine, claim, team } = setup();
     team();
-    const automations = new Automations(engine);
+    const automations = new Automations(engine, nobodyThere(engine));
     const a = automations.create({ title: "Look", goal: "g", schedule: "0 8 * * *", space: "team", writes: [] }, jo);
     const ask = () => {
       const task = createTask(engine, { goal: "g", writes: [], space: "team", automationId: a.id }, jo);
@@ -194,7 +195,7 @@ describe("a space", () => {
     expect(writes({ directory: ".", base: "main" })).toEqual([{ ...repo, base: "main", worktree: true }]);
     expect(writes({ directory: ".", worktree: false })).toEqual([{ ...repo, worktree: false }]);
     expect(writes({ directory: lab })).toEqual([{ directory: lab, worktree: false, base: null, git: false }]);
-    expect(new Automations(engine).create({ goal: "g", space: "team" }, jo, lookedAt([repo.directory])).writes).toEqual([{ ...repo, worktree: true }]);
+    expect(new Automations(engine, nobodyThere(engine)).create({ goal: "g", space: "team" }, jo, lookedAt([repo.directory])).writes).toEqual([{ ...repo, worktree: true }]);
   });
 
   it("refuses docks that are not there, cannot be attached or are named twice", () => {
@@ -229,7 +230,7 @@ describe("a space", () => {
   it("limits what automations reach", async () => {
     const { engine, team } = setup();
     team();
-    const automations = new Automations(engine);
+    const automations = new Automations(engine, nobodyThere(engine));
     const a = automations.create({ schedule: "0 0 1 1 *", goal: "g", space: "team", writes: [] }, jo);
     expect(engine.getTask((await automations.run(a.id, jo)).tasks[0]!.id)).toMatchObject({ dock: "team", docks: ["lab"] });
     expect(() => automations.create({ schedule: "0 0 1 1 *", goal: "g", space: "team", docks: ["home"], writes: [] }, jo)).toThrow(/cannot reach the dock "home"/);

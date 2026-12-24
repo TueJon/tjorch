@@ -809,6 +809,47 @@ export const MIGRATIONS: string[] = [
     -- What the agent chose while the server could not be reached, and why it cannot have it: {ending, why}.
     alter table turns add column refused text;
   `,
+
+  // Agents and docks are what a runner says there is on its machine; it says so again when it starts.
+  `
+    update runners set machine = null;
+  `,
+
+  // A probe is a run of its runner, as a turn is. The processes of those that ran until now end with the start of the runner.
+  `
+    insert into runner_records (kind, name, rev, body)
+      select 'run', marker, (select coalesce(max(rev), 0) from runner_records) + row_number() over (order by id), json_object('purpose', 'probe', 'task', null, 'mark', marker, 'places', json('[]'), 'resume', null, 'phase', 'begun', 'at', 0,
+        'nativeId', null, 'usage', null, 'contextTokens', null, 'silentSince', null, 'left', null, 'notes', null, 'ending', null, 'outcome', null)
+      from automation_runs where marker is not null;
+    insert into runner_boots (first, boot) select 1, 'before' where exists (select 1 from runner_records) and not exists (select 1 from runner_boots);
+    alter table automation_runs add column run text; -- the name of its probe at the runner
+    alter table automation_runs add column runner_id text references runners(id);
+    alter table automation_runs add column boot text; -- of the runner when the order went out
+    alter table automation_runs add column started_by text; -- who started it by hand
+    update automation_runs set outcome = iif(attempts > 1 or slot like 'manual:%', 'error', 'due'), output = iif(attempts > 1 or slot like 'manual:%', 'the server stopped during this run', null) where outcome = 'running';
+    drop index automation_runs_marker;
+    alter table automation_runs drop column marker;
+    create unique index automation_runs_run on automation_runs(run);
+    create index runner_records_probes on runner_records(rev) where kind = 'run' and body ->> 'purpose' = 'probe';
+  `,
+  // So is a terminal.
+  `
+    insert into runner_records (kind, name, rev, body)
+      select 'run', terminal_marker, (select coalesce(max(rev), 0) from runner_records) + row_number() over (order by id), json_object('purpose', 'terminal', 'task', null, 'mark', terminal_marker, 'places', json('[]'), 'resume', native_id, 'phase', 'begun', 'at', 0,
+        'nativeId', null, 'usage', null, 'contextTokens', null, 'silentSince', null, 'left', null, 'notes', null, 'ending', null, 'outcome', null)
+      from sessions where terminal_marker is not null;
+    insert into runner_boots (first, boot) select 1, 'before' where exists (select 1 from runner_records) and not exists (select 1 from runner_boots);
+    alter table sessions drop column terminal_marker;
+    drop index runner_records_probes;
+    create index runner_records_others on runner_records(rev) where kind = 'run' and body ->> 'purpose' <> 'turn';
+    create table terminals (
+      run text primary key, -- its name at the runner
+      session_id integer not null unique references sessions(id),
+      runner_id text not null references runners(id),
+      stop_at text, -- when its end was ordered
+      left text -- why it does not count as ended although its program has
+    );
+  `,
 ];
 
 /** Why this version cannot work with a database, null if it can. */

@@ -19,6 +19,12 @@ export interface CheckResult {
   error?: string;
 }
 
+/** A built-in check that is looked up on the runner of whoever asks, and so once for each runner. */
+export interface CheckOnRunner extends Omit<CheckProvider, "poll"> {
+  /** Null while the runner cannot be asked: that says nothing about the condition, and is no look that failed. */
+  pollOn(runner: string, args: Record<string, unknown>): Promise<CheckResult | null>;
+}
+
 /** Something that hangs on a check, and what to do with a result. */
 interface Asked {
   key: string;
@@ -35,7 +41,7 @@ interface Asked {
  * at again with every answer: what was allowed when a wait began may not be any more.
  */
 export class Checks {
-  private providers = new Map<string, CheckProvider>();
+  private providers = new Map<string, CheckProvider | CheckOnRunner>();
   private nextAt = new Map<string, number>();
   private inFlight = new Map<string, Promise<void>>();
   /** Conditions signalled while their poll was running; it may have looked before the change. */
@@ -48,7 +54,7 @@ export class Checks {
   }
 
   /** Returns the function that takes it away again. */
-  register(name: string, provider: CheckProvider): () => void {
+  register(name: string, provider: CheckProvider | CheckOnRunner): () => void {
     if (this.providers.has(name)) throw new Error(`the check "${name}" is already provided`);
     const { spaces } = provider;
     if (spaces !== "*" && !Array.isArray(spaces) && typeof spaces !== "function") throw new Error(`the check "${name}" does not say whose tasks may ask it: give it \`spaces\`, a list of ids, "*" for all, or a function that says so for the arguments`);
@@ -100,7 +106,7 @@ export class Checks {
       if (this.inFlight.has(key) || this.now() < (this.nextAt.get(key) ?? 0)) continue;
       const interval = (this.providers.get(check.name)?.intervalSeconds ?? this.options.intervalSeconds ?? 30) * 1000;
       const done = this.look(check, asked.map((a) => a.space))
-        .then((result) => asked.forEach((a) => this.store(a, result)))
+        .then((result) => result && asked.forEach((a) => this.store(a, result)))
         .then(() => {
           this.inFlight.delete(key);
           if (this.signalled.delete(key)) setImmediate(() => this.poll());
@@ -114,7 +120,7 @@ export class Checks {
     try {
       const waited = this.engine.openChecks().map((open): Asked => ({ key: open.key, check: open.check, space: open.space, store: (r) => void this.engine.recordCheck(open, r) }));
       const premises = this.engine.decisions.duePremises().map((p): Asked => ({ key: `${checkKey(p.check)} for decision ${p.decision}@${p.revision}`, check: p.check, space: p.space, store: (r) => this.engine.decisions.recordPremise(p, r) }));
-      return [...waited, ...premises];
+      return [...waited, ...premises].map((asked) => (this.onRunner(asked.check) ? { ...asked, key: `${asked.key} on ${this.engine.runnerOf(asked.space)}` } : asked));
     } catch (err) {
       try {
         this.engine.mend(err);
@@ -123,6 +129,11 @@ export class Checks {
       }
       return []; // the next tick asks again
     }
+  }
+
+  private onRunner({ name }: CheckRef): boolean {
+    const provider = this.providers.get(name);
+    return provider !== undefined && "pollOn" in provider;
   }
 
   private store(asked: Asked, result: CheckResult): void {
@@ -135,12 +146,14 @@ export class Checks {
     }
   }
 
-  /** Asks the plugin, if there is anybody who may. */
-  private async look(check: CheckRef, spaces: string[]): Promise<CheckResult> {
+  /** Asks whoever provides the check, if there is anybody who may. Null: it cannot be looked at now. */
+  private async look(check: CheckRef, spaces: string[]): Promise<CheckResult | null> {
     if (spaces.every((space) => this.problem(check, space) !== null)) return { done: false };
     try {
-      const result = await within(this.providers.get(check.name)!.poll(check.args), (this.options.timeoutSeconds ?? 60) * 1000, `the check "${check.name}"`);
-      return { done: result?.done === true, evidence: result?.evidence };
+      const provider = this.providers.get(check.name)!;
+      const looked = "pollOn" in provider ? provider.pollOn(this.engine.runnerOf(spaces[0]!), check.args) : provider.poll(check.args);
+      const result = await within(looked, (this.options.timeoutSeconds ?? 60) * 1000, `the check "${check.name}"`);
+      return result === null && "pollOn" in provider ? null : { done: result?.done === true, evidence: result?.evidence };
     } catch (err) {
       return { done: false, error: err instanceof Error ? err.message : String(err) };
     }

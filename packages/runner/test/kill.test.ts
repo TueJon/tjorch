@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Engine, openDb } from "@tjorch/core";
-import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
+import { createTask, dockedAt, spaceAt } from "../../core/test/docks.js";
 import { jo } from "../../core/test/helpers.js";
 
 /** The server, the runner or both are killed so often. `TJORCH_ROUNDS=100 pnpm vitest run packages/runner/test/kill.test.ts` for a longer look. */
@@ -47,11 +47,14 @@ function world(runner: string | null) {
   for (const directory of ["a", "b"]) mkdirSync(join(root, directory));
   writeFileSync(join(root, "agent"), AGENT, { mode: 0o755 });
   const db = openDb(join(root, "server.db"));
-  const engine = new Engine(db, { docks: directoryDocks(), holdSeconds: 0, turnBudget: null });
+  const engine = new Engine(db, { holdSeconds: 0, turnBudget: null });
   if (runner) engine.run("insert into runners (id, name) values (?, 'there')", runner);
   for (const checkout of ["a", "b"]) {
     const space = spaceAt(engine, join(root, checkout));
-    if (runner) engine.run("update spaces set runner_id = ? where id = ?", runner, space);
+    if (runner) {
+      dockedAt(engine, [], { runner });
+      engine.run("update spaces set runner_id = ? where id = ?", runner, space);
+    }
     for (let i = 0; i < 3; i++) createTask(engine, { goal: "g", agent: "fake", space }, jo);
   }
   db.close();

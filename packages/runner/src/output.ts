@@ -1,59 +1,52 @@
-import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
+import { createWriteStream, mkdirSync, rmSync, type WriteStream } from "node:fs";
+import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { Entry } from "@tjorch/core";
+import { PIECE, type Entry } from "@tjorch/core";
 import type { EntryBody } from "./adapters/types.js";
-
-/** Where the entries of a turn are stored: one JSON object per line. */
-export const turnOutputFile = (dataDir: string, turnId: number): string => join(dataDir, "turns", `${turnId}.jsonl`);
-
-type Listener = (entry: Entry | null) => void;
-
-/** Live output of running turns, for whoever watches. `null` says the turn is over. */
-export class OutputHub {
-  private listeners = new Map<number, Set<Listener>>();
-
-  publish(turnId: number, entry: Entry | null): void {
-    for (const listener of this.listeners.get(turnId) ?? []) listener(entry);
-    if (entry === null) this.listeners.delete(turnId);
-  }
-
-  /** Returns the function that ends the subscription. */
-  subscribe(turnId: number, listener: Listener): () => void {
-    const set = this.listeners.get(turnId) ?? new Set();
-    this.listeners.set(turnId, set.add(listener));
-    return () => void set.delete(listener);
-  }
-}
 
 /** What is kept of one turn, in bytes. An agent that works for a day stays far below it; one that prints without end is not to fill the disk. */
 const MAX_OUTPUT = 32_000_000;
 /** What is kept of the end of a turn that printed more, because that is where it says what went wrong. */
 const TAIL = { entries: 100, bytes: 1_000_000 };
+/** How long somebody who reads may wait for more. */
+const WAIT_MS = 20_000;
 
-/** Numbers the entries of a turn, appends them to its file and tells the watchers. */
+/** The latest of many lines. */
+class Tail {
+  readonly lines: Array<{ entry: Entry; line: string }> = [];
+  private bytes = 0;
+  leftOut = 0;
+
+  add(entry: Entry, line: string): void {
+    this.lines.push({ entry, line });
+    this.bytes += line.length;
+    while (this.lines.length > TAIL.entries || (this.bytes > TAIL.bytes && this.lines.length > 1)) (this.bytes -= this.lines.shift()!.line.length), this.leftOut++;
+  }
+}
+
+/** Numbers the entries of a turn, writes them to its file, and says so. */
 export class Recorder {
   private readonly out: WriteStream;
   private seq = 0;
   private broken = false;
   private bytes = 0;
   private isFull = false;
-  /** The latest entries that did not find room any more. */
-  private tail: Array<{ entry: Entry; line: string }> = [];
-  private tailBytes = 0;
-  private leftOut = 0;
+  /** What did not find room any more. */
+  private readonly end = new Tail();
+  /** What the disk did not take. */
+  private readonly unwritten = new Tail();
   /** Bytes that were read and not kept since the last wait. */
   private unkept = 0;
 
-  constructor(private readonly turnId: number, file: string, private readonly hub?: OutputHub, private readonly maxBytes = MAX_OUTPUT) {
+  /** `said` is called whenever there is more to read. */
+  constructor(file: string, private readonly said: () => void = () => {}, private readonly maxBytes = MAX_OUTPUT) {
     mkdirSync(dirname(file), { recursive: true });
-    this.out = createWriteStream(file, { flags: "a" });
+    // Another turn can have had the number: one that a server brought back from a copy does not know.
+    rmSync(file, { force: true });
+    this.out = createWriteStream(file);
     this.out.on("error", () => (this.broken = true)); // a full disk must not end the turn; it goes on unrecorded
   }
 
-  /**
-   * Watchers hear of an entry only once it can be read from the file. Whoever connects reads the
-   * file first and then listens, so no entry can fall between the two.
-   */
   write(body: EntryBody): void {
     const entry = { seq: ++this.seq, at: new Date().toISOString(), ...body } as Entry;
     const line = JSON.stringify(entry) + "\n";
@@ -64,16 +57,23 @@ export class Recorder {
       this.mark(entry.seq, `The output is larger than ${Math.round(this.maxBytes / 1e6)} MB. What comes now is not kept, except for the end; the agent goes on.`);
       return this.write(body);
     }
-    this.tail.push({ entry, line });
-    this.tailBytes += line.length;
+    this.end.add(entry, line);
     this.unkept += line.length;
-    while (this.tail.length > TAIL.entries || (this.tailBytes > TAIL.bytes && this.tail.length > 1)) (this.tailBytes -= this.tail.shift()!.line.length), this.leftOut++;
   }
 
   private append(entry: Entry, line: string): void {
     this.bytes += Buffer.byteLength(line);
-    if (this.broken) this.hub?.publish(this.turnId, entry);
-    else this.out.write(line, () => this.hub?.publish(this.turnId, entry));
+    const done = (err?: Error | null) => {
+      if (err) this.unwritten.add(entry, line);
+      this.said();
+    };
+    if (this.broken) done(new Error("the disk does not take it"));
+    else this.out.write(line, done);
+  }
+
+  /** Entries that are in no file, for whoever reads while the turn runs. */
+  lost(after: number): Entry[] {
+    return this.unwritten.lines.map(({ entry }) => entry).filter(({ seq }) => seq > after);
   }
 
   private mark(seq: number, text: string): void {
@@ -94,9 +94,108 @@ export class Recorder {
   /** Resolves when everything is on disk, or cannot be. */
   close(): Promise<void> {
     // The last entry that was left out gives its number to the mark, so that the numbers go up.
-    if (this.leftOut) this.mark(this.tail[0]!.entry.seq - 1, `${this.leftOut} entries were left out here.`);
-    for (const { entry, line } of this.tail) this.append(entry, line);
-    this.tail = [];
+    const { lines, leftOut } = this.end;
+    if (leftOut) this.mark(lines[0]!.entry.seq - 1, `${leftOut} entries were left out here.`);
+    for (const { entry, line } of lines.splice(0)) this.append(entry, line);
     return new Promise((resolve) => (this.broken ? resolve() : (this.out.once("error", () => resolve()), this.out.end(() => resolve()))));
+  }
+}
+
+/** Some of what a turn has printed. */
+export interface Page {
+  entries: Entry[];
+  /** Where in the file they end. Whoever goes on from there does not read all that is before it again. */
+  at: number;
+}
+
+/** The entries in a file after one of them, from a place in it on: 256 KB of them, or one that is longer. */
+async function entriesIn(file: string, after: number, at: number): Promise<Page> {
+  const handle = await open(file).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return null; // nothing was printed yet, or it was removed
+    throw err;
+  });
+  if (!handle) return { entries: [], at };
+  try {
+    /** The beginning of a line whose end is further on. */
+    let begun: Buffer[] = [];
+    for (let from = at; ; ) {
+      const { bytesRead, buffer } = await handle.read(Buffer.alloc(PIECE), 0, PIECE, from);
+      if (bytesRead === 0) return { entries: [], at };
+      from += bytesRead;
+      const piece = buffer.subarray(0, bytesRead);
+      const end = piece.lastIndexOf("\n") + 1;
+      if (end === 0) {
+        begun.push(piece);
+        continue;
+      }
+      const lines = Buffer.concat([...begun, piece.subarray(0, end)]).toString().split("\n");
+      begun = [];
+      at = from -= bytesRead - end;
+      const entries = lines.flatMap((line) => entryOf(line) ?? []).filter(({ seq }) => seq > after);
+      if (entries.length) return { entries, at };
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Null for a line cut off by a crash; everything else is still good. */
+function entryOf(line: string): Entry | null {
+  try {
+    return JSON.parse(line) as Entry;
+  } catch {
+    return null;
+  }
+}
+
+/** What the turns on this machine have printed: a file for each, with one entry in a line. */
+export class Outputs {
+  private readonly printing = new Map<number, Recorder>();
+  /** Whom to tell when there is more of a turn. */
+  private readonly waiting = new Map<number, Set<() => void>>();
+
+  constructor(private readonly directory: string, private readonly options: { maxBytes?: number; waitMs?: number } = {}) {}
+
+  private file(turn: number): string {
+    if (!Number.isSafeInteger(turn)) throw new Error("this is not the number of a turn");
+    return join(this.directory, `${turn}.jsonl`);
+  }
+
+  /** For a turn that begins now. */
+  record(turn: number): Recorder {
+    const recorder = new Recorder(this.file(turn), () => this.waiting.get(turn)?.forEach((go) => go()), this.options.maxBytes);
+    this.printing.set(turn, recorder);
+    return recorder;
+  }
+
+  /** A turn has ended. What is in no file can still be read for a minute. */
+  forget(turn: number): void {
+    if (this.printing.get(turn)?.lost(0).length) setTimeout(() => this.printing.delete(turn), 60_000).unref();
+    else this.printing.delete(turn);
+  }
+
+  /** What a turn has printed after an entry. If that is nothing yet, it waits a while, unless the turn ends or none is given that could. */
+  async read(turn: number, after: number, at: number, ends?: Promise<unknown>): Promise<Page> {
+    // It listens before it looks, so that nothing falls between the two.
+    let go = () => {};
+    const more = new Promise<void>((resolve) => (go = resolve));
+    const waiting = this.waiting.get(turn) ?? new Set();
+    this.waiting.set(turn, waiting.add(go));
+    const timer = setTimeout(go, this.options.waitMs ?? WAIT_MS).unref();
+    try {
+      const page = await this.now(turn, after, at);
+      if (page.entries.length || !ends) return page;
+      await Promise.race([more, ends]);
+      return await this.now(turn, after, page.at);
+    } finally {
+      clearTimeout(timer);
+      waiting.delete(go);
+      if (!waiting.size) this.waiting.delete(turn);
+    }
+  }
+
+  private async now(turn: number, after: number, at: number): Promise<Page> {
+    const page = await entriesIn(this.file(turn), after, at);
+    return page.entries.length ? page : { ...page, entries: this.printing.get(turn)?.lost(after) ?? [] };
   }
 }

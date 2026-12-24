@@ -2,8 +2,24 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { constants } from "node:os";
-import { MARKER, userOf, type Ended, type ProcessEnd } from "@tjorch/core";
+import { MARKER, userOf } from "@tjorch/core";
 import { asUser, expendable, outputOf } from "./user.js";
+
+/** What became of the processes with some markers. */
+export interface Ended {
+  killed: number;
+  /** Markers of processes that may still be there: they could not be looked for, or did not die. */
+  left: string[];
+  /** Why, when something is left. */
+  why?: string;
+}
+
+/** How a process went: `code`, or the `signal` that ended it, or the `error` that kept it from starting. */
+export interface ProcessEnd {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  error?: string;
+}
 
 export interface Supervised {
   /** Writes a line to a program that was started with `talk`. */

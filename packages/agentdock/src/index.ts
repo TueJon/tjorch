@@ -52,7 +52,6 @@ export function agentdock({ registry = registryPath(), python = PYTHON }: { regi
   return {
     binDir: BIN,
     list,
-    find: (id) => list().find((d) => d.id === id),
     async check() {
       const version = await promisify(execFile)(python, ["-c", "import sys; print('%d.%d' % sys.version_info[:2])"]).then(({ stdout }) => stdout.trim(), () => null);
       const [major = 0, minor = 0] = (version ?? "").split(".").map(Number);

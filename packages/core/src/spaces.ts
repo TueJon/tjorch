@@ -1,5 +1,4 @@
 import type { Spaces as Named } from "@tjorch/plugin-api";
-import type { Docks } from "./docks.js";
 import type { Engine } from "./engine.js";
 import { rowToSpace } from "./rows.js";
 import { blank } from "./store.js";
@@ -27,7 +26,7 @@ const SPACE_OF = {
  * no file permission: agents that run as one OS user can read whatever that user can.
  */
 export class Spaces {
-  constructor(private readonly engine: Engine, private readonly docks: Docks) {}
+  constructor(private readonly engine: Engine) {}
 
   /**
    * Called when a server starts: `dock` is the one new spaces begin with. The operator gets a space
@@ -172,10 +171,12 @@ export class Spaces {
     const docks = (input.docks ?? []).map(({ id, attach = "always" }): SpaceDock => ({ id, attach }));
     const had = before ? [before.dock, ...before.docks.map((d) => d.id)] : [];
     const reached = given || by.id === this.engine.operator ? null : this.list(by).flatMap((s) => [s.dock, ...s.docks.map((d) => d.id)]);
+    const runner = before ? this.engine.runnerOf(before.id) : this.engine.firstRunner();
     for (const [i, id] of [input.dock, ...docks.map((d) => d.id)].entries()) {
       if (had.includes(id)) continue; // what is there already may be gone from the machine; that must not keep the rest from being changed
-      const dock = this.docks.find(id);
-      if (!dock) return fail(`there is no dock "${id}" here; ${this.docks.list().length ? `there are ${this.docks.list().map((d) => d.id).join(", ")}` : "make one with `dock init` and `dock link`"}`);
+      const { docks: there } = this.engine.machines.known(runner);
+      const dock = there.find((d) => d.id === id);
+      if (!dock) return fail(`there is no dock "${id}" here; ${there.length ? `there are ${there.map((d) => d.id).join(", ")}` : "make one with `dock init` and `dock link`"}`);
       if (reached && !reached.includes(id)) throw new CommandError("forbidden", `no space of yours reaches the dock "${id}"; ${this.engine.operator} can give it to a space`);
       if (i > 0 && !dock.attachable) fail(`the dock "${id}" does not let itself be attached; allow it with: dock link ${id} ${dock.directory} --attach full`);
     }
@@ -225,8 +226,8 @@ export class Spaces {
   }
 
   /** Where the directories of a task are counted from. */
-  directoryOf(dock: string): string {
-    const found = this.docks.find(dock);
+  directoryOf({ id, dock }: Pick<Space, "id" | "dock">): string {
+    const found = this.engine.machines.known(this.engine.runnerOf(id)).docks.find((d) => d.id === dock);
     if (!found) throw new CommandError("invalid_state", `there is no dock "${dock}" here any more`);
     return found.directory;
   }

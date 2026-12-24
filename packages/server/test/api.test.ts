@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { Agent, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { person } from "@tjorch/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { person, Runners } from "@tjorch/core";
 import { API_PREFIX, BODIES, FILE, TjorchClient, TjorchError, type Entry, type TaskEvent } from "@tjorch/client";
 import { directoryDocks } from "../../core/test/docks.js";
 import { deskFor } from "../../runner/test/helpers.js";
@@ -13,6 +13,7 @@ import { serve, type Running, type ServeOptions } from "../src/index.js";
 const jo = person("jo");
 let server: Running | undefined;
 afterEach(async () => {
+  vi.restoreAllMocks();
   await server?.close();
   server = undefined;
 });
@@ -74,7 +75,7 @@ describe("API v1", () => {
   });
 
   it("refuses every write without a request key", async () => {
-    const { raw, directory } = await start();
+    const { raw } = await start();
     const res = await raw("POST", "/tasks", { body: { goal: "g", agent: "slow" } });
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ code: "invalid_input", error: "every write needs an Idempotency-Key header" });
@@ -82,7 +83,7 @@ describe("API v1", () => {
   });
 
   it("applies a repeated request once and answers it the same way; the same key for another request is a conflict", async () => {
-    const { api, server, directory, go } = await start();
+    const { api, server, go } = await start();
     const first = await api.createTask({ goal: "only once", agent: "slow" }, { requestKey: "create-1" });
     go();
     await until(() => server.engine.getTask(first.task.id).state !== "running" && server.engine.listTurns(first.task.id).length > 0, "some progress");
@@ -104,12 +105,22 @@ describe("API v1", () => {
   });
 
   it("names the configured agents and the docks when a task asks for one that does not exist", async () => {
-    const { api, directory } = await start();
+    const { api } = await start();
     await expect(api.createTask({ goal: "g", agent: "nope" })).rejects.toThrow('no agent named "nope"; configured: slow');
     expect((await api.tasks()).items).toEqual([]); // a refused one leaves nothing behind
     await expect(api.createTask({ goal: "g", agent: "slow", docks: ["x"] })).rejects.toThrow('tasks in the space "jo" cannot reach the dock "x"');
     await expect(api.createTask({ goal: "g", agent: "slow", writes: [{ directory: "/does/not/exist" }] })).rejects.toBeInstanceOf(TjorchError);
     await expect(api.createAutomation({ goal: "g", agent: "slow", writes: [{ directory: "/does/not/exist" }] })).rejects.toThrow("not an existing directory"); // and not at three in the morning
+  });
+
+  it("says of the agents of a machine whether they can work, and for one that is away that nobody can say it now", async () => {
+    const { api, server } = await start({ agents: { slow: { command: "sh", listModels: ["-c", "echo large"] } } });
+    await until(() => server.engine.machines.of(server.engine.firstRunner()) !== null, "the runner");
+    server.engine.db.prepare("insert into quotas (runner_id, account, window, used, reset_at, seen_at) values (?, 'slow', '5h', 1, ?, ?)").run(server.engine.firstRunner(), new Date(Date.now() + 60_000).toISOString(), server.engine.stamp());
+    expect((await api.agents()).agents).toMatchObject([{ name: "slow", usable: false, problem: expect.stringContaining('the quota of the account "slow" (5h) is used up') }]);
+    expect((await api.agentModels("slow")).models).toEqual(["large"]);
+    await expect(api.agents(false, "elsewhere")).rejects.toMatchObject({ code: "busy" });
+    await expect(api.agentModels("slow", "elsewhere")).rejects.toMatchObject({ code: "busy" });
   });
 
   it("shows an account that does not work, and lets a person open it again", async () => {
@@ -297,6 +308,27 @@ describe("API v1", () => {
     expect(await api.output(1, 1)).toMatchObject({ running: false, entries: [{ seq: 2, text: "finished" }] });
     void server;
   });
+
+  it("says why the output of a turn cannot be had while its runner is away, and goes on with it once the runner is back", async () => {
+    const accept = vi.spyOn(Runners.prototype, "accept");
+    const { api, create, go } = await start();
+    await create();
+    await until(async () => (await api.task(1)).turns.items.length === 1 && (await api.output(1)).entries.length === 1, "the first line");
+    const entries: Entry[] = [];
+    const following = (async () => {
+      for await (const entry of api.followOutput(1)) entries.push(entry);
+    })();
+    await until(() => entries.length === 1, "the replay");
+    const line = accept.mock.lastCall![0];
+    accept.mockImplementation((end) => end.close());
+    line.close();
+    await until(() => api.output(1).then(() => false, (err) => err.code === "busy" && err.message === "the runner is not connected"), "the refusal");
+    await expect(api.followOutput(1).next()).rejects.toMatchObject({ code: "busy" });
+    go();
+    accept.mockRestore();
+    await following;
+    expect(entries.map((e) => ("text" in e ? e.text : e.type))).toEqual(["working", "finished"]);
+  }, 20_000);
 
   it("lists a long output in parts, which make up the whole", async () => {
     const { api, server, create, directory, home } = await start({ maxParallel: 0 });

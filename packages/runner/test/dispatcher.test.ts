@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTask, move, directoryDocks, spaceAt } from "../../core/test/docks.js";
-import { Accounts, CommandError, Dispatcher, Engine, MARKER, openDb, renderBrief, type Checkout, type DispatcherOptions, type Ended, type Task, type Docks } from "@tjorch/core";
+import { Accounts, CommandError, Dispatcher, Engine, MARKER, openDb, renderBrief, type Checkout, type Task, type Docks } from "@tjorch/core";
 import { Checkouts, endMarked, RunnerRecords, type AgentConfig } from "../src/index.js";
+import type { Ended } from "../src/process.js";
 import { endWith, jo } from "../../core/test/helpers.js";
 import { dispatcherOf, leaveBehind, placeOf, readEntries, type Together } from "./helpers.js";
 
@@ -26,7 +27,7 @@ afterEach(async () => {
 
 function setup(options: Partial<Together> = {}, docks: Partial<Docks> = {}) {
   const root = mkdtempSync(join(tmpdir(), "tjorch-dispatch-"));
-  const engine = new Engine(openDb(join(root, "tjorch.db")), { docks: directoryDocks(docks), defaultAgent: "a", holdSeconds: 0 });
+  const engine = new Engine(openDb(join(root, "tjorch.db")), { defaultAgent: "a", holdSeconds: 0 });
   const ws = (name: string) => (mkdirSync(join(root, name), { recursive: true }), join(root, name));
   // The agent appends its task id to a shared file when it starts, waits for its go file, then ends through the API-less shortcut: exit 0.
   const script = join(root, "agent.sh");
@@ -34,7 +35,7 @@ function setup(options: Partial<Together> = {}, docks: Partial<Docks> = {}) {
   chmodSync(script, 0o755);
   const agents: Record<string, AgentConfig> = { a: { command: script }, b: { command: script, accounts: ["shared"] }, c: { command: script, accounts: ["shared"] } };
   const make = (extra: Partial<Together> = {}) => {
-    const d = dispatcherOf(engine, { agents, accounts: new Accounts(engine), dataDir: root, tickMs: 20, killGraceMs: 100, maxParallel: 10, ...options, ...extra });
+    const d = dispatcherOf(engine, { agents, docks: directoryDocks(docks), accounts: new Accounts(engine), dataDir: root, tickMs: 20, killGraceMs: 100, maxParallel: 10, ...options, ...extra });
     dispatchers.push(d);
     return d;
   };
@@ -152,17 +153,17 @@ describe("trouble in the dispatcher itself", () => {
     expect(engine.getTurn(claim.turn.id)).toMatchObject({ exit: "interrupted" });
   });
 
-  it("is logged and keeps no task from starting: a failed recovery, a failed tick, a failed hook", async () => {
+  it("is logged and keeps no task from starting: a failed start of the server, a failed tick, a failed hook", async () => {
     const { engine, make, order, go, create } = setup();
     const task = create("a");
-    const failOnce = (name: "recover" | "tick") =>
+    const failOnce = (name: "forgetStarts" | "tick") =>
       Object.assign(engine, {
         [name]: () => {
           delete (engine as Partial<Engine>)[name];
           throw new Error(`${name} went wrong`);
         },
       });
-    failOnce("recover"), failOnce("tick");
+    failOnce("forgetStarts"), failOnce("tick");
     const logs: string[] = [];
     let hooks = 0;
     const onTick = () => {
@@ -170,7 +171,7 @@ describe("trouble in the dispatcher itself", () => {
     };
     make({ log: (m) => logs.push(m), onTick }).start();
     await until(() => order().length === 1, "the start");
-    expect(logs).toEqual(["recovery failed: recover went wrong", "dispatcher tick failed: tick went wrong", "tick hook failed: the hook went wrong"]);
+    expect(logs).toEqual(["what the server before was about to start cannot be forgotten, trying again: forgetStarts went wrong", "dispatcher tick failed: tick went wrong", "tick hook failed: the hook went wrong"]);
     go(task.id);
   });
 });

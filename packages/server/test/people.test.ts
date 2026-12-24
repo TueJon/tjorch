@@ -80,13 +80,13 @@ describe("identity", () => {
   });
 
   it("is not taken from a header the caller sets", async () => {
-    const { url, directory } = await start();
+    const { url } = await start();
     const res = await fetch(`${url}${API_PREFIX}/tasks`, { method: "POST", headers: { authorization: `Bearer ${server!.operatorToken}`, "idempotency-key": "k", "x-tjorch-actor": "kim" }, body: JSON.stringify({ goal: "g", agent: "a" }) });
     expect(await res.json()).toMatchObject({ task: { createdBy: { kind: "person", id: "jo" }, person: "jo" } });
   });
 
   it("decides whom a task works for: its creator, whoever is named, or the operator for a service", async () => {
-    const { as, directory } = await start();
+    const { as } = await start();
     const create = async (who: string, extra: object = {}) => (await as(who).createTask({ goal: "g", agent: "a", space: "team", ...extra })).task;
     expect(await create("kim")).toMatchObject({ person: "kim", createdBy: person("kim") });
     expect(await create("kim", { person: "lee" })).toMatchObject({ person: "lee", createdBy: person("kim") });
@@ -96,7 +96,7 @@ describe("identity", () => {
 
 describe("a question", () => {
   it("is answered by whom it is addressed to, whoever else is let in", async () => {
-    const { engine, as, directory } = await start();
+    const { engine, as } = await start();
     const { task } = await as("kim").createTask({ goal: "g", agent: "a", space: "team", writes: [] });
     await until(() => engine.activeTurn(task.id) !== null, "the turn");
     const turn = engine.activeTurn(task.id)!;
@@ -110,7 +110,7 @@ describe("a question", () => {
 
 describe("a taken-over session", () => {
   it("belongs to one person: others watch, only the holder types and hands back", async () => {
-    const { engine, as, terminal, directory } = await start();
+    const { engine, as, terminal } = await start();
     const { task } = await as("kim").createTask({ goal: "g", agent: "a", space: "team" });
     await until(() => !!engine.currentSession(task.id)?.nativeId, "the session");
     const { id } = engine.currentSession(task.id)!;

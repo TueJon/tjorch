@@ -2,7 +2,7 @@
 // crosses with the end of a turn.
 import { describe, expect, it } from "vitest";
 import { renderBrief, type EndTurn } from "@tjorch/core";
-import { ci, endWith, jo, setup } from "./helpers.js";
+import { endWith, jo, setup } from "./helpers.js";
 
 describe("between commands", () => {
   it("briefs an answer again when the turn that got it did not end cleanly", () => {

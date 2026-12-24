@@ -12,8 +12,7 @@ const role = process.argv[2] as "server" | "runner" | "both";
 const root = process.cwd();
 const log = (message: string) => appendFileSync("log", `${new Date().toISOString()} ${role}: ${message}\n`);
 const docks: Docks = {
-  list: () => [],
-  find: (id) => ({ id, title: id, directory: id, attachable: true }),
+  list: () => ["a", "b"].map((id) => ({ id: `${root}/${id}`, title: id, directory: `${root}/${id}`, attachable: true })),
   open: async (dock) => ({ directory: dock }),
   command: async (cwd, { command, args }) => ({ command, args, cwd, env: {} }),
 };
@@ -31,10 +30,10 @@ const end = <Sent, Got>(socket: Socket): End<Sent, Got> => ({
 
 let desk = "";
 function open(file: string) {
-  const engine = new Engine(openDb(file), { docks, holdSeconds: 0, turnBudget: null });
+  const engine = new Engine(openDb(file), { holdSeconds: 0, turnBudget: null });
   const accounts = new Accounts(engine, { fake: { parallel: 10 } });
   const records = new RunnerRecords(engine.db);
-  const here = new Here({ agents, docks, checkouts: new Checkouts(records, `${root}/worktrees`, log), accountEnv: () => ({}), dataDir: `${root}/${role}`, url: () => "", desk: () => desk, passEnv: ["ROOT"], killGraceMs: 200, log });
+  const here = new Here({ agents, docks, dock: "", checkouts: new Checkouts(records, `${root}/worktrees`, log), logins: {}, dataDir: `${root}/${role}`, url: () => "", desk: () => desk, passEnv: ["ROOT"], killGraceMs: 200, log });
   return { engine, accounts, here, records };
 }
 
@@ -52,8 +51,8 @@ let dial = () => new Promise<End<FromRunner, ToRunner>>((resolve, reject) => {
 });
 const own = open(role === "runner" ? "runner.db" : "server.db");
 if (role !== "runner") {
-  const { engine, accounts, here } = own;
-  const runners = new Runners(engine, accounts, new AgentCalls(engine, { checkAgent: () => {}, userOf: () => null, full: () => null, log }), log);
+  const { engine, accounts } = own;
+  const runners = new Runners(engine, accounts, new AgentCalls(engine, { full: () => null, log }), log);
   if (role === "both") {
     dial = async () => {
       const [there, here] = pair<FromRunner, ToRunner>();
@@ -64,7 +63,7 @@ if (role !== "runner") {
     rmSync("line", { force: true });
     createServer((socket) => runners.accept(end(socket))).listen("line");
   }
-  const dispatcher = new Dispatcher(engine, { accounts, runners, services: here, tickMs: 30, onTick: () => answer(engine), log });
+  const dispatcher = new Dispatcher(engine, { accounts, runners, tickMs: 30, onTick: () => answer(engine), log });
   void dispatcher.start();
   stops.push(() => dispatcher.stop());
 }

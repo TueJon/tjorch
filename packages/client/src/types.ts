@@ -26,7 +26,7 @@ export interface Identity {
 }
 
 /** The parts of the plugin contract a plugin can use, as its manifest names them. */
-export type PluginPart = "events" | "checks" | "automations" | "accounts" | "agents" | "login" | "http";
+export type PluginPart = "events" | "checks" | "automations" | "accounts" | "login" | "http";
 
 /** `tjorch-plugin.json` in the folder of a plugin. */
 export interface PluginManifest {
@@ -69,14 +69,14 @@ export interface PluginState {
   note: string | null;
 }
 
-/** A plugin that was found and does not run. */
-export interface OfferedPlugin {
+/** What is in the folder of a plugin. */
+export interface FoundPlugin {
   source: string;
   /** Null if the manifest cannot be read. */
   manifest: PluginManifest | null;
   /** What keeps it from running, apart from nobody having added it. */
   problem: string | null;
-  /** The version that was added; what is offered here is another one, or has other files. */
+  /** The version that was added, if there is another one in the folder now, or other files. */
   added: string | null;
 }
 

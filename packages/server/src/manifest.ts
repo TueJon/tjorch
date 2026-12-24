@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { accessSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { accessSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { PLUGIN_API_VERSION, type PluginManifest, type PluginPart } from "@tjorch/plugin-api";
 
 export const MANIFEST = "tjorch-plugin.json";
-const PARTS: PluginPart[] = ["events", "checks", "automations", "accounts", "agents", "login", "http"];
+const PARTS: PluginPart[] = ["events", "checks", "automations", "accounts", "login", "http"];
 /** The id of a plugin; also a part of paths and addresses. */
 export const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const KEYS = ["id", "version", "title", "apiVersion", "main", "provides", "needs"];
@@ -57,14 +57,6 @@ function executable(file: string): boolean {
   }
 }
 
-/** The folders in a folder that have a manifest. */
-export function foldersIn(place: string): string[] {
-  try {
-    return readdirSync(place).map((name) => join(place, name)).filter((folder) => existsSync(join(folder, MANIFEST))).sort();
-  } catch {
-    return [];
-  }
-}
 
 /** One value for all names and contents of a folder. */
 export async function digestOf(folder: string): Promise<string> {

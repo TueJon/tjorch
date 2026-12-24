@@ -1,10 +1,7 @@
-import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LogStream, OutputReader, socketStream } from "../src/stream.js";
+import { LogStream, socketStream } from "../src/stream.js";
 
 let server: Server | undefined;
 afterEach(() => {
@@ -72,20 +69,4 @@ describe("a stream", () => {
     await vi.waitUntil(() => got.includes("id: 5000\n"), { timeout: 10_000 });
     client.destroy();
   });
-});
-
-it("the output of a turn is read piece by piece, whole lines only, and goes on when the file grows", async () => {
-  const file = join(mkdtempSync(join(tmpdir(), "tjorch-output-")), "1.jsonl");
-  const reader = new OutputReader(file);
-  expect(await reader.next(0)).toEqual([]);
-  const line = (seq: number) => JSON.stringify({ seq, type: "text", text: "ü".repeat(5000) }) + "\n";
-  writeFileSync(file, Array.from({ length: 100 }, (_, i) => line(i + 1)).join("") + '{"seq": 101, "ty');
-  const seen: number[] = [];
-  for (let entries = await reader.next(2); entries.length; entries = await reader.next(seen.at(-1)!)) {
-    expect(entries.length).toBeLessThan(40);
-    seen.push(...entries.map((e) => e.seq));
-  }
-  expect(seen).toEqual(Array.from({ length: 98 }, (_, i) => i + 3));
-  appendFileSync(file, 'pe": "text"}\n' + line(102));
-  expect((await reader.next(100)).map((e) => e.seq)).toEqual([101, 102]);
 });

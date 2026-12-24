@@ -27,6 +27,7 @@
   "dependencies": {
     "@tjorch/client": "workspace:*",
     "@tjorch/core": "workspace:*",
-    "@tjorch/plugin-api": "workspace:*"
+    "@tjorch/plugin-api": "workspace:*",
+    "node-pty": "^1.1.0"
   }
 }

@@ -101,7 +101,7 @@ describe("agentdock", () => {
     expect(await docks.ensure(join(root, "other/dock"))).toBe("tjorch-2");
     rmSync(join(root, "data"), { recursive: true }); // whoever deletes everything to begin anew can do so
     expect(await docks.ensure(first)).toBe("tjorch");
-    expect(docks.find("tjorch")?.directory).toBe(first);
+    expect(docks.list().find((dock) => dock.id === "tjorch")?.directory).toBe(first);
   });
 });
 

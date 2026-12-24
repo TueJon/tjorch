@@ -1,6 +1,6 @@
 // Who may use the server, and how they get in and out.
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -266,7 +266,7 @@ describe("a login", () => {
 
   it("closes the terminal it had open, which itself runs on", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "tjorch-login-"));
-    writeFileSync(join(dataDir, "cli"), `#!/bin/sh\ncase " $* " in *" -p "*) cat >/dev/null; echo '{"type":"system","session_id":"s"}'; sleep 30;; *) echo ready; cat;; esac\n`, { mode: 0o755 });
+    writeFileSync(join(dataDir, "cli"), `#!/bin/sh\ncase " $* " in *" -p "*) cat >/dev/null; echo '{"type":"system","session_id":"s"}'; sleep 30;; *) echo ready; cat > ${join(dataDir, "written")};; esac\n`, { mode: 0o755 });
     const { url, operator } = await start({ dataDir, agents: { a: { adapter: "claude", command: join(dataDir, "cli") } }, run: { killGraceMs: 100 } });
     const kim = await joined(url, operator, "kim");
     const { engine } = server!;
@@ -282,20 +282,17 @@ describe("a login", () => {
     const socket = new WS(`${url.replace("http", "ws")}${API_PREFIX}/sessions/${id}/terminal`, ["tjorch-terminal"], { headers: { cookie: kim.cookie, origin: url } });
     const closed = new Promise((resolve) => socket.on("close", resolve));
     expect(String(await new Promise((resolve) => socket.once("message", resolve)))).toContain('"controller":true');
-    const { terminals } = server!;
-    const written: string[] = [];
-    const pty = (terminals as unknown as { terminals: Map<number, { process: { write(data: string): void } }> }).terminals.get(id)!.process;
-    pty.write = (data) => void written.push(data);
-    socket.send(JSON.stringify({ type: "input", data: "before" }));
-    await until(() => written.length === 1);
+    socket.send(JSON.stringify({ type: "input", data: "before\n" }));
+    const written = join(dataDir, "written");
+    await until(() => existsSync(written) && readFileSync(written, "utf8") === "before\n");
     socket.pause(); // a client that does not want to hear that it is over
     await kim.post("/logout");
-    socket.send(JSON.stringify({ type: "input", data: "after" }));
+    socket.send(JSON.stringify({ type: "input", data: "after\n" }));
     await new Promise((r) => setTimeout(r, 200));
-    expect(written).toEqual(["before"]);
+    expect(readFileSync(written, "utf8")).toBe("before\n");
     socket.resume();
     expect(await closed).toBe(4401);
-    expect(terminals.running(id)).toBe(true);
+    expect(engine.currentSession(task.id)!.terminal).toBe(true);
   });
 
   it("changes nobody's name but that of whom it belongs to", async () => {

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import type { OfferedPlugin, PluginsResponse } from "@tjorch/client";
+import type { FoundPlugin, PluginsResponse } from "@tjorch/client";
 import { askSecrets, client, out, readOptions, UsageError } from "./context.js";
 
 /** `tjorch person …`: who may log in, only for operators, and your own name and password. */
@@ -54,12 +54,9 @@ export async function pluginCommand(command: string, args: string[]): Promise<nu
   const [given] = positionals;
   const path = given && (given.startsWith(".") || isAbsolute(given) || (given.includes("/") && existsSync(given))) ? resolve(given) : null;
   switch (command) {
-    case "list": {
-      const { plugins, offered } = await api.plugins();
-      show(plugins);
-      for (const o of offered) out(`\n${describe(o)}\n    ${o.problem ? `cannot run: ${o.problem}` : `${o.added ? `version ${o.added} was added; this is another one. ` : ""}To allow it: tjorch plugin add ${/\s/.test(o.source) ? `'${o.source}'` : o.source}`}`);
+    case "list":
+      show((await api.plugins()).plugins);
       return 0;
-    }
     case "add": {
       if (!given) throw new UsageError("`tjorch plugin add` needs the folder of a plugin, or the name of a package installed in the data directory");
       const { manifest } = await api.inspectPlugin(path ?? given);
@@ -93,4 +90,4 @@ function show(plugins: PluginsResponse["plugins"]): void {
   for (const p of plugins) out(`${p.id}${p.version ? ` ${p.version}` : ""}: ${p.running ? "running" : `switched off: ${p.problem}`}${p.note ? ` (${p.note})` : ""}\n    ${p.provides ? `provides ${p.provides.join(", ") || "nothing"}` : "has no manifest"}; from ${p.source}${p.origin === "config" ? ", named in config.toml" : ""}`);
 }
 
-const describe = ({ manifest, source }: OfferedPlugin) => (manifest ? `${manifest.id} ${manifest.version}${manifest.title ? `: ${manifest.title}` : ""}, provides ${manifest.provides.join(", ") || "nothing"}, from ${source}` : source);
+const describe = ({ manifest, source }: FoundPlugin) => (manifest ? `${manifest.id} ${manifest.version}${manifest.title ? `: ${manifest.title}` : ""}, provides ${manifest.provides.join(", ") || "nothing"}, from ${source}` : source);

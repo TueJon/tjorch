@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
-import { Accounts, Dispatcher, Engine, openDb, type AccountConfig } from "@tjorch/core";
-import { Checkouts, Inquiries, type AgentConfig } from "../src/index.js";
+import { Accounts, Engine, Inquiries, openDb, type AccountConfig } from "@tjorch/core";
+import type { AgentConfig, Login } from "../src/index.js";
 import { endWith, jo, setup as engineSetup } from "../../core/test/helpers.js";
 import { dispatcherOf } from "./helpers.js";
 
@@ -90,7 +90,7 @@ async function until<T>(look: () => T | undefined | null | false, what: string):
 }
 
 /** An agent "x" with the logins "one" and "two". */
-function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent = {} }: { limits?: Record<string, Limits>; accounts?: Record<string, AccountConfig>; agent?: Partial<AgentConfig> } = {}) {
+function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent = {}, programTimeoutMs }: { limits?: Record<string, Limits>; accounts?: Record<string, AccountConfig & Login>; agent?: Partial<AgentConfig>; programTimeoutMs?: number } = {}) {
   const root = mkdtempSync(join(tmpdir(), "tjorch-several-"));
   const program = join(root, `${adapter}.cjs`);
   writeFileSync(program, `#!${process.execPath}\n${PROGRAM}`, { mode: 0o755 });
@@ -109,9 +109,9 @@ function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent 
   const agents: Record<string, AgentConfig> = { x: { adapter, command: program, accounts: ["one", "two"], silenceWarnMinutes: 0.004, ...agent } };
   /** A server; a second one is the first after a restart. */
   const server = () => {
-    const engine = new Engine(openDb(join(root, "tjorch.db")), { docks: directoryDocks(), holdSeconds: 0, defaultAgent: "x", now: () => new Date(Date.now() + clock.ahead) });
+    const engine = new Engine(openDb(join(root, "tjorch.db")), { holdSeconds: 0, defaultAgent: "x", now: () => new Date(Date.now() + clock.ahead) });
     const registry = new Accounts(engine, config);
-    const dispatcher = dispatcherOf(engine, { agents, accounts: registry, dataDir: root, tickMs: 20, killGraceMs: 200, maxParallel: 10 });
+    const dispatcher = dispatcherOf(engine, { agents, docks: directoryDocks(), accounts: registry, logins: config, dataDir: root, tickMs: 20, killGraceMs: 200, maxParallel: 10, programTimeoutMs });
     closing.push(() => dispatcher.stop());
     return { engine, registry, dispatcher };
   };
@@ -367,19 +367,19 @@ describe("the choice between accounts", () => {
 });
 
 describe("what is unknown of an idle account", () => {
-  const start = (limits: Record<string, Limits>, timeoutMs = 10_000) => {
-    const s = setup("codex", { limits });
+  const start = async (limits: Record<string, Limits>, programTimeoutMs = 10_000, adapter: "codex" | "claude" = "codex") => {
+    const s = setup(adapter, { limits, programTimeoutMs });
+    await s.dispatcher.connect();
     const running: Record<string, number> = {};
     const log: string[] = [];
-    const inquiries = new Inquiries({ agents: s.agents, accounts: s.registry, running: (name) => running[name] ?? 0, environment: {}, log: (message) => log.push(message), timeoutMs });
-    closing.push(() => inquiries.close());
+    const inquiries = new Inquiries({ engine: s.engine, runners: s.dispatcher.runners, accounts: s.registry, running: (_runner, name) => running[name] ?? 0, log: (message) => log.push(message) });
     const poll = () => (inquiries.poll(), inquiries.idle());
     const said = () => s.registry.quotas([], () => 0).accounts;
     return { ...s, inquiries, running, log, poll, said, asked: () => s.lines<{ home: string }>("asked").map((a) => a.home.split("/").at(-1)) };
   };
 
   it("is asked of its program, one account at a time and rarely, never beside a turn", async () => {
-    const { poll, asked, said, running, inquiries, set } = start({ one: { used: 40 }, two: { used: 70, balance: 1234.5 } });
+    const { poll, asked, said, running, inquiries, set } = await start({ one: { used: 40 }, two: { used: 70, balance: 1234.5 } });
     running.one = 1;
     inquiries.poll();
     await poll();
@@ -394,7 +394,7 @@ describe("what is unknown of an idle account", () => {
   });
 
   it("stays unknown when the program does not say it, and that is said once", async () => {
-    const { poll, asked, said, log } = start({ one: { away: true }, two: { silent: true } }, 1500);
+    const { poll, asked, said, log } = await start({ one: { away: true }, two: { silent: true } }, 1500);
     await poll();
     await poll();
     await poll();
@@ -404,10 +404,10 @@ describe("what is unknown of an idle account", () => {
   });
 
   it("is not asked of a program that has no documented way to say it", async () => {
-    const { agents, registry } = setup("claude");
-    const inquiries = new Inquiries({ agents, accounts: registry, running: () => 0, environment: {} });
-    inquiries.poll();
-    await inquiries.idle();
-    expect(registry.quotas([], () => 0).accounts).toMatchObject([{ state: "unknown" }, { state: "unknown" }]);
+    const { poll, asked, said, log } = await start({}, undefined, "claude");
+    await poll();
+    expect(asked()).toEqual([]);
+    expect(log).toEqual([]);
+    expect(said().map((a) => a.state)).toEqual(["unknown", "unknown"]);
   });
 });

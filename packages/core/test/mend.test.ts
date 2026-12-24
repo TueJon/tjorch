@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Automations, Engine, openDb } from "@tjorch/core";
-import { directoryDocks } from "./docks.js";
+import { nobodyThere } from "./docks.js";
 import { jo, setup } from "./helpers.js";
 
 describe("a record that cannot be read", () => {
@@ -62,7 +62,7 @@ describe("a record that cannot be read", () => {
 
   it("switches an automation off, which could do anything without what is missing", () => {
     const { engine } = setup();
-    const automations = new Automations(engine);
+    const automations = new Automations(engine, nobodyThere(engine));
     const [one, two] = ["one", "two"].map((title) => automations.create({ title, goal: "look", schedule: "0 8 * * *", agent: "fake", writes: [], probe: ["true"] }, jo));
     engine.run("update automations set probe = 'true' where id = ?", one!.id);
     engine.mend();
@@ -73,7 +73,7 @@ describe("a record that cannot be read", () => {
 describe("a database in which another program writes", () => {
   it("refuses in words, and takes it when the other one is through", () => {
     const path = join(mkdtempSync(join(tmpdir(), "tjorch-busy-")), "tjorch.db");
-    const engine = new Engine(openDb(path), { docks: directoryDocks() });
+    const engine = new Engine(openDb(path));
     const other = new DatabaseSync(path);
     engine.db.exec("pragma busy_timeout = 10");
     other.exec("begin immediate");

@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTask, directoryDocks, spaceAt } from "./docks.js";
+import { createTask, spaceAt, beginAt } from "./docks.js";
 import { Engine, openDb, person, service, type ClaimedTurn, type EndTurn, type Ending, type EngineOptions, type NewTask, type TurnOutcome } from "@tjorch/core";
 
 export const jo = person("jo");
@@ -18,10 +18,10 @@ export function endWith(engine: Engine, turnId: number, { notes, ...ending }: En
 export function setup(options: EngineOptions = {}) {
   let t = Date.parse("2026-01-01T00:00:00Z");
   const clock = { advance: (ms: number) => (t += ms), now: () => new Date(t) };
-  const engine = new Engine(openDb(":memory:"), { docks: directoryDocks(), defaultAgent: "fake", holdSeconds: 0, ...options, now: () => new Date((t += 1000)) });
+  const engine = new Engine(openDb(":memory:"), { defaultAgent: "fake", holdSeconds: 0, ...options, now: () => new Date((t += 1000)) });
   engine.checkProblem = ({ name }) => (name.startsWith("test:") ? null : `no plugin provides a check named "${name}"`);
   const root = mkdtempSync(join(tmpdir(), "tjorch-engine-"));
-  engine.spaces.begin(root);
+  beginAt(engine, root);
   /** A real directory per name, because directories must exist. */
   const ws = (name = "ws") => (mkdirSync(join(root, name), { recursive: true }), join(root, name));
   /** All tasks live in one space, named "ws"; `directory` is the one they write in. */

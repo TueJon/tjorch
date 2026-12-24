@@ -2,12 +2,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TjorchClient } from "@tjorch/client";
 import { AgentCalls, Dispatcher, pair, Runners, type Answered, type Call, type CallOptions, type ClaimedTurn, type DispatcherOptions, type Engine, type Entry, type FromRunner, type Prepare, type RunRecord, type Task, type ToRunner } from "@tjorch/core";
-import { Checkouts, Desk, Here, listen, Runner, RunnerRecords, runTurn, turnOutputFile, type HereOptions, type Launch, type Launcher, type RunContext, type Work } from "../src/index.js";
+import { Checkouts, Desk, Here, listen, Runner, RunnerRecords, runTurn, type HereOptions, type Launch, type Launcher, type RunContext, type Work } from "../src/index.js";
 
-export type Together = Omit<DispatcherOptions, "services" | "runners"> & { maxParallel?: number; runners?: Runners } & Omit<HereOptions, "docks" | "checkouts" | "accountEnv" | "url" | "desk">;
+export type Together = Omit<DispatcherOptions, "runners"> & { maxParallel?: number; runners?: Runners } & Omit<HereOptions, "dock" | "checkouts" | "logins" | "url" | "desk"> & Partial<Pick<HereOptions, "logins">>;
 
-/** What agents ask of a server that has room for files, and nothing to say about agents and models. */
-export const callsOf = (engine: Engine, options: Partial<CallOptions> = {}): AgentCalls => new AgentCalls(engine, { checkAgent: () => {}, userOf: () => null, full: () => null, log: () => {}, ...options });
+/** What agents ask of a server that has room for files. */
+export const callsOf = (engine: Engine, options: Partial<CallOptions> = {}): AgentCalls => new AgentCalls(engine, { full: () => null, log: () => {}, ...options });
 
 /**
  * The desk of a runner opened to the agent of a turn that a test holds itself, with the commands of a real server behind
@@ -47,16 +47,17 @@ export const runnerOf = (engine: Engine, { runners, launcher, records, places = 
   });
 
 /** A dispatcher and the runner whose agents it starts, as the server puts them together; the two start and stop as one. */
-export function dispatcherOf(engine: Engine, options: Together): Dispatcher & { runner: Runner; connect(): Promise<void> } {
+export function dispatcherOf(engine: Engine, options: Together): Dispatcher & { runner: Runner; runners: Runners; connect(): Promise<void> } {
   const { accounts, log, maxParallel, runners = new Runners(engine, accounts, callsOf(engine), log) } = options;
   const records = new RunnerRecords(engine.db);
-  const here = new Here({ ...options, docks: engine.docks, checkouts: new Checkouts(records, join(options.dataDir, "worktrees"), log), accountEnv: (account) => options.accounts.env(account), url: () => "http://127.0.0.1:0", desk: () => "" });
+  const here = new Here({ logins: {}, ...options, dock: "", checkouts: new Checkouts(records, join(options.dataDir, "worktrees"), log), url: () => "http://127.0.0.1:0", desk: () => "" });
   const runner = runnerOf(engine, { runners, launcher: here, records, places: maxParallel, log });
-  const dispatcher = new Dispatcher(engine, { ...options, runners, services: here });
+  const dispatcher = new Dispatcher(engine, { ...options, runners });
   const start = dispatcher.start.bind(dispatcher);
   const stop = dispatcher.stop.bind(dispatcher);
   return Object.assign(dispatcher, {
     runner,
+    runners,
     /** Only the runner, for a test that looks at one tick at a time. */
     async connect() {
       await runner.start();
@@ -74,7 +75,7 @@ export const placeOf = (engine: Engine, { id, parentId, writes }: Task): Pick<Pr
 export const markOf = ({ run, runner }: ClaimedTurn): string => `${run}/${runner}`;
 
 /** Runs the agent of a turn and stores what it says and what came of it, without a runner in between. */
-export function runClaimed(engine: Engine, claim: ClaimedTurn, launch: Launch, options: Pick<RunContext, "outputFile"> & Partial<RunContext>) {
+export function runClaimed(engine: Engine, claim: ClaimedTurn, launch: Launch, options: Pick<RunContext, "recorder"> & Partial<RunContext>) {
   const { id } = claim.turn;
   const running = runTurn(launch, {
     turn: id,
@@ -99,6 +100,6 @@ export function leaveBehind(engine: Engine, claim: ClaimedTurn): string {
 
 /** What is stored of the output of a turn. */
 export const readEntries = (dataDir: string, turnId: number): Entry[] => {
-  const file = turnOutputFile(dataDir, turnId);
+  const file = join(dataDir, "turns", `${turnId}.jsonl`);
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Entry) : [];
 };
