@@ -240,8 +240,8 @@ interface Said {
   /** The notes that may be the latest, and whether some were recorded. */
   notes: Set<string>;
   noted: boolean;
-  /** When it was told so last, in which life of its runner. */
-  at: number;
+  /** How many copies there were when it was told so last, and in which life of its runner that was. The clock would not do: it stands still between two steps. */
+  copies: number;
   life: Life | null;
   /** The server was brought back from a copy that is older than that. */
   older: boolean;
@@ -283,7 +283,7 @@ export class World {
   readonly forgotten = new Set<string>();
   /** What has not been answered yet: agentdock, checks, the plugin that chooses accounts, what an agent needs before it starts. */
   open: Array<{ what: string; of: Machine; answer: (well: boolean) => void }> = [];
-  copy: { at: number; file: string; books: Books; started: Set<string>; said: Map<string, Said> } | null = null;
+  copy: { number: number; at: number; file: string; books: Books; started: Set<string>; said: Map<string, Said> } | null = null;
   /** Where every branch is, if the runner can say it. */
   head = HEAD;
   books: Books = { held: new Map(), answered: new Map(), premises: new Map(), messages: new Map(), children: new Set() };
@@ -450,12 +450,12 @@ export class World {
     const file = join(this.root, `copy-${++this.copies}.db`);
     this.db.exec(`vacuum into '${file}'`);
     this.note(`a copy is made: ${this.copies}`);
-    this.copy = { at: Date.now(), file, books: copyOf(this.books), started: new Set(this.started.keys()), said: saidIn(this.said) };
+    this.copy = { number: this.copies, at: Date.now(), file, books: copyOf(this.books), started: new Set(this.started.keys()), said: saidIn(this.said) };
   }
 
   /** Puts the copy in the place of the database. The server must be down. */
   bringBack(): void {
-    const { at, file, books, started, said } = this.copy!;
+    const { number, file, books, started, said } = this.copy!;
     this.note("the server is BROUGHT BACK from the copy");
     const own = `${file}-${++this.copies}`; // the copy can be needed once more
     copyFileSync(file, own);
@@ -466,7 +466,7 @@ export class World {
     // Also what the runner has been told to begin and has not begun yet.
     for (const run of [...this.sittings.map(({ order }) => order.run), ...this.there.db.prepare("select name from runner_records where kind = 'run'").all().map(({ name }) => name as string)]) if (!open.has(run)) this.unknown.add(run);
     // The records of the first runner are as old as the copy. The other one still has its own.
-    this.said = new Map([...saidIn(said), ...this.said].filter(([run, { machine }]) => machine !== this.here || said.has(run)).map(([run, it]) => [run, it.machine === this.here ? saidIn(said).get(run)! : { ...it, older: it.older || it.at > at, found: false }]));
+    this.said = new Map([...saidIn(said), ...this.said].filter(([run, { machine }]) => machine !== this.here || said.has(run)).map(([run, it]) => [run, it.machine === this.here ? saidIn(said).get(run)! : { ...it, older: it.older || it.copies >= number, found: false }]));
     for (const [run, { machine }] of this.started) if (machine === this.here && !started.has(run)) this.forgotten.add(run);
     // Whoever brings a copy back removes the worktrees it does not know, or knows as removed.
     const known = new Map(this.rows("select body ->> 'path' path, body ->> '$.task.key' key from runner_records where kind = 'tree' and body ->> 'state' not in ('gone', 'merged')").map((row) => [row.path, row.key]));
@@ -933,7 +933,7 @@ export class World {
   }
 
   private saidBy({ order, machine }: Agent): Said {
-    const said = this.said.get(order.run) ?? { machine, tried: new Set(), recorded: false, notes: new Set(), noted: false, at: 0, life: null, older: false, found: false };
+    const said = this.said.get(order.run) ?? { machine, tried: new Set(), recorded: false, notes: new Set(), noted: false, copies: 0, life: null, older: false, found: false };
     this.said.set(order.run, said);
     return said;
   }
@@ -945,7 +945,7 @@ export class World {
     if (notes) said.notes.add(notes);
     const told = await this.asks(agent, `ends with ${inShort(ending)}`, (desk, caller, key) => desk.end(caller, key, { notes, ...ending }));
     if (!told) return;
-    Object.assign(said, { recorded: true, at: Date.now(), life: agent.machine.life, older: false });
+    Object.assign(said, { recorded: true, copies: this.copies, life: agent.machine.life, older: false });
     if (notes) Object.assign(said, { notes: new Set([notes]), noted: true });
     return told;
   }
@@ -955,7 +955,7 @@ export class World {
     const said = this.saidBy(agent);
     said.notes.add(notes);
     const told = await this.asks(agent, `notes ${notes}`, (desk, caller, key) => desk.checkpoint(caller, key, notes));
-    if (told) Object.assign(said, { notes: new Set([notes]), noted: true, at: Date.now(), life: agent.machine.life, older: false });
+    if (told) Object.assign(said, { notes: new Set([notes]), noted: true, copies: this.copies, life: agent.machine.life, older: false });
     return told;
   }
 

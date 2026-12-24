@@ -880,12 +880,12 @@ does the service of another data directory; there is one server and one runner f
 **macOS** is code whose tests have never run on a Mac. A job of the CI does it (`mac`), and may fail until it has been
 green once; only then is macOS called supported. The first thing it has to show is that the marker is found in the
 environment of *every* process an agent starts, because all of section 3 rests on it. Without `/proc` that is asked of
-`ps`, and this way is tested on Linux (`ps.test.ts`). The sources of macOS say what to expect: its `ps` prints the
-environment of programs of the same user, as needed here, but the kernel withholds it for programs that are protected
-(`cs_restricted`), as those that come with the system seem to be. A shell command that has moved to a session of its own
-would then not be found, while a `node` started by it is. If the job shows that, such processes have to be found by group
-and parent, and the limits of that go into the guide. This is not built in advance, because nobody could say whether it
-works.
+`ps`, and this way is tested on Linux (`ps.test.ts`; all other tests passed there without `/proc` once, too). The sources
+of macOS say what to expect: its `ps` prints the environment of programs of the same user, as needed here, but the kernel
+withholds it for programs that are protected (`cs_restricted`), as those that come with the system seem to be. A shell
+command that has moved to a session of its own would then not be found, while a `node` started by it is. If the job shows
+that, such processes have to be found by group and parent, and the limits of that go into the guide. This is not built in
+advance, because nobody could say whether it works.
 
 **Windows** itself is not supported: there is no search for markers, no `sudo`, no process group and no POSIX shell. In WSL
 2 the runner is a Linux program, if repositories, docks and agent logins lie inside of it and systemd is switched on there.
