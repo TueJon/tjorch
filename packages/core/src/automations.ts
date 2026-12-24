@@ -324,7 +324,7 @@ export class Automations {
       if (a.removedAt) throw new CommandError("invalid_state", `automation ${id} was deleted`);
       const row = this.engine.one("select id from automation_runs where automation_id = ? and slot = ?", id, slot);
       if (row) return row.id as number;
-      if (a.probe && !this.isReady(a)) throw new CommandError("busy", "the machine on which the probe of this automation runs is not connected");
+      if (a.probe && !this.isReady(a)) throw this.runners.away(this.engine.runnerOf(a.space)) ?? new CommandError("busy", "the machine on which the probe of this automation runs cannot start anything now");
       const created = Number(this.engine.run("insert into automation_runs (automation_id, slot, at, outcome, started_by) values (?, ?, ?, 'due', ?)", id, slot, this.engine.stamp(), actorText(by)).lastInsertRowid);
       send = this.begin(a, created);
       return created;

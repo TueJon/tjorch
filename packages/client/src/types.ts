@@ -98,15 +98,22 @@ export interface KnownRunner {
   name: string;
   /** It is part of the server. */
   builtIn: boolean;
+  /** Whether it is the one that new spaces begin on. */
+  default: boolean;
   connected: boolean;
   /** How far its clock is ahead of the server's, as of the start of the connection. Null while there is none. */
   clockMs: number | null;
-  /** When it was let in last. */
+  /** When it was heard of last, to the minute while it is connected. Null as long as it has never been. */
   seenAt: string | null;
   pairedAt: string | null;
   revokedAt: string | null;
   /** Why it was turned away when it tried last, if it has not been let in since. Another machine with a copy of its data may be the one that was. */
   refused: TurnedAway | null;
+}
+
+/** A machine as everybody sees it whose spaces are on it. */
+export interface StatusRunner extends Pick<KnownRunner, "id" | "name" | "connected" | "seenAt"> {
+  spaces: string[];
 }
 
 export type RunnerRefusal = "protocol" | "unknown" | "revoked" | "behind" | "taken";
@@ -145,10 +152,10 @@ export interface LoginInfo {
   you: Identity | null;
 }
 
-/** Something about the server that gets tight, for operators. It is there as long as that lasts. */
+/** Something about the server that gets tight, or a machine that people miss. It is there as long as that lasts. */
 export interface Warning {
-  /** `storage`: what the server may store (`maxStorageGb`). `disk`: the disk of its data directory. `memory`: that of its container or service. `ended`: it was ended for lack of memory within the last day. */
-  kind: "storage" | "disk" | "memory" | "ended";
+  /** `storage`: what the server may store (`maxStorageGb`). `disk`: the disk of its data directory. `memory`: that of its container or service. `ended`: it was ended for lack of memory within the last day. `runner`: a machine is away on which work waits; `since` is when it was heard of last. */
+  kind: "storage" | "disk" | "memory" | "ended" | "runner";
   text: string;
   since: string;
 }
@@ -407,6 +414,8 @@ export interface CheckRef {
 export interface Space {
   /** A short name, such as `shop`. */
   id: string;
+  /** The runner its tasks run at, by its id. */
+  runner: string;
   title: string;
   /** The person whose own space it is; null for one that was made to be shared. */
   owner: string | null;
@@ -1038,4 +1047,4 @@ export interface Pause {
   at: string;
 }
 
-export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict" | "cursor_ahead" | "unfinished_children" | "storage_full" | "busy" | "unreachable";
+export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict" | "cursor_ahead" | "unfinished_children" | "storage_full" | "busy" | "away" | "unreachable";

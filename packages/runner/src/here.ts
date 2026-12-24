@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { accountsOf, CommandError, within, type AccountLimits, type AccountReading, type AgentThere, type Docks, type NamedCommit, type Prepare, type Prepared, type ProbeOrder, type TaskRef, type TerminalOrder, type TurnOrder } from "@tjorch/core";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
 import { Agents } from "./agents.js";
+import { hasBattery } from "./battery.js";
 import { commitNamed, leadsInto, lookAt, startDirectory, type Checkouts } from "./checkouts.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { Inquiries } from "./inquiries.js";
@@ -60,6 +61,7 @@ export interface HereOptions {
  * to be, and refused for good if they do not allow it.
  */
 export class Here implements Launcher {
+  readonly battery = hasBattery();
   private readonly checked = new Map<string, Promise<{ home: string }>>();
 
   private readonly known: Agents;

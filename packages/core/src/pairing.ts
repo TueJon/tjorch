@@ -37,11 +37,12 @@ export class Pairing {
   /** The one within this server first, then in the order they came. Of a server that has none, its place is not listed as long as it is empty. */
   list(): KnownRunner[] {
     const own = this.engine.ownRunner();
+    const first = this.engine.firstRunner();
     return this.engine.all("select * from runners order by rowid").flatMap((row) => {
       const id = row.id as string;
       const builtIn = this.builtIn && id === own;
       if (!builtIn && row.key === null && row.rev === 0) return [];
-      return [{ id, name: row.name as string, builtIn, ...this.runners.connection(id), seenAt: row.seen_at as string | null, pairedAt: row.paired_at as string | null, revokedAt: row.revoked_at as string | null }];
+      return [{ id, name: row.name as string, builtIn, default: id === first, ...this.runners.connection(id), seenAt: row.seen_at as string | null, pairedAt: row.paired_at as string | null, revokedAt: row.revoked_at as string | null }];
     });
   }
 
@@ -110,6 +111,20 @@ export class Pairing {
     });
   }
 
+  /** Where new spaces begin that name no machine. */
+  makeDefault(which: string, by: Actor): void {
+    const { engine } = this;
+    engine.requirePerson(by, "choose where new spaces begin");
+    const { id, name, default: already } = this.named(which);
+    if (already) return;
+    engine.machines.known(id);
+    engine.tx(() => {
+      engine.run("insert into meta (key, value) values ('default_runner', ?) on conflict (key) do update set value = excluded.value", id);
+      engine.spaces.follow();
+      engine.emit(null, null, by, "runner.default", { runner: id, name });
+    });
+  }
+
   /** Gives up what runs on a runner that does not come back. Returns the tasks whose turns have ended by it. */
   declareLost(which: string, by: Actor): Task[] {
     return this.runners.declareLost(this.named(which).id, by);
@@ -125,6 +140,7 @@ export class Pairing {
       this.runners.giveUp(id, by, "revoked the runner");
       this.forget(id);
       engine.run("update runners set revoked_at = ? where id = ?", engine.stamp(), id);
+      engine.spaces.follow();
       engine.emit(null, null, by, "runner.revoked", { runner: id, name });
     });
     this.runners.turnAway(id);
@@ -146,7 +162,8 @@ export class Pairing {
     for (const table of ["quotas", "accounts"]) this.engine.run(`delete from ${table} where runner_id = ?`, id);
   }
 
-  private named(which: string): KnownRunner {
+  /** By its id or its name. */
+  named(which: string): KnownRunner {
     const all = this.list();
     const runner = all.find(({ id }) => id === which) ?? all.find(({ name, revokedAt }) => name === which && revokedAt === null) ?? all.findLast(({ name }) => name === which);
     if (!runner) throw new CommandError("not_found", `there is no runner "${which}"; there ${all.length === 1 ? "is" : "are"}: ${all.map(({ name }) => name).join(", ") || "none"}`);

@@ -183,6 +183,8 @@ export interface MachineRecord {
   dock: string;
   /** Whether the probes of automations may run here. */
   probes: boolean;
+  /** Whether it has a battery, so that it is normal for it to be away. */
+  battery: boolean;
 }
 
 /** A worktree of a task. */

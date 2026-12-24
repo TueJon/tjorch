@@ -171,6 +171,7 @@ none. The page of a task is `/#/task/<id>` below it.
 | `plugin.off` | a plugin was switched off | `plugin`, `reason` |
 | `server.storage_high`, `server.memory_high` | storage, disk or memory of the server gets tight; `server.storage_ok` and `server.memory_ok` when that is over | `of`, `text`; `bytes` and `limit`, or `usedMb` and `limitMb` |
 | `server.memory_exceeded` | the server was ended for lack of memory and runs again | `text`, `at`, `limitMb` |
+| `runner.away` | a machine with agents is missing; `runner.ok` when that is over | `of`, `text`, `runner` |
 | `server.disk_low`, `server.backup_failed` | see [operation.md](operation.md#what-tells-you-before-something-is-full) | |
 
 ### Tasks: the same commands people have

@@ -46,7 +46,7 @@ export class Terminals {
       if (there && there.stop_at !== null) throw new CommandError("busy", "the last terminal of this session has not ended yet; try again in a moment");
       if (there) return { runner: there.runner_id as string, run: there.run as string };
       const runner = engine.one("select runner_id from sessions where id = ?", sessionId)!.runner_id as string;
-      if (!this.runners.ready().has(runner)) throw new CommandError("busy", "the runner of this session cannot be reached, or cannot start anything now; try again in a moment");
+      if (!this.runners.ready().has(runner)) throw this.runners.away(runner) ?? new CommandError("busy", "the runner of this session cannot start anything now; try again in a moment");
       const { nativeId, account, model } = session;
       if (!nativeId) throw new CommandError("invalid_state", `the session of task ${task.id} cannot be opened in a terminal`);
       engine.spaces.check(task);

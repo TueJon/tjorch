@@ -28,9 +28,18 @@ const SPACE_OF = {
 export class Spaces {
   constructor(private readonly engine: Engine) {}
 
+  /** Called when something is new about the machines: new spaces are on the first one, and begin with the dock it names. */
+  follow(): void {
+    const { machines } = this.engine;
+    const runner = this.engine.firstRunner();
+    const dock = machines.of(runner)?.dock;
+    // Its dock may have gone since; that must not keep the rest from being known.
+    if (dock !== undefined && machines.dock(runner, dock)) this.begin(dock);
+  }
+
   /**
-   * Called when a server starts: `dock` is the one new spaces begin with. The operator gets a space
-   * of their own, and so does what is from the time before there were spaces.
+   * `dock` is the one new spaces begin with. The operator gets a space of their own, and so does what is from the time
+   * before there were spaces.
    */
   begin(dock: string): void {
     const { engine } = this;
@@ -42,7 +51,7 @@ export class Spaces {
     });
   }
 
-  /** The dock new spaces begin with, once a server has started. */
+  /** The dock new spaces begin with, once there was a machine. */
   firstDock(): string | undefined {
     return this.engine.one("select value from meta where key = 'dock'")?.value as string | undefined;
   }
@@ -81,7 +90,8 @@ export class Spaces {
 
   /** Everybody who comes has a space of their own, as soon as there is a machine it can be on. */
   welcome(person: string): void {
-    if (this.firstDock() !== undefined) this.own(person);
+    const dock = this.firstDock();
+    if (dock !== undefined && this.engine.machines.dock(this.engine.firstRunner(), dock)) this.own(person);
   }
 
   /** A person's own space. Whoever has none gets one, with the dock new spaces begin with. */
@@ -116,7 +126,7 @@ export class Spaces {
     return this.engine.tx(() => {
       const current = this.seenBy(by, id);
       if (patch.revision !== current.revision) throw new CommandError("conflict", `the space "${id}" was changed meanwhile (it is at revision ${current.revision}); load it again`);
-      const s = this.validate({ ...current, ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) }, by, current);
+      const s = this.validate({ ...current, ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) }, by, current.runner, current);
       if (current.owner !== null && !s.members.includes(current.owner)) throw new CommandError("invalid_input", `this is ${current.owner}'s own space; they stay a member`);
       if (!s.members.length) throw new CommandError("invalid_input", "a space needs at least one member, or nobody sees what is in it");
       const working = this.outsider(id, s.members);
@@ -155,8 +165,9 @@ export class Spaces {
 
   private insert(input: NewSpace & { id: string }, owner: string | null, members: string[], by: Actor): Space {
     const { engine } = this;
-    const s = this.validate({ ...input, members }, by, null, owner !== null);
-    engine.run("insert into spaces (id, runner_id, title, owner, dock, docks, agent, model, language, worktree, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", input.id, engine.firstRunner(), s.title, owner, s.dock, JSON.stringify(s.docks), s.agent, s.model, s.language, s.worktree ? 1 : 0, engine.stamp());
+    const { runner = engine.firstRunner() } = input;
+    const s = this.validate({ ...input, members }, by, runner, null, owner !== null);
+    engine.run("insert into spaces (id, runner_id, title, owner, dock, docks, agent, model, language, worktree, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", input.id, runner, s.title, owner, s.dock, JSON.stringify(s.docks), s.agent, s.model, s.language, s.worktree ? 1 : 0, engine.stamp());
     this.setMembers(input.id, s.members);
     engine.emit(null, null, by, "space.changed", { space: input.id, change: "created" });
     return this.get(input.id);
@@ -167,7 +178,7 @@ export class Spaces {
     for (const person of members) this.engine.run("insert into space_members (space_id, person) values (?, ?)", id, person);
   }
 
-  private validate(input: Omit<NewSpace, "id">, by: Actor, before: Space | null, given = false): Omit<Space, "id" | "owner" | "revision" | "createdAt"> {
+  private validate(input: Omit<NewSpace, "id">, by: Actor, runner: string, before: Space | null, given = false): Omit<Space, "id" | "runner" | "owner" | "revision" | "createdAt"> {
     const fail = (message: string): never => {
       throw new CommandError("invalid_input", message);
     };
@@ -175,13 +186,12 @@ export class Spaces {
     if (blank(input.title)) fail("a space needs a title");
     const docks = (input.docks ?? []).map(({ id, attach = "always" }): SpaceDock => ({ id, attach }));
     const had = before ? [before.dock, ...before.docks.map((d) => d.id)] : [];
-    const reached = given || by.id === this.engine.operator ? null : this.list(by).flatMap((s) => [s.dock, ...s.docks.map((d) => d.id)]);
-    const runner = before ? this.engine.runnerOf(before.id) : this.engine.firstRunner();
+    const reached = given || by.id === this.engine.operator ? null : this.list(by).filter((s) => s.runner === runner).flatMap((s) => [s.dock, ...s.docks.map((d) => d.id)]);
     for (const [i, id] of [input.dock, ...docks.map((d) => d.id)].entries()) {
       if (had.includes(id)) continue; // what is there already may be gone from the machine; that must not keep the rest from being changed
       const { docks: there } = this.engine.machines.known(runner);
       const dock = there.find((d) => d.id === id);
-      if (!dock) return fail(`there is no dock "${id}" here; ${there.length ? `there are ${there.map((d) => d.id).join(", ")}` : "make one with `dock init` and `dock link`"}`);
+      if (!dock) return fail(`there is no dock "${id}" on that machine; ${there.length ? `there are ${there.map((d) => d.id).join(", ")}` : "make one with `dock init` and `dock link`"}`);
       if (reached && !reached.includes(id)) throw new CommandError("forbidden", `no space of yours reaches the dock "${id}"; ${this.engine.operator} can give it to a space`);
       if (i > 0 && !dock.attachable) fail(`the dock "${id}" does not let itself be attached; allow it with: dock link ${id} ${dock.directory} --attach full`);
     }

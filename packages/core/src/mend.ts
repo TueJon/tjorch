@@ -68,7 +68,7 @@ function mendPause(engine: Engine): number {
 
 /** No record and no task is to blame, and it passes: a runner is away, or the database itself is locked, full, or cannot be read or written now. */
 export function passes(err: unknown): boolean {
-  if (err instanceof CommandError) return err.code === "busy";
+  if (err instanceof CommandError) return err.code === "busy" || err.code === "away";
   const { code, errcode } = (err ?? {}) as { code?: unknown; errcode?: number };
   return code === "ERR_SQLITE_ERROR" && [5, 6, 7, 8, 10, 11, 13, 14].includes((errcode ?? 0) & 0xff);
 }

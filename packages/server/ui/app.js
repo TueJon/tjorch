@@ -95,19 +95,23 @@ const ago = (iso) => {
   return `${Math.round(s / 86400)} d ago`;
 };
 
+/** The machine of a space or runner in words, as soon as there are two. */
+const onMachine = (runners, at) => (runners.length > 1 ? ` on ${runners.find((r) => r.id === at || r.spaces.includes(at))?.name ?? "a machine without spaces"}` : "");
+const lastHeard = ({ name, seenAt }) => (seenAt ? `last heard of ${name} ${ago(seenAt)}` : `${name} has not connected so far`);
+
 // ---------------------------------------------------------------- views
 
 let meta = null;
 async function getMeta() {
   if (!meta) {
     const [status, { spaces }] = await Promise.all([api("GET", "/status"), api("GET", "/spaces")]);
-    meta = { agents: status.agents.map((a) => a.name), spaces };
+    meta = { agents: [...new Set(status.agents.map((a) => a.name))], spaces: spaces.map((s) => ({ ...s, title: s.title + onMachine(status.runners, s.runner) })) };
   }
   return meta;
 }
 
 async function tasksView() {
-  const [{ items: tasks, next }, { items: finished }, { pause, blocked, accounts, warnings }, { you, kind }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status"), api("GET", "/login")]);
+  const [{ items: tasks, next }, { items: finished }, { pause, blocked, accounts, warnings, runners }, { you, kind }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status"), api("GET", "/login")]);
   const groups = [
     ["Needs you", tasks.filter((t) => t.state === "waiting" && t.wait && t.wait.kind in NEEDS)],
     ["Running", tasks.filter((t) => t.state === "running")],
@@ -117,7 +121,7 @@ async function tasksView() {
   ].filter(([, list]) => list.length);
   const me = h("div", { class: "actions" }, h("span", { class: "meta" }, `You are ${you.id}`), you.operator && h("a", { class: "button", href: "#/storage" }, "Storage"), kind === "password" && h("a", { class: "button", href: "#/password" }, "Change password"), h("button", { onclick: () => signOut(false) }, "Sign out"), h("button", { onclick: () => signOut(true) }, "Sign out everywhere"));
   if (!groups.length && !pause && !blocked) {
-    return h("div", null, warnings.map(warningBar), accounts.map(accountBar), h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
+    return h("div", null, warnings.map(warningBar), accounts.map((a) => accountBar(a, runners)), h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
   }
   return h(
     "div",
@@ -125,11 +129,11 @@ async function tasksView() {
     blocked && h("div", { class: "needs-box" }, h("strong", null, "No turn starts"), h("div", { class: "text" }, blocked)),
     warnings.map(warningBar),
     pauseBar(pause),
-    accounts.map(accountBar),
+    accounts.map((a) => accountBar(a, runners)),
     next && h("div", { class: "meta" }, "Only the latest 200 unfinished tasks are shown."),
     groups.map(([title, list]) => [
       h("h2", null, `${title} · ${list.length}`),
-      h("div", { class: "panel" }, list.map((t) => taskRow(t, t.wait))),
+      h("div", { class: "panel" }, list.map((t) => taskRow(t, t.wait, runners))),
     ]),
     me,
   );
@@ -145,29 +149,32 @@ function pauseBar(pause) {
     h("div", { class: "options" }, h("button", { class: "primary", onclick: async () => (await api("POST", "/unpause", { of: pause.by.id }), render()) }, "Let turns start again")));
 }
 
-/** Something about the server gets tight; only operators are told. */
-const warningBar = ({ kind, text, since }) => h("div", { class: "needs-box" }, h("strong", null, { storage: "The storage fills up", disk: "The disk fills up", memory: "The memory runs out", ended: "The server ran out of memory" }[kind]),
-  h("div", { class: "text" }, text), h("div", { class: "options" }, h("span", { class: "meta" }, ago(since)), (kind === "storage" || kind === "disk") && h("a", { class: "button", href: "#/storage" }, "What takes the room")));
+/** Something about the server gets tight, which only operators are told, or a machine is missing. */
+const warningBar = ({ kind, text, since }) => h("div", { class: "needs-box" }, h("strong", null, { storage: "The storage fills up", disk: "The disk fills up", memory: "The memory runs out", ended: "The server ran out of memory", runner: "A machine is missing" }[kind]),
+  h("div", { class: "text" }, text), h("div", { class: "options" }, h("span", { class: "meta" }, kind === "runner" ? `last heard of ${ago(since)}` : ago(since)), (kind === "storage" || kind === "disk") && h("a", { class: "button", href: "#/storage" }, "What takes the room")));
 
 /** What holds an account holds every task on it. One that does not work needs a person; a used-up quota starts anew by itself. */
-function accountBar({ name, trouble, heldUntil, quotas }) {
+function accountBar({ runner, name, trouble, heldUntil, quotas }, runners) {
   const full = quotas.find((q) => q.used >= 1);
   if (!trouble && !heldUntil && !full) return null;
-  const release = h("button", { class: trouble ? "primary" : "", onclick: async () => (await api("POST", "/accounts/release", { account: name }), render()) }, trouble ? "Try again" : "There is more quota: use it again");
+  const release = h("button", { class: trouble ? "primary" : "", onclick: async () => (await api("POST", "/accounts/release", { account: name, runner }), render()) }, trouble ? "Try again" : "There is more quota: use it again");
   const end = heldUntil ?? full?.resetAt;
   const until = end && new Date(end).toLocaleString();
-  return h("div", { class: trouble ? "needs-box" : "panel box" }, h("strong", null, trouble ? `The account ${name} does not work` : `The quota of the account ${name} is used up${until ? ` until ${until}` : ""}`),
+  const account = name + onMachine(runners, runner);
+  return h("div", { class: trouble ? "needs-box" : "panel box" }, h("strong", null, trouble ? `The account ${account} does not work` : `The quota of the account ${account} is used up${until ? ` until ${until}` : ""}`),
     trouble && h("div", { class: "text" }, `${trouble.text}\nSince ${ago(trouble.since)}. Its tasks stay in the queue; ${until ? `one turn tries again at ${until}` : "one turn tries it now"}.`),
     h("div", { class: "options" }, release));
 }
 
-function taskRow(task, wait) {
-  const sub = task.state === "waiting" && wait ? (wait.reason) : task.state === "done" ? task.result : task.closed ? task.closed.reason : task.blocked ?? ago(task.updatedAt);
-  return h("a", { class: "row", href: `#/task/${task.id}` }, h("span", { class: "id" }, `#${task.id}`), h("span", { class: "title" }, task.title), h("span", { class: "sub" }, sub ?? ""), badge(task, wait));
+function taskRow(task, wait, runners) {
+  const machine = task.state === "running" && runners.find((r) => r.spaces.includes(task.space) && !r.connected);
+  const sub = machine ? lastHeard(machine) : task.state === "waiting" && wait ? (wait.reason) : task.state === "done" ? task.result : task.closed ? task.closed.reason : task.blocked ?? ago(task.updatedAt);
+  return h("a", { class: "row", href: `#/task/${task.id}` }, h("span", { class: "id" }, `#${task.id}`), h("span", { class: "title" }, task.title), h("span", { class: "sub" }, [onMachine(task.finishedAt ? [] : runners, task.space).trim(), sub].filter(Boolean).join(" · ")), badge(task, wait));
 }
 
 async function taskView(id) {
-  const { task, wait, decision, locks, references, attachments, turns: { items: turns, next: moreTurns }, children: { items: children, next: moreChildren }, messages: { items: messages }, session } = await api("GET", `/tasks/${id}`);
+  const [{ task, wait, decision, locks, references, attachments, turns: { items: turns, next: moreTurns }, children: { items: children, next: moreChildren }, messages: { items: messages }, session }, { runners }] = await Promise.all([api("GET", `/tasks/${id}`), api("GET", "/status")]);
+  const away = !task.finishedAt && runners.find((r) => r.spaces.includes(task.space) && !r.connected);
   const act = (path, body) => async () => {
     await api("POST", `/tasks/${id}/${path}`, body ?? {});
     render();
@@ -257,7 +264,8 @@ async function taskView(id) {
     "div",
     null,
     h("h1", null, `#${task.id} ${task.title}`),
-    h("div", { class: "meta" }, badge(task, wait), h("span", null, `agent ${task.agent}`), h("span", null, `space ${task.space}`), task.parentId && h("a", { href: `#/task/${task.parentId}` }, `child of #${task.parentId}`), h("span", null, `updated ${ago(task.updatedAt)}`)),
+    h("div", { class: "meta" }, badge(task, wait), h("span", null, `agent ${task.agent}`), h("span", null, `space ${task.space}${onMachine(runners, task.space)}`), task.parentId && h("a", { href: `#/task/${task.parentId}` }, `child of #${task.parentId}`), h("span", null, `updated ${ago(task.updatedAt)}`)),
+    away && h("div", { class: "panel box" }, h("strong", null, `The machine ${away.name} is not connected`), h("div", { class: "text" }, `${away.seenAt ? `Last heard of ${ago(away.seenAt)}. ` : ""}What you do here counts at once; ${task.state === "running" ? "the agent hears of it" : "the task goes on"} when the machine is back. What the agent has printed lies there.`)),
     needs,
     task.result && h("div", { class: "panel box" }, h("strong", null, task.result.split("\n")[0]), task.result.includes("\n") && fold("Details", task.result.split("\n").slice(1).join("\n").trim())),
     h(
@@ -288,7 +296,7 @@ async function taskView(id) {
     h("h2", null, "Goal"),
     h("div", { class: "panel box text" }, task.goal),
     task.notes && [h("h2", null, "Notes"), h("div", { class: "panel box text" }, task.notes)],
-    children.length > 0 && [h("h2", null, `Children · ${children.length}`), h("div", { class: "panel" }, children.map((c) => taskRow(c, null))), moreChildren && h("div", { class: "meta" }, `Only ${children.length} of them are shown.`)],
+    children.length > 0 && [h("h2", null, `Children · ${children.length}`), h("div", { class: "panel" }, children.map((c) => taskRow(c, null, runners))), moreChildren && h("div", { class: "meta" }, `Only ${children.length} of them are shown.`)],
     turns.length > 0 && [h("h2", null, `Turns · ${turns.length}`), h("div", { class: "panel" }, turns.map((t, i) => turnBlock(t, i === 0))), moreTurns && h("div", { class: "meta" }, `Only the latest ${turns.length} turns are shown.`)],
   );
 }
@@ -330,7 +338,10 @@ function turnBlock(turn, latest) {
     const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
     const entries = [];
     for (let more = true; more; ) {
-      const part = await api("GET", `/turns/${turn.id}/output?after=${entries.at(-1)?.seq ?? 0}`);
+      const part = await api("GET", `/turns/${turn.id}/output?after=${entries.at(-1)?.seq ?? 0}`).catch((err) => {
+        if (err.code !== "away") throw err;
+        return { entries: [{ type: "text", text: `(${err.message}; the output lies there)` }], more: false };
+      });
       entries.push(...part.entries);
       more = part.more;
     }

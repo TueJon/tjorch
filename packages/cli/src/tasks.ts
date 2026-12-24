@@ -1,6 +1,6 @@
 import { describeActor } from "@tjorch/core";
 import { childTask } from "./agent.js";
-
+import { describeMachine, machineNames, sayIfAway } from "./away.js";
 import { AGENT_ONLY, CHILDREN_OPTIONS, client, endWithChildren, inTurn, needCount, needId, needText, openFile, out, readOptions, standing, UsageError } from "./context.js";
 import { PLACE_NAMES, PLACE_OPTIONS, readPlace, writesHere } from "./place.js";
 import { describeLock, describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
@@ -71,12 +71,14 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
         budget: values.turns || values.tokens ? { turns: needCount(values.turns, "turns"), tokens: needCount(values.tokens, "tokens") } : undefined,
       });
       out(`task ${task.id} created: ${task.title}`);
+      await sayIfAway(api, [task]);
       return 0;
     }
     case "list": {
       const { items, next } = await api.tasks({ state: values.state, space: values.space, project: values.project, person: values.all ? "*" : undefined, limit: needCount(values.limit, "limit") });
       if (!items.length) out("no tasks");
-      for (const t of items) out(`${String(t.id).padStart(4)}  ${describeState(t, t.wait).padEnd(22)}  ${t.title}${t.blocked ? `  (${t.blocked})` : ""}`);
+      const on = machineNames((await api.status()).runners, "on ");
+      for (const t of items) out(`${String(t.id).padStart(4)}  ${describeState(t, t.wait).padEnd(22)}  ${t.title}${[on(t.space), t.blocked].filter(Boolean).map((note) => `  (${note})`).join("")}`);
       if (next) out(`… and more; use --limit, --project or \`tjorch search\``);
       return 0;
     }
@@ -84,6 +86,9 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       const { task, wait, decision, checkouts, locks, references, attachments, turns, children, messages, session, usage } = await api.task(needId(first));
       out(`task ${task.id}: ${task.title}`);
       out(`state:     ${describeState(task, wait)}`);
+      const { runners } = await api.status();
+      const machine = runners.find(({ spaces }) => spaces.includes(task.space));
+      if (machine && (runners.length > 1 || !machine.connected)) out(`machine:   ${describeMachine(machine)}`);
       out(`agent:     ${task.agent}${task.model ? ` (${task.model})` : ""}   space: ${task.space}   docks: ${[task.dock, ...task.docks].join(", ")}   writes: ${describeWrites(task.writes)}`);
       if (task.blocked) out(`waits to start: ${task.blocked}`);
       if (task.parentId) out(`parent:    task ${task.parentId}`);
@@ -122,8 +127,10 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       return 0;
     }
     case "message": {
-      const { message, effect } = await api.message(needId(first), needText(second, "a message"), { wake: !values["no-wake"] });
+      const id = needId(first);
+      const { message, effect } = await api.message(id, needText(second, "a message"), { wake: !values["no-wake"] });
       out(`message ${message.id}: ${effect}${message.state === "queued" ? ` (take it back with: tjorch task unsend ${message.id})` : ""}`);
+      await sayIfAway(api, [(await api.task(id)).task]);
       return 0;
     }
     case "attach": {
@@ -142,10 +149,12 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       return 0;
     case "resume":
     case "stop":
-    case "restart":
-      await api.taskCommand(needId(first), { command });
+    case "restart": {
+      const { task } = await api.taskCommand(needId(first), { command });
       out({ stop: "stop requested", resume: "task queued", restart: "the task starts again with an empty context and its notes" }[command]);
+      if (command !== "stop" || task.state === "running") await sayIfAway(api, [task]);
       return 0;
+    }
     case "assign": {
       const { task } = await api.taskCommand(needId(first), { command: "assign", agent: values.agent, model: values.model });
       out(`from its next turn on the task runs with ${task.agent}${task.model ? ` (${task.model})` : ""}`);
@@ -164,10 +173,12 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
       await endWithChildren(values, (children) => api.taskCommand(needId(first), { command: "close", reason: second, children }));
       out("task closed without a result");
       return 0;
-    case "reopen":
-      await api.taskCommand(needId(first), { command: "reopen", instructions: needText(second, "instructions") });
+    case "reopen": {
+      const { task } = await api.taskCommand(needId(first), { command: "reopen", instructions: needText(second, "instructions") });
       out("task reopened");
+      await sayIfAway(api, [task]);
       return 0;
+    }
     default:
       process.stderr.write(`tjorch: unknown command "task ${command}"\n`);
       return 2;

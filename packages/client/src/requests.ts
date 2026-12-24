@@ -158,6 +158,8 @@ const newSpace = object({
   /** Default: made from the title. */
   id: maybe(name),
   title: name,
+  /** The machine it is on, by the id or name of its runner. Default: the one new spaces begin on. */
+  runner: maybe(name),
   /** Whoever creates it is one as well. */
   members: maybe(list(name)),
   dock: name,
@@ -169,7 +171,7 @@ const newSpace = object({
 });
 export type NewSpace = Infer<typeof newSpace>;
 
-const { id: _, ...changeable } = newSpace.fields;
+const { id: _, runner: __, ...changeable } = newSpace.fields;
 const spacePatch = object({ ...partial(object(changeable)).fields, revision: whole });
 /** `revision` is the one the edit was based on. */
 export type SpacePatch = Infer<typeof spacePatch>;
@@ -247,6 +249,7 @@ export const BODIES = {
   "POST /runners/invite": object({ name: maybe(name), replaces: maybe(name) }),
   "POST /runners/revoke": object({ runner: name }),
   "POST /runners/lost": object({ runner: name }),
+  "POST /runners/default": object({ runner: name }),
   "POST /runner/pair": object({ code: text, machine: maybe(newRunner) }),
   "POST /push/settings": object({ waiting: maybe(flag), finished: maybe(flag), content: maybe(flag) }),
   "POST /push/subscribe": pushSubscription,

@@ -2,7 +2,7 @@
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TjorchClient } from "@tjorch/client";
 import { newKey, PROTOCOL, signed, type End, type FromRunner, type ToRunner } from "@tjorch/core";
 import { connectTo, doorOf, openRunnerHome } from "@tjorch/runner";
@@ -70,6 +70,26 @@ describe("a runner on another machine", () => {
     for (const refused of [nobody.runners(), nobody.inviteRunner({}), nobody.revokeRunner("here"), nobody.declareRunnerLost("here")]) await expect(refused).rejects.toMatchObject({ status: 401 });
     await expect(nobody.pairRunner("AAAA-BBBB")).rejects.toMatchObject({ status: 404, message: expect.stringMatching(/this code is wrong/) });
     await expect(operator.revokeRunner("here")).rejects.toMatchObject({ message: expect.stringMatching(/part of this server/) });
+  });
+
+  it("is named to everybody whose spaces are on it, and can be the one that new spaces begin on", async () => {
+    const { url, operator, nobody } = await start();
+    const { code } = await operator.inviteRunner({ name: "laptop" });
+    await nobody.pairRunner(code, machine);
+    await connect(url);
+    const own = { id: server!.engine.firstRunner(), name: "here", connected: true, seenAt: expect.any(String), spaces: ["jo"] };
+    expect((await operator.status()).runners).toEqual([own]);
+    await expect(operator.makeRunnerDefault("laptop")).rejects.toMatchObject({ code: "invalid_state", message: expect.stringMatching(/^nothing is known of the machine/) });
+    server!.engine.machines.says("far", server!.engine.machines.known(own.id));
+    await expect(nobody.makeRunnerDefault("laptop")).rejects.toMatchObject({ status: 401 });
+    expect((await operator.makeRunnerDefault("laptop")).runners).toMatchObject([{ name: "here", default: false }, { name: "laptop", default: true }]);
+    open.pop()!.close("the lid is shut");
+    await vi.waitFor(async () => expect((await operator.runners()).runners).toMatchObject([{ connected: true }, { connected: false }]));
+    const dock = (await operator.docks()).docks[0]!.id;
+    expect((await operator.createSpace({ id: "field", title: "Field", dock })).space.runner).toBe("far");
+    expect((await operator.createSpace({ id: "yard", title: "Yard", dock, runner: "here" })).space.runner).toBe(own.id);
+    expect((await operator.status()).runners).toEqual([{ ...own, spaces: ["jo", "yard"] }, { id: "far", name: "laptop", connected: false, seenAt: expect.any(String), spaces: ["field"] }]);
+    await expect(operator.agents(false, "laptop")).rejects.toMatchObject({ code: "away", status: 409, message: expect.stringMatching(/^the machine "laptop" has not been connected since /) });
   });
 
   it("gets no connection through a page of somebody else", async () => {

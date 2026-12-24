@@ -2,7 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTask, move, directoryDocks, spaceAt } from "../../core/test/docks.js";
 import { Accounts, CommandError, Dispatcher, Engine, MARKER, openDb, renderBrief, type Checkout, type Task, type Docks } from "@tjorch/core";
 import { Checkouts, endMarked, RunnerRecords, type AgentConfig } from "../src/index.js";
@@ -584,6 +584,42 @@ describe("a task that is in its checkout already", () => {
     d.tick();
     expect(engine.getTask(waiting.id).blocked).toContain(`task ${holder.id} is working in`);
     expect(tried).toEqual([holder.id, holder.id]);
+  });
+});
+
+describe("a machine that is away", () => {
+  it("is what its queued tasks say they wait for after a minute, until it is back", async () => {
+    const { engine, make, create, order, go } = setup();
+    const d = make({ tickMs: 1e6, maxParallel: 1 });
+    const [one, two] = [create("one"), create("two")];
+    const blocked = () => [one, two].map(({ id }) => engine.getTask(id).blocked);
+    const events = () => engine.all("select 1 from events where kind = 'task.blocked'").length;
+    d.tick();
+    expect(blocked()).toEqual([null, null]);
+    const minutes = vi.spyOn(engine, "now").mockImplementation(() => new Date(Date.now() + 2 * 60_000));
+    d.tick();
+    expect(blocked()).toEqual(Array(2).fill('the machine "here" has not connected so far'));
+    const before = events();
+    d.tick();
+    expect(events()).toBe(before);
+    minutes.mockRestore();
+    await d.start();
+    // There is a place for one of them only.
+    await until(() => engine.activeTurn(one.id) !== null, "the turn");
+    expect(blocked()).toEqual([null, null]);
+    go("all");
+    await until(() => order().filter((line) => line.startsWith("end")).length === 2, "both turns");
+  });
+
+  it("because it is being stopped says so", async () => {
+    const { engine, make, create } = setup();
+    const d = make({ tickMs: 1e6 });
+    await d.connect();
+    const drained = d.runner.drain();
+    const { id } = create("one");
+    await until(() => (d.tick(), engine.getTask(id).blocked !== null), "the reason");
+    expect(engine.getTask(id)).toMatchObject({ state: "queued", blocked: 'the machine "here" is being stopped and starts nothing more' });
+    await drained;
   });
 });
 

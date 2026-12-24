@@ -1,6 +1,6 @@
 import type { CheckOnRunner } from "./checks.js";
+import { passes } from "./mend.js";
 import type { Runners } from "./runners.js";
-import { CommandError } from "./types.js";
 
 /**
  * The built-in check `git:commit`: true while `ref` in the repository `directory` is at `commit`.
@@ -18,7 +18,7 @@ export const commitCheck = (runners: Pick<Runners, "ask">): CheckOnRunner => ({
       const actual = await runners.ask(runner, "commit", { directory, ref });
       return { done: actual.startsWith(commit), evidence: { ref, commit: actual } };
     } catch (err) {
-      if (err instanceof CommandError && err.code === "busy") return null;
+      if (passes(err)) return null;
       throw err;
     }
   },

@@ -468,9 +468,15 @@ terminals. **Never leaves:** logins, environments, arguments, turn tokens, trans
 
 ## 6. What people see
 
-- **One line, not one per task.** "The machine *workshop* has not been connected since 14:02. 2 turns were running, 5 tasks
-  wait for it." It stands above the tasks that need somebody. A queued task says it as its reason; a running one says "last
-  heard 14:02".
+- **One line, not one per task.** "The machine "workshop" is not connected. 2 turns were running, 5 tasks wait for it." It
+  stands above the tasks that need somebody, with the time it was last heard of, for everybody whose spaces are on that
+  machine; the numbers count what they see. A queued task says it as its reason after one minute, so that a connection that
+  comes back at once changes nothing on it; a running one says when the machine was last heard of.
+- **When it is missed.** After ten minutes, and after a start of the server ten minutes from then, because it cannot know
+  before who is coming. Once it was said it stays said over a restart. A machine that is refused is missed as well, and the line says why.
+  One that was revoked, or that no space is on, is missed by nobody.
+- **What needs the machine itself** is refused as `away` (409) and says since when: a look at a directory, output, a
+  terminal, the models of an agent. It is not `busy`, which clients try again by themselves for some seconds.
 - **Answers count at once.** Questions, messages, snoozes, holds, new tasks and automations live on the server. The answer
   says: "The task goes on when the machine is back."
 - **A premise about a repository waits.** `git:commit` cannot be looked at then. Five failed looks send the question back;
@@ -522,7 +528,7 @@ lines, without what is only moved.
 | 5 | The agents' listener, kept ends, ids of calls, tokens out of the server (built) | 9 | 450 | 200 | 400 |
 | 6 | Terminals, probes with their markers, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go (built) | 17 | 800 | 650 | 500 |
 | 7 | WebSocket, pairing, keys, several connections, `tjorch runner`, settings of server and machine told apart; the runner checks each order against its settings; declaring lost, which the engine can do since step 3, for people (built) | 14 | 1,150 | 100 | 850 |
-| 8 | What people see: offline, away, late; the runner of a space; web interface and CLI | 10 | 600 | 50 | 400 |
+| 8 | What people see: offline, away, late; the runner of a space; web interface and CLI (built) | 10 | 600 | 50 | 400 |
 | 9 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, the image, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs | 15 | 1,000 | 50 | 600 |
 | 10 | Changing the layout (section 11): export, import, moving a space to another runner | 8 | 450 | 0 | 450 |
 | 11 | Storage, memory and numbers (sections 15 and 16); it needs none of the others and can come first (built) | 11 | 800 | 100 | 500 |
@@ -792,7 +798,7 @@ key says who it is. In a network that first wants a login on a web page, TLS fai
 
 **Away is normal.** A runner on a machine with a battery says so. When it goes, there is no entry above the tasks and no
 event for a chat app; only what waits for it says so. A turn that is still open after 24 hours becomes an entry all the
-same, because every wait ends.
+same, because every wait ends. If the server does not let the machine in, that is no lid that was closed, and it is missed like any other.
 
 **Sleep by itself.** While a turn runs and the machine has mains power, the runner keeps it from falling asleep for lack of
 input (`systemd-inhibit --what=idle`, `caffeinate -i`). It does not fight a closed lid, and nothing is held on battery.
@@ -837,7 +843,8 @@ another channel:
 - places are counted per runner, and a full or absent runner is passed over in the queue instead of ending the look at it;
 - agents, accounts, quotas and held logins are listed per runner; `claude` on two machines is two entries;
 - comparing after a connect, versions, pairing and revoking concern one runner and stop none of the others;
-- a new person's own space gets the default runner, which is the first one until an operator says otherwise;
+- a new person's own space gets the default runner, and so does every space that names none; it is the first one until an
+  operator says otherwise (`tjorch runner default`);
 - in lists and at each task the machine is named as soon as there are two, and not before.
 
 | | New lines | Tests |

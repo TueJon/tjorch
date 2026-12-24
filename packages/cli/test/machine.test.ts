@@ -47,16 +47,17 @@ function machine(config?: string) {
   return { home, tjorch, start, said };
 }
 
-function withAgent() {
+function withAgent(settings = "") {
   const file = join(mkdtempSync(join(tmpdir(), "tjorch-machine-agent-")), "agent");
   writeFileSync(file, AGENT);
   chmodSync(file, 0o755);
-  return machine(`[agents.fake]\ncommand = "${file}"\n`);
+  return machine(`${settings}[agents.fake]\ncommand = "${file}"\n`);
 }
 
-/** A server on which no agents work. */
-async function host() {
-  const server = machine('runner = false\nport = 0\nperson = "jo"\nholdSeconds = 0\n');
+const SERVER = 'port = 0\nperson = "jo"\nholdSeconds = 0\n';
+
+/** A server, on which no agents work unless it is said. */
+async function host(server = machine(`runner = false\n${SERVER}`)) {
   const { log } = await server.start("web UI", "serve");
   const url = readFileSync(join(server.home, "url"), "utf8").trim();
   /** The command an invitation prints, without `tjorch`. */
@@ -97,7 +98,7 @@ describe("a server and the machine with the agents apart", () => {
     await runner.stop();
     expect(runner.log()).toContain("stopping running turns…");
     expect(runner.log()).not.toContain("no connection");
-    expect((await server.tjorch("runner", "list")).text).toMatch(/^laptop: not connected; let in last at /);
+    expect((await server.tjorch("runner", "list")).text).toMatch(/^laptop: not connected; heard of last at /);
     await (await laptop.start("connected to", "runner")).stop();
   }, 60_000);
 
@@ -110,6 +111,51 @@ describe("a server and the machine with the agents apart", () => {
     await vi.waitFor(async () => expect((await server.tjorch("task", "show", "1")).text).toContain("tried"), 20_000);
     expect(laptop.said()).toBe('tjorch: "tjorch runner pair" is for a person, not for use inside a turn\ntjorch: "tjorch runner" is for a person, not for use inside a turn\ntjorch: "tjorch runner stop" is for a person, not for use inside a turn\n');
   }, 60_000);
+});
+
+describe("a server with agents of its own and a laptop", () => {
+  it("name the machine as soon as there are two, and say what waits for the one that is away", async () => {
+    const server = await host(withAgent(SERVER));
+    const laptop = withAgent();
+    const text = async (...args: string[]) => (await server.tjorch(...args)).text;
+    const said = (what: string | RegExp, ...args: string[]) => vi.waitFor(async () => expect(await text(...args)).toMatch(what), 20_000);
+    await text("task", "new", "WHERE");
+    await said("worked on over there", "task", "show", "1");
+    for (const command of [["status"], ["task", "list"], ["task", "show", "1"], ["space", "list"], ["docks"], ["agents"]]) expect(await text(...command)).not.toMatch(/machine:| on here/);
+
+    await laptop.tjorch(...(await server.invite("--name", "laptop")), "--yes");
+    const runner = await laptop.start("connected to", "runner");
+    await said(/^laptop: connected$/m, "runner", "list");
+    expect(await text("runner", "default", "laptop")).toBe("new spaces begin on laptop; those that exist stay where they are\n");
+    expect(await text("runner", "list")).toBe("here: connected; part of the server\nlaptop: connected; new spaces begin here\n");
+    expect(await text("space", "new", "field", "--entry", "tjorch")).toBe("space field created; its tasks start in tjorch\n");
+    expect(await text("space", "new", "yard", "--entry", "tjorch", "--runner", "here")).toBe("space yard created; its tasks start in tjorch\n");
+    expect(await text("space", "list")).toMatch(/^jo .* on here\nfield .* on laptop\nyard .* on here\n$/);
+    expect(await text("space", "show", "field")).toContain("machine:   laptop\n");
+    expect(await text("status")).toMatch(/machine: {3}here\nmachine: {3}laptop\n/);
+    expect(await text("task", "new", "WAIT", "--space", "field")).toBe("task 2 created: WAIT\n");
+    await vi.waitFor(() => expect(laptop.said()).toMatch(/^\d+\n$/), 20_000);
+    expect(await text("task", "list", "--state", "running")).toMatch(/^ *2 .*on laptop/);
+    expect(await text("task", "show", "2")).toContain("machine:   laptop\n");
+
+    runner.child.kill("SIGKILL");
+    await said(/laptop: not connected; heard of last at /, "runner", "list");
+    expect(await text("status")).toMatch(/machine: {3}laptop, not connected since \S+\n/);
+    expect(await text("task", "message", "2", "and mind the step")).toMatch(/\nThe machine laptop has not been connected since \S+Z\. The agent there hears of it when it is back\.\n$/);
+    expect(await text("task", "new", "WHERE", "--space", "field")).toMatch(/^task 3 created: WHERE\nThe machine laptop has not been connected since \S+Z\. The task goes on when it is back\.\n$/);
+    expect(await text("task", "new", "WHERE", "--space", "yard")).toBe("task 4 created: WHERE\n");
+    expect(await text("task", "log", "2")).toMatch(/^tjorch: the machine "laptop" has not been connected since /);
+    expect(await text("agents", "--runner", "laptop")).toMatch(/^tjorch: the machine "laptop" has not been connected since /);
+    await said("worked on over there", "task", "show", "4");
+
+    await laptop.start("connected to", "runner");
+    await said("waits for: a person: the turn was interrupted", "task", "show", "2");
+    expect(await text("task", "message", "2", "go on")).not.toContain("The machine");
+    await vi.waitFor(() => expect(laptop.said()).toMatch(/^\d+\n\d+\n$/), 20_000);
+    writeFileSync(join(laptop.home, "dock/go"), "");
+    await said("waited", "task", "show", "2");
+    await said("worked on over there", "task", "show", "3");
+  }, 90_000);
 });
 
 describe("tjorch runner status, stop and lost", () => {

@@ -47,6 +47,7 @@ import type {
   RunnerInvitation,
   Session,
   Space,
+  StatusRunner,
   StorageUse,
   StoredFor,
   TakeBackResult,
@@ -81,8 +82,10 @@ export interface StatusResponse {
   pause: Pause | null;
   /** Why no turn starts although nobody has paused anything: the disk is nearly full, or the server is about to stop. */
   blocked: string | null;
-  /** What about the server gets tight; for operators, empty for everybody else. */
+  /** What about the server gets tight, which only operators are told, and the machines of your spaces that are missed. */
   warnings: Warning[];
+  /** The machines of the spaces you see, services of all. Where there are several, a task is on that of its space. */
+  runners: StatusRunner[];
   defaultAgent: string | null;
   /** When the server last made its daily copy of the database. */
   lastBackup: string | null;
@@ -220,7 +223,7 @@ export type InspectPluginResponse = FoundPlugin;
 
 /**
  * GET /agents?fresh=true&runner=<id>: the agents on the machine of a runner, without one of the first. `fresh` asks every
- * program anew instead of using what is known since a minute ago. Refused as busy while the runner is away.
+ * program anew instead of using what is known since a minute ago. Refused as `away` while the runner is not connected.
  */
 export interface AgentsResponse {
   agents: AgentState[];
@@ -496,7 +499,7 @@ export interface EventsResponse {
 /**
  * GET /turns/:id/output?after= → the turn's entries after `after`. A list ends early where it gets long (4 MB).
  * With `Accept: text/event-stream`: the stored entries, then live ones, then `event: end`.
- * The turn's runner keeps them: while it is away the answer is 503 `busy`; a stream that has begun waits for it.
+ * The turn's runner keeps them: while it is not connected the answer is 409 `away`; a stream that has begun waits for it.
  */
 export interface OutputResponse {
   entries: Entry[];

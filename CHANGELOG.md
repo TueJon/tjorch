@@ -17,8 +17,9 @@ What is there:
 - Agents on another machine than the server: `tjorch runner` works there and opens the one connection, so that machine needs no
   open port. It is let in with a code (`tjorch runner invite` and `pair`), has its own settings for what may run there, keeps
   what has happened until the server has it, and its agents go on while the connection is gone. One machine for everything
-  stays the default. The design is in [docs/design/runner.md](docs/design/runner.md); there is no guide yet, and the web UI
-  does not say yet that a machine is away.
+  stays the default. The design is in [docs/design/runner.md](docs/design/runner.md); there is no guide yet.
+- Several such machines: a space is on one of them, and as soon as there are two, lists name them. If one is not connected, one line
+  says what waits for it; what people do counts at once and takes effect when it is back.
 - A command line, an HTTP API with a client for TypeScript, a small web UI, a terminal to take a session over.
 - People with passwords or a login of your own.
 - Push to the devices of a person when a question waits for them or a task of theirs is done, without the content if they want it

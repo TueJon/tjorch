@@ -566,7 +566,7 @@ describe("a probe and its runner", () => {
   it("asked for by a person while the runner is away, it is refused at once", async () => {
     const { automations, daily } = setup();
     const a = automations.create({ ...daily, probe: ["true"] }, jo);
-    await expect(automations.run(a.id, jo)).rejects.toMatchObject({ code: "busy", message: "the machine on which the probe of this automation runs is not connected" });
+    await expect(automations.run(a.id, jo)).rejects.toMatchObject({ code: "away", message: 'the machine "here" has not connected so far' });
     expect(automations.runs(jo, a.id).items).toEqual([]);
   });
 

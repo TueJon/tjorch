@@ -1,4 +1,5 @@
 import type { AnswerInput, DecisionQuery } from "@tjorch/client";
+import { sayIfAway } from "./away.js";
 import { AGENT_ONLY, belongs, CHILDREN_OPTIONS, client, endWithChildren, inTurn, needId, out, parseTime, readArgs, readOptions, UsageError } from "./context.js";
 import { printDecision } from "./print.js";
 
@@ -16,13 +17,16 @@ const RESULTS = { answered: "answered", already_answered: "was already answered;
  * the answer is not applied.
  */
 async function send(answers: AnswerInput[]): Promise<number> {
-  const { results } = await client().answer(answers);
+  const api = client();
+  const { results } = await api.answer(answers);
   for (const { decision, result, current } of results) {
     const changed = current.closedAt === null ? `has changed (it is at revision ${current.revision} now); look again with \`tjorch decision list\`` : "is no longer open";
     out(`decision ${decision}: ${result === "changed" ? changed : RESULTS[result]}`);
   }
   const held = results.filter((r) => r.result === "answered" && r.current.state === "held");
   if (held.length) out(`takes effect at ${held[0]!.current.answer!.effectiveAt}; until then: tjorch decision take-back ${held.map((r) => `${r.decision}@${r.current.revision}`).join(" ")}`);
+  const answered = new Set(results.filter((r) => r.result === "answered").map((r) => r.current.taskId));
+  await sayIfAway(api, await Promise.all([...answered].map(async (id) => (await api.task(id)).task)));
   return results.every((r) => r.result === "answered") ? 0 : 1;
 }
 

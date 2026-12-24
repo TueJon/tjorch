@@ -102,6 +102,30 @@ describe.skipIf(!chromium && !process.env.CI)("the web UI", () => {
     expect(text).toMatch(/#1 A large task\s+database \d+ kB\s+\d+ kB/);
   }, 60_000);
 
+  it("names the machines as soon as there are two, and says what waits for one that is away", async () => {
+    const { engine } = server;
+    const text = () => page.run<string>("document.getElementById('app').innerText");
+    engine.createTask({ goal: "Stays here", writes: [] }, jo);
+    await refreshed();
+    expect(await text()).not.toContain("on here");
+    const seen = new Date(Date.now() - 2 * 3600_000).toISOString();
+    engine.run("insert into runners (id, name, key, seen_at) values ('far', 'workshop', 'k', ?)", seen);
+    engine.machines.says("far", engine.machines.known(engine.firstRunner()));
+    // It was missed before this server was started, so nobody has to wait ten minutes for it now.
+    engine.run("insert into meta (key, value) values ('warning:runner:far', ?)", JSON.stringify({ event: 0, since: seen, text: "" }));
+    engine.spaces.create({ id: "field", title: "Field", dock: home, members: ["jo"], runner: "far" }, jo);
+    const task = engine.createTask({ goal: "Goes over there", space: "field", writes: [] }, jo);
+    await sees('The machine "workshop" is not connected. 1 task waits for it.');
+    expect(await text()).toMatch(/A machine is missing[^]*last heard of 2 h ago/);
+    await sees("on workshop");
+    expect(await text()).toContain("on here");
+    await go(`#/task/${task.id}`, ".panel.box");
+    expect(await text()).toContain("space field on workshop");
+    expect(await text()).toContain("The machine workshop is not connected\nLast heard of 2 h ago. What you do here counts at once; the task goes on when the machine is back.");
+    await go("#/new", "select");
+    expect(await text()).toContain("Field on workshop");
+  }, 60_000);
+
   it("shows all automations and names every field, and fits on a small telephone", async () => {
     ask(`${"x".repeat(80)}?`);
     for (let i = 1; i <= 120; i++) server.automations.create({ goal: `automation ${i} that looks after something`, writes: [] }, jo);

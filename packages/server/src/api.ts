@@ -4,6 +4,7 @@ import { pipeline } from "node:stream";
 import { API_PREFIX, type AccountResponse, type Actor, type Attachment, type Automation, type Body, type DocksResponse, type HealthResponse, type InstructionsResponse, type OutputResponse, type PluginsResponse, type QuotasResponse, type SearchHit, type Space, type StatusResponse, type StopResponse, type TaskCommand, type TaskDetail, type TaskEvent, type TaskResponse, type TaskState } from "@tjorch/client";
 import { CommandError, MAX_EVENT, pageLimit, passes, protocol, renderBrief, usageReport, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type Looked, type Machine, type PageRequest, type Pairing, type Runners, type ToLookAt } from "@tjorch/core";
 import { fileHeaders, send } from "@tjorch/runner";
+import type { Absences } from "./absences.js";
 import type { Backups } from "./backups.js";
 import type { Gate } from "./gate.js";
 import type { AllowedHosts } from "./hosts.js";
@@ -41,6 +42,7 @@ export interface ApiOptions {
   backups: Backups;
   storage: Storage;
   memory: Memory;
+  absences: Absences;
   /** Opens /metrics to whoever has it. Without it there is no such address. */
   metricsToken?: string;
   version: string;
@@ -140,6 +142,8 @@ export function createApi(options: ApiOptions): Server {
     if (engine.currentSession(session.taskId)?.id !== session.id) throw new CommandError("invalid_state", `session ${sessionId} is no longer the current session of task ${session.taskId}`);
     return engine.getTask(session.taskId);
   };
+  /** A machine by the id or name of its runner. Default: the one new spaces begin on. */
+  const runnerOf = (named: string | undefined) => (named === undefined ? engine.firstRunner() : options.pairing.named(named).id);
   // ---- the server
   const { machines } = engine;
   const running = (runner: string) => (account: string) => options.dispatcher().running(runner, account);
@@ -155,7 +159,8 @@ export function createApi(options: ApiOptions): Server {
     activeTurns: options.dispatcher().activeTurns,
     pause: engine.getPause(),
     blocked: options.gate.reason,
-    warnings: identity?.operator ? [...options.storage.warnings, ...options.memory.warnings] : [],
+    warnings: [...(identity?.operator ? [...options.storage.warnings, ...options.memory.warnings] : []), ...options.absences.warnings(identity?.operator ? undefined : spacesOf(by))],
+    runners: options.absences.list(spacesOf(by)),
     agents: perRunner(({ agents }) => agents.map(({ name, adapter, named, model, accounts, opensTerminal }) => ({ name, adapter: adapter ?? named ?? "generic", model, accounts, takeOver: opensTerminal }))),
     accounts: perRunner(accountStates),
     defaultAgent: machines.of(engine.firstRunner())?.agent ?? null,
@@ -170,7 +175,8 @@ export function createApi(options: ApiOptions): Server {
     const quotas = ({ agents }: Machine, runner: string) => options.accounts.on(runner).quotas(agents, running(runner));
     return { agents: perRunner((machine, runner) => quotas(machine, runner).agents), accounts: perRunner((machine, runner) => quotas(machine, runner).accounts), chosenByPlugin: options.accounts.chosenByPlugin };
   });
-  route("POST", "/accounts/release", ({ body: { account, runner = engine.firstRunner() }, by }): AccountResponse => {
+  route("POST", "/accounts/release", ({ body: { account, runner: named }, by }): AccountResponse => {
+    const runner = runnerOf(named);
     engine.holds.release(account, by, runner);
     return { account: { runner, ...options.accounts.on(runner).list(running(runner)).find((a) => a.name === account)! } };
   });
@@ -178,11 +184,11 @@ export function createApi(options: ApiOptions): Server {
   runnerRoutes(route, options);
   pushRoutes(route, options.push);
   route("GET", "/agents", async (r) => {
-    const runner = text(r, "runner") ?? engine.firstRunner();
+    const runner = runnerOf(text(r, "runner"));
     const { agents, offered } = await options.runners.ask(runner, "programs", { fresh: flag(r, "fresh") });
     return { agents: options.accounts.on(runner).judge(agents, running(runner)), offered };
   });
-  route("GET", "/agents/models", async (r) => ({ models: await options.runners.ask(text(r, "runner") ?? engine.firstRunner(), "models", { agent: text(r, "agent") ?? "" }) }));
+  route("GET", "/agents/models", async (r) => ({ models: await options.runners.ask(runnerOf(text(r, "runner")), "models", { agent: text(r, "agent") ?? "" }) }));
   // Receipts are for the database; what these do is done to files and to the running server. Each can be repeated without harm.
   const plugins = async (): Promise<PluginsResponse> => ({ plugins: options.plugins.list() });
   const operator = { external: true, operator: true };
@@ -206,7 +212,7 @@ export function createApi(options: ApiOptions): Server {
   /** A dock is mostly made just before it is named. */
   const machineOf = (runner: string): ToLookAt => ({ runner, directories: [], machine: true });
   route("GET", "/spaces", ({ by }) => ({ spaces: spaces.list(by) }));
-  route("POST", "/spaces", ({ body, by }) => checkSpaceAgent(spaces.create(body, by)), { look: () => machineOf(engine.firstRunner()) });
+  route("POST", "/spaces", ({ body, by }) => checkSpaceAgent(spaces.create({ ...body, runner: runnerOf(body.runner) }, by)), { look: ({ body }) => machineOf(runnerOf(body.runner)) });
   route("GET", "/spaces/:name", (r) => ({ space: spaces.seenBy(r.by, r.params.name!) }));
   route("POST", "/spaces/:name/update", (r) => checkSpaceAgent(spaces.update(r.params.name!, r.body, r.by)), { look: (r) => machineOf(engine.runnerOf(spaces.seenBy(r.by, r.params.name!).id)) });
   /** The operator, who gives docks to spaces, sees all of them. */

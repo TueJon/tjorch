@@ -8,11 +8,13 @@ const KEY = "warning:";
  * lasts. It is stored, so a restart does not tell it again.
  */
 export class Level {
+  private readonly key: string;
   private stored: { event: number; since: string; text: string } | null;
 
-  /** `over` is the event of its end, if anybody has to know of that. */
-  constructor(private readonly engine: Engine, private readonly kind: Warning["kind"], private readonly begins: string, private readonly over: string | null, private readonly log: (message: string) => void) {
-    const row = engine.one("select value from meta where key = ?", KEY + kind);
+  /** `over` is the event of its end, if anybody has to know of that. `about` tells several of a kind apart. */
+  constructor(private readonly engine: Engine, private readonly kind: Warning["kind"], private readonly begins: string, private readonly over: string | null, private readonly log: (message: string) => void, about?: string) {
+    this.key = KEY + kind + (about === undefined ? "" : `:${about}`);
+    const row = engine.one("select value from meta where key = ?", this.key);
     this.stored = row ? JSON.parse(row.value as string) : null;
   }
 
@@ -25,16 +27,16 @@ export class Level {
   set(text: string | null, numbers: Record<string, unknown> = {}): void {
     if (text !== null && this.stored) this.stored.text = text;
     if ((this.stored === null) === (text === null)) return;
-    const { engine, kind, begins, over, log } = this;
+    const { engine, key, kind, begins, over, log } = this;
     this.stored = engine.tx(() => {
       if (text === null) {
         if (over) engine.emit(null, null, TJORCH, over, { of: kind, ...numbers });
-        engine.run("delete from meta where key = ?", KEY + kind);
+        engine.run("delete from meta where key = ?", key);
         return null;
       }
       engine.emit(null, null, TJORCH, begins, { of: kind, text, ...numbers });
       const stored = { event: engine.lastEventId(), since: engine.stamp(), text };
-      engine.run("insert into meta (key, value) values (?, ?)", KEY + kind, JSON.stringify(stored));
+      engine.run("insert into meta (key, value) values (?, ?)", key, JSON.stringify(stored));
       return stored;
     });
     if (text !== null) log(text);
