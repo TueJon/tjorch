@@ -57,6 +57,15 @@ it("a stream of events goes on where it was when its connection breaks, also bef
   expect(asked).toEqual(["/api/v1/events", "/api/v1/events?after=10", "/api/v1/events?after=10", "/api/v1/events?after=12"]);
 });
 
+it("a stream of output says that it is there before anything was printed", async () => {
+  const { url } = await start((res) => stream(res));
+  const over = new AbortController();
+  const said: boolean[] = [];
+  const printed = new TjorchClient({ url }).followOutput(1, 0, over.signal, (connected) => (said.push(connected), over.abort()));
+  await expect(printed.next()).rejects.toThrow();
+  expect(said).toEqual([true]);
+});
+
 it("a stream is refused with the reason: when it begins, and when the server says so later", async () => {
   const { url } = await start((res, _, n) => (n === 2 ? (stream(res, 11), setTimeout(() => res.destroy(), 20)) : refuse(res, 409, "cursor_ahead")));
   const client = new TjorchClient({ url });

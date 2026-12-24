@@ -286,8 +286,11 @@ export class TjorchClient {
    */
   followEvents = (after?: number, signal?: AbortSignal, alive?: (connected: boolean) => void) => this.follow<TaskEvent>("/events", after, signal, alive);
   output = (turnId: number, after = 0) => this.get<OutputResponse>(`/turns/${turnId}/output`, { after });
-  /** A turn's output as a stream: what is stored, then live entries until the turn ends. It goes on over connections that break. */
-  followOutput = (turnId: number, after = 0, signal?: AbortSignal) => this.follow<Entry>(`/turns/${turnId}/output`, after, signal);
+  /**
+   * A turn's output as a stream: what is stored, then live entries until the turn ends. It goes on over connections that break.
+   * `alive` is as with the events: its first `true` says that the output is there, also when nothing was printed so far.
+   */
+  followOutput = (turnId: number, after = 0, signal?: AbortSignal, alive?: (connected: boolean) => void) => this.follow<Entry>(`/turns/${turnId}/output`, after, signal, alive);
 
   /** What a running agent may do. `turn` and `token` are in its environment. */
   turn({ turn, token }: TurnAuth) {
