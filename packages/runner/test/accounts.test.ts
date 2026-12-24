@@ -116,7 +116,7 @@ describe("a plugin that chooses accounts", () => {
   });
 
   it("can refuse with a reason and a time, and is not asked again before", async () => {
-    const until2 = new Date(Date.now() + 400).toISOString();
+    const until2 = new Date(Date.now() + 1500).toISOString();
     const { engine, dispatcher, create, order, requests } = choosing(({ task }) => (task.id === 1 && Date.now() < Date.parse(until2) ? { refuse: "jo needs the account now", until: until2 } : null));
     create(), create();
     await dispatcher.start();
