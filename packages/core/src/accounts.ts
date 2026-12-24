@@ -1,6 +1,8 @@
 import type { AccountQuotas, AccountState, AccountTrouble, ChooseAccount, Credits, Quota, QuotaWindow } from "@tjorch/plugin-api";
+import type { AgentState } from "@tjorch/client";
 import type { Engine } from "./engine.js";
 import { within } from "./patience.js";
+import type { AgentFound } from "./protocol.js";
 import type { AccountReading } from "./services.js";
 
 export interface AccountConfig {
@@ -13,8 +15,6 @@ export interface AccountConfig {
   reserve?: number;
   /** Lets turns go beyond the quota while more prepaid credits than this are left. Default: credits are never spent. */
   credits?: number;
-  /** Environment that makes the agent CLI use this account, e.g. `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. */
-  env?: Record<string, string>;
 }
 
 /** Why no turn may start on an account now, and when it is worth asking again. */
@@ -51,23 +51,14 @@ export type KnownAccounts = Map<string, Known>;
 /** What an adapter reported about a quota without naming its reset counts for this long. */
 const UNDATED_MINUTES = 30;
 
-/** The accounts an agent is configured with, if it names some. */
-type Uses = { accounts?: string[] };
+/** Until when what was said about a quota holds. */
+export const quotaUntil = ({ resetAt, seenAt }: Quota): string => resetAt ?? new Date(Date.parse(seenAt) + UNDATED_MINUTES * 60_000).toISOString();
+
+/** Whether turns may spend credits: only prepaid ones, and only while more than `kept` are left. Without that number they may spend none. */
+export const mayPay = (credits: Credits | null, kept: number | undefined): boolean => kept !== undefined && credits !== null && !credits.unlimited && credits.balance !== null && credits.balance > kept;
 
 /** The accounts an agent can run on. */
-export const accountsOf = (name: string, agent: Uses): string[] => agent.accounts ?? [name];
-
-/** What is wrong with the accounts an agent names, or null. */
-export function accountsProblem(agent: Uses, config: Record<string, AccountConfig>): string | null {
-  const names = agent.accounts as unknown;
-  if (names === undefined) return null;
-  if (!Array.isArray(names) || !names.length || names.some((name) => typeof name !== "string") || new Set(names).size !== names.length) return 'accounts must be a list of different names, as in accounts = ["work", "second"]';
-  const unknown = names.find((name) => !Object.hasOwn(config, name));
-  if (unknown !== undefined) return `accounts names "${unknown}", but there is no [accounts.${unknown}]; there are: ${Object.keys(config).join(", ") || "none"}`;
-  const logins = names.map((name) => JSON.stringify(Object.entries(config[name]?.env ?? {}).sort()));
-  const twin = logins.findIndex((login, i) => logins.indexOf(login) !== i);
-  return twin < 0 ? null : `"${names[logins.indexOf(logins[twin]!)]}" and "${names[twin]}" are the same login: their env in [accounts] does not differ`;
-}
+export const accountsOf = (name: string, agent: { accounts?: string[] }): string[] => agent.accounts ?? [name];
 
 export const isRefusal = (choice: ChosenAccount | Refusal): choice is Refusal => "reason" in choice;
 export const describeRefusal = ({ reason, until }: Refusal): string => (until ? `${reason}, until ${until}` : reason);
@@ -101,10 +92,6 @@ export class Accounts {
   /** Whether a plugin has to be asked before it is known on which account a task runs. */
   get chosenByPlugin(): boolean {
     return this.shared.plugin !== null;
-  }
-
-  env(account: string): Record<string, string> {
-    return this.config[account]?.env ?? {};
   }
 
   /** A turn has got this account. */
@@ -146,8 +133,9 @@ export class Accounts {
       .all("select * from quotas where runner_id = ? and account = ?", this.runner, account)
       .map((r) => {
         const [resetAt, seenAt] = [r.reset_at as string | null, r.seen_at as string];
-        const until = resetAt ?? new Date(Date.parse(seenAt) + UNDATED_MINUTES * 60_000).toISOString();
-        return { window: r.window as string, used: r.used as number, resetAt, seenAt, until, current: until > now };
+        const quota = { window: r.window as string, used: r.used as number, resetAt, seenAt };
+        const until = quotaUntil(quota);
+        return { ...quota, until, current: until > now };
       })
       .sort((x, y) => (x.until < y.until ? 1 : -1));
     const credits = this.engine.one("select credits from accounts where runner_id = ? and account = ?", this.runner, account)?.credits;
@@ -194,11 +182,11 @@ export class Accounts {
 
   /** What keeps an account from starting another turn, or null if nothing does. Every window of its quota has to allow it. */
   refusal(account: string, running: number, known = this.known(account)): Refusal | null {
-    const { parallel, reserve = 0 } = this.config[account] ?? {};
+    const { parallel, reserve = 0, credits } = this.config[account] ?? {};
     const { heldUntil, trouble } = known;
     if (trouble && heldUntil !== null) return { reason: `the account "${account}" is held, because ${trouble.text}`, until: heldUntil };
     if (trouble && running > 0) return { reason: `one turn tries whether the account "${account}" works again`, until: null };
-    const full = known.windows.find((q) => q.current && q.used >= 1 - reserve && !(q.used >= 1 && this.mayPay(account, known)));
+    const full = known.windows.find((q) => q.current && q.used >= 1 - reserve && !(q.used >= 1 && mayPay(known.credits, credits)));
     if (full) {
       const used = Math.round(full.used * 100);
       const until = heldUntil !== null && heldUntil > full.until ? heldUntil : full.until;
@@ -209,18 +197,17 @@ export class Accounts {
     return null;
   }
 
-  /** Whether turns may use credits: only prepaid ones, and only down to what the configuration keeps. */
-  private mayPay(account: string, { credits }: Known): boolean {
-    const downTo = this.config[account]?.credits;
-    return downTo !== undefined && credits !== null && !credits.unlimited && credits.balance !== null && credits.balance > downTo;
-  }
-
-  /** The quota of an account is used up, and what its turns go on with is money nobody allowed them to spend. Returns when the quota starts anew. */
-  overspends(account: string): { until: string } | null {
-    const known = this.known(account);
-    const full = known.windows.find((q) => q.current && q.used >= 1);
-    const pays = known.credits !== null && (known.credits.unlimited || known.credits.balance === null || known.credits.balance > 0);
-    return full && pays && !this.mayPay(account, known) ? { until: full.until } : null;
+  /** Adds to what the programs of a machine say of themselves whether a turn can start with them now. */
+  judge(found: AgentFound[], running: (account: string) => number): AgentState[] {
+    return found.map((agent) => {
+      const accounts = agent.accounts.map((account) => {
+        const refusal = this.refusal(account.name, running(account.name));
+        return { ...account, problem: account.problem ?? (refusal && describeRefusal(refusal)) };
+      });
+      const none = accounts.some((a) => a.problem === null) ? null : accounts.map((a) => (accounts.length > 1 ? `${a.name}: ${a.problem}` : a.problem)).join("; ");
+      const problem = agent.problem ?? none;
+      return { ...agent, accounts, usable: problem === null, problem };
+    });
   }
 
   /**

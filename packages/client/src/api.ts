@@ -177,13 +177,16 @@ export interface PluginsResponse {
 /** POST /plugins/inspect { source }: what is in a folder, without running any of it. */
 export type InspectPluginResponse = FoundPlugin;
 
-/** GET /agents?fresh=true: asks every program anew instead of using what is known since a minute ago. */
+/**
+ * GET /agents?fresh=true&runner=<id>: the agents on the machine of a runner, without one of the first. `fresh` asks every
+ * program anew instead of using what is known since a minute ago. Refused as busy while the runner is away.
+ */
 export interface AgentsResponse {
   agents: AgentState[];
   /** Agents of the catalogue that are not configured. */
   offered: OfferedAgent[];
 }
-/** GET /agents/models?agent=<name> */
+/** GET /agents/models?agent=<name>&runner=<id> */
 export interface AgentModelsResponse {
   models: string[];
 }

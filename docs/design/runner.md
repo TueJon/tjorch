@@ -258,7 +258,8 @@ budget, and the next one does not take it for the turn before.
 | The server cannot store a record | If the database is busy or full, there is no acknowledgement, and it tries again: one place instead of nine today. If the record itself is the problem, it counts as received, or it would block all behind it, and it is not the end of the matter: an end that cannot be stored, even after the task was looked at for values nobody can read, closes the turn as failed, in a transaction that writes nothing else, and the task goes to a person. |
 | A person stops a turn that had already ended while nobody could know | The age of the end says so. If the agent had chosen `done`, `wait`, `ask` or `stuck`, that counts, and the person is told that the stop came too late. If there was nothing but to go on, the task is stopped. Closing the task and taking the session over win over an end, as today. |
 | The runner cannot write: its disk is full, its database busy | It accepts nothing it cannot write down. If it cannot store an order it was given, it closes the connection and compares anew: the server hears that the run is unknown to the very process it was meant for. If it cannot store that an agent begins, it starts none, and refuses the order for a passing reason. The end of a running turn is tried until it is stored. |
-| An account spends credits nobody has allowed, or a budget is used up | The server sees it in the records and sends a stop. As a runner sends the records of its living runs after every connect, a stop that was lost with the connection is given again. |
+| A budget is used up | The server sees it in the records and sends a stop. As a runner sends the records of its living runs after every connect, a stop that was lost with the connection is given again. |
+| An account spends credits nobody has allowed | The runner ends its turns on that account by itself, also without a connection or with a full disk: it goes by what they have said since they began, not by what is stored. |
 
 **When may the server declare a turn dead?** Never by itself. It may when the runner says so, when the machine was replaced,
 or when a person says so.
@@ -330,6 +331,13 @@ What building step 6 decided:
 - **The first space is made when the first runner has said which dock is the first**, not when the server starts.
 - **An agent is checked against the machine of the space it is for.** A task that moves to a space on another machine keeps its
   agent; if there is none of that name, its next turn does not start, says so, and a person gives it another.
+- **What a person has to type to log an agent in crosses the line, with the directory of the account in it**
+  (`CODEX_HOME=… codex login`), because people read it at the server. The rest of an account's environment and the arguments of
+  an agent stay on the machine.
+- **When a program is asked how much of an account is used is decided by the server, whether it may be asked now by the runner.**
+  Only the server knows what is unknown, because a person can say there that a quota is no longer true; only the runner knows for
+  certain that no turn runs on the account at this moment. One question at a time is open for each runner, so that a machine that
+  does not answer holds up no other.
 - **The limits of accounts (turns side by side, the reserve) stay in the settings of the server during this step.** They go into
   the record of the machine in step 7, when the settings are split.
 

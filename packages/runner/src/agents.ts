@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { basename } from "node:path";
-import type { AgentState, KnownAgent, OfferedAgent } from "@tjorch/client";
-import { accountsOf, CommandError, describeRefusal, type Accounts } from "@tjorch/core";
+import type { KnownAgent, OfferedAgent } from "@tjorch/client";
+import { accountsOf, CommandError, type AgentFound } from "@tjorch/core";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
 import { CATALOGUE } from "./catalogue.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
+import { envOf, type Login } from "./logins.js";
 import { asUser } from "./user.js";
 
 /** How long what was found out about an agent is taken for true. */
@@ -24,17 +25,13 @@ export class Agents {
   constructor(
     private readonly options: {
       agents: Record<string, AgentConfig>;
-      accounts: Accounts;
-      /** Turns running on an account. */
-      running: (account: string) => number;
-      environment: Omit<EnvironmentOptions, "user">;
-      /** How long a program may take to answer. Default 20 seconds. */
-      timeoutMs?: number;
+      logins: Record<string, Login>;
+      environment: (user: string | null) => EnvironmentOptions;
+      timeoutMs: number;
     },
   ) {}
 
-  /** The configured agents, and whether each can work now. */
-  async list(fresh = false): Promise<AgentState[]> {
+  async list(fresh = false): Promise<AgentFound[]> {
     if (fresh) this.found.clear();
     return Promise.all(Object.entries(this.options.agents).map(([name, config]) => this.state(name, config)));
   }
@@ -60,17 +57,16 @@ export class Agents {
     return modelsIn(output);
   }
 
-  private async state(name: string, config: AgentConfig): Promise<AgentState> {
+  private async state(name: string, config: AgentConfig): Promise<AgentFound> {
     const known = knownAs(config);
     const found = await Promise.all(accountsOf(name, config).map(async (account) => ({ account, ...(await this.look(`${name} ${account}`, config, account)) })));
     const { path, tooOldFor } = found[0]!;
     const accounts = found.map(({ account, loggedIn }) => {
       const login = this.loginOf(config, account);
-      const refusal = this.options.accounts.refusal(account, this.options.running(account));
-      return { name: account, loggedIn, login, problem: loggedIn === false ? `not logged in${login ? `; a person does that with: ${login}` : ""}` : refusal && describeRefusal(refusal) };
+      return { name: account, loggedIn, login, problem: loggedIn === false ? `not logged in${login ? `; a person does that with: ${login}` : ""}` : null };
     });
-    const problem = path === null ? `not installed: there is no program "${config.command}"${config.user ? ` for the user ${config.user}` : ""}` : tooOldFor ? tooOld(tooOldFor) : accounts.some((a) => a.problem === null) ? null : accounts.map((a) => (accounts.length > 1 ? `${a.name}: ${a.problem}` : a.problem)).join("; ");
-    return { name, title: known?.title ?? null, adapter: config.adapter ?? "generic", command: config.command, model: config.model ?? null, user: config.user ?? null, takeOver: opensTerminal(config), listsModels: !!(config.listModels ?? known?.listModels), path, accounts, usable: problem === null, problem };
+    const problem = path === null ? `not installed: there is no program "${config.command}"${config.user ? ` for the user ${config.user}` : ""}` : tooOldFor ? tooOld(tooOldFor) : null;
+    return { name, title: known?.title ?? null, adapter: config.adapter ?? "generic", command: config.command, model: config.model ?? null, user: config.user ?? null, takeOver: opensTerminal(config), listsModels: !!(config.listModels ?? known?.listModels), path, accounts, problem };
   }
 
   /** What a person types to log in on an account. */
@@ -78,7 +74,7 @@ export class Agents {
     const known = knownAs(config);
     const command = config.login ?? known?.login;
     if (command === undefined) return null;
-    const home = known?.homeVariable && { ...config.env, ...this.options.accounts.env(account) }[known.homeVariable];
+    const home = known?.homeVariable && { ...config.env, ...envOf(this.options.logins, account) }[known.homeVariable];
     return `${config.user ? `sudo -u ${config.user} -i ` : ""}${home ? `${config.user ? "env " : ""}${known.homeVariable}=${home} ` : ""}${command}`;
   }
 
@@ -107,10 +103,10 @@ export class Agents {
   /** Runs a program the way a turn of the agent would. Without an exit code it did not run to its end. */
   private run(config: AgentConfig, account: string, command: string, args: string[]): Promise<{ code: number | null; output: string }> {
     const user = config.user ?? null;
-    const env = agentEnvironment({ ...this.options.environment, user }, config.env, this.options.accounts.env(account));
+    const env = agentEnvironment(this.options.environment(user), config.env, envOf(this.options.logins, account));
     const program = asUser(user, { command, args, cwd: null, env });
     return new Promise((resolve) => {
-      const child = execFile(program.command, program.args, { cwd: program.cwd, env: program.env, timeout: this.options.timeoutMs ?? 20_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const child = execFile(program.command, program.args, { cwd: program.cwd, env: program.env, timeout: this.options.timeoutMs, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
         resolve({ code: err ? (typeof err.code === "number" ? err.code : null) : 0, output: stdout || (err ? stderr : "") });
       });
       child.stdin?.end();

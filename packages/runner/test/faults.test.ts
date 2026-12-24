@@ -372,6 +372,45 @@ describe("what an agent says", () => {
   });
 });
 
+describe("an account", () => {
+  const seenAt = () => new Date().toISOString();
+  const usedUp = () => ({ window: "5h", used: 1, resetAt: new Date(Date.now() + HOUR).toISOString(), seenAt: seenAt() });
+  const paid = () => ({ balance: 9, unlimited: false, seenAt: seenAt() });
+
+  it("whose credits nobody has allowed to be spent ends its turns although the server is away and the disk is full", async () => {
+    const [{ task, agent }, { agent: second }] = [await begin(), await begin()];
+    world.cut(there);
+    there.full = true;
+    agent.tell.account({ quotas: [usedUp()] });
+    expect(agent.stop).toBeNull(); // no credits to go on with: the provider ends it
+    second.tell.account({ quotas: [], credits: paid() });
+    // One of them has seen the quota, the other one the credits.
+    expect([agent.stop, second.stop]).toMatchObject([{ failure: { kind: "quota" } }, { why: "the account's quota is used up, and its credits are not to be spent" }]);
+    agent.exit({ exit: "ok" });
+    there.full = there.cut = false;
+    await world.pass(MINUTE);
+    expect(turns(task)).toMatchObject([{ exit: "failed", failure: "quota" }]);
+  });
+
+  it("lets a turn end that has already said how", async () => {
+    const { task, agent } = await begin();
+    await choose(agent);
+    agent.tell.account({ quotas: [usedUp()], credits: paid() });
+    expect(agent.stop).toBeNull();
+    agent.exit({ exit: "ok" });
+    await world.settle();
+    expect(state(task)).toBe("done");
+  });
+
+  it("is not asked for beside a turn, whatever the server believes", async () => {
+    const { agent } = await begin();
+    const ask = () => told(world.runners.ask(there.id, "quotas", { agent: "fake", account: "fake" }).catch((err: Error) => err.message));
+    expect(await ask()).toBe('the program of "fake" is not asked now');
+    await done(agent);
+    expect(await ask()).toMatchObject({ quotas: [{ window: "5h", used: 0.1 }], credits: null });
+  });
+});
+
 describe("a stop that comes after the end", () => {
   const late = async (command: (task: number) => unknown) => {
     const { task, agent } = await begin();

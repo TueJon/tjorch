@@ -4,8 +4,8 @@ import { CommandError, type Actor, type Task } from "./types.js";
 import type { AgentCalls } from "./calls.js";
 import type { Engine } from "./engine.js";
 import { untilStored } from "./patience.js";
-import type { Answered, Ask, Call, End, FromRunner, Hello, Questions, Recorded, RunnerRecord, RunRecord, StartOrder, StopOrder, TaskRef, ToRunner } from "./protocol.js";
-import type { Stop } from "./services.js";
+import type { AccountSaid, Answered, Ask, Call, End, FromRunner, Hello, Questions, Recorded, RunnerRecord, RunRecord, StartOrder, StopOrder, TaskRef, ToRunner } from "./protocol.js";
+import type { AccountReading, Stop } from "./services.js";
 import type { Looked, ToLookAt } from "./writes.js";
 
 /** A runner that can take orders. */
@@ -195,7 +195,6 @@ export class Runners {
     const was = isReady(link);
     if (message.type === "current") {
       // What it was to be told while there was no connection.
-      this.stopOverspent(link);
       for (const task of link.hello.tasks) if (!this.isOpen(task)) this.release(link.hello.runner, task);
       link.synced = true;
       const heard = this.awaited.filter(({ runner }) => runner === link.hello.runner);
@@ -248,9 +247,8 @@ export class Runners {
       };
     }
     if (record.kind === "account") {
-      const seen = <T extends { seenAgoMs: number }>({ seenAgoMs, ...rest }: T) => ({ ...rest, seenAt: new Date(engine.now().getTime() - seenAgoMs).toISOString() });
-      this.accounts.on(runner).note(record.account, { quotas: record.quotas.map(seen), credits: record.credits ? seen(record.credits) : undefined });
-      return () => this.stopOverspent(link, record.account);
+      this.accounts.on(runner).note(record.account, readingOf(record, engine.now()));
+      return () => {};
     }
     if (record.kind === "tree") {
       if (engine.one("select id from tasks where id = ? and key = ?", record.task.id, record.task.key)) engine.worktrees.note(runner, record.task.id, record);
@@ -297,20 +295,16 @@ export class Runners {
       this.stop(link.hello.runner, run, { exit: "stopped", why: "the server has no open turn for this agent" });
     };
   }
-
-  /** Ends the turns that go on with credits nobody has allowed them to spend, unless they have already chosen how to end. */
-  private stopOverspent(link: Link, account?: string): void {
-    const { runner } = link.hello;
-    const turns = this.engine.all("select run, account from turns where runner_id = ? and account = coalesce(?, account) and ended_at is null and ending is null", runner, account ?? null);
-    for (const name of new Set(turns.map((turn) => turn.account as string))) {
-      const over = this.accounts.on(runner).overspends(name);
-      if (over) for (const { run } of turns.filter((turn) => turn.account === name)) this.stop(runner, run as string, { exit: "failed", why: "the account's quota is used up, and its credits are not to be spent", failure: { kind: "quota", resetAt: over.until } });
-    }
-  }
 }
 
 /** Phases after which nothing of a run is left. */
 const OVER: Array<RunRecord["phase"]> = ["ended", "unknown", "forgotten"];
+
+/** What a runner says about an account, by the clock of this machine. */
+export function readingOf({ quotas, credits }: AccountSaid, now: Date): AccountReading {
+  const seen = <T extends { seenAgoMs: number }>({ seenAgoMs, ...rest }: T) => ({ ...rest, seenAt: new Date(now.getTime() - seenAgoMs).toISOString() });
+  return { quotas: quotas.map(seen), credits: credits ? seen(credits) : undefined };
+}
 
 const isReady = (link: Link): boolean => link.synced && !link.refused && link.strays.size === 0 && link.places !== null;
 

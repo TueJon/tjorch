@@ -3,7 +3,7 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { pipeline } from "node:stream";
 import { API_PREFIX, type AccountResponse, type Actor, type Attachment, type Automation, type Body, type DocksResponse, type HealthResponse, type InstructionsResponse, type OutputResponse, type PluginsResponse, type QuotasResponse, type SearchHit, type Space, type StatusResponse, type StopResponse, type TaskCommand, type TaskDetail, type TaskEvent, type TaskResponse, type TaskState } from "@tjorch/client";
 import { CommandError, MAX_EVENT, pageLimit, passes, protocol, renderBrief, usageReport, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type Looked, type Machine, type PageRequest, type Runners, type ToLookAt } from "@tjorch/core";
-import { fileHeaders, send, turnOutputFile, type Agents, type OutputHub } from "@tjorch/runner";
+import { fileHeaders, send, turnOutputFile, type OutputHub } from "@tjorch/runner";
 import type { Backups } from "./backups.js";
 import type { Gate } from "./gate.js";
 import type { AllowedHosts } from "./hosts.js";
@@ -35,8 +35,6 @@ export interface ApiOptions {
   dataDir: string;
   authentication: Authentication;
   allowed: AllowedHosts;
-  /** What is known about them. */
-  known: Agents;
   defaultAgent?: string;
   plugins: Plugins;
   pluginHttp: PluginHttp;
@@ -179,8 +177,12 @@ export function createApi(options: ApiOptions): Server {
   });
   loginRoutes(route, options);
   pushRoutes(route, options.push);
-  route("GET", "/agents", async (r) => ({ agents: await options.known.list(flag(r, "fresh")), offered: await options.known.offered() }));
-  route("GET", "/agents/models", async (r) => ({ models: await options.known.models(text(r, "agent") ?? "") }));
+  route("GET", "/agents", async (r) => {
+    const runner = text(r, "runner") ?? engine.firstRunner();
+    const { agents, offered } = await options.runners.ask(runner, "programs", { fresh: flag(r, "fresh") });
+    return { agents: options.accounts.on(runner).judge(agents, running(runner)), offered };
+  });
+  route("GET", "/agents/models", async (r) => ({ models: await options.runners.ask(text(r, "runner") ?? engine.firstRunner(), "models", { agent: text(r, "agent") ?? "" }) }));
   // Receipts are for the database; what these do is done to files and to the running server. Each can be repeated without harm.
   const plugins = async (): Promise<PluginsResponse> => ({ plugins: options.plugins.list() });
   const operator = { external: true, operator: true };

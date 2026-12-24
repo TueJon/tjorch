@@ -1,13 +1,16 @@
 import { join } from "node:path";
-import { accountsOf, within, type AgentThere, type Docks, type Ended, type NamedCommit, type Prepare, type Prepared, type Probes, type Services, type StartOrder, type TaskRef } from "@tjorch/core";
+import { accountsOf, CommandError, within, type AccountReading, type AgentThere, type Docks, type Ended, type NamedCommit, type Prepare, type Prepared, type Probes, type Services, type StartOrder, type TaskRef } from "@tjorch/core";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
+import { Agents } from "./agents.js";
 import { commitNamed, lookAt, startDirectory, type Checkouts } from "./checkouts.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
+import { Inquiries } from "./inquiries.js";
+import { envOf, type Login } from "./logins.js";
 import { turnOutputFile, type OutputHub } from "./output.js";
 import { endMarked, markersOf, supervise } from "./process.js";
 import type { Launcher } from "./runner.js";
 import { runTurn } from "./turn.js";
-import { checkUser } from "./user.js";
+import { asUser, checkUser } from "./user.js";
 
 export interface HereOptions {
   agents: Record<string, AgentConfig>;
@@ -15,8 +18,8 @@ export interface HereOptions {
   /** The one the first space begins with. */
   dock: string;
   checkouts: Checkouts;
-  /** The environment that makes an agent CLI use an account. */
-  accountEnv: (account: string) => Record<string, string>;
+  /** The accounts of this machine. */
+  logins: Record<string, Login>;
   /** Turn output is written to `<dataDir>/turns/<turnId>.jsonl`. */
   dataDir: string;
   /** Where the server listens; known when that has begun. */
@@ -33,6 +36,8 @@ export interface HereOptions {
   killGraceMs?: number;
   /** How long agentdock, or git, may take to answer. Default 60 seconds. */
   answerTimeoutMs?: number;
+  /** How long the program of an agent may take to say something about itself. Default 20 seconds. */
+  programTimeoutMs?: number;
   /** For tests. */
   endProcesses?: typeof endMarked;
   log?: (message: string) => void;
@@ -42,7 +47,17 @@ export interface HereOptions {
 export class Here implements Services, Probes, Launcher {
   private readonly checked = new Map<string, Promise<{ home: string }>>();
 
-  constructor(private readonly options: HereOptions) {}
+  private readonly known: Agents;
+  private readonly inquiries = new Inquiries();
+
+  constructor(private readonly options: HereOptions) {
+    const { agents, logins } = options;
+    this.known = new Agents({ agents, logins, environment: (user) => this.environment(user), timeoutMs: this.programTimeoutMs });
+  }
+
+  private get programTimeoutMs() {
+    return this.options.programTimeoutMs ?? 20_000;
+  }
 
   get worktrees() {
     return this.options.checkouts.root;
@@ -59,8 +74,33 @@ export class Here implements Services, Probes, Launcher {
   agents(): AgentThere[] {
     return Object.entries(this.options.agents).map(([name, config]) => {
       const adapter = adapterOf(config);
-      return { name, adapter: adapter?.id ?? null, named: config.adapter, accounts: accountsOf(name, config), sharedSessions: !!config.sharedSessions, model: config.model ?? null, models: !!adapter?.models, user: config.user ?? null, opensTerminal: opensTerminal(config) };
+      return { name, adapter: adapter?.id ?? null, named: config.adapter, accounts: accountsOf(name, config), sharedSessions: !!config.sharedSessions, model: config.model ?? null, models: !!adapter?.models, quotas: !!adapter?.inquire, user: config.user ?? null, opensTerminal: opensTerminal(config) };
     });
+  }
+
+  async programs(fresh: boolean) {
+    return { agents: await this.known.list(fresh), offered: await this.known.offered() };
+  }
+
+  models(agent: string) {
+    return this.known.models(agent);
+  }
+
+  async quotas(agent: string, account: string): Promise<AccountReading> {
+    const config = this.options.agents[agent];
+    const inquiry = config && adapterOf(config)?.inquire?.();
+    if (!inquiry) throw new CommandError("invalid_state", `the program of "${agent}" does not say how much of an account is used`);
+    const user = config.user ?? null;
+    const env = agentEnvironment(this.environment(user), config.env, envOf(this.options.logins, account));
+    return this.inquiries.ask(asUser(user, { command: config.command, args: inquiry.args, cwd: null, env }), inquiry, this.programTimeoutMs);
+  }
+
+  creditsKept(account: string) {
+    return this.options.logins[account]?.credits;
+  }
+
+  close() {
+    return this.inquiries.close();
   }
 
   async look(directories: string[]) {
@@ -97,7 +137,7 @@ export class Here implements Services, Probes, Launcher {
     const headless = adapter.headless(config, { brief, resume, model });
     const argv = await this.command(order, cwd, { command: config.command, args: headless.args, mode: "headless", sessionId: order.session });
     // The identity of the turn comes last: it replaces whatever the layers before it carried.
-    const env = agentEnvironment(this.environment(user), config.env, this.options.accountEnv(order.account), argv.env, { TJORCH_URL: this.options.url(), TJORCH_RUNNER: this.options.desk(), TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token });
+    const env = agentEnvironment(this.environment(user), config.env, envOf(this.options.logins, order.account), argv.env, { TJORCH_URL: this.options.url(), TJORCH_RUNNER: this.options.desk(), TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token });
     const launch = { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env }, config, brief, model, cwd }), limits: config };
     const { hub, killGraceMs, endProcesses, dataDir, log } = this.options;
     return (tell) => runTurn(launch, { ...tell, turn: turn.id, marker, hub, killGraceMs, endProcesses, outputFile: turnOutputFile(dataDir, turn.id), log });
@@ -123,7 +163,7 @@ export class Here implements Services, Probes, Launcher {
     const { cwd } = await this.prepare(task);
     const argv = await this.command(task, cwd, { command: config.command, args, mode: "terminal", sessionId: session.id });
     // A person at the terminal is not a turn: there is no turn token.
-    return { ...argv, env: agentEnvironment(this.environment(config.user ?? null), config.env, this.options.accountEnv(session.account), argv.env, { TJORCH_URL: this.options.url(), TJORCH_TASK: String(task.task.id) }) };
+    return { ...argv, env: agentEnvironment(this.environment(config.user ?? null), config.env, envOf(this.options.logins, session.account), argv.env, { TJORCH_URL: this.options.url(), TJORCH_TASK: String(task.task.id) }) };
   }
 
   async as(agent: string) {

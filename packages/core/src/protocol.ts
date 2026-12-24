@@ -1,5 +1,6 @@
 import type { TurnOutcome } from "./engine.js";
 import type { Stop } from "./services.js";
+import type { AgentState, OfferedAgent } from "@tjorch/client";
 import type { Attachment, ChildTask, Checkout, CommandError, Credits, DockInfo, Ending, Quota, Reference, ReferenceInput, SentMessageResponse, TaskResponse, TextLimits, Usage, Write } from "./types.js";
 import type { Place } from "./writes.js";
 
@@ -76,11 +77,15 @@ export interface RunRecord {
 
 type Aged<T> = Omit<T, "seenAt"> & { seenAgoMs: number };
 
-export interface AccountRecord {
-  kind: "account";
-  account: string;
+/** What was last said about an account. */
+export interface AccountSaid {
   quotas: Array<Aged<Quota>>;
   credits: Aged<Credits> | null;
+}
+
+export interface AccountRecord extends AccountSaid {
+  kind: "account";
+  account: string;
 }
 
 /** An agent as it is configured on the machine of a runner. */
@@ -95,6 +100,8 @@ export interface AgentThere {
   model: string | null;
   /** Whether it can be told which model to use. */
   models: boolean;
+  /** Whether its program says without a turn how much of an account is used. */
+  quotas: boolean;
   /** The OS user it runs as, if that is not the runner's. */
   user: string | null;
   /** Whether a person can open its sessions. */
@@ -158,7 +165,16 @@ export interface Questions {
   commit: { body: NamedCommit; answer: string };
   /** Has the runner look at its machine and write down what it is like now. The record is on its way before the answer. */
   machine: { body: null; answer: null };
+  /** Whether the programs of its agents are there and logged in. `fresh`: not what they said a moment ago. */
+  programs: { body: { fresh: boolean }; answer: { agents: AgentFound[]; offered: OfferedAgent[] } };
+  /** The models an agent can be told to use. */
+  models: { body: { agent: string }; answer: string[] };
+  /** How much of an account is used, from the program of an agent. Not while a turn runs on it, which says so by itself and shares the login. */
+  quotas: { body: { agent: string; account: string }; answer: AccountSaid };
 }
+
+/** An agent as its program says it is. What only the server knows, such as a quota that is used up, is not in it. */
+export type AgentFound = Omit<AgentState, "usable">;
 
 export interface NamedCommit {
   directory: string;

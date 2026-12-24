@@ -4,7 +4,7 @@ import { TjorchClient } from "@tjorch/client";
 import { AgentCalls, Dispatcher, pair, Runners, type Answered, type Call, type CallOptions, type ClaimedTurn, type DispatcherOptions, type Engine, type Entry, type FromRunner, type Prepare, type RunRecord, type Task, type ToRunner } from "@tjorch/core";
 import { Checkouts, Desk, Here, listen, Runner, RunnerRecords, runTurn, turnOutputFile, type HereOptions, type Launch, type Launcher, type RunContext, type Work } from "../src/index.js";
 
-export type Together = Omit<DispatcherOptions, "services" | "runners"> & { maxParallel?: number; runners?: Runners } & Omit<HereOptions, "dock" | "checkouts" | "accountEnv" | "url" | "desk">;
+export type Together = Omit<DispatcherOptions, "services" | "runners"> & { maxParallel?: number; runners?: Runners } & Omit<HereOptions, "dock" | "checkouts" | "logins" | "url" | "desk"> & Partial<Pick<HereOptions, "logins">>;
 
 /** What agents ask of a server that has room for files. */
 export const callsOf = (engine: Engine, options: Partial<CallOptions> = {}): AgentCalls => new AgentCalls(engine, { full: () => null, log: () => {}, ...options });
@@ -47,16 +47,17 @@ export const runnerOf = (engine: Engine, { runners, launcher, records, places = 
   });
 
 /** A dispatcher and the runner whose agents it starts, as the server puts them together; the two start and stop as one. */
-export function dispatcherOf(engine: Engine, options: Together): Dispatcher & { runner: Runner; connect(): Promise<void> } {
+export function dispatcherOf(engine: Engine, options: Together): Dispatcher & { runner: Runner; runners: Runners; connect(): Promise<void> } {
   const { accounts, log, maxParallel, runners = new Runners(engine, accounts, callsOf(engine), log) } = options;
   const records = new RunnerRecords(engine.db);
-  const here = new Here({ ...options, dock: "", checkouts: new Checkouts(records, join(options.dataDir, "worktrees"), log), accountEnv: (account) => options.accounts.env(account), url: () => "http://127.0.0.1:0", desk: () => "" });
+  const here = new Here({ logins: {}, ...options, dock: "", checkouts: new Checkouts(records, join(options.dataDir, "worktrees"), log), url: () => "http://127.0.0.1:0", desk: () => "" });
   const runner = runnerOf(engine, { runners, launcher: here, records, places: maxParallel, log });
   const dispatcher = new Dispatcher(engine, { ...options, runners, services: here });
   const start = dispatcher.start.bind(dispatcher);
   const stop = dispatcher.stop.bind(dispatcher);
   return Object.assign(dispatcher, {
     runner,
+    runners,
     /** Only the runner, for a test that looks at one tick at a time. */
     async connect() {
       await runner.start();

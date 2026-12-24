@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { vi } from "vitest";
 import { beginAt, dockedAt, directoryDocks, agentThere } from "../../core/test/docks.js";
-import { Accounts, Automations, Checks, commitCheck, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, Runners, service, untilStored, userOf, type AccountReading, type Actor, type Answer, type Checkout, type End, type EndTurn, type EngineOptions, type RunRecord, type StartOrder, type Stop, type TaskEvent, type TreeRecord } from "@tjorch/core";
+import { Accounts, Automations, Checks, commitCheck, CommandError, Dispatcher, Engine, Inquiries, isDue, openDb, parseCron, person, Runners, service, untilStored, userOf, type AccountReading, type Actor, type Answer, type Checkout, type End, type EndTurn, type EngineOptions, type RunRecord, type StartOrder, type Stop, type TaskEvent, type TreeRecord } from "@tjorch/core";
 import { Checkouts, Here, lookAt, Runner, RunnerRecords, type Launcher, type Outcome, type Progress, type RunningTurn } from "../src/index.js";
 import type { Caller, Desk } from "../src/desk.js";
 import type { Tree } from "../src/records.js";
@@ -377,13 +377,14 @@ export class World {
     });
     this.automations = new Automations(engine);
     const services = new Here({
-      agents: { fake: { command: "fake" }, other: { command: "other" } }, docks, dock: this.root, checkouts: new Checkouts(new RunnerRecords(engine.db), join(this.root, "worktrees")), accountEnv: () => ({}), dataDir: this.root, url: () => "http://x", desk: () => "http://x",
+      agents: { fake: { command: "fake" }, other: { command: "other" } }, docks, dock: this.root, checkouts: new Checkouts(new RunnerRecords(engine.db), join(this.root, "worktrees")), logins: {}, dataDir: this.root, url: () => "http://x", desk: () => "http://x",
       endProcesses: async () => ({ killed: 0, left: [] }),
     });
     const log = (m: string) => engine.dead || this.note(`  server: ${m}`);
     this.runners = new Runners(engine, accounts, callsOf(engine, { log }), log);
     this.checks.register("git:commit", commitCheck(this.runners));
-    this.dispatcher = new Dispatcher(engine, { runners: this.runners, services, accounts, tickMs: 2e9, onTick: () => (this.checks.poll(), this.automations.runDue()), log });
+    const inquiries = new Inquiries({ engine, runners: this.runners, accounts, running: (runner, account) => this.dispatcher.running(runner, account), log });
+    this.dispatcher = new Dispatcher(engine, { runners: this.runners, services, accounts, tickMs: 2e9, onTick: () => (this.checks.poll(), this.automations.runDue(), inquiries.poll()), log });
     void this.dispatcher.start();
     this.startRunner(here);
     await this.settle();
@@ -592,12 +593,20 @@ export class World {
     const { r } = this;
     const living = (is: (agent: Agent) => boolean) => this.agents.filter((agent) => agent.alive && agent.machine === machine && is(agent));
     return {
-      agents: () => [agentThere("fake"), agentThere("other", { user: "agent" })],
+      agents: () => [agentThere("fake", { quotas: true }), agentThere("other", { user: "agent" })],
       docks: () => {
         if (machine.unreadable || this.fails(20)) throw new Error("the list of docks cannot be read");
         return directoryDocks().list();
       },
       dock: this.root,
+      programs: async () => ({ agents: [], offered: [] }),
+      models: async () => [],
+      quotas: (_, account) => {
+        if (living(({ order }) => order.account === account).length) this.breaks(`the program of an agent is asked about the account ${account} beside a turn on it`);
+        return this.answers<AccountReading>(`how much of the account ${account} is used`, machine, (well, resolve, reject) => (well ? resolve({ quotas: [{ window: "5h", used: 0.1, resetAt: null, seenAt: new Date().toISOString() }] }) : reject(new Error("it does not say it"))));
+      },
+      creditsKept: () => undefined,
+      close: async () => {},
       user: (agent) => (agent === "other" ? "agent" : null),
       users: () => [null, "agent"],
       marks: async (user) => {
@@ -787,7 +796,10 @@ export class World {
       return agent.exit({ exit: "ok" });
     }
     if (r.chance(0.1)) return agent.tell.progress({ silentSince: r.pick([null, Date.now()]) });
-    if (r.chance(0.05)) return agent.tell.account({ quotas: [{ window: "5h", used: r.pick([0.2, 0.9, 1]), resetAt: new Date(Date.now() + HOUR).toISOString(), seenAt: new Date().toISOString() }] });
+    if (r.chance(0.05)) {
+      const seenAt = new Date().toISOString();
+      return agent.tell.account({ quotas: [{ window: "5h", used: r.pick([0.2, 0.9, 1]), resetAt: new Date(Date.now() + HOUR).toISOString(), seenAt }], credits: r.pick([undefined, { balance: 0, unlimited: false, seenAt }, { balance: 9, unlimited: false, seenAt }]) });
+    }
     if (r.chance(0.1)) return void (await this.saves(agent, `N${++this.texts}.`));
     if (r.chance(0.25)) return void (await this.makes(agent, `part ${++this.texts}`, r.chance(0.4) ? { writes: [] } : {}));
     const task = () => r.pick(this.rows("select id from tasks")).id as number;

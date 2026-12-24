@@ -68,7 +68,7 @@ describe("usage", () => {
 describe("quotas", () => {
   it("say of every window what is used, or that nobody knows any more", () => {
     const { engine, clock } = setup();
-    const accounts = new Accounts(engine, { main: { reserve: 0.2, env: { TOKEN: "secret" } } });
+    const accounts = new Accounts(engine, { main: { reserve: 0.2 } });
     const at = (hours: number) => new Date(Date.parse("2026-01-01T00:00:00Z") + hours * 3_600_000).toISOString();
     accounts.note("main", { quotas: [{ window: "5h", used: 0.5, resetAt: at(5), seenAt: at(0) }, { window: "7d", used: 0.3, resetAt: at(100), seenAt: at(0) }] });
     accounts.note("old", { quotas: [{ window: "quota", used: 1, resetAt: null, seenAt: at(0) }] });

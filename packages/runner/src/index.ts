@@ -10,7 +10,6 @@ export { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 export { OutputHub, Recorder, turnOutputFile } from "./output.js";
 export { RunnerRecords } from "./records.js";
 export { Checkouts, canonicalDirectory, commitNamed, lookAt, startDirectory } from "./checkouts.js";
-export { Inquiries } from "./inquiries.js";
-export { Agents } from "./agents.js";
+export { accountsProblem, type Login } from "./logins.js";
 export { CATALOGUE } from "./catalogue.js";
 export { asUser, checkUser, expendable } from "./user.js";

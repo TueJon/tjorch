@@ -24,7 +24,7 @@ export const directoryDocks = <T extends Partial<Docks> & { first?: string }>(ot
   };
 };
 
-export const agentThere = (name: string, more: Partial<AgentThere> = {}): AgentThere => ({ name, adapter: "generic", named: undefined, accounts: [name], sharedSessions: false, model: null, models: true, user: null, opensTerminal: false, ...more });
+export const agentThere = (name: string, more: Partial<AgentThere> = {}): AgentThere => ({ name, adapter: "generic", named: undefined, accounts: [name], sharedSessions: false, model: null, models: true, quotas: false, user: null, opensTerminal: false, ...more });
 const AGENTS = ["fake", "a", "b", "c", "x", "codex", "other", "sh", "weird"].map((name) => agentThere(name));
 
 /** Says what is on a machine, as its runner does: these directories are docks there, next to the ones it has named already. */

@@ -33,7 +33,7 @@ function open(file: string) {
   const engine = new Engine(openDb(file), { holdSeconds: 0, turnBudget: null });
   const accounts = new Accounts(engine, { fake: { parallel: 10 } });
   const records = new RunnerRecords(engine.db);
-  const here = new Here({ agents, docks, dock: "", checkouts: new Checkouts(records, `${root}/worktrees`, log), accountEnv: () => ({}), dataDir: `${root}/${role}`, url: () => "", desk: () => desk, passEnv: ["ROOT"], killGraceMs: 200, log });
+  const here = new Here({ agents, docks, dock: "", checkouts: new Checkouts(records, `${root}/worktrees`, log), logins: {}, dataDir: `${root}/${role}`, url: () => "", desk: () => desk, passEnv: ["ROOT"], killGraceMs: 200, log });
   return { engine, accounts, here, records };
 }
 

@@ -3,15 +3,18 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Accounts, Engine, openDb, type AccountConfig } from "@tjorch/core";
-import { Agents, CATALOGUE, type AgentConfig } from "../src/index.js";
+import { Accounts, Engine, openDb } from "@tjorch/core";
+import { Agents } from "../src/agents.js";
+import { CATALOGUE, type AgentConfig, type Login } from "../src/index.js";
 
-function setup(agents: Record<string, AgentConfig>, accounts: Record<string, AccountConfig> = {}) {
+function setup(agents: Record<string, AgentConfig>, logins: Record<string, Login> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-agents-"));
   const program = (name: string, script: string) => writeFileSync(join(dir, name), `#!/bin/sh\necho "$0 $*" >> ${dir}/asked\n${script}\n`, { mode: 0o755 });
-  const registry = new Accounts(new Engine(openDb(":memory:")), accounts);
+  const registry = new Accounts(new Engine(openDb(":memory:")));
   const path = `${dir}:/usr/bin:/bin`;
-  const known = new Agents({ agents: Object.fromEntries(Object.entries(agents).map(([name, a]) => [name, { ...a, env: { PATH: path, ...a.env } }])), accounts: registry, running: () => 0, environment: {}, timeoutMs: 500 });
+  const programs = new Agents({ agents: Object.fromEntries(Object.entries(agents).map(([name, a]) => [name, { ...a, env: { PATH: path, ...a.env } }])), logins, environment: () => ({}), timeoutMs: 500 });
+  /** As the server says it, which knows what is used up. */
+  const known = { list: async (fresh = false) => registry.judge(await programs.list(fresh), () => 0), models: (agent: string) => programs.models(agent), offered: () => programs.offered() };
   return { dir, known, registry, program, asked: () => readFileSync(join(dir, "asked"), "utf8").trim().split("\n").length };
 }
 

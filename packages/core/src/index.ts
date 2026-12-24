@@ -34,7 +34,8 @@ export { PerCheckout, type Looked, type Place, type ToLookAt } from "./writes.js
 export { Checks, type CheckOnRunner, type CheckResult, type ChecksOptions } from "./checks.js";
 export { commitCheck } from "./commit-check.js";
 export type { Argv, CheckProvider } from "@tjorch/plugin-api";
-export { Accounts, accountsOf, accountsProblem, describeRefusal, type AccountConfig, type Refusal } from "./accounts.js";
+export { Accounts, accountsOf, mayPay, quotaUntil, type AccountConfig, type Refusal } from "./accounts.js";
+export { Inquiries } from "./inquiries.js";
 export { Dispatcher, type DispatcherOptions } from "./dispatcher.js";
 export { cronMatches, fieldsOf, isDue, lastDue, nextDue, parseCron } from "./cron.js";
 export { Findings, parseReports } from "./findings.js";

@@ -5,8 +5,8 @@ import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, AgentCalls, Automations, Checks, Dispatcher, Engine, Runners, commitCheck, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
-import { Agents, Checkouts, Here, Inquiries, listen, OutputHub, Runner, RunnerRecords, type AgentConfig, type Listener } from "@tjorch/runner";
+import { Accounts, AgentCalls, Automations, Checks, Dispatcher, Engine, Inquiries, Runners, commitCheck, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
+import { Checkouts, Here, listen, OutputHub, Runner, RunnerRecords, type AgentConfig, type Listener, type Login } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
@@ -34,7 +34,7 @@ export interface ServeOptions {
   /** Turns running at the same time. Default 2. */
   maxParallel?: number;
   /** Limits, reserve and environment per agent account. */
-  accounts?: Record<string, AccountConfig>;
+  accounts?: Record<string, AccountConfig & Login>;
   /** Turns, and tokens, a task started by a person or an automation may use together with the tasks created from it. */
   turnBudget?: number | null;
   tokenBudget?: number | null;
@@ -207,7 +207,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const checkouts = new Checkouts(records, worktrees, log);
   let url!: string;
   let desk!: Listener;
-  const here = new Here({ agents, docks, dock, checkouts, accountEnv: (account) => accounts.env(account), dataDir: options.dataDir, url: () => url, desk: () => desk.url, binDir: options.binDir, secrets, passEnv: options.passEnv, hub, killGraceMs: options.run?.killGraceMs, log });
+  const here = new Here({ agents, docks, dock, checkouts, logins: options.accounts ?? {}, dataDir: options.dataDir, url: () => url, desk: () => desk.url, binDir: options.binDir, secrets, passEnv: options.passEnv, hub, killGraceMs: options.run?.killGraceMs, log });
   const calls = new AgentCalls(engine, { full: () => storage.full, log });
   const runners = new Runners(engine, accounts, calls, log);
   checks.register("git:commit", commitCheck(runners));
@@ -233,9 +233,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const gate = new Gate({ engine, dataDir: options.dataDir, minFreeGb: options.minFreeGb ?? 0, running: () => dispatcher.activeTurns, log });
   const storage = new Storage({ engine, dataDir: options.dataDir, maxGb: options.maxStorageGb ?? 0, copies: () => backups.bytes(), log });
   const memory = new Memory(engine, options.dataDir, log);
-  const environment = { passEnv: options.passEnv, binDirs: [options.binDir, docks.binDir].filter((dir) => dir !== undefined) };
-  const running = (account: string) => dispatcher.running(engine.firstRunner(), account);
-  const inquiries = new Inquiries({ agents, accounts, running, environment, log });
+  const inquiries = new Inquiries({ engine, runners, accounts, running: (runner, account) => dispatcher.running(runner, account), log });
 
   const api: Server = createApi({
     engine,
@@ -254,7 +252,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
     dataDir: options.dataDir,
     authentication,
     allowed,
-    known: new Agents({ agents, accounts, running, environment }),
     defaultAgent: options.defaultAgent,
     gate,
     backups,
@@ -346,7 +343,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
       gate.close();
       storage.close();
       await Promise.all([backups.close(), push.close()]);
-      await Promise.all([dispatcher.stop(), runner.stop(), inquiries.close()]);
+      await Promise.all([dispatcher.stop(), runner.stop()]);
       await desk.close();
       await terminals.closeAll();
       // Probes are ended like agents; checks and plugins get a moment to finish. A hanging one must not keep the server from stopping.

@@ -112,6 +112,16 @@ describe("API v1", () => {
     await expect(api.createAutomation({ goal: "g", agent: "slow", writes: [{ directory: "/does/not/exist" }] })).rejects.toThrow("not an existing directory"); // and not at three in the morning
   });
 
+  it("says of the agents of a machine whether they can work, and for one that is away that nobody can say it now", async () => {
+    const { api, server } = await start({ agents: { slow: { command: "sh", listModels: ["-c", "echo large"] } } });
+    await until(() => server.engine.machines.of(server.engine.firstRunner()) !== null, "the runner");
+    server.engine.db.prepare("insert into quotas (runner_id, account, window, used, reset_at, seen_at) values (?, 'slow', '5h', 1, ?, ?)").run(server.engine.firstRunner(), new Date(Date.now() + 60_000).toISOString(), server.engine.stamp());
+    expect((await api.agents()).agents).toMatchObject([{ name: "slow", usable: false, problem: expect.stringContaining('the quota of the account "slow" (5h) is used up') }]);
+    expect((await api.agentModels("slow")).models).toEqual(["large"]);
+    await expect(api.agents(false, "elsewhere")).rejects.toMatchObject({ code: "busy" });
+    await expect(api.agentModels("slow", "elsewhere")).rejects.toMatchObject({ code: "busy" });
+  });
+
   it("shows an account that does not work, and lets a person open it again", async () => {
     const { api, server, create, go } = await start();
     const task = await create();

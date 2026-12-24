@@ -2,8 +2,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
-import { accountsProblem, TEXT_LIMITS, type AccountConfig } from "@tjorch/core";
-import { adapterOf, type AgentConfig } from "@tjorch/runner";
+import { TEXT_LIMITS, type AccountConfig } from "@tjorch/core";
+import { accountsProblem, adapterOf, type AgentConfig, type Login } from "@tjorch/runner";
 import { UsageError } from "./context.js";
 
 /** Every setting with its default. A budget of 0, `keepEventsDays = 0` and `keepFilesDays = 0` mean "no limit". */
@@ -33,7 +33,7 @@ const DEFAULTS = {
   ui: undefined as string | undefined,
   plugins: [] as string[],
   plugin: {} as Record<string, Record<string, unknown>>,
-  accounts: {} as Record<string, AccountConfig>,
+  accounts: {} as Record<string, AccountConfig & Login>,
   texts: { ...TEXT_LIMITS },
   defaultAgent: "claude",
   agents: {} as Record<string, AgentConfig>,
@@ -139,7 +139,7 @@ const AGENT_TYPES = { adapter: "string", model: "string", login: "string", args:
 const ACCOUNT_TYPES = { parallel: "number", env: "table" };
 
 const AGENT_KEYS: Array<keyof AgentConfig> = ["adapter", "command", "user", "args", "model", "terminalArgs", "permissions", "login", "loginCheck", "listModels", "env", "accounts", "sharedSessions", "silenceWarnMinutes", "silenceStopMinutes", "timeoutMinutes"];
-const ACCOUNT_KEYS: Array<keyof AccountConfig> = ["parallel", "reserve", "credits", "env"];
+const ACCOUNT_KEYS: Array<keyof (AccountConfig & Login)> = ["parallel", "reserve", "credits", "env"];
 
 /** A misspelt `user` or `reserve` would be a protection that is not there. */
 function checkKeys(table: string, given: object, known: string[], types: Record<string, string> = {}): void {

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type AgentThere, type Ask, type Credits, type DockInfo, type End, type Ended, type FromRunner, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type Questions, type Quota, type RunnerRecord, type RunRecord, type RunOutcome, type RunPhase, type StartOrder, type Stop, type TaskRef, type ToRunner, type Usage, type Welcome } from "@tjorch/core";
+import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type Ended, type FromRunner, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type Questions, type Quota, type RunnerRecord, type RunRecord, type RunOutcome, type RunPhase, type StartOrder, type Stop, type TaskRef, type ToRunner, type Usage, type Welcome } from "@tjorch/core";
 import { Desk } from "./desk.js";
+import { newest, overspends } from "./logins.js";
 import type { RunnerRecords, Tree } from "./records.js";
 
 /** What is known of a run while its agent works. */
@@ -34,6 +35,12 @@ export interface Launcher {
   look(directories: string[]): Promise<Questions["look"]["answer"]>;
   prepare(task: Prepare): Promise<Prepared>;
   commit(named: NamedCommit): Promise<string>;
+  programs(fresh: boolean): Promise<Questions["programs"]["answer"]>;
+  models(agent: string): Promise<string[]>;
+  /** Asks the program of an agent how much of an account is used. */
+  quotas(agent: string, account: string): Promise<AccountReading>;
+  /** Down to how many credits turns on an account may go, once its quota is used up; undefined if they may spend none. */
+  creditsKept(account: string): number | undefined;
   /** A task is over. `busy` says of the key of a task whether an agent may still be in its worktrees; they stay as long. */
   release(task: TaskRef, busy: (key: string) => boolean): Promise<void>;
   /** Removes what the task with this key, or every one, has left that is over. */
@@ -47,6 +54,8 @@ export interface Launcher {
   /** The marks of the processes of a user. */
   marks(user: string | null): Promise<string[]>;
   end(marks: string[]): Promise<Ended>;
+  /** Ends the programs that were only asked something. */
+  close(): Promise<void>;
 }
 
 export interface RunnerOptions {
@@ -93,6 +102,10 @@ type Machine = { at: number } & Omit<MachineRecord, "kind">;
 /** A run that has not ended. */
 interface Living {
   run: Run;
+  /** Null for one that an earlier start has left. */
+  account: string | null;
+  /** What it has seen of its account. */
+  saw: AccountReading;
   /** Why it is to end. */
   stop: Stop | null;
   interrupt: ((stop: Stop) => void) | null;
@@ -183,7 +196,7 @@ export class Runner {
     for (const name of this.living.keys()) this.end(name, { exit, why: why!, failure });
     // An order that crosses this is refused, and the refusal arrives too: none is lost with the connection.
     const full = insist("that this machine takes nothing more is not written down", () => this.closed || this.sayMachine(), this.options.log);
-    const quiet = Promise.all([full, ...[...this.living.values()].map((living) => living.done)]).then(() => this.delivered());
+    const quiet = Promise.all([full, this.options.launcher.close(), ...[...this.living.values()].map((living) => living.done)]).then(() => this.delivered());
     let limit: NodeJS.Timeout;
     await Promise.race([quiet, new Promise((r) => (limit = setTimeout(r, limitMs)))]);
     clearTimeout(limit!);
@@ -356,6 +369,16 @@ export class Runner {
       case "machine":
         this.sayMachine();
         return null;
+      case "programs":
+        return launcher.programs(ask.body.fresh);
+      case "models":
+        return launcher.models(ask.body.agent);
+      case "quotas": {
+        const { agent, account } = ask.body;
+        // Of one that an earlier start has left it is not known on which account it is.
+        if (this.stopping || [...this.living.values()].some((living) => living.account === account || living.account === null)) throw new CommandError("busy", `the program of "${agent}" is not asked now`);
+        return aged(await launcher.quotas(agent, account));
+      }
     }
   }
 
@@ -386,13 +409,13 @@ export class Runner {
       return;
     }
     this.write("run", order.run, run);
-    const living = this.watch(order.run, run);
+    const living = this.watch(order.run, run, order.account);
     const token = this.desk.open({ run: order.run, turn: order.turn.id, task: order.task.id, kept: () => living.run, keep: (what, certain) => this.keep(order.run, living, what, certain) });
     living.done = this.run(order, living, token);
   }
 
-  private watch(name: string, run: Run): Living {
-    const living: Living = { run, stop: null, interrupt: null, done: Promise.resolve() };
+  private watch(name: string, run: Run, account: string | null = null): Living {
+    const living: Living = { run, account, saw: { quotas: [] }, stop: null, interrupt: null, done: Promise.resolve() };
     this.living.set(name, living);
     return living;
   }
@@ -444,7 +467,11 @@ export class Runner {
     }
     const running = start({
       progress: (what) => this.tryTo("the state of a turn", () => this.note(order.run, living, what)),
-      account: (said) => this.tryTo(`what the provider said about the account ${order.account}`, () => this.noteAccount(order.account, said)),
+      account: (said) => {
+        this.tryTo(`what the provider said about the account ${order.account}`, () => this.noteAccount(order.account, said));
+        living.saw = newest([living.saw, said]);
+        this.endOverspent(order.account);
+      },
     });
     living.interrupt = running.interrupt;
     return running.done;
@@ -473,6 +500,14 @@ export class Runner {
     const heard = this.link?.welcomed && !this.link.pending.has(key) && !this.link.flying.has(key);
     const others = heard || !was ? [] : was.quotas.filter((old) => !quotas.some(({ window }) => window === old.window));
     this.write("account", name, { at: Date.now(), quotas: [...others, ...quotas], credits: credits === undefined ? (heard ? null : (was?.credits ?? null)) : credits });
+  }
+
+  /** Ends the turns that go on with credits nobody has allowed them to spend, unless they have already chosen how to end. The server cannot: it may be away for days. */
+  private endOverspent(account: string): void {
+    const runs = [...this.living].filter(([, living]) => living.account === account);
+    const over = overspends(newest(runs.map(([, { saw }]) => saw)), this.options.launcher.creditsKept(account));
+    if (!over) return;
+    for (const [name, { run }] of runs) if (!run.ending) this.end(name, { exit: "failed", why: "the account's quota is used up, and its credits are not to be spent", failure: { kind: "quota", resetAt: over.until } });
   }
 
   /** The end of a run, or that nothing is known of it, is written down however long that takes: nothing else would ever say so. */
@@ -591,10 +626,12 @@ const notNow = (why: string): Outcome => ({ exit: "interrupted", unstarted: true
 
 const ago = <T extends { seenAt: string }>({ seenAt, ...rest }: T) => ({ ...rest, seenAgoMs: Math.max(0, Date.now() - Date.parse(seenAt)) });
 
+const aged = ({ quotas, credits }: AccountReading): AccountSaid => ({ quotas: quotas.map(ago), credits: credits ? ago(credits) : null });
+
 /** What is stored, as it is sent. */
 const RECORD: Record<RunnerRecord["kind"], (name: string, body: Run & Account & Machine & Tree) => RunnerRecord> = {
   run: (run, { task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, notes = null, ending = null, outcome = null }) => ({ kind: "run", run, task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, notes, ending, outcome }),
-  account: (account, { quotas, credits }) => ({ kind: "account", account, quotas: quotas.map(ago), credits: credits && ago(credits) }),
+  account: (account, { quotas, credits }) => ({ kind: "account", account, ...aged({ quotas, credits }) }),
   machine: (_, { places, worktrees, agents, docks, dock }) => ({ kind: "machine", places, worktrees, agents, docks, dock }),
   tree: (_, { task, checkout, path, branch, base, outdated, state, over, uncommitted, why }) => ({ kind: "tree", task, checkout, path, branch, base, outdated, state, over, uncommitted, why }),
 };
