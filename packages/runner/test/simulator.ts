@@ -362,7 +362,11 @@ export class World {
   private answers<T>(what: string, of: Machine, answer: (well: boolean, resolve: (value: T | PromiseLike<T>) => void, reject: (err: Error) => void) => void): Promise<T> {
     return new Promise((resolve, reject) => {
       if (this.atOnce) return answer(true, resolve, reject);
-      this.open.push({ what, of, answer: (well) => answer(well, resolve, reject) });
+      const question = { what, of, answer: (well: boolean) => answer(well, resolve, reject) };
+      this.open.push(question);
+      // Most take a moment. The others take until a step lets them come, and whoever has asked may have given up by then.
+      const { seed, r } = this;
+      if (seed !== null && r.chance(0.75)) setTimeout(() => this.open.includes(question) && this.open.splice(this.open.indexOf(question), 1)[0]!.answer(r.chance(0.9)), r.int(1, 3000));
     });
   }
 

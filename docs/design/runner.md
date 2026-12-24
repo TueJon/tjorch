@@ -560,7 +560,8 @@ of this kind.
 - *Simulator* (`packages/runner/test/simulator.ts`, from step 3): engine, runner and channel in one process with a clock of the test and scripted agents. A seed
   decides after every message whether it arrives, the connection breaks before or after it, either side is thrown away and
   built anew from its database, the server gets an older copy, or a person stops, answers or declares lost. At the end the
-  network is good, and every task has to come to rest. It grows out of `runner-model.mjs`, which has the events and the
+  network is good, and every task has to come to rest. What a runner is asked it mostly answers within seconds, also while the
+  clock leaps; if every answer waited for a step, hardly an agent would start in between. It grows out of `runner-model.mjs`, which has the events and the
   rules, and `random.test.ts`, which has the engine, and prints the seed: `TJORCH_SEEDS=1-350` runs others than the few of
   every day, `TJORCH_STEPS` makes them longer. The cases of the model and of the table above stand by name in
   `faults.test.ts`.
