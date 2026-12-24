@@ -23,6 +23,9 @@ What is there:
 - Several such machines: a space is on one of them, and as soon as there are two, lists name them. If one is not connected, one line
   says what waits for it; what people do counts at once and takes effect when it is back. A task that is typed in a repository is
   refused if its space works on another machine, instead of writing at the same path there.
+- A space can go to another machine: `tjorch space update <id> --runner <runner>` says what stays behind there because it was not
+  pushed, asks, and takes tasks, notes, questions and automations along. The agents go on from the notes, and their briefs say what was
+  left. This works too when the old machine is gone. `tjorch task move` does the same for one task.
 - `tjorch setup` writes the configuration for a server with agents or without, makes it a service of systemd or launchd with
   `--service`, and says what comes next, down to the command for the machine with the agents. `tjorch check` says whether all of it
   works. Both ask nothing without a terminal, and `--json` prints what an agent that sets a machine up has to know. The web UI shows the

@@ -69,6 +69,7 @@ import type {
   PushSettings,
   ReferenceGroup,
   SearchHit,
+  SpaceMove,
   TaskEvent,
   TaskSummary,
   Turn,
@@ -209,6 +210,8 @@ export class TjorchClient {
   space = (id: string) => this.get<SpaceResponse>(`/spaces/${id}`);
   createSpace = (space: NewSpace, o?: WriteOptions) => this.post<SpaceResponse>("/spaces", space, o);
   updateSpace = (id: string, patch: SpacePatch, o?: WriteOptions) => this.post<SpaceResponse>(`/spaces/${id}/update`, patch, o);
+  /** What it would mean to update a space with these. `docks` are ids. */
+  spaceMove = (id: string, to: { runner: string; dock?: string; docks?: string[]; agent?: string; model?: string }) => this.get<SpaceMove>(`/spaces/${id}/move`, { ...to, docks: to.docks?.join(",") });
   instructions = (of: { space?: string; task?: number } = {}) => this.get<InstructionsResponse>("/instructions", of);
   saveInstructions = (part: InstructionsPart, change: { space?: string; text: string; revision: number }, o?: WriteOptions) => this.post<InstructionsSaved>(`/instructions/${part}`, change, o);
   restoreInstructions = (part: InstructionsPart, change: { space?: string; version: number; revision: number }, o?: WriteOptions) => this.post<InstructionsSaved>(`/instructions/${part}/restore`, change, o);

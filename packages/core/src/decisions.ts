@@ -142,11 +142,13 @@ export class Decisions {
   }
 
   /** Answers whose hold is over and whose premise has to be checked now. */
-  duePremises(): Array<AnswerRef & { check: CheckRef; space: string }> {
+  duePremises(): Array<AnswerRef & { check: CheckRef; space: string; runner: string }> {
     return this.engine
       .all("select * from decisions where closed_at is null and effective_at <= ? and premise is not null order by id", this.engine.stamp())
-      .map(rowToDecision)
-      .map((d) => ({ decision: d.id, check: d.premise!, revision: d.revision, space: this.engine.getTask(d.taskId).space }));
+      .map((row) => {
+        const d = rowToDecision(row);
+        return { decision: d.id, check: d.premise!, revision: d.revision, space: this.engine.getTask(d.taskId).space, runner: this.engine.runnerAt(d.taskId, row.asked_at as string) };
+      });
   }
 
   /**

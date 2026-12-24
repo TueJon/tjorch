@@ -1,6 +1,6 @@
 import type { TurnOutcome } from "./engine.js";
 import type { AgentState, Entry, OfferedAgent } from "@tjorch/client";
-import type { Attachment, ChildTask, Checkout, CommandError, Credits, DockInfo, Ending, Failure, Quota, Reference, ReferenceInput, RunnerRefusal, SentMessageResponse, TaskResponse, TextLimits, TurnExit, Usage, Write } from "./types.js";
+import type { Attachment, ChildTask, Checkout, CommandError, Credits, DockInfo, Ending, Failure, LeftBehind, Quota, Reference, ReferenceInput, RunnerRefusal, SentMessageResponse, TaskResponse, TextLimits, TurnExit, Usage, Write } from "./types.js";
 import type { Place } from "./writes.js";
 
 /**
@@ -229,6 +229,8 @@ export interface Questions {
   prepare: { body: Prepare; answer: Prepared };
   /** Which commit a name stands for in a repository. */
   commit: { body: NamedCommit; answer: string };
+  /** What checkouts have that is nowhere else, before their task goes to another machine. One that is gone is left out. */
+  unpushed: { body: { agent: string; directories: string[] }; answer: LeftBehind[] };
   /** Has the runner look at its machine and write down what it is like now. The record is on its way before the answer. */
   machine: { body: null; answer: null };
   /** Whether the programs of its agents are there and logged in. `fresh`: not what they said a moment ago. */

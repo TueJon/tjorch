@@ -16,6 +16,7 @@ import { Machines } from "./machines.js";
 import { passes, mend } from "./mend.js";
 import { finished, NEEDS_PERSON, Records, type OpenCheck } from "./records.js";
 import { References } from "./references.js";
+import { bring, leaveOthers, type Scouted } from "./relocation.js";
 import { rowToTask, toWrites } from "./rows.js";
 import { Settling } from "./settling.js";
 import { Spaces } from "./spaces.js";
@@ -242,9 +243,10 @@ export class Engine extends Records {
   /**
    * Moves a task to another space. It starts in the entry dock there, with an empty context, because
    * the session of its agent belongs to the dock it was in. Where it wrote in its old dock itself, it
-   * writes in the new one, so `looked` has to say of both docks which checkout they are in. Tasks created from it stay where they are.
+   * writes in the new one, so `looked` has to say of both docks which checkout they are in. If the space is on another
+   * machine, `scouted` says what the two have. Tasks created from it stay where they are.
    */
-  move(taskId: number, to: { space: string; docks?: string[] }, by: Actor, looked: Looked): Task {
+  move(taskId: number, to: { space: string; docks?: string[] }, by: Actor, looked: Looked, scouted: Scouted | null = null): Task {
     this.requirePerson(by, "move a task to another space");
     return this.tx(() => {
       const task = this.getTask(taskId);
@@ -254,13 +256,11 @@ export class Engine extends Records {
       if (task.state === "running") throw new CommandError("invalid_state", "the task is running; stop it or wait for the end of its turn before you move it");
       if (this.activeWait(taskId)?.kind === "takeover") throw new CommandError("invalid_state", "the session is taken over; hand it back first");
       const decision = this.activeDecision(taskId);
-      const [before, after] = this.docksOfMove(task, space).directories.map((directory) => looked.get(directory));
-      if (!before || !after) throw new CommandError("conflict", "it is not known which checkouts the docks of the task and of the space are in: the runner is away, or a dock has changed in this moment; try again");
-      const writes = task.writes.map((w) => (w.directory === before.path ? { ...w, directory: after.path, git: after.git } : w)).filter((w, i, all) => all.findIndex((other) => other.directory === w.directory) === i);
-      const stays = (person: string) => (space.members.includes(person) ? person : by.id);
-      this.run("update tasks set space_id = ?, dock = ?, docks = ?, writes = ?, person = ?, fresh_next = 1, updated_at = ?, revision = revision + 1 where id = ?", space.id, space.dock, JSON.stringify(docks), JSON.stringify(writes), stays(task.person), this.stamp(), taskId);
       const runner = this.runnerOf(space.id);
-      for (const { id, path, runner_id } of this.all("select id, path, runner_id from locks where task_id = ?", taskId)) if (runner_id !== runner || !writes.some((w) => w.directory === path)) this.run("delete from locks where id = ?", id as number);
+      const writes = runner === this.runnerOf(task.space) ? this.writesIn(task, space, looked) : bring(this, task, { to: runner, entry: { before: task.dock, after: space.dock }, scouted });
+      const stays = (person: string) => (space.members.includes(person) ? person : by.id);
+      this.run("update tasks set space_id = ?, dock = ?, docks = ?, writes = ?, person = ?, fresh_next = 1, blocked = null, updated_at = ?, revision = revision + 1 where id = ?", space.id, space.dock, JSON.stringify(docks), JSON.stringify(writes), stays(task.person), this.stamp(), taskId);
+      leaveOthers(this, taskId, runner, writes);
       if (decision) this.run("update decisions set person = ? where id = ?", stays(decision.person), decision.id);
       this.references.move(taskId, space.id);
       this.emit(taskId, null, by, "task.moved", { from: task.space, space: space.id, dock: space.dock, docks });
@@ -268,9 +268,16 @@ export class Engine extends Records {
     });
   }
 
-  /** The directories of the dock a task is in and of the one it would come to. */
+  private writesIn(task: Task, space: Space, looked: Looked): Write[] {
+    const [before, after] = this.docksOfMove(task, space).directories.map((directory) => looked.get(directory));
+    if (!before || !after) throw new CommandError("conflict", "it is not known which checkouts the docks of the task and of the space are in: the runner is away, or a dock has changed in this moment; try again");
+    return task.writes.map((w) => (w.directory === before.path ? { ...w, directory: after.path, git: after.git } : w)).filter((w, i, all) => all.findIndex((other) => other.directory === w.directory) === i);
+  }
+
+  /** The directories of the dock a task is in and of the one it would come to, if that is on the same machine. */
   docksOfMove(task: Task, to: Space): ToLookAt {
-    return { runner: this.runnerOf(to.id), directories: [this.machines.dock(this.runnerOf(task.space), task.dock)?.directory ?? "/", this.spaces.directoryOf(to)] };
+    const runner = this.runnerOf(task.space);
+    return { runner, directories: runner === to.runner ? [this.machines.dock(runner, task.dock)?.directory ?? "/", this.spaces.directoryOf(to)] : [] };
   }
 
   /**
@@ -492,6 +499,7 @@ export class Engine extends Records {
       const session = this.currentSession(taskId);
       if (finished(task)) throw new CommandError("invalid_state", `task is ${task.state}; reopen it first`);
       if (!session?.nativeId) throw new CommandError("invalid_state", "this task has no agent session that could be taken over yet");
+      if (this.row("sessions", session.id)!.runner_id !== this.runnerOf(task.space)) throw new CommandError("invalid_state", "the session of this task stayed on another machine; the next turn begins one here");
       const wait = this.activeWait(taskId);
       if (wait?.kind === "takeover") {
         if (session.heldBy === person) return task;

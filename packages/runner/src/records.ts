@@ -78,6 +78,11 @@ export class RunnerRecords {
     return this.treesWhere("name > ? and name < ?", `${key}/`, `${key}0`);
   }
 
+  /** The one at a path below the directory for worktrees. */
+  treeAt(path: string): Tree | undefined {
+    return this.treesWhere("body ->> '$.path' = ? and body ->> '$.state' <> 'gone'", path)[0];
+  }
+
   /** Those of all tasks that go by one number. */
   treesOfNumber(id: number): Tree[] {
     return this.treesWhere("body ->> '$.task.id' = ?", id);

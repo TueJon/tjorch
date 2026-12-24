@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { CommandError, passes, untilStored, type Checkout, type Looked, type NamedCommit, type Place, type Prepare, type TaskRef, type Write } from "@tjorch/core";
+import { CommandError, passes, untilStored, type Checkout, type LeftBehind, type Looked, type NamedCommit, type Place, type Prepare, type TaskRef, type Write } from "@tjorch/core";
 import type { RunnerRecords, Tree } from "./records.js";
 import { outputOf } from "./user.js";
 
@@ -379,6 +379,26 @@ export class Checkouts {
     if (branch) this.set(own, { branch });
     // Git removes none with submodules without this; that nothing is lost has been seen to.
     await git(checkout, "worktree", "remove", "--force", path);
+  }
+
+  /**
+   * What checkouts have that is at no remote. A worktree is looked at by the user it belongs to, any other checkout by the
+   * one who has worked there. What is gone is left out, and what git does not say is not known.
+   */
+  async unpushed(directories: string[], user: string | null): Promise<LeftBehind[]> {
+    const found: LeftBehind[] = [];
+    for (const directory of directories) {
+      const own = this.records.treeAt(relative(this.root, directory));
+      const git = gitOf(own ? own.user : user);
+      if (!(await isThere(git, directory))) continue;
+      const [branch, uncommitted, unpushed] = await Promise.all([
+        git(directory, "symbolic-ref", "--quiet", "--short", "HEAD").catch(() => null),
+        git(directory, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames").then((files) => files.split("\0").filter(Boolean).length, () => null),
+        git(directory, "rev-list", "--count", "HEAD", "--not", "--remotes").then(Number, () => null),
+      ]);
+      found.push({ directory, branch, uncommitted, unpushed });
+    }
+    return found;
   }
 
   /** What is in a worktree and nowhere else: files that are not committed, or that git ignores and nothing makes again, and commits in submodules, whose repositories go with it. */

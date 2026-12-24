@@ -124,7 +124,9 @@ const HELP = `tjorch — run coding agents on tasks
                                                  where tasks live: every one starts in the entry dock and has those named by
                                                  --with; one that asks for it gets those named by --on-request. Members see it.
                                                  --worktree: tasks work in a git worktree of their own unless they say otherwise
-  tjorch space show|update <id> [the options of new]
+  tjorch space show <id>
+  tjorch space update <id> [the options of new] [--yes]   with --runner <runner> it goes to another machine; what that means is
+                                                 said first, and done after a yes. --with "" stands for no other dock
   tjorch instructions show [--space <id>]        what tjorch tells every agent, besides its dock: the protocol, the text of the
                                                  installation and that of the space, with their sizes
   tjorch instructions brief [--space <id> | --task <id>]   all an agent gets that starts now

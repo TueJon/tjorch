@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { API_PREFIX, BODIES, FILE, type Actor, type Body, type Identity, type Schema } from "@tjorch/client";
-import { CommandError, type Engine, type Incoming, type Looked, type ToLookAt } from "@tjorch/core";
+import { CommandError, type Engine, type Incoming, type Looked, type Scouted, type ToLookAt } from "@tjorch/core";
 import { asJson, mediaTypeOf, readBody, send, STATUS } from "@tjorch/runner";
 import type { AllowedHosts } from "./hosts.js";
 import type { Authentication } from "./identity.js";
@@ -23,6 +23,8 @@ export interface Request<B = unknown> {
   login: string | null;
   /** What the machine says about the directories the route wanted to have looked at. */
   looked: Looked;
+  /** What the machines have said, if the write takes something from one to another. */
+  scouted: Scouted | null;
   /** The request key and what identifies the request, for writes. */
   key: string;
   fingerprint: string;
@@ -45,6 +47,8 @@ interface Route {
   external?: boolean;
   /** The directories a write names. They are looked at before it begins, because its transaction waits for nothing. */
   look?: (request: Request<never>) => ToLookAt;
+  /** The same for a write that may take something to another machine; null if it does not. */
+  scout?: (request: Request<never>) => Promise<Scouted> | null;
   /** For somebody who is not logged in, too: logging in itself. Everything else holds as for any other route. */
   anybody?: boolean;
   /**
@@ -69,7 +73,7 @@ export class Router {
   constructor(private readonly engine: Engine, private readonly authentication: Authentication, private readonly allowed: AllowedHosts, private readonly full: () => string | null, private readonly look: (what: ToLookAt) => Promise<Looked>) {}
 
   /** `:id` stands for a number, `:name` for a word or the id of a space. The first route that matches is taken. */
-  add<M extends string, P extends string>(method: M, path: P, handler: (request: Request<Body<`${M} ${P}`>>) => unknown, options: Omit<Route, "method" | "pattern" | "keys" | "handler" | "body" | "look"> & { look?: (request: Request<Body<`${M} ${P}`>>) => ToLookAt } = {}): void {
+  add<M extends string, P extends string>(method: M, path: P, handler: (request: Request<Body<`${M} ${P}`>>) => unknown, options: Omit<Route, "method" | "pattern" | "keys" | "handler" | "body" | "look" | "scout"> & { look?: (request: Request<Body<`${M} ${P}`>>) => ToLookAt; scout?: (request: Request<Body<`${M} ${P}`>>) => Promise<Scouted> | null } = {}): void {
     const keys: string[] = [];
     const pattern = new RegExp(`^${API_PREFIX}${path.replace(/:(\w+)/g, (_, key: string) => (keys.push(key), key === "name" ? "([a-z0-9_-]+)" : "(\\d+)"))}$`);
     const body = (BODIES as Record<string, Schema>)[`${method} ${path}`] ?? null;
@@ -113,13 +117,18 @@ export class Router {
         identity,
         login,
         looked: new Map(),
+        scouted: null,
         key: String(key ?? ""),
         fingerprint: `${req.method} ${url.pathname} ${file ? `${url.search} ${file.content.hash}` : JSON.stringify(body)}`,
         req,
         res,
       };
       if (login && wantsStream(req)) res.once("close", this.authentication.people.hold(login, () => res.destroy()));
-      if (route.look && !this.engine.receipt(request.by, request.key, request.fingerprint)) (request.looked = await this.look(route.look(request as Request<never>))), stillThere();
+      if ((route.look || route.scout) && !this.engine.receipt(request.by, request.key, request.fingerprint)) {
+        if (route.look) request.looked = await this.look(route.look(request as Request<never>));
+        if (route.scout) request.scouted = await route.scout(request as Request<never>);
+        stillThere();
+      }
       // A write and its receipt are one transaction: a repeat returns the first answer and changes nothing.
       const result = write && !route.external && !route.webhook ? this.engine.once(request.by, request.key, request.fingerprint, () => route.handler(request as Request<never>)) : await route.handler(request as Request<never>);
       if (result !== undefined) send(res, 200, result);

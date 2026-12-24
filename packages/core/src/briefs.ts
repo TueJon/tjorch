@@ -1,7 +1,7 @@
 import type { Decisions } from "./decisions.js";
 import type { Engine } from "./engine.js";
 import { rowToWait } from "./rows.js";
-import type { Attachment, DockInfo, Message, Space, Task, TaskState, TextLimits, Turn, Wait } from "./types.js";
+import type { Attachment, DockInfo, LeftBehind, Message, Space, Task, TaskState, TextLimits, Turn, Wait } from "./types.js";
 
 /** Everything a brief is rendered from. Stored state only. */
 export interface BriefData {
@@ -19,6 +19,8 @@ export interface BriefData {
   superseded: boolean;
   /** True when the machine has begun anew since the previous turn: it is another one, or was brought back from a copy. */
   replaced: boolean;
+  /** Other machines it has worked on since a turn last ended as it should, and what it left there. */
+  moved: Array<{ machine: string; left: LeftBehind[] }>;
   /** What the previous turn chose while the server could not be reached, and why it could not have it. */
   refused: ReturnType<Engine["refusedEnding"]>;
   /** What an automation's task may do without asking. */
@@ -56,7 +58,8 @@ export class Briefs {
       awaited: awaited.map((t) => ({ id: t.id, state: t.state, here: t.space === task.space ? t : null })),
       messages,
       superseded: previous !== null && this.engine.one("select superseded from turns where id = ?", previous.id)!.superseded === 1,
-      replaced: this.isReplaced(previous),
+      replaced: this.isReplaced(task, previous),
+      moved: this.movedFrom(task, turn.seq),
       refused: previous !== null && turn.reminder ? this.engine.refusedEnding(previous.id) : null,
       scope: this.scopeOf(task),
       ...this.surroundings(this.engine.spaces.get(task.space), task.docks),
@@ -69,7 +72,7 @@ export class Briefs {
 
   /** What an agent would be told that starts now with an empty context, on a task or on a new one of a space. */
   preview(of: { task: number } | { space: string }): BriefData {
-    const nothing = { previous: null, waits: [], awaited: [], messages: [], files: [], superseded: false, replaced: false, refused: null, scope: null };
+    const nothing = { previous: null, waits: [], awaited: [], messages: [], files: [], superseded: false, replaced: false, moved: [], refused: null, scope: null };
     if ("space" in of) {
       const space = this.engine.spaces.get(of.space);
       const docks = this.engine.spaces.reach(space, undefined);
@@ -77,11 +80,13 @@ export class Briefs {
     }
     const task = this.engine.getTask(of.task);
     const last = this.engine.turnBefore(task.id);
+    const seq = (this.engine.lastTurn(task.id)?.seq ?? 0) + 1;
     return {
       ...nothing,
       task,
-      turn: { seq: (this.engine.lastTurn(task.id)?.seq ?? 0) + 1, mode: "fresh", reminder: false },
-      replaced: this.isReplaced(last),
+      turn: { seq, mode: "fresh", reminder: false },
+      replaced: this.isReplaced(task, last),
+      moved: this.movedFrom(task, seq),
       previous: last && { ...last, exit: "ok" }, // how it ends is not known yet
       messages: this.engine.listMessages(task.id).filter((m) => m.state === "queued"),
       files: this.filesOf(this.engine.attachments.of(task.id)),
@@ -90,8 +95,20 @@ export class Briefs {
     };
   }
 
-  private isReplaced(since: Turn | null): boolean {
-    return since !== null && this.engine.one("select 1 from turns t join runners r on r.id = t.runner_id where t.id = ? and r.replaced_at >= t.ended_at", since.id) !== undefined;
+  private isReplaced(task: Task, since: Turn | null): boolean {
+    return since !== null && this.engine.one("select 1 from turns t join runners r on r.id = t.runner_id where t.id = ? and r.id = ? and r.replaced_at >= t.ended_at", since.id, this.engine.runnerOf(task.space)) !== undefined;
+  }
+
+  /** Said until a turn on the new machine has ended as it should: from then on its notes are of there. */
+  private movedFrom(task: Task, seq: number): BriefData["moved"] {
+    const { engine } = this;
+    const last = engine.one("select max(seq) as seq from turns where task_id = ? and seq < ? and exit = 'ok'", task.id, seq)!.seq as number | null;
+    return engine
+      .all("select distinct r.id, r.name from turns t join runners r on r.id = t.runner_id where t.task_id = ? and t.seq >= ? and t.seq < ? and t.unstarted = 0 and r.id != ? order by r.name", task.id, last ?? 0, seq, engine.runnerOf(task.space))
+      .map(({ id, name }) => ({
+        machine: name as string,
+        left: engine.all("select directory, branch, uncommitted, unpushed from left_behind where task_id = ? and runner_id = ? order by directory", task.id, id as string) as unknown as LeftBehind[],
+      }));
   }
 
   private filesOf(attachments: Attachment[]): BriefData["files"] {

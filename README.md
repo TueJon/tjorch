@@ -204,6 +204,7 @@ tjorch docks                                                 # the docks of this
 tjorch space new shop --entry shop --with tools --on-request billing --member kim --language de
 tjorch task new "Why is the import slow?" --space shop --dock billing
 tjorch task move 12 --to shop                                # begins anew there, with its notes
+tjorch space update shop --runner desktop                    # goes to another machine; asks first
 ```
 
 A dock outside of the list is refused, for people and agents alike, and nobody but the members sees a space,

@@ -109,6 +109,30 @@ describe("a runner on another machine", () => {
     await expect(operator.agents(false, "laptop")).rejects.toMatchObject({ code: "away", status: 409, message: expect.stringMatching(/^the machine "laptop" has not been connected since /) });
   });
 
+  it("takes over a space whose machine is away, once a person has heard what that means; one that is away itself gets none", async () => {
+    const { url, operator, nobody } = await start();
+    await nobody.pairRunner((await operator.inviteRunner({ name: "laptop" })).code, machine);
+    await connect(url);
+    const own = server!.engine.firstRunner();
+    server!.engine.machines.says("far", server!.engine.machines.known(own));
+    open.pop()!.close("the lid is shut");
+    await vi.waitFor(async () => expect((await operator.runners()).runners).toMatchObject([{ connected: true }, { connected: false }]));
+    const dock = (await operator.docks()).docks[0]!.id;
+    await operator.createSpace({ id: "field", title: "Field", dock, runner: "laptop" });
+    const away = { code: "away", status: 409, message: expect.stringMatching(/^the machine "laptop" has not been connected since /) };
+
+    await expect(operator.updateSpace("jo", { runner: "laptop", revision: (await operator.space("jo")).space.revision })).rejects.toMatchObject(away);
+    expect((await operator.space("jo")).space.runner).toBe(own);
+
+    await expect(nobody.spaceMove("field", { runner: "here" })).rejects.toMatchObject({ status: 401 });
+    await expect(operator.spaceMove("field", { runner: "laptop" })).rejects.toMatchObject({ code: "invalid_input", message: expect.stringMatching(/is on the machine "laptop" already/) });
+    await expect(operator.spaceMove("field", { runner: "attic" })).rejects.toMatchObject({ status: 404 });
+    expect(await operator.spaceMove("field", { runner: "here", docks: ["cellar"] })).toMatchObject({ refused: [expect.stringMatching(/cellar/)] });
+    expect(await operator.spaceMove("field", { runner: "here" })).toEqual({ runner: own, name: "here", refused: [], away: null, places: [], left: [], missing: [] });
+    const { revision } = (await operator.space("field")).space;
+    expect((await operator.updateSpace("field", { runner: "here", revision })).space).toMatchObject({ runner: own, dock, revision: revision + 1 });
+  });
+
   it("gets no connection through a page of somebody else", async () => {
     const { url } = await start();
     const answer = await new Promise<string>((resolve) => {

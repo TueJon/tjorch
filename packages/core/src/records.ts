@@ -7,10 +7,12 @@ import { checkKey, waitKey } from "./waits.js";
 
 /** What tasks and put-off questions of one space ask of one check. */
 export interface OpenCheck {
-  /** The same for all spaces. */
+  /** The same for all spaces and machines. */
   key: string;
   check: CheckRef;
   space: string;
+  /** The machine it is meant on, if it is about one. */
+  runner: string;
   waits: number[];
   decisions: number[];
 }
@@ -107,6 +109,12 @@ export class Records extends Store {
     return row.runner_id as string;
   }
 
+  /** The machine a task was on at a time: its space may have gone to another since, and what was said of a directory was said of that one. */
+  runnerAt(taskId: number, at: string): string {
+    const turn = this.one("select runner_id from turns where task_id = ? and started_at <= ? order by seq desc limit 1", taskId, at);
+    return (turn?.runner_id as string | undefined) ?? this.runnerOf(this.row("tasks", taskId).space_id as string);
+  }
+
   activeWait(taskId: number): Wait | null {
     const row = this.one("select * from waits where task_id = ? and closed_at is null", taskId);
     return row ? rowToWait(row) : null;
@@ -147,20 +155,20 @@ export class Records extends Store {
 
   /**
    * The conditions somebody waits for: tasks through their check waits, people through questions they
-   * put off. One entry per distinct check, arguments and space, however many hang on it.
+   * put off. One entry per distinct check, arguments, space and machine, however many hang on it.
    */
   openChecks(): OpenCheck[] {
     const open = new Map<string, OpenCheck>();
-    const entry = (check: CheckRef, space: string) => {
-      const key = checkKey(check);
-      const own = JSON.stringify([space, key]);
-      if (!open.has(own)) open.set(own, { key, check, space, waits: [], decisions: [] });
+    const entry = (check: CheckRef, { task_id, space_id }: Row, at: string) => {
+      const [key, space, runner] = [checkKey(check), space_id as string, this.runnerAt(task_id as number, at)];
+      const own = JSON.stringify([space, runner, key]);
+      if (!open.has(own)) open.set(own, { key, check, space, runner, waits: [], decisions: [] });
       return open.get(own)!;
     };
-    for (const row of this.all("select w.*, t.space_id from waits w join tasks t on t.id = w.task_id where w.closed_at is null and w.kind = 'check' order by w.id")) entry(rowToWait(row).check!, row.space_id as string).waits.push(row.id as number);
+    for (const row of this.all("select w.*, t.space_id from waits w join tasks t on t.id = w.task_id where w.closed_at is null and w.kind = 'check' order by w.id")) entry(rowToWait(row).check!, row, row.created_at as string).waits.push(row.id as number);
     for (const row of this.all("select d.*, t.space_id from decisions d join tasks t on t.id = d.task_id where d.closed_at is null and d.snooze is not null and d.answer is null order by d.id")) {
       const { snooze } = rowToDecision(row);
-      if (snooze?.check) entry(snooze.check, row.space_id as string).decisions.push(row.id as number);
+      if (snooze?.check) entry(snooze.check, row, snooze.at).decisions.push(row.id as number);
     }
     return [...open.values()];
   }

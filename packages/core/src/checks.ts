@@ -31,6 +31,8 @@ interface Asked {
   check: CheckRef;
   /** Where the answer goes. */
   space: string;
+  /** The machine to look on, if the check is about one. */
+  runner: string;
   store(result: CheckResult): void;
 }
 
@@ -102,10 +104,10 @@ export class Checks {
     for (const asked of this.asked()) open.set(asked.key, [...(open.get(asked.key) ?? []), asked]);
     for (const key of this.nextAt.keys()) if (!open.has(key)) this.nextAt.delete(key);
     for (const [key, asked] of open) {
-      const { check } = asked[0]!;
+      const { check, runner } = asked[0]!;
       if (this.inFlight.has(key) || this.now() < (this.nextAt.get(key) ?? 0)) continue;
       const interval = (this.providers.get(check.name)?.intervalSeconds ?? this.options.intervalSeconds ?? 30) * 1000;
-      const done = this.look(check, asked.map((a) => a.space))
+      const done = this.look(check, asked.map((a) => a.space), runner)
         .then((result) => result && asked.forEach((a) => this.store(a, result)))
         .then(() => {
           this.inFlight.delete(key);
@@ -118,9 +120,9 @@ export class Checks {
 
   private asked(): Asked[] {
     try {
-      const waited = this.engine.openChecks().map((open): Asked => ({ key: open.key, check: open.check, space: open.space, store: (r) => void this.engine.recordCheck(open, r) }));
-      const premises = this.engine.decisions.duePremises().map((p): Asked => ({ key: `${checkKey(p.check)} for decision ${p.decision}@${p.revision}`, check: p.check, space: p.space, store: (r) => this.engine.decisions.recordPremise(p, r) }));
-      return [...waited, ...premises].map((asked) => (this.onRunner(asked.check) ? { ...asked, key: `${asked.key} on ${this.engine.runnerOf(asked.space)}` } : asked));
+      const waited = this.engine.openChecks().map((open): Asked => ({ key: open.key, check: open.check, space: open.space, runner: open.runner, store: (r) => void this.engine.recordCheck(open, r) }));
+      const premises = this.engine.decisions.duePremises().map((p): Asked => ({ key: `${checkKey(p.check)} for decision ${p.decision}@${p.revision}`, check: p.check, space: p.space, runner: p.runner, store: (r) => this.engine.decisions.recordPremise(p, r) }));
+      return [...waited, ...premises].map((asked) => (this.onRunner(asked.check) ? { ...asked, key: `${asked.key} on ${asked.runner}` } : asked));
     } catch (err) {
       try {
         this.engine.mend(err);
@@ -147,11 +149,11 @@ export class Checks {
   }
 
   /** Asks whoever provides the check, if there is anybody who may. Null: it cannot be looked at now. */
-  private async look(check: CheckRef, spaces: string[]): Promise<CheckResult | null> {
+  private async look(check: CheckRef, spaces: string[], runner: string): Promise<CheckResult | null> {
     if (spaces.every((space) => this.problem(check, space) !== null)) return { done: false };
     try {
       const provider = this.providers.get(check.name)!;
-      const looked = "pollOn" in provider ? provider.pollOn(this.engine.runnerOf(spaces[0]!), check.args) : provider.poll(check.args);
+      const looked = "pollOn" in provider ? provider.pollOn(runner, check.args) : provider.poll(check.args);
       const result = await within(looked, (this.options.timeoutSeconds ?? 60) * 1000, `the check "${check.name}"`);
       return result === null && "pollOn" in provider ? null : { done: result?.done === true, evidence: result?.evidence };
     } catch (err) {

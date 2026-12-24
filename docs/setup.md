@@ -196,6 +196,23 @@ jo                jo  (your own)  starts in tjorch on here
 home              At home  (jo)  starts in tjorch on desktop
 ```
 
+A space can go to another machine later, with its tasks and automations:
+
+```console
+host$ tjorch space update home --runner here
+Tasks, notes, questions and automations go along to here; the contexts of the agents do not: each goes on from its notes.
+Take the space "home" to here? [y/N] y
+space home is on here now; its tasks start in tjorch
+```
+
+- The machine it goes to has to be connected, and must have the docks of the space, or others that you name with `--entry` and `--with`.
+  A checkout is looked for there at the same place relative to its dock.
+- What agents have not pushed stays where it is, and is named before you say yes; so is a checkout that the other machine does not have. `--yes` answers
+  in advance.
+- Nothing is running in the space at that moment: a turn, an open terminal or a session you have taken over has to end first. If the machine it
+  leaves is gone for good, `tjorch runner lost <runner>` ends what was running there, and the space can go although nobody can look what is left behind.
+- `tjorch task move <id> --to <space>` takes a single task along, if that space is on another machine.
+
 ## From a script, or by an agent
 
 Without a terminal nothing is ever asked. With `--json`, `tjorch setup`, `tjorch check`, `tjorch runner invite` and
@@ -335,7 +352,8 @@ The way back is the same: export on the host, import on the laptop, then `tjorch
 because the server knows the laptop: its runner becomes a part of the server again. If the host is to have agents too, type
 `tjorch setup --agents here` there, which makes layout 3 with a further machine.
 
-What does not work so far is moving a space to another machine.
+**Agents move to another machine** by taking the spaces there one by one, as at the end of layout 4. `tjorch runner revoke` takes the
+old machine away when no space is left on it.
 
 ## What may go wrong
 

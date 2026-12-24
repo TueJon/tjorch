@@ -107,7 +107,7 @@ The server can move to another machine: `tjorch server export` writes all of it 
 two never go on from the same state. The runner stays where the agents are, with its records, and is the same one for the server at
 its new place, whether it is built in or not.
 
-A space is on one machine, with its docks, agents and accounts, and stays there. A new one begins on the machine that an operator
+A space is on one machine, with its docks, agents and accounts, until a person takes it to another. A new one begins on the machine that an operator
 has chosen for that. The queue is one for all: what waits for a machine that is full or away is passed over. A machine that is
 away is normal and no fault of a task. Everything a person does counts at once, the answer says that the agent hears of it when the
 machine is back, and only what must be looked at over there is refused (`away`). After ten minutes the machine is missed: one line and one
@@ -239,7 +239,8 @@ the language its people read. Everybody has a space of their own from the first 
 - A dock outside of the list is refused, when a task is created and again before each turn. Only the operator
   can give a space any dock; others can only give what a space of theirs reaches already.
 - A child task stays in the space of its parent. Only a person moves a task. It starts with an empty context
-  in the entry dock of the new space; its notes go along, its children stay. Whoever sees only one of the two spaces does
+  in the entry dock of the new space; its notes go along, its children stay. If that space is on another machine, what the task has not pushed
+  stays behind, and its brief says so. Whoever sees only one of the two spaces does
   not see the other task, and cannot close it along with its parent. An agent that waits for a task in another space
   learns that it is over or needs a person, and nothing of what it is about or came to. Budgets, and the sums shown
   beside them, count it all the same.
