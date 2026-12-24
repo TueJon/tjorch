@@ -62,7 +62,7 @@ describe.skipIf(!process.env.TJORCH_DOCKER)("the image", () => {
   });
 
   it("has nothing for agents in it, and says so when they are to work there", { timeout: MINUTES }, async () => {
-    expect(await report("setup", "--agents", "here")).toMatchObject({ code: 1, ok: false, done: [], problems: [{ text: expect.stringContaining("agents only work on others") }] });
+    expect(await report("setup", "--agents", "here")).toMatchObject({ code: 1, ok: false, done: [], problems: [{ about: "agentdock", stops: true, text: expect.stringContaining("needs Python") }, { about: "agent claude" }, { about: "agent codex" }] });
     expect((await inside("sh", "-c", "for name in git python3 make g++; do command -v $name; done; find / -name 'node-pty*' -not -path '/proc/*' 2>/dev/null; id -un")).text).toBe("node\n");
   });
 });
