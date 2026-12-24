@@ -1,6 +1,6 @@
 import type { Automation, AutomationDetail, AutomationRun } from "@tjorch/client";
-import { client, serverUrl, inTurn, needCount, needId, needText, out, readOptions, UsageError } from "./context.js";
-import { PLACE_NAMES, PLACE_OPTIONS, readPlace, writesHere } from "./place.js";
+import { client, inTurn, needCount, needId, needText, out, readOptions, server, UsageError } from "./context.js";
+import { PLACE_NAMES, PLACE_OPTIONS, placeHere } from "./place.js";
 import { describeWrites } from "./print.js";
 
 const describeRun = (r: AutomationRun) =>
@@ -12,7 +12,7 @@ const describeTrigger = (a: Automation) => ({ manual: "by hand", schedule: `${a.
 /** Said once, when a webhook is made. */
 function showWebhook({ automation: a, secret }: AutomationDetail): void {
   if (!secret) return;
-  out(`webhook:   POST ${new URL(a.webhook!, serverUrl()).href}`);
+  out(`webhook:   POST ${new URL(a.webhook!, server().url).href}`);
   out(`secret:    ${secret}`);
   out("           shown only now; send it as `Authorization: Bearer <secret>`, or sign the body with it as GitHub does (X-Hub-Signature-256).");
   out("           Every event needs a key of its own in Idempotency-Key, Webhook-Id or X-GitHub-Delivery.");
@@ -57,7 +57,6 @@ export async function automationCommand(command: string, args: string[]): Promis
     event: values.event,
     timezone: values.timezone,
     agent: values.agent,
-    ...readPlace(values),
     title: values.title,
     project: values.project,
     probe: values["no-probe"] ? null : values.probe,
@@ -71,9 +70,8 @@ export async function automationCommand(command: string, args: string[]): Promis
     case "new": {
       const made = await api.createAutomation({
         ...fields,
+        ...(await placeHere(api, values, true)),
         goal: needText(positionals[0], "a goal"),
-
-        writes: fields.writes ?? writesHere(),
       });
       out(`automation ${made.automation.id} created: ${made.automation.title} (${describeTrigger(made.automation)})`);
       showWebhook(made);
@@ -81,7 +79,7 @@ export async function automationCommand(command: string, args: string[]): Promis
     }
     case "update": {
       const current = (await api.automation(id())).automation;
-      const updated = await api.updateAutomation(current.id, { ...fields, goal: values.goal, revision: current.revision });
+      const updated = await api.updateAutomation(current.id, { ...fields, ...(await placeHere(api, values, false)), goal: values.goal, revision: current.revision });
       out(`automation ${updated.automation.id} updated`);
       showWebhook(updated);
       return 0;

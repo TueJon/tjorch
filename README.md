@@ -336,7 +336,7 @@ again for everything else; a new build is there with the next visit. A page may 
 ## Access
 
 TJorch listens on `127.0.0.1`. The CLI uses the operator token in `~/.tjorch/operator-token`; whoever has it is
-you. To reach TJorch from elsewhere, put a proxy, VPN or tunnel with HTTPS in front and name the address:
+you. On another machine `tjorch login <address>` lets it in as whoever confirms that in a browser. To reach TJorch from elsewhere, put a proxy, VPN or tunnel with HTTPS in front and name the address:
 `publicUrls = ["https://tjorch.example.com"]`. With such an address TJorch can also tell people on their devices when something
 waits for them ([docs/push.md](docs/push.md)).
 

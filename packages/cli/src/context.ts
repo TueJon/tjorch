@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { TjorchClient, type NewAttachment, type Reference } from "@tjorch/client";
-import { serverOf } from "@tjorch/runner";
+import { LOGIN_FILE, serverOf } from "@tjorch/runner";
 import { dataDir } from "./config.js";
 
 export const AGENT_ONLY = "inside a turn you can save checkpoints (tjorch turn checkpoint), create child tasks (tjorch task new) and end the turn (tjorch turn …)";
@@ -12,15 +12,34 @@ export const AGENT_ONLY = "inside a turn you can save checkpoints (tjorch turn c
 /** A mistake in how the CLI was called; printed without a stack trace. */
 export class UsageError extends Error {}
 
-/** Where the server is: `$TJORCH_URL` (set for agents), else what the running server wrote down. */
-export function serverUrl(): string {
-  if (process.env.TJORCH_URL) return process.env.TJORCH_URL;
-  const file = join(dataDir(), "url");
-  if (!existsSync(file)) {
-    const server = serverOf(dataDir());
-    throw new UsageError(server ? `this machine works for ${server}; that is where such commands are given` : "tjorch is not running. Start it with: tjorch serve");
+/** Where `tjorch login` keeps what it was given. */
+export const loginFile = () => join(dataDir(), LOGIN_FILE);
+
+/** The server that has let this command line in with `tjorch login`, and the token it knows it by. */
+export function savedLogin(): { url: string; token: string } | null {
+  try {
+    return JSON.parse(readFileSync(loginFile(), "utf8")) as { url: string; token: string };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new UsageError(`${loginFile()} cannot be read (${(err as Error).message}); remove it and log in again with \`tjorch login\``);
   }
-  return readFileSync(file, "utf8").trim();
+}
+
+/** The server commands are for, and the token with which they are given: `login` is whether that comes from `tjorch login`. */
+export function server(): { url: string; token: string; login: boolean } {
+  const dir = dataDir();
+  const kept = (name: string) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim() : "");
+  const saved = savedLogin();
+  // $TJORCH_URL is set for agents; `url` is what the running server wrote down.
+  const url = process.env.TJORCH_URL || kept("url") || saved?.url;
+  if (!url) {
+    const works = serverOf(dir);
+    throw new UsageError(works ? `this machine works for ${works}; to give commands from here as well, log in: tjorch login ${works}` : "tjorch is not running. Start it with: tjorch serve");
+  }
+  // An agent's command line never sends what a person is known by: inside a turn only the turn's token counts.
+  if (inTurn()) return { url, token: "", login: false };
+  const login = !!saved && URL.parse(url)?.origin === saved.url;
+  return { url, token: login ? saved.token : kept("operator-token"), login };
 }
 
 /** Inside a turn the CLI acts as the agent: it may save checkpoints, create child tasks and end its turn, nothing else. */
@@ -32,12 +51,7 @@ export function ownTurn() {
   return turn && new TjorchClient({ url: process.env.TJORCH_RUNNER ?? "" }).turn(turn);
 }
 
-/** The API client. An agent's CLI never sends the operator token: inside a turn only the turn token counts. */
-export function client(): TjorchClient {
-  const tokenFile = join(dataDir(), "operator-token");
-  const token = !inTurn() && existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : "";
-  return new TjorchClient({ url: serverUrl(), token });
-}
+export const client = () => new TjorchClient(server());
 
 export const out = (text: string) => void process.stdout.write(text + "\n");
 

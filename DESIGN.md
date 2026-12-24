@@ -462,7 +462,8 @@ readable.
 - **Who is asking** is found out, never read from what the caller claims: the operator token, or the one way to
   log in that `login` names: the built-in password, or a plugin, which verifies every request or sends the browser
   to a login service and says who came back. Cookie, sessions and signing out are the server's in either case.
-  If the plugin is missing, nobody but the operator gets in ([docs/login.md](docs/login.md)). A person is an
+  If the plugin is missing, nobody but the operator gets in ([docs/login.md](docs/login.md)). A command line on another machine is
+  let in by a code that somebody types in a browser where they are logged in, and is a login of theirs like any other. A person is an
   operator or a member; operators see to people and plugins. Passwords, links and tokens are never in a receipt or
   an event, and are stored as hashes. A plugin acts as a service, or `as(person)` for somebody it has
   verified. The server answers only to its own address and the configured `publicUrls`, and takes writes only from

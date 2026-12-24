@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, describe, it, vi } from "vitest";
+import { TjorchClient } from "@tjorch/client";
 import { person } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
@@ -126,12 +127,34 @@ describe.skipIf(!chromium && !process.env.CI)("the web UI", () => {
     expect(await text()).toContain("Field on workshop");
   }, 60_000);
 
+  it("lets a command line in by the code it shows, and ends it", async () => {
+    const api = new TjorchClient({ url: server.url });
+    const { code, page: address } = await api.askForLogin("laptop", "0".repeat(64));
+    expect(address).toBe(`${server.url}/#/logins`);
+    await go("#/logins", "form");
+    await sees("Nowhere. You are here with the operator token.");
+    const click = (text: string) => page.run(`[...document.querySelectorAll('button')].find((b) => b.textContent === ${JSON.stringify(text)}).click()`);
+    await page.run("document.querySelector('[aria-label=Code]').focus()");
+    await page.type("AAAA-BBBB");
+    await click("Let it in");
+    await sees("no command line has this code");
+    expect(await page.run("document.querySelector('[aria-label=Code]').value")).toBe("AAAA-BBBB");
+    await page.run("document.querySelector('[aria-label=Code]').select()");
+    await page.type(code);
+    await click("Let it in");
+    await sees("The command line on laptop is logged in as you.");
+    await there("[aria-label='End laptop']");
+    await click("End");
+    await sees("Nowhere. You are here with the operator token.");
+    expect(server.engine.all("select 1 from logins")).toEqual([]);
+  }, 60_000);
+
   it("shows all automations and names every field, and fits on a small telephone", async () => {
     ask(`${"x".repeat(80)}?`);
     for (let i = 1; i <= 120; i++) server.automations.create({ goal: `automation ${i} that looks after something`, writes: [] }, jo);
     await page.size(360, 740);
     const width = () => page.run("document.documentElement.scrollWidth");
-    for (const [route, selector] of [["#/", ".row"], ["#/task/1", ".needs-box"], ["#/new", "textarea"], ["#/instructions", "textarea"], ["#/password", "form"], ["#/storage", ".stored"], ["#/automations", ".row"]] as const) {
+    for (const [route, selector] of [["#/", ".row"], ["#/task/1", ".needs-box"], ["#/new", "textarea"], ["#/instructions", "textarea"], ["#/password", "form"], ["#/logins", "form"], ["#/storage", ".stored"], ["#/automations", ".row"]] as const) {
       await go(route, selector);
       await page.run("document.querySelectorAll('details').forEach((d) => (d.open = true))");
       expect([route, await width()]).toEqual([route, 360]);

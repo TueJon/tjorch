@@ -2,7 +2,7 @@ import { describeActor } from "@tjorch/core";
 import { childTask } from "./agent.js";
 import { describeMachine, machineNames, sayIfAway } from "./away.js";
 import { AGENT_ONLY, CHILDREN_OPTIONS, client, endWithChildren, inTurn, needCount, needId, needText, openFile, out, readOptions, standing, UsageError } from "./context.js";
-import { PLACE_NAMES, PLACE_OPTIONS, readPlace, writesHere } from "./place.js";
+import { PLACE_NAMES, PLACE_OPTIONS, placeHere, readPlace } from "./place.js";
 import { describeLock, describeState, describeTurn, describeWrites, entryText, printDecision } from "./print.js";
 
 export async function taskCommand(command: string, args: string[]): Promise<number> {
@@ -52,6 +52,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
   );
   const [first, second] = positionals;
   if (inTurn()) {
+    if (command === "new" && values.runner !== undefined) throw new UsageError("a child task works on the machine of its parent; --runner is for a person");
     if (command === "new") return childTask(first, { agent: values.agent, model: values.model, title: values.title, urgent: values.urgent, ...readPlace(values) });
     throw new UsageError(`${AGENT_ONLY}; "task ${command}" is for a person`);
   }
@@ -62,8 +63,7 @@ export async function taskCommand(command: string, args: string[]): Promise<numb
         goal: needText(first, "a goal"),
         agent: values.agent,
         model: values.model,
-        writes: writesHere(),
-        ...readPlace(values),
+        ...(await placeHere(api, values, true)),
         title: values.title,
         project: values.project,
         parentId: values.parent ? needId(values.parent) : undefined,

@@ -22,7 +22,7 @@ export const cookieOf = (allowed: AllowedHosts, req: IncomingMessage, what?: str
 
 export interface Caller {
   identity: Identity;
-  /** The login of the cookie, or null for the operator token and whatever a plugin verified. */
+  /** The login of a browser or a command line, or null for the operator token and whatever a plugin verified. */
   login: string | null;
 }
 
@@ -62,9 +62,12 @@ export class Authentication {
       const name = this.people.nameOf(this.operator.person);
       return { identity: { kind: "person", id: this.operator.person, ...(name ? { name } : {}), operator: true }, login: null };
     }
-    const cookie = cookieOf(this.allowed, req);
-    const login = cookie && this.kind && this.kind !== "request" ? this.people.find(cookie) : null;
-    if (login) return { identity: login.identity, login: login.id };
+    if (this.kind && this.kind !== "request") {
+      for (const secret of [token, cookieOf(this.allowed, req)]) {
+        const login = secret && this.people.find(secret);
+        if (login) return { identity: login.identity, login: login.id };
+      }
+    }
     for (const hook of this.hooks) {
       try {
         const identity = await within(hook({ headers: req.headers, remoteAddress: req.socket.remoteAddress ?? null }), 10_000, "an authentication hook");

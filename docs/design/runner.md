@@ -777,11 +777,20 @@ today: an agent that works for TJorch does not rebuild it. An agent somebody has
 directory it is typed in, as it does with the agents beside it; the task writes in the directory of its space. With `--writes` the
 directory over there is named, with its whole path.
 
-**The CLI at the runner.** Today the CLI acts with the operator token beside the database. In layout 2 there is none on the
+**The CLI at the runner.** Beside the server the CLI acts with the operator token. In layout 2 there is none on the
 laptop, on purpose. `tjorch login <url>` gets a token of its own for the person, confirmed in the browser and listed there
-to be ended. Pairing does not do that by itself, because an agent of the same OS user can use that token as well. `tjorch
-task new` in a repository sends which runner this directory belongs to, and is refused if the space works on another
-machine, instead of writing at the same path there.
+to be ended. Pairing does not do that by itself, because an agent of the same OS user can use that token as well.
+
+- The command makes the token and sends its hash, and the server answers with a code of eight letters and digits, good for ten
+  minutes and for one login. So neither the code nor the answer is worth anything to somebody else, and the code is typed, not clicked: a
+  link that lets in whoever sent it would be easy to send. The codes are in memory; after a restart one asks again.
+- The login ends with the one of the browser at the latest. Otherwise somebody who had a browser for a minute could keep their way in
+  beyond it. For the same reason a command line lets in no other.
+- `tjorch login` is refused in the data directory of a server, where the operator token is, and inside a turn.
+
+`tjorch task new` in a repository sends which runner this directory belongs to, and is refused if the space works on another
+machine, instead of writing at the same path there. `--runner` says that the directories are on another one. `tjorch space new` does
+not take the machine it is typed on: that would pass over the default the operator has set, without a word.
 
 **One page, `docs/setup.md`**, for people and for agents. It is written with the step that builds the commands, and a test
 runs its commands as they stand. It has this table, then for each layout the commands and what they print, then changing the

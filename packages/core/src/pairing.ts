@@ -1,13 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { actorOf, actorText } from "./actors.js";
 import type { Engine } from "./engine.js";
-import { hashedCode } from "./keys.js";
+import { hashedCode, newCode } from "./keys.js";
 import type { Row } from "./rows.js";
 import { isBehind, type Runners } from "./runners.js";
 import { CommandError, type Actor, type KnownRunner, type NewRunner, type RunnerInvitation, type Task } from "./types.js";
 
-/** Without letters and digits that look alike. */
-const LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const INVITED_MS = 10 * 60_000;
 
 /**
@@ -50,7 +48,7 @@ export class Pairing {
   invite({ name, replaces }: { name?: string; replaces?: string }, by: Actor): { code: string; until: string } {
     const { engine } = this;
     engine.requirePerson(by, "invite a runner");
-    const code = [...randomBytes(20)].map((byte) => LETTERS[byte % LETTERS.length]).join("");
+    const code = newCode(20);
     const until = new Date(engine.now().getTime() + INVITED_MS).toISOString();
     engine.tx(() => {
       const old = replaces === undefined ? null : this.named(replaces);

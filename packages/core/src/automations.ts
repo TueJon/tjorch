@@ -142,6 +142,7 @@ export class Automations {
     }
     if (!input.goal?.trim()) fail("goal must not be empty");
     const space = this.engine.spaceFor(input.space, by);
+    this.engine.checkMachine(space, input.runner);
     this.engine.spaces.reach(space, input.docks);
     if (input.probe != null && (!Array.isArray(input.probe) || input.probe.length === 0 || input.probe.some((part) => typeof part !== "string" || !part))) {
       fail('probe must be a program and its arguments, e.g. ["./check.sh", "--quick"]');

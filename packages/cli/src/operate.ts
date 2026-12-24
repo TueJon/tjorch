@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { TjorchError } from "@tjorch/client";
 import { copyDbFile } from "@tjorch/core";
 import { dataDir } from "./config.js";
-import { client, needCount, out, readOptions, UsageError } from "./context.js";
+import { client, needCount, out, readOptions, server, UsageError } from "./context.js";
 
 export const OPERATE = ["stop", "backup"];
 
@@ -15,6 +15,8 @@ export async function operateCommand(command: string, args: string[]): Promise<n
 }
 
 async function stop(minutes: number): Promise<number> {
+  const { url, login } = server();
+  if (login) throw new UsageError(`the server at ${url} is stopped on the machine it runs on; \`tjorch runner stop\` ends what runs on this one`);
   const api = client();
   const { startedAt } = await api.status();
   const { activeTurns } = await api.stop(minutes);

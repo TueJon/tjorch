@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import WS from "ws";
-import { API_PREFIX, TjorchClient } from "@tjorch/client";
+import { API_PREFIX, TjorchClient, type LoginsResponse, type OwnLogin } from "@tjorch/client";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
 
@@ -409,6 +409,117 @@ describe("a login", () => {
   });
 });
 
+describe("the login of a command line", () => {
+  /** A command line that asks to be let in. */
+  async function ask(url: string, name = "laptop") {
+    const token = randomUUID() + randomUUID();
+    const api = new TjorchClient({ url, token });
+    return { token, api, ...(await api.askForLogin(name, createHash("sha256").update(token).digest("hex"))) };
+  }
+  async function letIn(url: string, browser: Browser, name?: string) {
+    const line = await ask(url, name);
+    expect(await browser.post("/login/device/confirm", { code: line.code })).toMatchObject({ status: 200, device: name ?? "laptop" });
+    return line;
+  }
+  const list = async (browser: Browser) => ((await (await browser.fetch("/logins")).json()) as LoginsResponse).logins;
+
+  it("is made by its code in a browser, for the person there, and the code works once", async () => {
+    const { url, operator } = await start();
+    const kim = await joined(url, operator, "kim");
+    const line = await ask(url);
+    expect(line).toMatchObject({ code: expect.stringMatching(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/), page: `${url}/#/logins`, minutes: 10 });
+    expect((await line.api.login()).you).toBeNull();
+    await expect(line.api.status()).rejects.toMatchObject({ code: "unauthorized" });
+    expect((await new Browser(url).post("/login/device/confirm", { code: line.code })).status).toBe(401);
+
+    const wrong = { status: 404, error: "no command line has this code: there is a mistake in it, it has been used, or it is older than ten minutes" };
+    expect(await kim.post("/login/device/confirm", { code: "AAAA-BBBB" })).toMatchObject(wrong);
+    // As somebody types it from another screen.
+    const { device, logins } = await kim.post("/login/device/confirm", { code: ` ${line.code.toLowerCase().replace("-", " ")}` });
+    expect(device).toBe("laptop");
+    expect(logins.map((l: OwnLogin) => [l.device, l.current])).toEqual(expect.arrayContaining([[null, true], ["laptop", false]]));
+    expect(await kim.post("/login/device/confirm", { code: line.code })).toMatchObject(wrong);
+
+    expect((await line.api.login()).you).toEqual({ kind: "person", id: "kim" });
+    await line.api.rename("Kim");
+    expect(await kim.you()).toEqual({ kind: "person", id: "kim", name: "Kim" });
+    await expect(line.api.invite("lee")).rejects.toMatchObject({ code: "forbidden" });
+    const { engine } = server!;
+    expect(engine.all("select payload from events where kind = 'person.device_admitted'").map(({ payload }) => JSON.parse(payload as string))).toEqual([{ person: "kim", device: "laptop" }]);
+    expect(JSON.stringify(engine.all("select * from logins"))).not.toContain(line.token);
+  });
+
+  it("is asked for with a token of its own, whose code is good for ten minutes", async () => {
+    const { url, operator } = await start();
+    const api = new TjorchClient({ url });
+    await expect(api.askForLogin("laptop", "secret")).rejects.toMatchObject({ code: "invalid_input", message: expect.stringContaining("token must be the SHA-256") });
+    await expect(api.askForLogin(" ", "0".repeat(64))).rejects.toMatchObject({ code: "invalid_input" });
+    // Whoever asks once more has not seen the first answer.
+    const [first, second] = [await api.askForLogin("laptop", "0".repeat(64)), await api.askForLogin("laptop", "0".repeat(64))];
+    await expect(operator.confirmLogin(first.code)).rejects.toMatchObject({ code: "not_found" });
+    const { now } = Date;
+    try {
+      Date.now = () => now() + 11 * 60_000;
+      await expect(operator.confirmLogin(second.code)).rejects.toMatchObject({ code: "not_found" });
+    } finally {
+      Date.now = now;
+    }
+    expect((await operator.confirmLogin(second.code)).device).toBe("laptop");
+    const again = await api.askForLogin("laptop", "0".repeat(64));
+    await expect(operator.confirmLogin(again.code)).rejects.toMatchObject({ code: "conflict", message: "this command line is logged in already" });
+  });
+
+  it("lets in nobody else, and does not outlast the login it was made with", async () => {
+    const { url, operator } = await start();
+    const kim = await joined(url, operator, "kim");
+    const { engine } = server!;
+    engine.run("update logins set ends_at = ?", "2999-01-01T00:00:00.000Z");
+    const line = await letIn(url, kim);
+    expect((await line.api.logins()).logins.find(({ current }) => current)).toMatchObject({ device: "laptop", endsAt: "2999-01-01T00:00:00.000Z" });
+    await expect(line.api.confirmLogin((await ask(url)).code)).rejects.toMatchObject({ code: "forbidden", message: expect.stringContaining("a command line cannot let in another one") });
+    // The operator token has no end to pass on.
+    const theirs = await ask(url, "workshop");
+    await operator.confirmLogin(theirs.code);
+    expect((await theirs.api.login()).you).toMatchObject({ kind: "person", id: "jo" });
+    const [own] = (await theirs.api.logins()).logins;
+    expect(Date.parse(own!.endsAt!) - Date.now()).toBeGreaterThan(89 * 86_400_000);
+    expect((await operator.logins()).logins).toMatchObject([{ device: "workshop", current: false }]);
+  });
+
+  it("is ended from every other one, by itself, and with the person", async () => {
+    const { url, operator } = await start();
+    const kim = await joined(url, operator, "kim");
+    const lee = await joined(url, operator, "lee");
+    const [laptop, workshop] = [await letIn(url, kim), await letIn(url, kim, "workshop")];
+    const id = (await list(kim)).find(({ device }) => device === "laptop")!.id;
+    expect(await lee.post("/logins/end", { login: id })).toMatchObject({ status: 404, error: "you have no such login any more" });
+    const { logins } = await kim.post("/logins/end", { login: id });
+    expect(new Set(logins.map(({ device }: OwnLogin) => device))).toEqual(new Set([null, "workshop"]));
+    expect((await laptop.api.login()).you).toBeNull();
+    expect(await workshop.api.logOut()).toEqual({ redirect: null });
+    expect((await workshop.api.login()).you).toBeNull();
+    expect(await kim.you()).toMatchObject({ id: "kim" });
+
+    const last = await letIn(url, kim);
+    await last.api.endLogin((await list(kim)).find(({ device }) => device === null)!.id);
+    expect(await kim.you()).toBeNull();
+    await operator.removePerson("kim");
+    expect((await last.api.login()).you).toBeNull();
+  });
+
+  it("changes the password as a browser does, and stays; a new password from elsewhere ends it", async () => {
+    const { url, operator } = await start();
+    const kim = await joined(url, operator, "kim");
+    const [laptop, workshop] = [await letIn(url, kim), await letIn(url, kim, "workshop")];
+    expect(await laptop.api.changePassword(PASSWORD, "another password")).toEqual({ you: { kind: "person", id: "kim" } });
+    expect([(await laptop.api.login()).you, (await workshop.api.login()).you, await kim.you()]).toEqual([{ kind: "person", id: "kim" }, null, null]);
+    await kim.post("/login", { person: "kim", password: "another password" });
+    expect((await kim.post("/login/password", { old: "another password", new: PASSWORD })).status).toBe(200);
+    expect((await laptop.api.login()).you).toBeNull();
+    expect(await kim.you()).toMatchObject({ id: "kim" });
+  });
+});
+
 describe("the server", () => {
   it("does not start with an operator token that is none", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "tjorch-login-"));
@@ -457,6 +568,7 @@ describe("the way to log in", () => {
     expect(await again.you()).toBeNull();
     expect((await again.post("/login", { person: "kim", password: PASSWORD })).status).toBe(409);
     await expect(second.operator.invite("max")).rejects.toMatchObject({ code: "invalid_state" });
+    await expect(second.operator.askForLogin("laptop", "0".repeat(64))).rejects.toMatchObject({ code: "invalid_state", message: expect.stringContaining("has to see every request") });
   });
 
   it("is never replaced by another when the plugin is missing; the operator still gets in", async () => {

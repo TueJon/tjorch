@@ -33,6 +33,8 @@ const newTask = object({
   docks: maybe(list(name)),
   /** Default: the checkout the entry dock lies in. */
   writes: maybe(list(writeInput)),
+  /** The machine the directories in `writes` are on, by id or name. It is refused if the space works on another one. Default: that of the space. */
+  runner: maybe(name),
   title: maybe(text),
   parentId: maybe(whole),
   urgent: maybe(flag),
@@ -188,6 +190,8 @@ const newAutomation = object({
   space: maybe(name),
   docks: maybe(list(name)),
   writes: maybe(list(writeInput)),
+  /** As for a task. It is checked, not kept. */
+  runner: maybe(name),
   timezone: maybe(nullable(name)),
   title: maybe(text),
   /** A program and its arguments. It runs as the user of the agent, else of the server, so only an operator can say which. */
@@ -242,6 +246,9 @@ export const BODIES = {
   "POST /login": object({ person: text, password: text }),
   "POST /login/invitation": object({ token: name, password: maybe(text), name: maybe(name) }),
   "POST /login/password": object({ old: maybe(text), new: text }),
+  "POST /login/device": object({ name, token: name }),
+  "POST /login/device/confirm": object({ code: name }),
+  "POST /logins/end": object({ login: name }),
   "POST /logout": object({ everywhere: maybe(flag) }),
   "POST /people/invite": object({ id: name, name: maybe(name), operator: maybe(flag) }),
   "POST /people/name": object({ name: text }),

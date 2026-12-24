@@ -1,7 +1,8 @@
 # People and logging in
 
-The operator token in `~/.tjorch/operator-token` always works, for whoever has it, and is what the CLI uses.
-Everybody else logs in, in exactly one way: the one that `login` names in `config.toml`.
+The operator token in `~/.tjorch/operator-token` always works, for whoever has it, and is what the CLI uses beside the server.
+Everybody else logs in, in exactly one way: the one that `login` names in `config.toml`. A [command line on another
+machine](#a-command-line-on-another-machine) is let in by somebody who is logged in.
 
 There are **operators**, who see to people and plugins, and **members**. There are no other roles.
 
@@ -19,10 +20,10 @@ tjorch person name "Jo Berger"         # how you are called yourself; others cha
 tjorch person password                 # changes your own; in the web UI: Change password
 ```
 
-The command line acts with the operator token, so it changes the password of whom that belongs to. Everybody else
-does it in the web UI. Whoever forgot a password gets another link. A password has at least 12 characters and is none of those everybody
+Beside the server the command line acts with the operator token, so there it changes the password of whom that belongs to.
+Everybody else does it in the web UI, or in a command line of their own. Whoever forgot a password gets another link. A password has at least 12 characters and is none of those everybody
 tries first. Passwords are stored with scrypt, logins and invitations only as hashes. A login ends after 30 days
-without use, and after 90 days in any case. A new password ends all others. Signing out, here or everywhere, and
+without use, and after 90 days in any case. A new password ends all others, those of command lines too. Signing out, here or everywhere, and
 being removed also close open streams and terminals.
 
 After five wrong passwords the next try has to wait, up to a minute. Strangers cannot lock anybody out with that:
@@ -80,6 +81,30 @@ keeps a list of those that are not, and then it is a lookup again. A token would
 read it, or in the same cookie. Such tokens are right between services: the login service below signs one, TJorch
 checks it once and then gives out its own cookie.
 
+## A command line on another machine
+
+With the agents on a laptop and the server elsewhere, there is no operator token on the laptop, on purpose. Whoever wants to give
+commands there logs that command line in, as themselves:
+
+```sh
+tjorch login https://tjorch.example.com    # prints a page and a code, and waits
+tjorch logout
+```
+
+They open the page in a browser where they are logged in, type the code, and see which machine asks before they let it in. From then
+on `tjorch` can do there what they can do in the web UI.
+
+- **Type only a code that your own screen shows.** Whoever sends you one wants to be let in as you. A code is good for ten
+  minutes and works once.
+- **It is a login like that of a browser**: it stands under "Logins" in the web UI, by the name of its machine, and can be ended there; a new
+  password ends it, and so does removing the person. It lasts no longer than the login it was let in with, 90 days at most. A
+  command line cannot let in another one.
+- **Whatever runs as your user on that machine can use it**, an agent as well. That is why letting a machine work for the server
+  (`tjorch runner pair`) does not log its command line in. Agents with [a user of their own](separate-user.md) cannot read it.
+- The token is made on that machine and lies there in `~/.tjorch/login.json`. The server keeps only its hash.
+- Where a plugin verifies every request (`kind` `request`), whatever stands in front of the server asks a command line as well, so there is no
+  such login.
+
 ## With a plugin
 
 `login = "<id of the plugin>"`. If that plugin does not run, nobody but the operator gets in; TJorch never
@@ -119,6 +144,9 @@ else, so use what the provider promises that for, such as `sub`, and not a mail 
 | `POST /login/password` | `{old, new}`: changes your own; ends all your other logins |
 | `POST /people/name` | `{name}`: how you are called yourself; not with a login service, which says it |
 | `GET /login/start?return=/…` | sends the browser to the login service |
+| `POST /login/device` | `{name, token}`: a command line asks to be let in, with the SHA-256 of a token it has made; answers with the `code` and the `page` for it; open to everybody |
+| `POST /login/device/confirm` | `{code}`: lets it in as you; not from a command line that was let in this way |
+| `GET /logins`, `POST /logins/end` | where you are logged in, and `{login}` ends one of these |
 | `POST /logout` | `{everywhere?}`; the answer may name an address to go on to |
 | `GET /push`, `POST /push/…` | the devices you are [told on](push.md), which end with their login |
 | `GET /people`, `POST /people/invite`, `POST /people/remove` | the last two only for operators; `remove` answers with the tasks and automations it `stopped` |

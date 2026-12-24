@@ -119,7 +119,7 @@ async function tasksView() {
     ["Waiting", tasks.filter((t) => t.state === "waiting" && !(t.wait && t.wait.kind in NEEDS))],
     ["Finished lately", finished],
   ].filter(([, list]) => list.length);
-  const me = h("div", { class: "actions" }, h("span", { class: "meta" }, `You are ${you.id}`), you.operator && h("a", { class: "button", href: "#/storage" }, "Storage"), kind === "password" && h("a", { class: "button", href: "#/password" }, "Change password"), h("button", { onclick: () => signOut(false) }, "Sign out"), h("button", { onclick: () => signOut(true) }, "Sign out everywhere"));
+  const me = h("div", { class: "actions" }, h("span", { class: "meta" }, `You are ${you.id}`), you.operator && h("a", { class: "button", href: "#/storage" }, "Storage"), kind === "password" && h("a", { class: "button", href: "#/password" }, "Change password"), kind !== "request" && h("a", { class: "button", href: "#/logins" }, "Logins"), h("button", { onclick: () => signOut(false) }, "Sign out"), h("button", { onclick: () => signOut(true) }, "Sign out everywhere"));
   if (!groups.length && !pause && !blocked) {
     return h("div", null, warnings.map(warningBar), accounts.map((a) => accountBar(a, runners)), h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
   }
@@ -516,8 +516,37 @@ async function passwordView() {
   const { fields, read } = newPassword(you.id);
   return secretForm("Change your password", [old, fields], "Change password", async () => {
     await api("POST", "/login/password", { old: old.value, new: read() });
-    return h("div", { class: "panel box" }, h("p", null, "Your password is changed. Every other browser is signed out."), h("a", { href: "#/" }, "Back to the tasks"));
+    return h("div", { class: "panel box" }, h("p", null, "Your password is changed. Every other browser and command line is signed out."), h("a", { href: "#/" }, "Back to the tasks"));
   });
+}
+
+/** Where you are logged in. A command line is let in here, by the code it shows. */
+async function loginsView() {
+  const list = h("div", { class: "panel" });
+  const row = ({ id, device, seenAt, endsAt, current }) => h("tr", null,
+    h("td", null, device === null ? "Browser" : `Command line on ${device}`, current && " (this one)", h("div", { class: "sub" }, `used ${ago(seenAt)}${endsAt ? `, ends on ${new Date(endsAt).toLocaleDateString()} at the latest` : ""}`)),
+    h("td", { class: "number" }, h("button", { "aria-label": `End ${device ?? "browser"}`, onclick: async () => {
+      show(await api("POST", "/logins/end", { login: id }));
+      if (current) await render();
+    } }, "End")));
+  const show = ({ logins }) => list.replaceChildren(logins.length ? h("table", { class: "stored" }, logins.map(row)) : h("div", { class: "empty" }, "Nowhere. You are here with the operator token."));
+  show(await api("GET", "/logins"));
+  const code = h("input", { placeholder: "ABCD-EFGH", "aria-label": "Code", autocomplete: "off", autocapitalize: "characters", required: true });
+  const done = h("p", { role: "status" });
+  return h("div", null,
+    h("form", { class: "panel box", onsubmit: async () => {
+      done.textContent = "";
+      const confirmed = await api("POST", "/login/device/confirm", { code: code.value });
+      code.value = "";
+      done.textContent = `The command line on ${confirmed.device} is logged in as you.`;
+      show(confirmed);
+    } },
+      h("h1", null, "Let a command line in"),
+      h("p", null, h("code", null, "tjorch login"), " shows a code. Type only one that you see on your own machine right now: whoever shows it can do here what you can."),
+      code, h("div", { class: "actions" }, h("button", { class: "primary" }, "Let it in")), done),
+    h("h2", null, "Where you are logged in"),
+    list,
+  );
 }
 
 /** 340 kB, 25 MB, 1.2 GB: with one decimal below ten. */
@@ -648,6 +677,7 @@ async function render({ refresh = false } = {}) {
     else if (route === "/new") view = refresh ? null : await newTaskView();
     else if (route.startsWith("/instructions")) view = refresh ? null : await instructionsView(route.split("/")[2]);
     else if (route === "/password") view = refresh ? null : await passwordView();
+    else if (route === "/logins") view = refresh ? null : await loginsView();
     else if (route === "/automations") view = await automationsView();
     else if (route === "/storage") view = refresh ? null : await storageView();
     else view = await tasksView();

@@ -18,8 +18,8 @@ runs as `tjorch-agent`: its turns, the terminal when you take it over, its git w
 for what it has left running. All of it goes through `sudo`. The agent has the token of its own turn and
 nothing else. `tjorch setup --agents-user tjorch-agent` writes the first `config.toml` like that.
 
-Before the first start TJorch looks, as that user, whether the operator token, the database, the
-configuration and the output of the turns are out of reach. If one of them can be read, or the user turns
+Before the first start TJorch looks, as that user, whether the operator token, the login of a command line
+(`tjorch login`), the database, the configuration and the output of the turns are out of reach. If one of them can be read, or the user turns
 out to be the server's own, nothing is started and the task says why.
 
 ## Setup

@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from "node:crypto";
 
 /** The two halves of the key of a runner. The private one stays on its machine, the server only ever has the other. */
 export interface Key {
@@ -14,8 +14,14 @@ export interface Greeted {
   runner: string;
 }
 
-/** What is kept of the code of an invitation. It is long and random, so a plain hash is enough to make a stolen database useless. However it is typed, it is the same one. */
-export const hashedCode = (code: string) => createHash("sha256").update(code.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
+/** Without letters and digits that look alike. */
+const LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+/** A code somebody carries from one machine to another. */
+export const newCode = (length: number) => [...randomBytes(length)].map((byte) => LETTERS[byte % LETTERS.length]).join("");
+/** However it is typed, it is the same one. */
+export const readCode = (typed: string) => typed.toUpperCase().replace(/[^A-Z0-9]/g, "");
+/** What is kept of the code of an invitation. It is long and random, so a plain hash is enough to make a stolen database useless. */
+export const hashedCode = (code: string) => createHash("sha256").update(readCode(code)).digest("hex");
 
 const KIND = { kty: "OKP", crv: "Ed25519" };
 
