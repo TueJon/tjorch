@@ -1,16 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { Accounts, AgentCalls, Automations, BUILD, Checks, Dispatcher, Engine, Inquiries, Pairing, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, VERSION, within, type Docks } from "@tjorch/core";
-import { Checkouts, Here, listen, Runner, RunnerRecords, type AgentConfig, type Listener, type Login } from "@tjorch/runner";
+import type { DatabaseSync } from "node:sqlite";
+import { Accounts, AgentCalls, Automations, BUILD, Checks, Dispatcher, Engine, Inquiries, Pairing, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, VERSION, within } from "@tjorch/core";
+import { lockDirectory, openMachine, protect, type Machine, type MachineOptions, type MachineSettings } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
 import { Backups, damagedDatabase } from "./backups.js";
-import { firstDock } from "./first-dock.js";
 import { Gate } from "./gate.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
@@ -24,17 +23,15 @@ import { serveSockets } from "./sockets.js";
 import { TerminalClients } from "./terminal.js";
 import { createUi } from "./ui.js";
 
-export interface ServeOptions {
+/** Those of a machine with agents are for the runner within the server. */
+export interface ServeOptions extends MachineSettings, Pick<MachineOptions, "binDir" | "docks"> {
   dataDir: string;
+  /** Whether agents run here, on the machine of the server. Default true; otherwise only where a runner has been paired with it. */
+  runner?: boolean;
   /** Who the holder of the operator token is, and whom tasks work for when nobody else is named. Default: the OS user. */
   person?: string;
-  agents: Record<string, AgentConfig>;
   port?: number;
   host?: string;
-  /** Turns running at the same time. Default 2. */
-  maxParallel?: number;
-  /** Limits, reserve and environment per agent account. */
-  accounts?: Record<string, Login>;
   /** Turns, and tokens, a task started by a person or an automation may use together with the tasks created from it. */
   turnBudget?: number | null;
   tokenBudget?: number | null;
@@ -43,8 +40,6 @@ export interface ServeOptions {
   resumeBelowTokens?: number;
   /** How long an answer or a message is held, so that it can be taken back. Default 8. */
   holdSeconds?: number;
-  /** The dock new spaces begin with. Default: the only one on this machine; if there is none, one is made. */
-  dock?: string;
   /** Limits of the texts people read about a task, where they differ from the defaults. */
   texts?: Partial<TextLimits>;
   /** The events of a task go this long after its end, those of no task when they are as old. Null, the default: never. */
@@ -54,16 +49,10 @@ export interface ServeOptions {
   /** Deadline of a wait that names none: 24 hours, and a week where a person has to act. */
   waitHours?: number;
   personWaitHours?: number;
-  /** Directories in the place of docks. For tests; a server always uses agentdock. */
-  docks?: Docks & { first: string };
   /** What takes the messages for the phones of people. For tests; a server always sends to the push services on the internet. */
   sendPush?: PushOptions["post"];
   /** Directory with the built files of another web UI than the one that comes along; relative to the data directory. */
   ui?: string;
-  /** Directory with the `tjorch` executable, put on every agent's PATH. */
-  binDir?: string;
-  /** Names of further environment variables of the server that agents and terminals get; `NAME_*` for all with that beginning. */
-  passEnv?: string[];
   /** Addresses under which a proxy, tunnel or VPN makes the server reachable, e.g. `https://tjorch.example.com`. */
   publicUrls?: string[];
   /** Below this much free space on the disk of the data directory no turn starts. Default 0: nobody looks. */
@@ -87,7 +76,6 @@ export interface ServeOptions {
   /** Per-plugin configuration, keyed by plugin name. */
   plugin?: Record<string, Record<string, unknown>>;
   log?: (message: string) => void;
-  defaultAgent?: string;
   pluginRetryMs?: number;
   pluginAnswerMs?: number;
 }
@@ -120,112 +108,93 @@ export function operatorToken(dataDir: string): string {
   return token;
 }
 
-/**
- * Keeps what the server stores to its own user, and returns the files that would give everything away.
- * Agents of another user pass through the directory to their worktrees, and see nothing on the way.
- */
-function protect(dataDir: string, otherUsers: boolean): string[] {
-  const directories = ["turns", "attachments", PLUGIN_DATA].map((name) => join(dataDir, name));
-  for (const directory of directories) mkdirSync(directory, { recursive: true });
-  chmodSync(dataDir, otherUsers ? 0o711 : 0o700);
-  for (const directory of directories) chmodSync(directory, 0o700);
-  const files = ["operator-token", PUSH_KEY, "config.toml", "tjorch.db", "server.lock"].map((name) => join(dataDir, name));
-  // SQLite creates what is missing by the umask, and gives the files beside a database its mode. So both databases are there, and closed to others, before they are opened.
-  for (const database of files.slice(-2)) closeSync(openSync(database, "a", 0o600));
-  for (const file of files) if (existsSync(file)) chmodSync(file, 0o600);
-  return [...files, ...directories, join(dataDir, "backups")];
-}
-
-/**
- * One server per data directory: a second one would end the first one's running agents as leftovers.
- * SQLite holds a lock of the operating system on the file, which is gone the moment the process is.
- */
-function lockDataDir(dataDir: string): () => void {
-  const lock = new DatabaseSync(join(dataDir, "server.lock"));
-  try {
-    lock.exec("pragma locking_mode = exclusive; begin exclusive");
-  } catch {
-    lock.close();
-    throw new Error(`tjorch is already running on ${dataDir}`);
-  }
-  return () => lock.close();
-}
+const KEPT = {
+  directories: ["turns", "attachments", PLUGIN_DATA],
+  files: ["operator-token", PUSH_KEY, "config.toml"],
+  databases: ["tjorch.db", "server.lock"],
+};
 
 /**
  * Starts tjorch: database, API and dispatcher in one process. The port is bound first, so clients
  * get answers while leftovers of a previous process are cleaned up; no turn starts before that is done.
  */
 export async function serve(options: ServeOptions): Promise<Running> {
+  const { runner: builtIn = true, dataDir } = options;
   // Before anything is created: without agentdock no task could ever start.
-  const ownDocks = options.docks ? null : agentdock();
-  await ownDocks?.check();
-  const docks: Docks = options.docks ?? ownDocks!;
+  if (builtIn && !options.docks) await agentdock().check();
   const host = options.host ?? "127.0.0.1";
-  const ui = createUi(options.ui && resolve(options.dataDir, options.ui));
+  const ui = createUi(options.ui && resolve(dataDir, options.ui));
   const log = options.log ?? ((message: string) => process.stderr.write(message + "\n"));
-  const secrets = protect(options.dataDir, Object.values(options.agents).some((agent) => agent.user));
-  const unlock = lockDataDir(options.dataDir);
-  const backups = new Backups({ dataDir: options.dataDir, keep: options.keepBackups ?? 0, minFreeGb: options.minFreeGb ?? 0, maxBytes: options.maxStorageGb ? (options.maxStorageGb * 1e9) / 4 : Infinity, log });
+  const secrets = [...protect(dataDir, builtIn && Object.values(options.agents).some((agent) => agent.user), KEPT), join(dataDir, "backups")];
+  const unlock = lockDirectory(dataDir, "server.lock");
+  const backups = new Backups({ dataDir, keep: options.keepBackups ?? 0, minFreeGb: options.minFreeGb ?? 0, maxBytes: options.maxStorageGb ? (options.maxStorageGb * 1e9) / 4 : Infinity, log });
   let db: DatabaseSync;
   try {
-    db = openDb(join(options.dataDir, "tjorch.db"), backups.beforeMigration);
+    db = openDb(join(dataDir, "tjorch.db"), backups.beforeMigration);
   } catch (err) {
     unlock();
-    throw damagedDatabase(options.dataDir, err);
+    throw damagedDatabase(dataDir, err);
   }
-  const turns = join(options.dataDir, "turns");
-  const attachments = join(options.dataDir, "attachments");
-  const worktrees = join(options.dataDir, "worktrees");
+  const turns = join(dataDir, "turns");
+  const attachments = join(dataDir, "attachments");
+  const worktrees = join(dataDir, "worktrees");
   const engine = new Engine(db, { log, attachmentsDir: attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
-  let dock: string;
   try {
     const mended = engine.mend();
     if (mended) log(`${mended} stored values could not be read and are empty now; the events \`record.mended\` have them`);
     await countOn(engine, { turns, attachments, tasks: worktrees });
     engine.attachments.begin();
-    dock = options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: engine.spaces.firstDock(), create: () => ownDocks!.ensure(join(options.dataDir, "dock")) }));
   } catch (err) {
     db.close();
     unlock();
-    throw damagedDatabase(options.dataDir, err);
+    throw damagedDatabase(dataDir, err);
   }
-  const token = operatorToken(options.dataDir);
+  const token = operatorToken(dataDir);
   const login = options.login ?? "password";
   const allowed = new AllowedHosts(options.publicUrls);
   const authentication = new Authentication(new People(engine, login, log), login, { token, person: engine.operator }, allowed, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
   const accounts = new Accounts(engine);
-  const { agents } = options;
-  const records = new RunnerRecords(db);
-  const checkouts = new Checkouts(records, worktrees, log);
   let url!: string;
-  let desk!: Listener;
-  const here = new Here({ agents, defaultAgent: options.defaultAgent, docks, dock, checkouts, logins: options.accounts ?? {}, dataDir: options.dataDir, url: () => url, desk: () => desk.url, binDir: options.binDir, secrets, passEnv: options.passEnv, killGraceMs: options.run?.killGraceMs, log });
   const calls = new AgentCalls(engine, { full: () => storage.full, log });
   const runners = new Runners(engine, accounts, calls, log);
   checks.register("git:commit", commitCheck(runners));
-  const runner = new Runner({
-    id: engine.ownRunner()!,
-    records,
-    dial: async () => {
-      const [there, end] = pair();
-      runners.accept(end, null);
-      return there;
-    },
-    launcher: here,
-    places: options.maxParallel ?? 2,
-    log,
-  });
+  const pairing = new Pairing(engine, runners, builtIn);
+  const own = builtIn ? pairing.buildIn() : null;
+  let machine: Machine | undefined;
+  if (own !== null) {
+    try {
+      machine = await openMachine({
+        ...options,
+        id: own,
+        db,
+        dial: async () => {
+          const [there, end] = pair();
+          runners.accept(end, null);
+          return there;
+        },
+        before: engine.spaces.firstDock(),
+        url: () => url,
+        secrets,
+        killGraceMs: options.run?.killGraceMs,
+        log,
+      });
+    } catch (err) {
+      db.close();
+      unlock();
+      throw damagedDatabase(dataDir, err);
+    }
+  }
   const automations = new Automations(engine, runners);
   const pluginHttp = new PluginHttp({ engine, authentication, allowed, log, answerTimeoutMs: options.pluginAnswerMs });
-  const plugins = new Plugins({ engine, checks, automations, accounts, authentication, http: pluginHttp, publicUrl: allowed.public, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
-  const push = new Push({ engine, keyFile: join(options.dataDir, PUSH_KEY), address: allowed.secure, log, post: options.sendPush });
+  const plugins = new Plugins({ engine, checks, automations, accounts, authentication, http: pluginHttp, publicUrl: allowed.public, specifiers: options.plugins ?? [], dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
+  const push = new Push({ engine, keyFile: join(dataDir, PUSH_KEY), address: allowed.secure, log, post: options.sendPush });
   let dispatcher!: Dispatcher;
   const clients = new TerminalClients({ engine, runners, terminals: new Terminals(engine, runners) });
 
-  const gate = new Gate({ engine, dataDir: options.dataDir, minFreeGb: options.minFreeGb ?? 0, running: () => dispatcher.activeTurns, log });
-  const storage = new Storage({ engine, dataDir: options.dataDir, maxGb: options.maxStorageGb ?? 0, copies: () => backups.bytes(), log });
-  const memory = new Memory(engine, options.dataDir, log);
+  const gate = new Gate({ engine, dataDir, minFreeGb: options.minFreeGb ?? 0, running: () => dispatcher.activeTurns, log });
+  const storage = new Storage({ engine, dataDir, maxGb: options.maxStorageGb ?? 0, copies: () => backups.bytes(), log });
+  const memory = new Memory(engine, dataDir, log);
   const inquiries = new Inquiries({ engine, runners, accounts, running: (runner, account) => dispatcher.running(runner, account), log });
 
   const api: Server = createApi({
@@ -234,7 +203,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     checks,
     accounts,
     runners,
-    pairing: new Pairing(engine, runners, true),
+    pairing,
     dispatcher: () => dispatcher,
     agentdock: AGENTDOCK_VERSION,
     plugins,
@@ -261,7 +230,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const port = typeof address === "object" && address ? address.port : options.port!;
   allowed.add(`${host}:${port}`, `localhost:${port}`);
   url = `http://${host}:${port}`;
-  writeFileSync(join(options.dataDir, "url"), url + "\n");
+  writeFileSync(join(dataDir, "url"), url + "\n");
 
   let prunedAt = 0;
   let forgetting = false;
@@ -306,17 +275,15 @@ export async function serve(options: ServeOptions): Promise<Running> {
     });
   };
   for (const event of mistakes) process.on(event, uncaught);
-  desk = await listen(runner.desk);
-  const heard = runners.heard(engine.ownRunner()!);
-  const started = runner.start();
+  const started = own === null ? undefined : Promise.all([machine!.start(), runners.heard(own)]);
   // Without a machine there is no space yet, and a plugin could not create a task. Later it need not wait until what an earlier start has left behind is ended.
-  if (!engine.machines.of(engine.ownRunner()!)) await heard;
+  if (own !== null && !engine.machines.of(own)) await started;
   await plugins.start();
   memory.begin();
   // So far there was time to wait for another program that writes. From now on everything would stand still meanwhile, and whatever is refused is tried again.
   db.exec("pragma busy_timeout = 250");
   if (!authentication.kind) log(`nobody but the operator can log in: config.toml names "${login}" as the login, and no plugin of that name provides one`);
-  await Promise.all([started, heard, dispatcher.start()]);
+  await Promise.all([started, dispatcher.start()]);
 
   return {
     url,
@@ -332,8 +299,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
       await Promise.all([backups.close(), push.close()]);
       automations.stop();
       clients.closeAll();
-      await Promise.all([dispatcher.stop(), runner.stop()]);
-      await desk.close();
+      await Promise.all([dispatcher.stop(), machine?.stop()]);
       // Checks and plugins get a moment to finish. A hanging one must not keep the server from stopping.
       await within(Promise.all([checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));
       await plugins.close();

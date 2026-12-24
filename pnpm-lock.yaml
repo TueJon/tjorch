@@ -61,6 +61,9 @@ importers:
 
   packages/runner:
     dependencies:
+      '@tjorch/agentdock':
+        specifier: workspace:*
+        version: link:../agentdock
       '@tjorch/client':
         specifier: workspace:*
         version: link:../client

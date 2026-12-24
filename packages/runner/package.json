@@ -25,6 +25,7 @@
   },
   "description": "tjorch runner: starts agents and probes, reads what they print, looks after worktrees.",
   "dependencies": {
+    "@tjorch/agentdock": "workspace:*",
     "@tjorch/client": "workspace:*",
     "@tjorch/core": "workspace:*",
     "@tjorch/plugin-api": "workspace:*",

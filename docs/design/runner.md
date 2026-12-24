@@ -352,8 +352,9 @@ What building step 6 decided:
   certain that no turn runs on the account at this moment. As long as it cannot look for what an earlier start has left behind,
   it does not know it either and refuses. One question at a time is open for each runner, so that a machine that
   does not answer holds up no other.
-- **The limits of accounts (turns side by side, the reserve) stay in the settings of the server during this step.** They go into
-  the record of the machine in step 7, when the settings are split.
+- **The limits of accounts (turns side by side, the reserve, the credits that are kept) and the agent of tasks that name none
+  are in the record of the machine** (since step 7), because its settings are where they are written. The server keeps to them
+  when it chooses an account, for each machine on its own: an account of the same name on two machines is two logins.
 - **The output of a turn is kept and asked for by the number of the turn, not by its run.** The runner reduces its record of a run
   after 30 days, output may be kept for longer, and what was printed before there were runs stays readable. The file begins
   anew with every turn: a server that was brought back from a copy gives a number a second time.

@@ -19,6 +19,23 @@ export class Pairing {
   /** `builtIn`: whether the server has a runner of its own. */
   constructor(private readonly engine: Engine, private readonly runners: Runners, private readonly builtIn: boolean) {}
 
+  /** Which runner the one within this server is. What it may have been before, a runner by itself or one that was revoked, it is no more. */
+  buildIn(): string {
+    const { engine } = this;
+    return engine.tx(() => {
+      const own = engine.ownRunner();
+      if (own !== null) {
+        engine.run("update runners set revoked_at = null where id = ? and revoked_at is not null", own);
+        return own;
+      }
+      const id = randomBytes(16).toString("hex");
+      const taken = this.list().some(({ name, revokedAt }) => name === "here" && revokedAt === null);
+      engine.run("insert into runners (id, name) values (?, ?)", id, taken ? `here ${id.slice(0, 4)}` : "here");
+      engine.run("insert into meta (key, value) values ('runner', ?)", id);
+      return id;
+    });
+  }
+
   /** The one within this server first, then in the order they came. Of a server that has none, its place is not listed as long as it is empty. */
   list(): KnownRunner[] {
     const own = this.engine.ownRunner();

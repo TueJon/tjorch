@@ -1,13 +1,15 @@
 export { doorOf } from "./address.js";
 export { acpAdapter, adapterOf, opensTerminal, claudeAdapter, codexAdapter, genericAdapter, opencodeAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
+export { lockDirectory, protect, type Kept } from "./directory.js";
 export { Here, type HereOptions } from "./here.js";
+export { checkMachine, openMachine, type Machine, type MachineOptions, type MachineSettings, type SetupProblem } from "./machine.js";
 export { Desk, type Work } from "./desk.js";
 export { listen, type Listener } from "./listener.js";
 export { asJson, fileHeaders, mediaTypeOf, readBody, send, STATUS } from "./http.js";
 export { runTurn, type Launch, type RunContext } from "./turn.js";
 export { Runner, type Launcher, type Outcome, type Progress, type RunnerOptions, type Running, type Start, type Tell } from "./runner.js";
 export { endMarked, supervise } from "./process.js";
-export { agentEnvironment, type EnvironmentOptions } from "./environment.js";
+export { agentEnvironment, onPath, type EnvironmentOptions } from "./environment.js";
 export { Outputs, Recorder, type Page } from "./output.js";
 export { RunnerRecords } from "./records.js";
 export { connectTo, LONGEST_FRAME, overSocket, type Pulse } from "./socket.js";

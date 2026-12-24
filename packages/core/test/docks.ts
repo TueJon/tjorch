@@ -29,11 +29,10 @@ const AGENTS = ["fake", "a", "b", "c", "x", "codex", "other", "sh", "weird"].map
 
 const machineOf = (engine: Engine, runner: string) => engine.machines.of(runner) ?? { places: 4, worktrees: "/worktrees", agents: AGENTS, agent: "fake", accounts: [], docks: [], dock: "" };
 
-/** Accounts with limits, on the first machine. */
-export function limited(engine: Engine, limits: Record<string, Partial<Omit<AccountLimits, "name">>>): Accounts {
-  const runner = engine.firstRunner();
+/** Accounts with limits on a machine. */
+export function limited(engine: Engine, limits: Record<string, Partial<Omit<AccountLimits, "name">>>, runner = engine.firstRunner()): Accounts {
   engine.machines.says(runner, { ...machineOf(engine, runner), accounts: Object.entries(limits).map(([name, given]) => ({ name, parallel: null, reserve: 0, credits: null, ...given })) });
-  return new Accounts(engine);
+  return new Accounts(engine, runner);
 }
 
 /** Says what is on a machine, as its runner does: these directories are docks there, next to the ones it has named already. */

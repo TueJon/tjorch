@@ -41,6 +41,16 @@ describe("a space", () => {
     expect(create({ space: "team", docks: ["shop"] }).docks).toEqual(["lab", "shop"]);
   });
 
+  it("gives its tasks the first agent of its own machine, where neither they nor the space name one", () => {
+    const { engine, create, team, known } = setup();
+    team();
+    engine.run("insert into runners (id, name) values ('far', 'far')");
+    engine.machines.says("far", { ...engine.machines.of(engine.firstRunner())!, agent: "codex", docks: known });
+    expect(create({ space: "team" }).agent).toBe("fake");
+    engine.run("update spaces set runner_id = 'far' where id = 'team'");
+    expect([create({ space: "team" }).agent, create().agent]).toEqual(["codex", "fake"]);
+  });
+
   it("refuses a dock outside of its list, to people and agents alike, and says which there are", () => {
     const { engine, create, claim, team } = setup();
     team();
