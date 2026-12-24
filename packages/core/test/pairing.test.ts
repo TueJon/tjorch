@@ -1,6 +1,6 @@
 // Which machines may be runners of a server: a person vouches for one with a code, from then on its key is what counts, until somebody revokes it.
 import { describe, expect, it } from "vitest";
-import { newKey, person, renderBrief, signed } from "@tjorch/core";
+import { newKey, person, renderBrief, signed, type NewRunner } from "@tjorch/core";
 import { ci, jo, kim } from "./helpers.js";
 import { HOSTS, MINUTE, server } from "./pairing.js";
 
@@ -134,9 +134,9 @@ describe("a machine that is paired again", () => {
   });
 
   it("and lacks records begins anew: open turns are given up, no session is resumed, and agents hear of it", async () => {
-    const { machine, id, state, resting, working, engine, events, claim } = await withWork();
+    const { machine, id, state, resting, working, engine, events, claim, invite } = await withWork();
     const back = machine(id, { rev: 3, boots: [["boot", 1]] });
-    back.pair();
+    back.pair(invite({ replaces: "a.local" }));
     expect(state()).toEqual({ turn: LOST, sessions: [null, null], quotas: 0, rev: 0, machine: null });
     expect(events("runner.paired").at(-1)).toEqual({ runner: id, name: "a.local", anew: true });
     expect(engine.getTask(working).state).toBe("waiting");
@@ -147,6 +147,28 @@ describe("a machine that is paired again", () => {
     expect(renderBrief(engine.briefs.of(next.turn.id), [])).toContain("The machine you worked on has been replaced since, or was brought back from an older copy.");
     engine.endTurn(next.turn.id, { exit: "ok" });
     expect(engine.briefs.of(claim(resting).turn.id).replaced).toBe(false);
+  });
+
+  it("and does not show that it is that one gets its place only by an invitation that names it", async () => {
+    const { machine, id, state, old, invite, pairing } = await withWork();
+    const before = state();
+    const code = invite();
+    // Nothing, too little, and as much as is known here, but written by another start.
+    for (const more of [{}, { rev: 3, boots: [["boot", 1]] }, { rev: 6, boots: [["other", 1]] }] as Partial<NewRunner>[]) {
+      expect(() => machine(id, { host: "b", ...more }).pair(code)).toThrow(/says that it is the runner "a\.local", but does not have all records.* --replaces a\.local`/);
+    }
+    expect(state()).toEqual(before);
+    expect(pairing.list()).toMatchObject([{ id, name: "a.local" }]);
+    expect((await old.connect({ runner: id, rev: 5, boots: [["boot", 1]] })).answer).toMatchObject({ type: "welcome", have: 5 });
+  });
+
+  it("and has never been heard of since it was paired is known by its key alone", () => {
+    const { machine, invite } = server();
+    const one = machine("a");
+    const { id } = one.pair();
+    expect(() => machine(id, { host: "b" }).pair()).toThrow(/--replaces a\.local`/);
+    expect(one.pair()).toEqual({ id, name: "a.local" });
+    expect(machine(id).pair(invite({ replaces: "a.local" }))).toEqual({ id, name: "a.local" });
   });
 
   it("as the replacement of one whose disk is gone takes over its place and its name", async () => {

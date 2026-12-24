@@ -275,10 +275,11 @@ where plugins keep what they need for themselves, and `push-key`, without which 
 Leave out `tjorch.db` itself, which cannot be copied while the server writes to it, and `worktrees/`, whose work is in the
 repositories once it is committed.
 
-A machine that only has agents makes no copies, and needs none: it holds the output of its turns, their worktrees, and what
-the server has not heard yet. If its disk is lost, `tjorch runner invite --replaces <runner>` at the server prints the
-command for a machine that takes its place, with its spaces and its name. Turns that were open come to you; other tasks go on
-there from their notes. What was not pushed is gone, and the agents are told so.
+A machine that only has agents makes no copies, and needs none: it holds the output of its turns, their worktrees, and
+what the server has not heard yet. If its disk is lost, or was set back to an older state,
+`tjorch runner invite --replaces <runner>` at the server prints the command for a machine that takes its place, with its
+spaces and its name. Turns that were open come to you; other tasks go on there from their notes. What was not pushed is
+gone, and the agents are told so.
 
 ### Restore
 

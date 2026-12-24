@@ -386,7 +386,7 @@ export class Runners {
     if (other && other.hello.boot !== boot) return refuse("taken", "the runner is already connected from somewhere else");
     // Numbers this server has seen, but written by another start: the runner's records were brought back from a copy, or there are two of it.
     const have = row.rev as number;
-    if (isBehind(hello, have, row.boot as string | null)) return refuse("behind", "the runner does not have all records that are known of it here; it was brought back from a copy, or there are two of it; if there is only this one, pair it again");
+    if (isBehind(hello, have, row.boot as string | null)) return refuse("behind", "the runner does not have all records that are known of it here; it was brought back from a copy, or there are two of it; if there is only this one, pair it again, with the command that `tjorch runner invite --replaces <runner>` prints");
     this.refused.delete(runner);
     engine.run("update runners set seen_at = ? where id = ?", engine.stamp(), runner);
     const link: Link = { end, hello, clockMs: hello.now - engine.now().getTime(), places: null, synced: false, refused: false, strays: new Set(), questions: new Map() };

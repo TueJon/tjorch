@@ -294,7 +294,7 @@ function takeRunner(db: DatabaseSync, dataDir: string): string | null {
     if (runner.server === null && runner.rev === 0) return null;
     throw new Error(`${dataDir} belongs to a runner of ${runner.server ?? "another server"}, which the server in this file does not know; name another directory with TJORCH_HOME`);
   }
-  if (isBehind(runner, known.rev, known.boot)) throw new Error(`the runner in ${dataDir} lacks records the server has of it; pair it with the server once more, then export that again`);
+  if (isBehind(runner, known.rev, known.boot)) throw new Error(`the runner in ${dataDir} lacks records the server has of it; pair it with the server once more, with the command that \`tjorch runner invite --replaces ${known.name}\` prints there, then export that again`);
   db.prepare("insert into meta (key, value) values ('runner', ?) on conflict (key) do update set value = excluded.value").run(runner.id);
   db.prepare("update runners set key = null, paired_at = null, revoked_at = null where id = ?").run(runner.id);
   return known.name;
