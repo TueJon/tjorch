@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createTask, spaceAt } from "./docks.js";
+import { createTask, spaceAt, nobodyThere } from "./docks.js";
 import { Automations, Checks, Engine, openDb, renderBrief, type EndTurn } from "@tjorch/core";
 import { ci, endWith, jo, kim, setup } from "./helpers.js";
 
@@ -86,7 +86,7 @@ describe("questions", () => {
 
   it("show what was said when the same was asked before, by the task or another one of its automation", () => {
     const { engine, create, turn } = setup();
-    const automations = new Automations(engine);
+    const automations = new Automations(engine, nobodyThere(engine));
     const [a, b] = ["a", "b"].map((title) => automations.create({ title, goal: "g", agent: "fake", writes: [], schedule: "0 8 * * *" }, jo).id);
     const of = (automationId?: number) => createTask(engine, { goal: "g", writes: [], automationId }, jo).id;
     const asks = (task: number, title = "Restart the server?") => (turn(task, ask(title)), engine.activeDecision(task)!);

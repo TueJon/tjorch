@@ -42,27 +42,3 @@ export interface ProcessEnd {
   signal: NodeJS.Signals | null;
   error?: string;
 }
-
-/** The program of a probe. */
-export interface Program {
-  command: string;
-  args: string[];
-  /** Null for the root directory. */
-  cwd: string | null;
-  /** What it gets beside the environment of its agent. */
-  env: Record<string, string>;
-  marker: string;
-  killGraceMs: number;
-  /** Told, again and again, why the program does not count as ended although it has exited: something it started is still there. */
-  onLeft(why: string): void;
-  onLine(line: string, stream: "stdout" | "stderr"): void;
-}
-
-/** Starts the programs of probes. */
-export interface Probes {
-  /** As whom the program runs, once it is certain that this user is kept from the server's secrets. */
-  as(agent: string): Promise<{ user: string | null; start(program: Program): { stop(): void; ended: Promise<ProcessEnd> } }>;
-}
-
-/** For automations that were given nobody who starts programs. */
-export const noProbes: Probes = { as: () => Promise.reject(new Error("no program can be started here")) };

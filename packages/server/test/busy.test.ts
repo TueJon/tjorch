@@ -1,6 +1,6 @@
 // Another program may write to the database of the server at any time: a backup, `sqlite3`, a look by hand. What somebody
 // asks for is refused then and can be asked for again; what the server has to write down itself waits until it can.
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -83,7 +83,7 @@ describe("while another program writes to the database", () => {
     writeFileSync(join(dataDir, "look.sh"), `#!/bin/sh\necho x >> '${dataDir}/looked'\nsleep 0.3\necho '{"key":"red","title":"The build is red"}'\n`, { mode: 0o755 });
     const { automation } = await api.createAutomation({ goal: "g", writes: [], probe: [join(dataDir, "look.sh")] });
     const run = api.runAutomation(automation.id);
-    await until(() => engine.leftoverMarkers().length > 0);
+    await until(() => existsSync(join(dataDir, "looked")));
     lock();
     await sleep(900);
     unlock();

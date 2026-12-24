@@ -49,6 +49,8 @@ export interface Refused {
 export type RunOutcome = Omit<TurnOutcome, "nativeId" | "usage" | "contextTokens"> & {
   /** The runner did not take the order. A lasting reason is the same at the next try. */
   refused?: { lasting: boolean };
+  /** What a probe has printed. */
+  findings?: string;
 };
 
 export type RunPhase = "accepted" | "begun" | "ended" | "unknown" | "forgotten";
@@ -74,6 +76,9 @@ export interface RunRecord {
   ending: { call: string; body: Ending } | null;
   outcome: RunOutcome | null;
 }
+
+/** Phases after which nothing of a run is left. */
+export const OVER: RunPhase[] = ["ended", "unknown", "forgotten"];
 
 type Aged<T> = Omit<T, "seenAt"> & { seenAgoMs: number };
 
@@ -114,7 +119,8 @@ export interface AgentThere {
  */
 export interface MachineRecord {
   kind: "machine";
-  places: number;
+  /** So many agents may run at a time. Null while the runner is being stopped and takes nothing at all. */
+  places: number | null;
   /** The directory of all worktrees. */
   worktrees: string;
   agents: AgentThere[];
@@ -237,8 +243,9 @@ export type Call = { [Name in keyof Calls]: { type: "call"; id: string; run: str
 
 export type FromRunner = Hello | Recorded | { type: "current" } | Answered<number> | Call;
 
-export interface StartOrder {
+export interface TurnOrder {
   type: "start";
+  purpose: "turn";
   run: string;
   task: TaskRef;
   cwd: string;
@@ -256,6 +263,22 @@ export interface StartOrder {
   dock: string;
   docks: string[];
 }
+
+/** To run the probe of an automation. */
+export interface ProbeOrder {
+  type: "start";
+  purpose: "probe";
+  run: string;
+  /** It runs as the user of this agent, and with the environment that one gets. */
+  agent: string;
+  command: string[];
+  /** It runs in the directory of this dock. */
+  dock: string;
+  /** What came with the event that started it, as JSON. */
+  event: string | null;
+}
+
+export type StartOrder = TurnOrder | ProbeOrder;
 
 export type StopOrder = { type: "stop"; run: string } & Stop;
 

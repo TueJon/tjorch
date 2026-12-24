@@ -409,21 +409,21 @@ shown once, and a new one ends the old. An event has a key, and the same key sta
 none is left out.
 
 On a schedule each minute is served once, also across restarts and when clocks change: which runs are due is
-stored together with how far the clock has been read. A run missed while the server was down is made up for
-within `catchUpMinutes` and recorded as missed after that, so that nobody takes silence for "all is well". One
-that was cut off happens once more. Without a probe a run is left out while the task of the one before is unfinished;
-three left out in a row are reported like a failure, with what that task waits for.
+stored together with how far the clock has been read. A run missed while the server was down, or the runner its
+probe needs, is made up for within `catchUpMinutes` and recorded as missed after that, so that nobody takes
+silence for "all is well". One that was cut off happens once more. Without a probe a run is left out while the
+task of the one before is unfinished; three left out in a row are reported like a failure, with what that task
+waits for.
 
-A **probe** is a program that runs first and prints one JSON line per finding, `{key, title, body}`. TJorch
-keeps the memory: one task per key; nothing new while that task is at work and for `remindAfterHours` after
-it; over when a complete look no longer shows it. With `settleMinutes` a finding counts only once it has
-lasted, and is over only once it has been missing as long. One run creates at most ten tasks, first for what
-has needed one the longest. Exit codes other
-than 0 are failed runs, reported after two in a row. A probe runs like an agent: as the user of its automation's agent,
-with the same environment and nothing else of the server's, marked, and over only when all it started is gone. After
-five minutes, or 4 MB of output, it is ended. Without a
-`user` that is the server's own, which can read the operator token; so only an operator sets, changes, copies or moves one, or gives it to
-another agent.
+A **probe** is a program that runs first, on the machine of the automation's space, and prints one JSON line per
+finding, `{key, title, body}`. TJorch keeps the memory: one task per key; nothing new while that task is at work
+and for `remindAfterHours` after it; over when a complete look no longer shows it. With `settleMinutes` a
+finding counts only once it has lasted, and is over only once it has been missing as long. One run creates at
+most ten tasks, first for what has needed one the longest. Exit codes other than 0 are failed runs, reported
+after two in a row. A probe runs like an agent: as the user of its automation's agent, with the same environment
+and nothing else of the server's, marked, and over only when all it started is gone. After five minutes, or 2 MB
+of output, it is ended. Without a `user` that is the server's own, which can read the operator token; so only an
+operator sets, changes, copies or moves one, or gives it to another agent.
 
 An automation states its purpose and its scope: what its tasks may do without asking. That is a text for
 their brief; the server compares nothing with it. How many questions its tasks have asked this month is

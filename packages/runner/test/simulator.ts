@@ -10,8 +10,8 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { vi } from "vitest";
 import { beginAt, dockedAt, directoryDocks, agentThere } from "../../core/test/docks.js";
-import { Accounts, Automations, Checks, commitCheck, CommandError, Dispatcher, Engine, Inquiries, isDue, openDb, parseCron, person, Runners, service, untilStored, userOf, type AccountReading, type Actor, type Answer, type Checkout, type End, type EndTurn, type EngineOptions, type RunRecord, type StartOrder, type Stop, type TaskEvent, type TreeRecord } from "@tjorch/core";
-import { Checkouts, Here, lookAt, Runner, RunnerRecords, type Launcher, type Outcome, type Progress, type RunningTurn } from "../src/index.js";
+import { Accounts, Automations, Checks, commitCheck, CommandError, Dispatcher, Engine, Inquiries, isDue, openDb, parseCron, person, Runners, service, untilStored, userOf, type AccountReading, type Actor, type Answer, type Checkout, type End, type EndTurn, type EngineOptions, type RunRecord, type ProbeOrder, type TurnOrder, type Stop, type TaskEvent, type TreeRecord } from "@tjorch/core";
+import { Checkouts, Here, lookAt, Runner, RunnerRecords, type Launcher, type Outcome, type Progress, type Running, type Start, type Tell } from "../src/index.js";
 import type { Caller, Desk } from "../src/desk.js";
 import type { Tree } from "../src/records.js";
 import { callsOf } from "./helpers.js";
@@ -161,24 +161,37 @@ export interface Machine {
   trees: Map<string, { key: string; dirty: boolean }>;
 }
 
-/** An agent process. It outlives the runner that has started it. */
-export interface Agent {
+/** What runs on a machine with a mark. It outlives the runner that has started it. */
+interface Program {
   machine: Machine;
   life: Life;
-  order: StartOrder;
   mark: string;
+  stop: Stop | null;
+  alive: boolean;
+  tell: Tell;
+  exit(outcome: Outcome): void;
+}
+
+/** The program of a probe. */
+interface Look extends Program {
+  run: string;
+  /** Which automation has it look. */
+  name: string;
+  /** What it has found and told a runner that lived. */
+  found: string | null;
+}
+
+/** An agent process. */
+export interface Agent extends Program {
+  order: TurnOrder;
   taskId: number;
   /** Its turn in the database of the server that ordered it. */
   turnId: number;
   token: string;
   paths: string[];
   brief: string;
-  stop: Stop | null;
-  alive: boolean;
   /** It has asked its runner for something and waits for the answer. */
   asking: boolean;
-  tell: { progress(what: Progress): void; account(said: AccountReading): void };
-  exit(outcome: Outcome): void;
 }
 
 const inside = (a: string, b: string) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
@@ -238,8 +251,9 @@ export class World {
   checks!: Checks;
   automations!: Automations;
   agents: Agent[] = [];
+  looks: Look[] = [];
   /** Whose agent has been started, and on which machine. */
-  readonly started = new Map<string, { machine: Machine; task: StartOrder["task"] }>();
+  readonly started = new Map<string, { machine: Machine; task: TurnOrder["task"] }>();
   /** What the first runner has started since the copy. It is as old as the server, so nobody knows. */
   readonly forgotten = new Set<string>();
   /** What has not been answered yet: agentdock, checks, the plugin that chooses accounts, what an agent needs before it starts. */
@@ -256,7 +270,6 @@ export class World {
   copies = 0;
   /** The server has been away for a month already. */
   private monthPassed = false;
-  readonly crons = ["*/20 * * * *", "0 */3 * * *", "30 2 * * *"];
   trouble: string | null = null;
   /** What takes a while is done at once, or waits in `open`. */
   atOnce: boolean;
@@ -375,13 +388,13 @@ export class World {
           resolve({ done, evidence: { well } });
         }),
     });
-    this.automations = new Automations(engine);
     const services = new Here({
       agents: { fake: { command: "fake" }, other: { command: "other" } }, docks, dock: this.root, checkouts: new Checkouts(new RunnerRecords(engine.db), join(this.root, "worktrees")), logins: {}, dataDir: this.root, url: () => "http://x", desk: () => "http://x",
       endProcesses: async () => ({ killed: 0, left: [] }),
     });
     const log = (m: string) => engine.dead || this.note(`  server: ${m}`);
     this.runners = new Runners(engine, accounts, callsOf(engine, { log }), log);
+    this.automations = new Automations(engine, this.runners);
     this.checks.register("git:commit", commitCheck(this.runners));
     const inquiries = new Inquiries({ engine, runners: this.runners, accounts, running: (runner, account) => this.dispatcher.running(runner, account), log });
     this.dispatcher = new Dispatcher(engine, { runners: this.runners, services, accounts, tickMs: 2e9, onTick: () => (this.checks.poll(), this.automations.runDue(), inquiries.poll()), log });
@@ -489,12 +502,13 @@ export class World {
   private async goes(stopped: Promise<unknown>, machine: Machine): Promise<void> {
     let over = false;
     void stopped.then(() => (over = true));
-    const deaf = this.agents.filter(() => this.seed !== null && this.r.chance(0.2));
+    const programs = this.living(machine);
+    const deaf = programs.filter(() => this.seed !== null && this.r.chance(0.2));
     for (let i = 0; !over; i++) {
       if (i > 12) throw new Error("BROKEN: it was told to stop and does not");
       for (const { answer } of this.open.filter(({ of }) => of === machine)) answer(true);
       this.open = this.open.filter(({ of }) => of !== machine);
-      for (const agent of this.agents) if (agent.alive && agent.stop && agent.machine === machine && !deaf.includes(agent)) agent.exit({ exit: "ok" });
+      for (const program of programs) if (program.alive && program.stop && !deaf.includes(program)) program.exit({ exit: "ok" });
       await this.pass(5 * SECOND);
     }
   }
@@ -591,7 +605,13 @@ export class World {
 
   private launcher(machine: Machine, life: Life): Omit<Launcher, keyof ReturnType<World["keeper"]>> {
     const { r } = this;
-    const living = (is: (agent: Agent) => boolean) => this.agents.filter((agent) => agent.alive && agent.machine === machine && is(agent));
+    /** What a program needs before it starts is there after a while, or it is not. */
+    const begins = async (what: string, begin: Start): Promise<Start> => {
+      await this.answers<void>(what, machine, (well, resolve, reject) => (well || (this.seed !== null && !r.chance(0.1)) ? resolve() : reject(new Error("there is no such program"))));
+      if (life.dead) return never();
+      // Written down as begun, and then nothing more.
+      return (tell) => (machine !== this.here && this.fails(5) ? (this.kill(machine), { done: never<Outcome>(), interrupt: () => {} }) : begin(tell));
+    };
     return {
       agents: () => [agentThere("fake", { quotas: true }), agentThere("other", { user: "agent" })],
       docks: () => {
@@ -603,7 +623,7 @@ export class World {
       models: async () => [],
       output: async () => ({ entries: [], at: 0 }),
       quotas: (_, account) => {
-        if (living(({ order }) => order.account === account).length) this.breaks(`the program of an agent is asked about the account ${account} beside a turn on it`);
+        if (this.agents.some((agent) => agent.alive && agent.machine === machine && agent.order.account === account)) this.breaks(`the program of an agent is asked about the account ${account} beside a turn on it`);
         return this.answers<AccountReading>(`how much of the account ${account} is used`, machine, (well, resolve, reject) => (well ? resolve({ quotas: [{ window: "5h", used: 0.1, resetAt: null, seenAt: new Date().toISOString() }] }) : reject(new Error("it does not say it"))));
       },
       creditsKept: () => undefined,
@@ -613,29 +633,60 @@ export class World {
       marks: async (user) => {
         if (life.dead) return never();
         if (machine.hidden || this.fails(20)) throw new Error("the processes cannot be listed");
-        return living(({ mark }) => userOf(mark) === user).map(({ mark }) => mark);
+        return this.living(machine).map(({ mark }) => mark).filter((mark) => userOf(mark) === user);
       },
       end: async (marks) => {
         if (life.dead) return never();
-        const there = living(({ mark }) => marks.includes(mark));
+        const there = this.living(machine).filter(({ mark }) => marks.includes(mark));
         const left = there.filter(() => this.chaos > 0 && r.chance(0.3)).map(({ mark }) => mark);
-        for (const agent of there) if (!left.includes(agent.mark)) agent.exit({ exit: "failed", failure: { kind: "killed", signal: "SIGKILL" } });
+        for (const program of there) if (!left.includes(program.mark)) program.exit({ exit: "failed", failure: { kind: "killed", signal: "SIGKILL" } });
         return { killed: there.length - left.length, left, ...(left.length ? { why: "they do not end" } : {}) };
       },
-      ready: async (order, mark, token) => {
-        await this.answers<void>(`what the agent of task ${order.task.id} needs`, machine, (well, resolve, reject) => (well || (this.seed !== null && !r.chance(0.1)) ? resolve() : reject(new Error("there is no such program"))));
-        if (life.dead) return never();
-        return (tell) => {
-          // Written down as begun, and then nothing more.
-          if (machine !== this.here && this.fails(5)) return (this.kill(machine), { done: never(), interrupt: () => {} });
-          return this.launch(machine, life, order, mark, token, tell);
-        };
-      },
+      ready: (order, mark, token) => begins(`what the agent of task ${order.task.id} needs`, (tell) => this.launch(machine, life, order, mark, token, tell)),
+      probe: (order, mark) => begins(`what the probe ${order.command[1]} needs`, (tell) => this.look(machine, life, order, mark, tell)),
     };
   }
 
+  /** What runs on a machine. */
+  private living(machine: Machine): Program[] {
+    return [...this.agents, ...this.looks].filter((program) => program.alive && program.machine === machine);
+  }
+
+  /** A probe begins. */
+  private look(machine: Machine, life: Life, { run, command }: ProbeOrder, mark: string, tell: Tell): Running {
+    const name = command[1]!;
+    this.note(`  the probe ${name} begins (${run.slice(0, 8)}, ${machine.name})`);
+    if (this.looks.some((other) => other.run === run)) this.breaks(`the probe of ${run} was started twice`);
+    if (this.looks.some((other) => other.alive && other.name === name)) this.breaks(`the probe ${name} runs twice at the same time`);
+    let done!: (outcome: Outcome) => void;
+    const over = new Promise<Outcome>((resolve) => (done = resolve));
+    const look: Look = {
+      machine, life, mark, run, name, found: null, stop: null, alive: true, tell,
+      exit: (outcome) => {
+        look.alive = false;
+        const { stop } = look;
+        if (!life.dead) done(stop ? { exit: stop.exit, diagnostic: stop.why, failure: stop.failure } : outcome);
+      },
+    };
+    this.looks.push(look);
+    return { done: over, interrupt: (stop) => void (look.stop ??= stop) };
+  }
+
+  /** One thing the program of a probe does: usually it ends, with a finding or without. */
+  lookEnds(look: Look, easy = false): void {
+    const { r } = this;
+    if (look.stop && !easy && r.chance(0.3)) return;
+    if (!easy && r.chance(0.1)) return look.tell.progress({ left: "it goes on by itself" });
+    const how = look.stop || easy ? "quiet" : r.pick(["found", "found", "quiet", "failed", "unreadable"] as const);
+    this.note(`the probe ${look.name} ends (${look.run.slice(0, 8)}): ${look.stop ? "told to" : how}`);
+    if (how === "failed") return look.exit({ exit: "failed", diagnostic: "exit code 1" });
+    const title = `F${++this.texts}`;
+    if (how === "found" && !look.life.dead) look.found = title;
+    look.exit({ exit: "ok", findings: how === "found" ? JSON.stringify({ key: title, title }) : how === "quiet" ? "" : "{" });
+  }
+
   /** An agent begins. */
-  private launch(machine: Machine, life: Life, order: StartOrder, mark: string, token: string, tell: Agent["tell"]): RunningTurn {
+  private launch(machine: Machine, life: Life, order: TurnOrder, mark: string, token: string, tell: Agent["tell"]): Running {
     const { task, run } = order;
     const paths = order.locks.map(({ path }) => path);
     this.note(`  the agent of task ${task.id} begins (${run.slice(0, 8)}, ${machine.name})`);
@@ -848,6 +899,7 @@ export class World {
     };
     const task = () => one(r.chance(0.8) ? "select id from tasks where finished_at is null" : "select id from tasks");
     const living = this.agents.filter((a) => a.alive);
+    const looking = this.looks.filter((l) => l.alive);
     const steps: Array<[weight: number, what: () => unknown]> = [
       [ // as many tasks as get done
         this.ids("select id from tasks where finished_at is null").length < 12 ? 8 : 0,
@@ -856,6 +908,7 @@ export class World {
       [14, () => this.pass(r.pick([1, 5, 20, 20, 60, 600, 3600, 3600 * 9]) * SECOND)],
       [20, () => this.dispatcher.tick()],
       [living.length ? 24 : 0, () => this.agentActs(r.pick(living))],
+      [looking.length ? 8 : 0, () => this.lookEnds(r.pick(looking))],
       [this.open.length ? 20 : 0, () => this.open.splice(r.int(0, this.open.length - 1), 1)[0]!.answer(r.chance(0.8))],
       [
         12,
@@ -914,9 +967,11 @@ export class World {
   private async stepWithoutServer(): Promise<void> {
     const { r } = this;
     const living = this.agents.filter((a) => a.alive);
+    const looking = this.looks.filter((l) => l.alive);
     await this.oneOf([
       [6, () => this.pass(r.pick([1, 20, 600, 3600 * 5]) * SECOND)],
       [living.length ? 6 : 0, () => this.agentActs(r.pick(living))],
+      [looking.length ? 3 : 0, () => this.lookEnds(r.pick(looking))],
       [this.open.length ? 6 : 0, () => this.open.splice(r.int(0, this.open.length - 1), 1)[0]!.answer(r.chance(0.8))],
       ...this.stepsOfRunner(),
       // Longer than a runner keeps what it has written down, but not than missed runs are looked for. The clock is put forward; the timers are not.
@@ -977,6 +1032,7 @@ export class World {
     none("a message was lost with its turn", "select m.id, m.task_id from messages m join turns t on t.id = m.turn_id where m.state = 'delivered' and t.exit != 'ok'");
     none("a child task was made twice", "select goal, count(*) n from tasks where goal like 'part %' group by goal having n > 1");
     none("an agent's message was sent twice", "select text, count(*) n from messages where text like 'M%' group by text having n > 1");
+    none("a finding was handed over twice", "select title, count(*) n from tasks where title like 'F%' group by title having n > 1");
     none("a task is done although nobody has read a message", "select m.id, m.task_id from messages m join tasks t on t.id = m.task_id where m.state = 'queued' and t.state = 'done'");
     for (const [run, said] of this.said) if (!said.found) said.found = this.isThere(run, said);
     for (const agent of this.agents) {
@@ -986,6 +1042,10 @@ export class World {
       if (agent.alive && turn.ended_at !== null && turn.failure !== "lost") throw new Error(`BROKEN: turn ${turn.id} of task ${turn.task_id} is over, but its agent is alive`);
       if (turn.exit !== "ok") continue;
       for (const { text } of this.rows("select text from messages where turn_id = ?", turn.id as number)) if (!agent.brief.includes(text as string)) throw new Error(`BROKEN: turn ${turn.id} was never told ${text}`);
+    }
+    for (const { run, name, alive } of this.looks) {
+      const [is] = this.rows("select id, outcome from automation_runs where run = ? and outcome != 'running' and ifnull(output, '') != 'its runner was declared lost'", run);
+      if (alive && is) throw new Error(`BROKEN: run ${is.id} is ${is.outcome}, but its probe ${name} is alive`);
     }
     this.agents = this.agents.filter((a) => a.alive || a.brief.includes("Question: ") || this.rows("select 1 from turns where run = ? and ended_at is null", a.order.run).length);
   }
@@ -1040,11 +1100,12 @@ export class World {
     const { engine } = this;
     engine.run("update automations set enabled = 0");
     this.tryTo("unpause", () => engine.unpause(PEOPLE.jo));
-    for (let round = 0; this.ids("select id from tasks where finished_at is null").length; round++) {
+    for (let round = 0; this.ids("select id from tasks where finished_at is null union all select id from automation_runs where outcome in ('due', 'running')").length; round++) {
       if (round > 600) throw new Error(`BROKEN: still not finished: ${JSON.stringify(engine.all("select t.id, t.state, t.blocked, w.kind, w.reason, w.until from tasks t left join waits w on w.task_id = t.id and w.closed_at is null where finished_at is null"))}`);
       this.answerAll();
       await this.settle();
       for (const agent of this.agents.filter((a) => a.alive)) this.agentActs(agent, true);
+      for (const look of this.looks.filter((l) => l.alive)) this.lookEnds(look, true);
       for (const wait of engine.all("select task_id, kind, decision_id from waits where closed_at is null")) {
         const id = wait.task_id as number;
         if (wait.kind === "person") this.tryTo(`resume ${id}`, () => engine.resume(id, PEOPLE.jo));
@@ -1086,6 +1147,10 @@ export class World {
       const [turn] = this.rows("select id from turns where run = ? and ifnull(failure ->> '$.kind', '') != 'lost'", run);
       if (turn && !said.found) throw new Error(`BROKEN: nobody has looked at what the agent of turn ${turn.id} has said`);
     }
+    for (const { run, name, found } of this.looks) {
+      const [is] = found ? this.rows("select id, outcome from automation_runs where run = ? and outcome in ('quiet', 'finding')", run) : [];
+      if (is && !this.rows("select 1 from tasks where title = ?", found!).length) throw new Error(`BROKEN: the probe ${name} has found ${found}, run ${is.id} is ${is.outcome}, and there is no task for it`);
+    }
     for (const [id, question] of this.books.answered) {
       const { taskId } = engine.getDecision(id);
       if (state(taskId) !== "closed" && !read(taskId, `Question: ${question}`)) throw new Error(`BROKEN: no turn of task ${taskId} was told the answer to ${question}`);
@@ -1105,6 +1170,8 @@ export class World {
   checkRunners(): void {
     const alive = this.agents.find((agent) => agent.alive);
     if (alive) throw new Error(`BROKEN: every task is finished, but an agent of task ${alive.taskId} is alive`);
+    const looking = this.looks.find((look) => look.alive);
+    if (looking) throw new Error(`BROKEN: every run is over, but the probe ${looking.name} is alive`);
     for (const { id, name, db, trees } of this.machines) {
       for (const [path] of trees) throw new Error(`BROKEN: every task is finished, but the worktree ${path} is left on ${name}`);
       const own = db.prepare("select body from runner_records where kind = 'tree' and body ->> 'state' != 'merged'").all().map(({ body }) => JSON.parse(String(body)) as TreeRecord);

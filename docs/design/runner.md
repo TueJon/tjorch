@@ -120,7 +120,8 @@ type ToRunner =
   | { type: "start"; run: string; task: TaskRef; cwd: string; agent: string; account: string; model: string | null;
       resume: string | null; brief: string; tokensLeft: number | null; purpose: "turn";
       locks: Place[] }                                           // the checkouts it works in: { path, git }
-  | { type: "start"; run: string; purpose: "terminal" | "probe"; /* … */ }
+  | { type: "start"; run: string; purpose: "probe"; agent: string; command: string[]; dock: string | null; event: string | null }
+  | { type: "start"; run: string; purpose: "terminal"; /* … */ }
   | Stop                                                         // { type: "stop"; run; why; failure? }
   | { type: "release"; task: TaskRef }                           // the task is over: take its worktrees back
   | { type: "ask"; id: number; name: "look" | "prepare" | "models" | "agents" | "commit" | "output"; body: unknown }
@@ -134,8 +135,8 @@ type Chunk = { type: "chunk"; run: string; data: string };
 
 /** Everything about one process the server ordered. A turn, a terminal and a probe are the same kind of thing. */
 interface Run {
-  kind: "run"; run: string; purpose: "turn" | "terminal" | "probe";
-  task: TaskRef | null;            // null for a name the runner had never heard of
+  kind: "run"; run: string;        // whose it is the server knows by the name: a runner cannot say it of one it never heard of
+  task: TaskRef | null;            // null for a probe, and for a name the runner had never heard of
   phase: "accepted" | "begun" | "ended" | "unknown" | "forgotten";
   nativeId: string | null; usage: Usage | null; contextTokens: number | null;
   silentForMs: number | null;
@@ -150,7 +151,8 @@ interface Run {
 `Tree` is one worktree: task, checkout, path, branch, the commit it began from, how far it is, whether its task is over, and
 what keeps it then. `Account` is what was last said about one: its quotas and credits, each with its own age; that a login
 was refused is told by the end of the turn it was refused to. `Machine` is the rest: places, agents, docks, disk, the
-directory of the worktrees. A runner that is being stopped has no places.
+directory of the worktrees. A runner that is being stopped says `null` for its places and
+is sent nothing; one with 0 runs no agents, but still looks for automations and opens terminals.
 
 `ageMs` is the age of what the record tells: for a run that has ended, of its end. The runner stores its own times and turns
 them into ages when it sends.
@@ -348,6 +350,15 @@ What building step 6 decided:
 - **What the disk did not take can still be read while the turn runs and for a minute after**: the last 100 entries.
 - **Whoever asks for output while the runner is away is told so at once.** A stream that had begun stays open and goes on when the
   runner is back.
+- **A run belongs to whoever keeps its book.** The dispatcher keeps that of the turns, the automations that of the probes; each
+  names its open runs when a runner connects, and takes the records of its own. A run nobody names is stopped, as before.
+- **A probe takes no place of an agent and works in no checkout**, so a machine whose places are all taken still looks. It starts
+  only where agents could: on a runner that is connected, has ended all strays and is not being stopped.
+- **A probe that was cut off happens once more, wherever it was cut off**, and has failed after that. One whose order was lost or
+  refused for now has not begun, and that does not count. Asked for by a person it does not happen again by itself, since that
+  person is there; while the runner is away it is refused at once.
+- **What a probe has found is sent within its record**, at most 2 MB of it, and the runner drops it as soon as the server has it.
+  The marker of a probe, and the looking for processes a dead server has left, went from the server with this.
 
 ## 5. Security
 

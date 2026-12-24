@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { accountsOf, CommandError, within, type AccountReading, type AgentThere, type Docks, type Ended, type NamedCommit, type Prepare, type Prepared, type Probes, type Services, type StartOrder, type TaskRef } from "@tjorch/core";
+import { accountsOf, CommandError, within, type AccountReading, type AgentThere, type Docks, type Ended, type NamedCommit, type Prepare, type Prepared, type ProbeOrder, type Services, type TaskRef, type TurnOrder } from "@tjorch/core";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
 import { Agents } from "./agents.js";
 import { commitNamed, lookAt, startDirectory, type Checkouts } from "./checkouts.js";
@@ -7,8 +7,9 @@ import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { Inquiries } from "./inquiries.js";
 import { envOf, type Login } from "./logins.js";
 import { Outputs } from "./output.js";
-import { endMarked, markersOf, supervise } from "./process.js";
-import type { Launcher } from "./runner.js";
+import { runProbe } from "./probe.js";
+import { endMarked, markersOf } from "./process.js";
+import type { Launcher, Start } from "./runner.js";
 import { runTurn } from "./turn.js";
 import { asUser, checkUser } from "./user.js";
 
@@ -37,13 +38,15 @@ export interface HereOptions {
   answerTimeoutMs?: number;
   /** How long the program of an agent may take to say something about itself. Default 20 seconds. */
   programTimeoutMs?: number;
+  /** A probe that runs longer than this has failed. Default 5 minutes. */
+  probeTimeoutMs?: number;
   /** For tests. */
   endProcesses?: typeof endMarked;
   log?: (message: string) => void;
 }
 
 /** The runner on the machine of the server: agents, docks, repositories and programs, as the core asks for them. */
-export class Here implements Services, Probes, Launcher {
+export class Here implements Services, Launcher {
   private readonly checked = new Map<string, Promise<{ home: string }>>();
 
   private readonly known: Agents;
@@ -128,7 +131,7 @@ export class Here implements Services, Probes, Launcher {
     return this.options.checkouts.tidy(busy, key);
   }
 
-  async ready(order: StartOrder, marker: string, token: string): ReturnType<Launcher["ready"]> {
+  async ready(order: TurnOrder, marker: string, token: string): Promise<Start> {
     const { task, turn, brief, resume, model, cwd } = order;
     const config = this.options.agents[order.agent];
     const adapter = config && adapterOf(config);
@@ -146,6 +149,18 @@ export class Here implements Services, Probes, Launcher {
       running.done.finally(() => this.outputs.forget(turn.id)).catch(() => {});
       return running;
     };
+  }
+
+  /** Its program gets the user and the environment of the agent, and starts in the dock of its space. */
+  async probe({ agent, command: [command = "", ...args], dock, event }: ProbeOrder, marker: string): Promise<Start> {
+    const { agents, docks, probeTimeoutMs = 300_000 } = this.options;
+    const config = agents[agent];
+    if (!config) throw new Error(`no agent named "${agent}" is configured on this machine`);
+    const user = config.user ?? null;
+    await this.homeOf(user);
+    const cwd = docks.list().find(({ id }) => id === dock)?.directory ?? null;
+    const env = agentEnvironment(this.environment(user), event === null ? {} : { TJORCH_EVENT: event });
+    return (tell) => runProbe({ command, args, marker, cwd, env, timeoutMs: probeTimeoutMs }, (left) => tell.progress({ left }));
   }
 
   output(turn: number, after: number, at: number, ends?: Promise<unknown>) {
@@ -173,14 +188,6 @@ export class Here implements Services, Probes, Launcher {
     const argv = await this.command(task, cwd, { command: config.command, args, mode: "terminal", sessionId: session.id });
     // A person at the terminal is not a turn: there is no turn token.
     return { ...argv, env: agentEnvironment(this.environment(config.user ?? null), config.env, envOf(this.options.logins, session.account), argv.env, { TJORCH_URL: this.options.url(), TJORCH_TASK: String(task.task.id) }) };
-  }
-
-  async as(agent: string) {
-    const config = this.options.agents[agent];
-    if (!config) throw new Error(`no agent named "${agent}" is configured`);
-    const user = config.user ?? null;
-    await this.homeOf(user);
-    return { user, start: starter(this.environment(user)) };
   }
 
   end(markers: string[]): Promise<Ended> {
@@ -212,6 +219,3 @@ export class Here implements Services, Probes, Launcher {
     return within(answer, this.options.answerTimeoutMs ?? 60_000, whose);
   }
 }
-
-/** Starts the programs of probes with the environment an agent gets. */
-export const starter = (environment: EnvironmentOptions): Awaited<ReturnType<Probes["as"]>>["start"] => (program) => supervise({ ...program, stdin: null, env: agentEnvironment(environment, program.env) });

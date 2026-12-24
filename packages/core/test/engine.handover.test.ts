@@ -1,7 +1,7 @@
 // What a person leaves behind does not go on by itself, and somebody sees it.
 import { describe, expect, it } from "vitest";
 import { Automations } from "@tjorch/core";
-import { createTask, spaceAt } from "./docks.js";
+import { createTask, spaceAt, nobodyThere } from "./docks.js";
 import { jo, kim, setup } from "./helpers.js";
 
 /** jo runs the server; kim has a space of her own and one together with lee, whom jo does not see. */
@@ -84,7 +84,7 @@ describe("the tasks of a person who is removed", () => {
 describe("the rest", () => {
   it("automations are switched off and the operator's", () => {
     const { engine, own } = start();
-    const automations = new Automations(engine);
+    const automations = new Automations(engine, nobodyThere(engine));
     const [on, off] = ["on", "off"].map((goal) => automations.create({ goal, schedule: "* * * * *", agent: "fake", space: own }, kim));
     automations.setEnabled(off!.id, false, kim);
     expect(engine.handOver("kim", jo).automations).toEqual([on!.id]);

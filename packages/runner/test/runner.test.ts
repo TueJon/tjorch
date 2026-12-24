@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createTask, spaceAt } from "../../core/test/docks.js";
 import { Engine, openDb, renderBrief, type Entry } from "@tjorch/core";
-import { Outputs, adapterOf, agentEnvironment, endMarked, type AgentConfig, type Progress, type RunContext, type RunningTurn } from "../src/index.js";
+import { Outputs, adapterOf, agentEnvironment, endMarked, type AgentConfig, type Progress, type RunContext, type Running } from "../src/index.js";
 import { markersOf } from "../src/process.js";
 import { jo } from "../../core/test/helpers.js";
 import { markOf, readEntries, runClaimed } from "./helpers.js";
@@ -30,7 +30,7 @@ function setup({ maxOutputBytes, ...options }: Partial<RunContext> & { maxOutput
     return { claim, running };
   };
   const result = (turnId: number) => ({ turn: engine.getTurn(turnId), entries: readEntries(dir, turnId), text: readEntries(dir, turnId).map((e) => ("text" in e ? e.text : "")).join("\n") });
-  const run = async (agent: AgentConfig, during?: (running: RunningTurn) => void, args?: string[]) => {
+  const run = async (agent: AgentConfig, during?: (running: Running) => void, args?: string[]) => {
     const { claim, running } = start(agent, args);
     during?.(running);
     await running.done;

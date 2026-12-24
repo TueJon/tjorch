@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { MIGRATIONS } from "../src/db.js";
 import { Automations, Engine, openDb } from "@tjorch/core";
-import { beginAt } from "./docks.js";
+import { beginAt, nobodyThere } from "./docks.js";
 import { jo } from "./helpers.js";
 
 /** Writes a row; what is not given is null or the default of the column. */
@@ -48,7 +48,7 @@ it("a database of the first version goes through every migration with all that i
   beginAt(engine, dir);
   expect(engine.getTask(1)).toMatchObject({ space: "jo", dock: dir, docks: [], state: "waiting" });
   expect(engine.getTask(2)).toMatchObject({ space: "jo", dock: "shop", docks: ["lab"], result: "Repaired" });
-  expect(new Automations(engine).get(1)).toMatchObject({ space: "jo", trigger: "schedule", schedule: "0 3 * * *", docks: ["lab"], removedAt: null });
+  expect(new Automations(engine, nobodyThere(engine)).get(1)).toMatchObject({ space: "jo", trigger: "schedule", schedule: "0 3 * * *", docks: ["lab"], removedAt: null });
   const places = [{ checkout: "/src/api", path: "task-3/api" }, { checkout: "/src/the shop", path: "task-3/2-the shop" }];
   const own = { state: "there", branch: "tjorch/task-3" };
   // The runner has the worktrees among its records, as something the server has not heard of yet.

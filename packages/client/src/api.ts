@@ -455,7 +455,7 @@ export interface EventsResponse {
 /**
  * GET /turns/:id/output?after= → the turn's entries after `after`. A list ends early where it gets long (4 MB).
  * With `Accept: text/event-stream`: the stored entries, then live ones, then `event: end`.
- * The turn's runner keeps them: while it is away the answer is 409 `busy`; a stream that has begun waits for it.
+ * The turn's runner keeps them: while it is away the answer is 503 `busy`; a stream that has begun waits for it.
  */
 export interface OutputResponse {
   entries: Entry[];

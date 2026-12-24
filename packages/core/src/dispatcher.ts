@@ -363,6 +363,7 @@ export class Dispatcher {
     const { turn, session, run, key, brief } = begun;
     runners.start(runner, {
       type: "start",
+      purpose: "turn",
       run, cwd, account, model, brief,
       task: { id: task.id, key },
       agent: task.agent,

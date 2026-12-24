@@ -2,7 +2,7 @@ import { inWords, type AccountReading, type Failure, type ProcessEnd, type RunOu
 import type { AgentConfig, OutputParser } from "./adapters/types.js";
 import type { Recorder } from "./output.js";
 import { signalExitCode, supervise, type endMarked } from "./process.js";
-import type { Outcome, Progress, RunningTurn } from "./runner.js";
+import type { Outcome, Progress, Running } from "./runner.js";
 
 /** The finished command line of a turn, as the adapter and the docks built it. */
 export interface Launch {
@@ -23,9 +23,9 @@ export interface RunContext {
   progress(what: Progress): void;
   /** Told whenever the agent says how much of its account is used. */
   account(said: AccountReading): void;
-  /** Keeps what the agent prints. */
   /** What the server calls the turn, for the log. */
   turn: number;
+  /** Keeps what the agent prints. */
   recorder: Recorder;
   /** Grace period between SIGTERM and SIGKILL. Default 10 seconds. */
   killGraceMs?: number;
@@ -62,7 +62,7 @@ class AwakeClock {
  * Runs one turn: starts the agent, turns its output into entries, watches silence and time, and says what came of it once
  * the agent and all it started are gone. No line an agent prints ends more than that.
  */
-export function runTurn(launch: Launch, ctx: RunContext): RunningTurn {
+export function runTurn(launch: Launch, ctx: RunContext): Running {
   const { turn, recorder } = ctx;
   const { parser, limits } = launch;
   const log = ctx.log ?? (() => {});

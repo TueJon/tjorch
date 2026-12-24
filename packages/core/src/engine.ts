@@ -971,12 +971,9 @@ export class Engine extends Records {
     this.park(taskId, { kind: "person", cause: exit === "ok" ? "no_ending" : exit === "stopped" ? "stopped" : "failed", reason: `${what}${diagnostic ? `: ${diagnostic}` : ""}${ending ? ` (the agent had chosen "${ending.kind}")` : ""}` }, TJORCH);
   }
 
-  /** No process with these markers is left: the terminals and probes of a server that is gone are over. */
+  /** No process with these markers is left: the terminals of a server that is gone are over. */
   recover(gone: string[]): void {
-    for (const marker of gone) {
-      this.run("update sessions set terminal_marker = null where terminal_marker = ?", marker);
-      this.run("update automation_runs set marker = null where marker = ?", marker);
-    }
+    for (const marker of gone) this.run("update sessions set terminal_marker = null where terminal_marker = ?", marker);
   }
 
   /** At startup nothing is being prepared, whatever the server before was about to start. */
@@ -1037,9 +1034,9 @@ export class Engine extends Records {
     this.run("update sessions set terminal_marker = ?, last_used_at = ? where id = ?", marker, this.stamp(), sessionId);
   }
 
-  /** Markers of terminals and probes. At startup their processes are leftovers to end before `recover`. */
+  /** Markers of terminals. At startup their processes are leftovers to end before `recover`. */
   leftoverMarkers(): string[] {
-    return this.all("select terminal_marker marker from sessions where terminal_marker is not null union all select marker from automation_runs where marker is not null").map((r) => r.marker as string);
+    return this.all("select terminal_marker marker from sessions where terminal_marker is not null").map((r) => r.marker as string);
   }
 
   /** Who keeps which checkout since when, and who waits for it; of one task, or of some spaces. */

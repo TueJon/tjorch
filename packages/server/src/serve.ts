@@ -76,7 +76,7 @@ export interface ServeOptions {
   keepBackups?: number;
   tickMs?: number;
   run?: { killGraceMs?: number };
-  /** How long a stopping server waits for probes, checks and plugins. Default 5000. */
+  /** How long a stopping server waits for checks and plugins. Default 5000. */
   stopWithinMs?: number;
   /** Seconds between polls of a check that names no interval. Default 30. */
   checkIntervalSeconds?: number;
@@ -222,7 +222,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     places: options.maxParallel ?? 2,
     log,
   });
-  const automations = new Automations(engine, { probes: here });
+  const automations = new Automations(engine, runners);
   const pluginHttp = new PluginHttp({ engine, authentication, allowed, log, answerTimeoutMs: options.pluginAnswerMs });
   const plugins = new Plugins({ engine, checks, automations, accounts, authentication, http: pluginHttp, publicUrl: allowed.public, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   const push = new Push({ engine, keyFile: join(options.dataDir, PUSH_KEY), address: allowed.secure, log, post: options.sendPush });
@@ -340,11 +340,12 @@ export async function serve(options: ServeOptions): Promise<Running> {
       gate.close();
       storage.close();
       await Promise.all([backups.close(), push.close()]);
+      automations.stop();
       await Promise.all([dispatcher.stop(), runner.stop()]);
       await desk.close();
       await terminals.closeAll();
-      // Probes are ended like agents; checks and plugins get a moment to finish. A hanging one must not keep the server from stopping.
-      await within(Promise.all([automations.stop(), checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));
+      // Checks and plugins get a moment to finish. A hanging one must not keep the server from stopping.
+      await within(Promise.all([checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));
       await plugins.close();
       for (const event of mistakes) process.off(event, uncaught);
       api.closeAllConnections();

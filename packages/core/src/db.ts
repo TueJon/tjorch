@@ -814,6 +814,24 @@ export const MIGRATIONS: string[] = [
   `
     update runners set machine = null;
   `,
+
+  // A probe is a run of its runner, as a turn is. The processes of those that ran until now end with the start of the runner.
+  `
+    insert into runner_records (kind, name, rev, body)
+      select 'run', marker, (select coalesce(max(rev), 0) from runner_records) + row_number() over (order by id), json_object('purpose', 'probe', 'task', null, 'mark', marker, 'places', json('[]'), 'resume', null, 'phase', 'begun', 'at', 0,
+        'nativeId', null, 'usage', null, 'contextTokens', null, 'silentSince', null, 'left', null, 'notes', null, 'ending', null, 'outcome', null)
+      from automation_runs where marker is not null;
+    insert into runner_boots (first, boot) select 1, 'before' where exists (select 1 from runner_records) and not exists (select 1 from runner_boots);
+    alter table automation_runs add column run text; -- the name of its probe at the runner
+    alter table automation_runs add column runner_id text references runners(id);
+    alter table automation_runs add column boot text; -- of the runner when the order went out
+    alter table automation_runs add column started_by text; -- who started it by hand
+    update automation_runs set outcome = iif(attempts > 1 or slot like 'manual:%', 'error', 'due'), output = iif(attempts > 1 or slot like 'manual:%', 'the server stopped during this run', null) where outcome = 'running';
+    drop index automation_runs_marker;
+    alter table automation_runs drop column marker;
+    create unique index automation_runs_run on automation_runs(run);
+    create index runner_records_probes on runner_records(rev) where kind = 'run' and body ->> 'purpose' = 'probe';
+  `,
 ];
 
 /** Why this version cannot work with a database, null if it can. */

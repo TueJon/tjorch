@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { canonicalDirectory, checkoutAt } from "../../runner/src/checkouts.js";
-import { person, service, type Actor, type AgentThere, type DockInfo, type Docks, type Engine, type NewTask, type Task } from "@tjorch/core";
+import { Accounts, AgentCalls, person, Runners, service, type Actor, type AgentThere, type DockInfo, type Docks, type Engine, type NewTask, type Task } from "@tjorch/core";
 
 export const lookedAt = (directories: string[]) => new Map(directories.map((directory) => [directory, checkoutAt(directory)]));
 /** Creates a task as the API does, which asks about its directories first. */
@@ -32,6 +32,9 @@ export function dockedAt(engine: Engine, directories: string[], { runner = engin
   for (const directory of directories) named.add(directory);
   engine.machines.says(runner, { places: 4, worktrees: "/worktrees", agents: AGENTS, dock: "", ...engine.machines.of(runner), docks: docks.list() });
 }
+
+/** The runners of a server whose machines are all away. */
+export const nobodyThere = (engine: Engine): Runners => new Runners(engine, new Accounts(engine), new AgentCalls(engine, { full: () => null, log: () => {} }));
 
 /** The first space begins with the dock in this directory. */
 export function beginAt(engine: Engine, directory: string): void {

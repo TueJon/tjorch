@@ -759,6 +759,101 @@ describe("a server brought back from a copy", () => {
   });
 });
 
+describe("a probe", () => {
+  /** What an automation has looked at on the other machine. */
+  const due = async () => {
+    world.automations.create({ schedule: "0 * * * *", goal: "look", agent: "fake", space: world.elsewhere, probe: ["look", "it"] }, PEOPLE.jo);
+    await world.pass(HOUR);
+    await tick();
+  };
+  const runs = () => world.rows("select outcome, output from automation_runs order by id");
+  const anew = async () => {
+    world.kill(there);
+    world.startRunner(there);
+    await world.settle();
+    await tick();
+  };
+  const finds = async (title: string) => {
+    world.looks.at(-1)!.exit({ exit: "ok", findings: JSON.stringify({ key: title, title }) });
+    await world.settle();
+  };
+  const found = () => world.rows("select title from tasks where automation_id is not null").map(({ title }) => title);
+
+  it("whose runner is killed ends before it happens once more, and the second time the run has failed", async () => {
+    await due();
+    await anew();
+    expect(world.looks.map(({ alive }) => alive)).toEqual([false, true]);
+    expect(runs()).toMatchObject([{ outcome: "running" }]);
+    await anew();
+    expect(world.looks.map(({ alive }) => alive)).toEqual([false, false]);
+    expect(runs()).toEqual([{ outcome: "error", output: "the runner stopped during this run" }]);
+  });
+
+  it("whose order was lost with the connection happens later, and may still be cut off once", async () => {
+    order("waits");
+    await due();
+    expect(runs()).toMatchObject([{ outcome: "running" }]);
+    there.life!.wire!.break();
+    await world.pass(AGAIN);
+    await tick();
+    expect(world.looks).toHaveLength(1);
+    await anew();
+    expect(world.looks.map(({ alive }) => alive)).toEqual([false, true]);
+    await finds("F");
+    expect(found()).toEqual(["F"]);
+  });
+
+  it("hands its findings over once, whether the server or the line was away, and its runner keeps them no longer", async () => {
+    await due();
+    world.crash();
+    await finds("F");
+    const kept = () => there.db.prepare("select body ->> '$.outcome.findings' findings from runner_records where findings is not null").all();
+    expect(kept()).toHaveLength(1);
+    await world.start();
+    await back();
+    expect(found()).toEqual(["F"]);
+    expect(kept()).toEqual([]);
+
+    await world.pass(HOUR);
+    await tick();
+    there.life!.wire!.fate = () => "breaks after";
+    await finds("G");
+    await back();
+    expect(found()).toEqual(["F", "G"]);
+    expect(runs()).toMatchObject([{ outcome: "finding" }, { outcome: "finding" }]);
+    expect(kept()).toEqual([]);
+  });
+
+  it("that has left something running counts as at work until that has ended, and says so", async () => {
+    await due();
+    world.looks[0]!.tell.progress({ left: "sleep 60 (4711)" });
+    await world.settle();
+    expect(runs()).toEqual([{ outcome: "running", output: "the probe has ended, but not all it started: sleep 60 (4711)" }]);
+    await finds("F");
+    expect(runs()).toEqual([{ outcome: "finding", output: null }]);
+  });
+
+  it("of a runner declared lost has failed, and ends without effect before the next one begins", async () => {
+    await due();
+    world.cut(there);
+    await world.settle();
+    world.runners.declareLost(there.id, PEOPLE.ann);
+    expect(runs()).toEqual([{ outcome: "error", output: "its runner was declared lost" }]);
+    await world.pass(HOUR);
+    await tick();
+    expect(runs().at(-1)).toMatchObject({ outcome: "due" });
+    await back();
+    await tick();
+    const [look] = world.looks;
+    expect(look!.stop).toMatchObject({ exit: "stopped" });
+    expect(world.looks).toHaveLength(1);
+    await finds("F");
+    await tick();
+    expect(world.looks).toHaveLength(2);
+    expect(found()).toEqual([]);
+  });
+});
+
 describe("a runner declared lost", () => {
   it("gives its tasks to whoever says so; if it comes back, its agents end before anything starts, and have no effect", async () => {
     const { task, agent } = await begin();

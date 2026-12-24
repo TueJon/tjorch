@@ -23,7 +23,7 @@ export * from "./services.js";
 export * from "./protocol.js";
 export { AgentCalls, type CallOptions } from "./calls.js";
 export * from "./endings.js";
-export { Runners, type Ready } from "./runners.js";
+export { Runners, type Keeper, type Ready } from "./runners.js";
 export { passes } from "./mend.js";
 export { MARKER, newMarker, userOf } from "./marker.js";
 export { insist, untilStored, within } from "./patience.js";

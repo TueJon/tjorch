@@ -1,10 +1,10 @@
 export { acpAdapter, adapterOf, opensTerminal, claudeAdapter, codexAdapter, genericAdapter, opencodeAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
-export { Here, starter, type HereOptions } from "./here.js";
+export { Here, type HereOptions } from "./here.js";
 export { Desk, type Work } from "./desk.js";
 export { listen, type Listener } from "./listener.js";
 export { asJson, fileHeaders, mediaTypeOf, readBody, send, STATUS } from "./http.js";
 export { runTurn, type Launch, type RunContext } from "./turn.js";
-export { Runner, type Launcher, type Outcome, type Progress, type RunnerOptions, type RunningTurn } from "./runner.js";
+export { Runner, type Launcher, type Outcome, type Progress, type RunnerOptions, type Running, type Start, type Tell } from "./runner.js";
 export { endMarked, insistEnded, signalMarked, supervise } from "./process.js";
 export { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 export { Outputs, Recorder, type Page } from "./output.js";
