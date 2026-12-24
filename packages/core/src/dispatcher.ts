@@ -342,7 +342,7 @@ export class Dispatcher {
    * this moment: nothing waits between the look and the order. So the connection is still the one in which the runner has
    * said that the place is ready: its answer is what brought us here. False if something does not hold any more.
    */
-  private order(task: Task, runner: string, { account, env }: ChosenAccount, agent: AgentThere, { cwd, checkouts }: Prepared): boolean {
+  private order(task: Task, runner: string, { account }: ChosenAccount, agent: AgentThere, { cwd, checkouts }: Prepared): boolean {
     const { engine } = this;
     const { runners, accounts, binDir } = this.options;
     const there: Ready | undefined = runners.ready().get(runner);
@@ -359,7 +359,7 @@ export class Dispatcher {
     const { turn, session, run, key, brief } = begun;
     runners.start(runner, {
       type: "start",
-      run, cwd, account, model, brief, env,
+      run, cwd, account, model, brief,
       task: { id: task.id, key },
       agent: task.agent,
       resume: turn.mode === "resume" ? session.nativeId : null,

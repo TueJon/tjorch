@@ -178,7 +178,7 @@ export function createApi(options: ApiOptions): Server {
   route("GET", "/agents", async (r) => ({ agents: await options.known.list(flag(r, "fresh")), offered: await options.known.offered() }));
   route("GET", "/agents/models", async (r) => ({ models: await options.known.models(text(r, "agent") ?? "") }));
   // Receipts are for the database; what these do is done to files and to the running server. Each can be repeated without harm.
-  const plugins = async (): Promise<PluginsResponse> => ({ plugins: options.plugins.list(), offered: await options.plugins.offered() });
+  const plugins = async (): Promise<PluginsResponse> => ({ plugins: options.plugins.list() });
   const operator = { external: true, operator: true };
   route("GET", "/storage", ({ by }) => options.storage.report(by), operator);
   route("GET", "/plugins", plugins, operator);

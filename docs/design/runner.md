@@ -316,6 +316,12 @@ What building it decided:
   at most 25 MB, and there is nothing to remember on either side. The runner holds one file in memory while it crosses.
 - **What the server has answered it notes under the id of the call**, in the same transaction, and answers the same again.
 
+What building step 6 decided:
+
+- **A plugin adds no agents and gives no environment to an account, and docks bring no plugins.** What runs on a machine is
+  written in the settings of that machine and nowhere else; otherwise a plugin of the server would decide which programs run
+  there. A plugin still chooses the account of a turn, by its name.
+
 ## 5. Security
 
 **Pairing.** An operator asks the server for a code (`tjorch runner invite`, or in the web interface). It has 100 random

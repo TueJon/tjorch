@@ -207,7 +207,6 @@ export interface StartOrder {
   session: number;
   dock: string;
   docks: string[];
-  env: Record<string, string>;
 }
 
 export type StopOrder = { type: "stop"; run: string } & Stop;

@@ -4,11 +4,11 @@ import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CommandError, passes, person, service, TJORCH, untilStored, within, type Accounts, type Automations, type Checks, type Engine } from "@tjorch/core";
-import { PLUGIN_API_VERSION, type Actor, type LoginProvider, type OfferedPlugin, type PersonCommands, type PluginApi, type PluginPart, type PluginState, type ReferenceGroup, type Task, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
-import { adapterOf, checkAgent, type AgentConfig } from "@tjorch/runner";
+import { PLUGIN_API_VERSION, type Actor, type FoundPlugin, type LoginProvider, type PersonCommands, type PluginApi, type PluginPart, type PluginState, type ReferenceGroup, type Task, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
+import { checkAgent, type AgentConfig } from "@tjorch/runner";
 import type { Authentication } from "./identity.js";
 import type { PluginHttp } from "./plugin-http.js";
-import { copyFolder, digestOf, foldersIn, MANIFEST, missing, NAME, readManifest, removeFolder } from "./manifest.js";
+import { copyFolder, digestOf, MANIFEST, missing, NAME, readManifest, removeFolder } from "./manifest.js";
 
 /** The task commands a plugin gets, all done in the name of `by`. */
 const commands = (engine: Engine, agents: Record<string, AgentConfig>, by: Actor): PersonCommands => {
@@ -63,7 +63,7 @@ export interface PluginsOptions {
   http: PluginHttp;
   /** The first of `publicUrls`. */
   publicUrl: string | null;
-  /** The configured agents, for plugins to add to. */
+  /** The configured agents. */
   agents: Record<string, AgentConfig>;
   /** Named in config.toml: package names, or paths relative to the data directory. */
   specifiers: string[];
@@ -133,7 +133,7 @@ export class Plugins {
   }
 
   /** What is in a folder. Runs none of it. */
-  async inspect(source: string): Promise<OfferedPlugin> {
+  async inspect(source: string): Promise<FoundPlugin> {
     const folder = findFolder(source, this.options.dataDir);
     try {
       const manifest = readManifest(folder);
@@ -143,15 +143,6 @@ export class Plugins {
     } catch (err) {
       return { source, manifest: null, problem: said(err), added: null };
     }
-  }
-
-  /** The plugins the docks of this machine bring along, without those that were added as they are. */
-  async offered(): Promise<OfferedPlugin[]> {
-    const places = new Set(this.options.engine.docks.list().map((dock) => dock.directory));
-    const folders = [...places].flatMap((place) => foldersIn(join(place, "tjorch-plugins")));
-    const found = await Promise.all(folders.map((folder) => this.inspect(folder)));
-    const known = new Set(this.plugins.map((p) => p.id));
-    return found.filter((o) => !o.manifest || o.added !== null || !known.has(o.manifest.id));
   }
 
   /** Allows a plugin as its folder is now, and starts it. A version that was allowed before is replaced. */
@@ -303,7 +294,7 @@ export class Plugins {
   }
 
   private async run(plugin: Loaded): Promise<void> {
-    const { engine, authentication, agents, log, startTimeoutMs = 20_000 } = this.options;
+    const { engine, authentication, log, startTimeoutMs = 20_000 } = this.options;
     // Node keeps what it has imported, also what failed. Another address is another try.
     const address = pathToFileURL(plugin.main).href + (this.imports++ ? `?${this.imports}` : "");
     const loaded = ((await within(acting.run(plugin, () => import(address)), startTimeoutMs, "loading it")) as { default?: TjorchPlugin }).default;
@@ -396,18 +387,6 @@ export class Plugins {
         webhook: (path, answer) => (may("http"), void undo.push(this.options.http.webhook(name, path, its(answer)))),
       },
       accounts: { register: (choose) => (may("accounts"), void undo.push(this.options.accounts.register(its(choose)))) },
-      agents: {
-        register: (agentName, { adapter, command, args, terminalArgs, permissions, model, accounts, sharedSessions, env, login, loginCheck, listModels }) => {
-          may("agents");
-          const agent: AgentConfig = { adapter, command, args, terminalArgs, permissions, model, accounts, sharedSessions, env, login, loginCheck, listModels };
-          if (!command || !adapterOf(agent)) throw new Error(`its agent "${agentName}" has no command or an adapter tjorch does not know`);
-          const problem = this.options.accounts.problem(agent);
-          if (problem) throw new Error(`its agent "${agentName}": ${problem}`);
-          if (agents[agentName]) return void (plugin.note = `there is an agent "${agentName}" already, which stays`);
-          agents[agentName] = agent;
-          undo.push(() => void delete agents[agentName]);
-        },
-      },
       tasks: guarded(commands(engine, this.options.agents, self)),
       as: (id) => ours(guarded(commands(engine, this.options.agents, person(id)))),
       identity: { register: (authenticate) => asLogin(() => authentication.register(its(authenticate))) },

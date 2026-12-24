@@ -27,31 +27,31 @@ import type {
   DockInfo,
   Entry,
   Finding,
+  FoundPlugin,
+  Identity,
   InstructionsText,
   LeftWorktree,
   Lock,
-  Message,
-  Identity,
   LoginInfo,
+  MemoryUse,
+  Message,
   OfferedAgent,
-  OfferedPlugin,
   Page,
   Pause,
   Person,
+  PluginState,
   PushDevice,
   PushSettings,
-  PluginState,
   Reference,
-  MemoryUse,
   Session,
+  Space,
   StorageUse,
   StoredFor,
-  Space,
   TakeBackResult,
   Task,
   TaskEvent,
-  TextLimits,
   TaskSummary,
+  TextLimits,
   Turn,
   UsageReport,
   Wait,
@@ -172,11 +172,9 @@ export interface PushSubscribedResponse {
  */
 export interface PluginsResponse {
   plugins: PluginState[];
-  /** Found in the folder `tjorch-plugins` of the docks of this machine. */
-  offered: OfferedPlugin[];
 }
 /** POST /plugins/inspect { source }: what is in a folder, without running any of it. */
-export type InspectPluginResponse = OfferedPlugin;
+export type InspectPluginResponse = FoundPlugin;
 
 /** GET /agents?fresh=true: asks every program anew instead of using what is known since a minute ago. */
 export interface AgentsResponse {

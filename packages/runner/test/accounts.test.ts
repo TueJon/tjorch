@@ -106,8 +106,8 @@ describe("a plugin that chooses accounts", () => {
     return { ...s, requests };
   };
 
-  it("names the account and its environment; null leaves it to the configuration", async () => {
-    const { dispatcher, create, order, requests } = choosing(({ task }) => (task.id === 1 ? { account: "second", env: { ACCOUNT: "second" } } : null), { a: { env: { ACCOUNT: "configured" } }, second: { parallel: 3 } });
+  it("names the account; null leaves it to the configuration", async () => {
+    const { dispatcher, create, order, requests } = choosing(({ task }) => (task.id === 1 ? { account: "second" } : null), { a: { env: { ACCOUNT: "configured" } }, second: { parallel: 3, env: { ACCOUNT: "second" } } });
     create(), create();
     await dispatcher.start();
     await until(() => order().length === 2, "both starts");

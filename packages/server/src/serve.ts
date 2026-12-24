@@ -200,7 +200,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const authentication = new Authentication(new People(engine, login, log), login, { token, person: engine.operator }, allowed, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
   const accounts = new Accounts(engine, options.accounts);
-  const agents = { ...options.agents }; // plugins may add some
+  const { agents } = options;
   const hub = new OutputHub();
   const records = new RunnerRecords(db);
   const checkouts = new Checkouts(records, worktrees, log);

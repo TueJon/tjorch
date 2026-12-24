@@ -7,7 +7,7 @@
  * Plugins import this package only — never tjorch's internals — which is what keeps the core free to
  * change; whatever else one needs lies in its folder.
  */
-import type { AccountState, AgentDefinition, AnswerInput, AnswerRef, AnswerResult, AutomationEvent, Decision, DecisionInput, Identity, Message, NewTask, Reference, ReferenceGroup, ReferenceInput, TakeBackResult, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
+import type { AccountState, AnswerInput, AnswerRef, AnswerResult, AutomationEvent, Decision, DecisionInput, Identity, Message, NewTask, Reference, ReferenceGroup, ReferenceInput, TakeBackResult, Task, TaskEvent, TaskState, Wait } from "@tjorch/client";
 
 export type * from "@tjorch/client";
 
@@ -101,13 +101,6 @@ export interface PluginApi {
      * and the handler has to verify it, for example by a signature of `body`.
      */
     webhook(path: string, answer: (request: HttpRequest) => HttpAnswer | Promise<HttpAnswer>): void;
-  };
-  agents: {
-    /**
-     * Adds an agent, as config.toml does. If config.toml has one of that name, that one stays: the
-     * operator decides which programs run.
-     */
-    register(name: string, agent: AgentDefinition): void;
   };
   /**
    * Called when the plugin is removed or switched off, or the server stops: end timers and connections.
@@ -242,7 +235,7 @@ export type ChooseAccount = (request: {
   accounts: AccountState[];
 }) => Promise<AccountChoice | null> | AccountChoice | null;
 
-export type AccountChoice = { account: string; env?: Record<string, string> } | { refuse: string; until?: string };
+export type AccountChoice = { account: string } | { refuse: string; until?: string };
 
 /** What an authentication hook gets to see of a request. */
 export interface AuthRequest {

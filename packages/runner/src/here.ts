@@ -86,7 +86,7 @@ export class Here implements Services, Probes, Launcher {
     const headless = adapter.headless(config, { brief, resume, model });
     const argv = await this.command(order, cwd, { command: config.command, args: headless.args, mode: "headless", sessionId: order.session });
     // The identity of the turn comes last: it replaces whatever the layers before it carried.
-    const env = agentEnvironment(this.environment(user), config.env, order.env, argv.env, { TJORCH_URL: this.options.url(), TJORCH_RUNNER: this.options.desk(), TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token });
+    const env = agentEnvironment(this.environment(user), config.env, this.options.accountEnv(order.account), argv.env, { TJORCH_URL: this.options.url(), TJORCH_RUNNER: this.options.desk(), TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token });
     const launch = { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env }, config, brief, model, cwd }), limits: config };
     const { hub, killGraceMs, endProcesses, dataDir, log } = this.options;
     return (tell) => runTurn(launch, { ...tell, turn: turn.id, marker, hub, killGraceMs, endProcesses, outputFile: turnOutputFile(dataDir, turn.id), log });

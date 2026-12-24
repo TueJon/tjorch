@@ -287,7 +287,7 @@ Webhooks signed as GitHub does it (`X-Hub-Signature-256`) work as they are.
 ## Plugins
 
 A plugin adds what only your surroundings know: a condition tasks can wait for ("the build is through"), something that
-hears every event and passes questions on to a chat app, events that start automations, pages and webhooks, a login, the choice of accounts, agents. It is a
+hears every event and passes questions on to a chat app, events that start automations, pages and webhooks, a login, the choice of accounts. It is a
 folder with a manifest and one module in TypeScript or JavaScript:
 
 ```sh

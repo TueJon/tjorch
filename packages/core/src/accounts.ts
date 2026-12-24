@@ -25,7 +25,6 @@ export interface Refusal {
 
 export interface ChosenAccount {
   account: string;
-  env: Record<string, string>;
 }
 
 /** For whom an account is chosen. */
@@ -106,11 +105,6 @@ export class Accounts {
 
   env(account: string): Record<string, string> {
     return this.config[account]?.env ?? {};
-  }
-
-  /** What is wrong with the accounts an agent names, or null. */
-  problem(agent: Uses): string | null {
-    return accountsProblem(agent, this.config);
   }
 
   /** A turn has got this account. */
@@ -243,10 +237,9 @@ export class Accounts {
       const refusal = this.refusal(account, running(account), known) ?? (billed ? { reason: `every turn on the account "${account}" is billed`, until: null } : null);
       return { account, position, refusal, used: usedOf(known), running: running(account), began: this.began.get(account) ?? 0 };
     });
-    const got = (account: string): ChosenAccount => ({ account, env: this.env(account) });
     const free = states.filter((s) => !s.refusal);
     const own = states.find((s) => s.account === session);
-    if (own && !own.refusal) return got(own.account);
+    if (own && !own.refusal) return { account: own.account };
     // It is only a turn that is in the way, and starting anew would repeat work nobody knows about.
     if (bound && own?.refusal && own.running > 0 && own.refusal.until === null) return own.refusal;
     if (!free.length) {
@@ -257,7 +250,8 @@ export class Accounts {
     }
     const least = Math.min(...free.map((s) => s.used ?? 1));
     const used = (s: (typeof free)[number]) => Math.round((s.used ?? least) * 100);
-    return got(free.sort((x, y) => used(x) - used(y) || x.running - y.running || x.began - y.began || x.position - y.position)[0]!.account);
+    const { account } = free.sort((x, y) => used(x) - used(y) || x.running - y.running || x.began - y.began || x.position - y.position)[0]!;
+    return { account };
   }
 
   /** What the plugin says, or leaves to `choose`. */
@@ -265,7 +259,7 @@ export class Accounts {
     const choice = this.shared.plugin ? await within(this.shared.plugin(request), 10_000, "the plugin that chooses accounts") : null;
     if (!choice) return this.choose(own, running);
     if ("refuse" in choice) return { reason: choice.refuse, until: choice.until ?? null };
-    return { account: choice.account, env: { ...this.env(choice.account), ...choice.env } };
+    return { account: choice.account };
   }
 }
 

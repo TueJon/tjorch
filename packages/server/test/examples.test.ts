@@ -119,7 +119,6 @@ describe("the plugin of a company", () => {
     expect(await call("guess")).toBe(401);
     expect(await call("s3cret")).toBe(202); // it looks at the news again
     await until(() => engine.listTasks().some((t) => t.automationId === listens.automation.id), "the task for the alert");
-    expect((await api.agents()).agents.map((a) => a.name)).toContain("larkfield");
     expect([woken, noted, cancelled, below].map((id) => engine.getTask(id).state)).toEqual(["queued", "waiting", "closed", "closed"]);
     await until(() => engine.references.of(woken)[0]!.state === "live", "the state of the release");
     expect(engine.references.of(woken)).toMatchObject([{ details: { checks: "ok" } }]);
@@ -143,7 +142,7 @@ describe("the plugin of a company", () => {
 
   it("gives a task whose turn failed to its own agent, once", async () => {
     const { url } = await web({ "/news": { released: [], replies: [], messages: [], regretted: [], cancelled: [] } });
-    const fails = { command: "false" }; // the operator's own settings for an agent come before those of a plugin
+    const fails = { command: "false" };
     const { api, engine } = await start({ plugin: settings(url), agents: { a: fails, larkfield: fails }, maxParallel: 1 });
     await api.addPlugin(company);
     const { task } = await api.createTask({ goal: "g", agent: "a", writes: [] });
