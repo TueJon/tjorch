@@ -422,8 +422,8 @@ export class World {
     // The records of the first runner are as old as the copy. The other one still has its own.
     this.said = new Map([...saidIn(said), ...this.said].filter(([run, { machine }]) => machine !== this.here || said.has(run)).map(([run, it]) => [run, it.machine === this.here ? saidIn(said).get(run)! : { ...it, older: it.older || it.at > at, found: false }]));
     for (const [run, { machine }] of this.started) if (machine === this.here && !started.has(run)) this.forgotten.add(run);
-    // Whoever brings a copy back moves away the worktrees it does not know.
-    const known = new Map(this.rows("select body ->> 'path' path, body ->> '$.task.key' key from runner_records where kind = 'tree' and body ->> 'state' != 'merged'").map((row) => [row.path, row.key]));
+    // Whoever brings a copy back removes the worktrees it does not know, or knows as removed.
+    const known = new Map(this.rows("select body ->> 'path' path, body ->> '$.task.key' key from runner_records where kind = 'tree' and body ->> 'state' not in ('gone', 'merged')").map((row) => [row.path, row.key]));
     for (const [path, { key }] of this.here.trees) if (known.get(path) !== key) this.here.trees.delete(path);
   }
 

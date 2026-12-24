@@ -243,7 +243,9 @@ A `tjorch.db-wal` that stays behind belongs to the other database and would dama
 
 What happened after the copy is gone from the server, but not from the world: commits, pushes and messages of the
 agents are still there, and so are their output in `turns/` and their worktrees in `worktrees/`. New tasks and turns get
-numbers after those, so nothing is mixed up; `git worktree remove <path>` removes a worktree you do not need. Turns that ran while the copy was made count as cut off by a crash; those tasks go on by
+numbers after those, so nothing is mixed up. A worktree that was made after the copy, also one of a task the copy
+knows, is removed by nobody: look at what is in `worktrees/`, and remove what you do not need with
+`git worktree remove <path>`. Turns that ran while the copy was made count as cut off by a crash; those tasks go on by
 themselves, so pause first if you want to look at them (start, then `tjorch pause "restored"`). A client that has
 seen later events than the copy has is told so (`cursor_ahead`) and starts anew; the web UI and the CLI do that by themselves.
 
