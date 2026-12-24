@@ -1,7 +1,8 @@
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TjorchError } from "@tjorch/client";
-import { BUILD, operatorToken, reportFullHeap, serve, type Running } from "@tjorch/server";
+import { BUILD } from "@tjorch/core";
+import { operatorToken, reportFullHeap, serve, type Running } from "@tjorch/server";
 import { TURN_HELP, turnCommand } from "./agent.js";
 import { dataDir, loadConfig } from "./config.js";
 import { personCommand, pluginCommand } from "./admin.js";

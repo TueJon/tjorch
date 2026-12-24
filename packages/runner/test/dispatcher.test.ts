@@ -87,6 +87,16 @@ describe("dispatcher", () => {
     expect(engine.activeWait(badAdapter.id)!.reason).toContain('unknown adapter "martian"');
   });
 
+  it("starts no agent with more to read than can be sent, and says so", async () => {
+    const { engine, make, order, create, go } = setup();
+    const [much, little] = [create("much", { goal: "x".repeat(2_100_000) }), create("little")];
+    make().start();
+    await until(() => engine.getTask(much.id).state === "waiting" && order().length === 1, "the refusal and the other start");
+    expect(engine.activeWait(much.id)!.reason).toBe("could not start: the agent would have to read 2.1 MB at once, and more than 2 MB are not sent");
+    expect(order()).toEqual([`start ${little.id}`]);
+    go("all");
+  });
+
   it("stops a running turn when asked and ends turns as interrupted on shutdown", async () => {
     const { engine, make, order, create } = setup();
     const [stopped, running] = [create("a"), create("b")];

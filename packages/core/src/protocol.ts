@@ -29,9 +29,29 @@ export interface Stop {
   failure?: Failure;
 }
 
+/**
+ * The version of all this. It goes up with every change by which the two sides would no longer understand each other, and both
+ * must have the same: that a runner of one version works with a server of another is not something anybody could test.
+ */
+export const PROTOCOL = 1;
+
+/** The first word is the server's. This, `Refused`, and the first fields of `Hello` stay as they are in every version. */
+export interface Challenge {
+  type: "challenge";
+  protocol: number;
+  /** The version of tjorch, for people. */
+  build: string;
+  /** What the runner signs, new for each connection. */
+  nonce: string;
+}
+
 export interface Hello {
   type: "hello";
+  protocol: number;
+  build: string;
   runner: string;
+  /** Null within the process of the server. */
+  signature: string | null;
   boot: string;
   /** Of its latest record. */
   rev: number;
@@ -54,7 +74,7 @@ export interface Welcome {
 
 export interface Refused {
   type: "refused";
-  why: "unknown" | "behind" | "taken";
+  why: "protocol" | "unknown" | "behind" | "taken";
   text: string;
 }
 
@@ -111,7 +131,7 @@ export interface AgentThere {
   name: string;
   /** Who knows its command line; null for a name nobody knows, which is `named`. */
   adapter: string | null;
-  named: string | undefined;
+  named?: string;
   /** The accounts it can run on, and whether these keep their sessions in one place. */
   accounts: string[];
   sharedSessions: boolean;
@@ -343,23 +363,23 @@ export type AtScreen =
   /** Nobody looks any more. */
   | { type: "close"; id: number };
 
-export type ToRunner = Welcome | Refused | { type: "ack"; rev: number } | StartOrder | StopOrder | Release | Ask | Answered<string> | AtScreen;
+export type ToRunner = Challenge | Welcome | Refused | { type: "ack"; rev: number } | StartOrder | StopOrder | Release | Ask | Answered<string> | AtScreen;
 
-/** One end of a connection. */
-export interface End<Sent, Got> {
+/** One end of a connection. What arrives is handed on as it came: whoever gets it reads it with `fromRunner` or `toRunner`. */
+export interface End<Sent> {
   send(message: Sent): void;
-  close(): void;
-  /** Must be called before the first message can arrive. `closed` comes once, whoever closed. */
-  open(on: { message(message: Got): void; closed(): void }): void;
+  /** The other side hears why. */
+  close(why: string): void;
+  /** Nothing is lost that arrives before this is called. `closed` comes once, whoever closed. */
+  open(on: { message(text: string): void; closed(why: string): void }): void;
 }
 
 /**
  * A connection within one process. The messages cross as text and in turns with everything else the process does,
  * as they would over a network: nobody can hold on to an object of the other side.
  */
-export function pair<A, B>(): [End<A, B>, End<B, A>] {
-  type On = { message(message: unknown): void; closed(): void };
-  const ends: Array<{ on: On | null; inbox: string[] }> = [
+export function pair(): [End<FromRunner>, End<ToRunner>] {
+  const ends: Array<{ on: Parameters<End<never>["open"]>[0] | null; inbox: string[] }> = [
     { on: null, inbox: [] },
     { on: null, inbox: [] },
   ];
@@ -369,7 +389,7 @@ export function pair<A, B>(): [End<A, B>, End<B, A>] {
     due = false;
     if (!open) return;
     // All that is there, as from a socket: one message a round would keep an order waiting behind what everybody else says.
-    for (const end of ends) for (let n = end.on ? end.inbox.length : 0; n > 0 && open; n--) end.on!.message(JSON.parse(end.inbox.shift()!));
+    for (const end of ends) for (let n = end.on ? end.inbox.length : 0; n > 0 && open; n--) end.on!.message(end.inbox.shift()!);
     soon();
   };
   const soon = () => {
@@ -377,23 +397,23 @@ export function pair<A, B>(): [End<A, B>, End<B, A>] {
     due = true;
     setImmediate(deliver);
   };
-  const end = (own: number): End<unknown, unknown> => ({
+  const end = (own: number): End<unknown> => ({
     send(message) {
       if (!open) return;
       ends[1 - own]!.inbox.push(JSON.stringify(message));
       soon();
     },
-    close() {
+    close(why) {
       if (!open) return;
       open = false;
       setImmediate(() => {
-        for (const each of ends) each.on?.closed();
+        for (const each of ends) each.on?.closed(why);
       });
     },
     open(on) {
-      ends[own]!.on = on as On;
+      ends[own]!.on = on;
       soon();
     },
   });
-  return [end(0) as End<A, B>, end(1) as End<B, A>];
+  return [end(0), end(1)];
 }

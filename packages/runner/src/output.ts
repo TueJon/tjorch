@@ -108,6 +108,9 @@ export interface Page {
   at: number;
 }
 
+/** The longest line of a file that is handed out as it is, in characters. */
+const LONGEST_ENTRY = 1_000_000;
+
 /** The entries in a file after one of them, from a place in it on: 256 KB of them, or one that is longer. */
 async function entriesIn(file: string, after: number, at: number): Promise<Page> {
   const handle = await open(file).catch((err: NodeJS.ErrnoException) => {
@@ -142,7 +145,10 @@ async function entriesIn(file: string, after: number, at: number): Promise<Page>
 /** Null for a line cut off by a crash; everything else is still good. */
 function entryOf(line: string): Entry | null {
   try {
-    return JSON.parse(line) as Entry;
+    const entry = JSON.parse(line) as Entry;
+    if (line.length <= LONGEST_ENTRY) return entry;
+    const { seq, at } = entry;
+    return { seq, at, type: "text", text: `${("text" in entry ? entry.text : line).slice(0, 100_000)}\n… (${Math.round(line.length / 1e6)} MB; all of it is in the file of this turn)` };
   } catch {
     return null;
   }

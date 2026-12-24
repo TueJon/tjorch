@@ -76,31 +76,31 @@ class MortalEngine extends Engine {
 
 /** The line between a runner (0) and the server (1). It loses nothing and changes no order, but it can break, and whoever is at its ends does not notice at once. */
 class Wire {
-  private readonly ends = [0, 1].map(() => ({ on: null as { message(message: unknown): void; closed(): void } | null, inbox: [] as string[], told: false }));
+  private readonly ends = [0, 1].map(() => ({ on: null as Parameters<End<never>["open"]>[0] | null, inbox: [] as string[], told: false }));
   broken = false;
   /** Nothing gets through for now, and nobody knows. */
   held = false;
 
   constructor(public fate: (message: { type: string }) => "arrives" | "breaks before" | "breaks after" | "waits", private readonly noticed: () => number) {}
 
-  end(own: 0 | 1): End<never, never> {
+  end(own: 0 | 1): End<unknown> {
     const here = this.ends[own]!;
     return {
       send: (message) => void (this.broken || this.ends[1 - own]!.inbox.push(JSON.stringify(message))),
-      close: () => this.break(own),
-      open: (on) => void (here.on = on as typeof here.on),
+      close: (why) => this.break(own, why),
+      open: (on) => void (here.on = on),
     };
   }
 
   /** Whoever broke it knows; the other side may take a while. */
-  break(by?: 0 | 1): void {
+  break(by?: 0 | 1, why = "the line was cut"): void {
     this.broken = true;
     for (const [i, end] of this.ends.entries()) {
       end.inbox = [];
       if (end.told) continue;
       end.told = true;
       const wait = i === by ? 0 : this.noticed();
-      const tell = () => end.on?.closed();
+      const tell = () => end.on?.closed(why);
       if (wait) setTimeout(tell, wait);
       else setImmediate(tell);
     }
@@ -111,7 +111,7 @@ class Wire {
     const { on } = this.ends[own]!;
     this.ends[own]!.on = null;
     this.ends[own]!.told = true;
-    on?.closed();
+    on?.closed("the process is gone");
     this.break(own);
   }
 
@@ -120,13 +120,11 @@ class Wire {
     let moved = false;
     for (const end of this.ends) {
       if (this.broken || this.held || !end.on || end.inbox.length === 0) continue;
-      const message = JSON.parse(end.inbox[0]!) as { type: string };
-      const fate = this.fate(message);
+      const fate = this.fate(JSON.parse(end.inbox[0]!) as { type: string });
       if (fate === "waits") this.held = true;
       if (fate === "breaks before") this.break();
       if (fate === "arrives" || fate === "breaks after") {
-        end.inbox.shift();
-        end.on.message(message);
+        end.on.message(end.inbox.shift()!);
         if (fate === "breaks after") this.break();
       }
       moved = true;
@@ -337,8 +335,8 @@ export class World {
   }
 
   /** Lets everything happen that is under way, without the clock moving. */
-  async settle(): Promise<void> {
-    for (let quiet = 0, n = 0; quiet < 4; n++) {
+  async settle(enough = 4): Promise<void> {
+    for (let quiet = 0, n = 0; quiet < enough; n++) {
       await new Promise((r) => setImmediate(r));
       const moved = this.machines.filter(({ life }) => life?.wire?.deliver()).length > 0;
       quiet = moved ? 0 : quiet + 1;
@@ -355,7 +353,7 @@ export class World {
       setTimeout(() => (over = true), part);
       while (!over) {
         vi.advanceTimersToNextTimer();
-        for (let i = 0; i < 2; i++) await new Promise((r) => setImmediate(r));
+        await this.settle(2);
       }
       await this.settle();
     }

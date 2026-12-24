@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type FromRunner, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type Stop, type TaskRef, type TerminalOrder, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
+import { BUILD, CommandError, fits, insist, ORDERS, passes, PerCheckout, PROTOCOL, QUESTIONS, toRunner, userOf, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type FromRunner, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type Stop, type TaskRef, type TerminalOrder, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
+import type { Schema } from "@tjorch/client/schema";
 import { Desk } from "./desk.js";
 import { newest, overspends } from "./logins.js";
 import type { Page } from "./output.js";
@@ -80,7 +81,7 @@ export interface RunnerOptions {
   id: string;
   records: RunnerRecords;
   /** Opens a connection to the server. */
-  dial(): Promise<End<FromRunner, ToRunner>>;
+  dial(): Promise<End<FromRunner>>;
   launcher: Launcher;
   /** So many agents may run at a time. */
   places: number;
@@ -133,7 +134,7 @@ interface Living {
 }
 
 interface Link {
-  end: End<FromRunner, ToRunner>;
+  end: End<FromRunner>;
   welcomed: boolean;
   /** Records to send, by what they are about, in the order of their numbers. */
   pending: Map<string, { kind: RunnerRecord["kind"]; name: string }>;
@@ -144,6 +145,8 @@ interface Link {
   current: boolean;
 }
 
+/** The most time between two tries to reach the server. */
+const LONGEST_WAIT_MS = 30_000;
 const FLYING = 50;
 /** So long the end of a run stays here after the server has it. The records note as `heardAt` when that was seen. */
 const KEPT_MS = 30 * 24 * 3_600_000;
@@ -223,7 +226,7 @@ export class Runner {
     clearTimeout(limit!);
     this.closed = true;
     this.wake();
-    this.link?.end.close();
+    this.link?.end.close("the runner is being stopped");
   }
 
   /** Resolves when the server has everything, or nobody is there to tell. */
@@ -236,12 +239,18 @@ export class Runner {
   /* The connection */
 
   private async stayConnected(): Promise<void> {
-    for (let wait = 250; !this.closed; wait = Math.min(wait * 2, 10_000)) {
+    let said = "";
+    for (let wait = 250; !this.closed; wait = Math.min(wait * 2, LONGEST_WAIT_MS)) {
+      let why: string;
       try {
-        if (await this.talk(await this.options.dial())) wait = 125;
+        const talked = await this.talk(await this.options.dial());
+        why = talked.why;
+        if (talked.welcomed) [wait, said] = [125, ""];
       } catch (err) {
-        this.options.log?.(`no connection to the server: ${text(err)}`);
+        why = text(err);
       }
+      // Once for each reason: this may go on for days.
+      if (!this.closed && why !== said) this.options.log?.(`no connection to the server: ${(said = why)}`);
       if (!this.closed) await this.rest(wait);
     }
   }
@@ -254,34 +263,33 @@ export class Runner {
     });
   }
 
-  /** Resolves when the connection is closed, with whether the server has let this runner in. */
-  private talk(end: End<FromRunner, ToRunner>): Promise<boolean> {
+  /** Resolves when the connection is closed, with whether the server had let this runner in. */
+  private talk(end: End<FromRunner>): Promise<{ welcomed: boolean; why: string }> {
     return new Promise((resolve) => {
       const link: Link = { end, welcomed: false, pending: new Map(), flying: new Map(), first: new Set(), current: false };
       this.link = link;
       end.open({
         message: (message) => {
           try {
-            this.hear(link, message);
+            this.hear(link, toRunner(message));
           } catch (err) {
             // What could not be written down has not been heard. The next connection compares anew.
-            this.options.log?.(`the connection to the server is closed: ${text(err)}`);
-            end.close();
+            end.close(text(err));
           }
         },
-        closed: () => {
+        closed: (why) => {
           if (this.link === link) this.link = null;
           this.desk.connected(false);
           this.screens.lost();
           this.idle.splice(0).forEach((told) => told());
-          resolve(link.welcomed);
+          resolve({ welcomed: link.welcomed, why });
         },
       });
-      end.send({ type: "hello", runner: this.options.id, boot: this.boot, rev: this.records.rev, boots: this.records.boots(), tasks: this.records.tasksWithTrees() });
     });
   }
 
   private hear(link: Link, message: ToRunner): void {
+    if (message.type === "challenge") return link.end.send({ type: "hello", protocol: PROTOCOL, build: BUILD, runner: this.options.id, signature: null, boot: this.boot, rev: this.records.rev, boots: this.records.boots(), tasks: this.records.tasksWithTrees() });
     if (message.type === "welcome") return this.compare(link, message);
     if (message.type === "start") return this.accept(message);
     if (message.type === "stop") return this.end(message.run, message);
@@ -294,8 +302,7 @@ export class Runner {
       return this.send(link);
     }
     if (message.type !== "refused") return this.screens.hear(message);
-    this.options.log?.(`the server does not let this runner in: ${message.text}`);
-    link.end.close();
+    link.end.close(message.text);
   }
 
   /** Says everything the server has not heard, and what became of the runs it takes for open. */
@@ -384,6 +391,7 @@ export class Runner {
 
   private async answerTo(ask: Ask): Promise<Questions[Ask["name"]]["answer"]> {
     const { launcher } = this.options;
+    fits(QUESTIONS[ask.name].body as Schema, ask.body, "the question");
     switch (ask.name) {
       case "look":
         return launcher.look(ask.body);
@@ -441,6 +449,8 @@ export class Runner {
     if (this.records.read("run", order.run)) return this.sayAgain(order.run);
     if (this.living.has(order.run)) return;
     const { launcher, id } = this.options;
+    const wrong = ORDERS[order.purpose].check(order, "the order");
+    if (wrong) return this.write("run", order.run, { ...UNKNOWN, purpose: order.purpose, phase: "ended", at: Date.now(), outcome: never(wrong) });
     const user = launcher.user(order.agent);
     const mark = `${order.run}/${id}${user === null ? "" : `@${user}`}`;
     const run: Run = { ...UNKNOWN, purpose: order.purpose, mark, phase: "accepted", at: Date.now(), ...(order.purpose === "turn" && { places: order.locks }), ...(order.purpose !== "probe" && { task: order.task, resume: order.resume }) };
@@ -514,7 +524,7 @@ export class Runner {
     try {
       outcome = await this.begin(name, living, await ready());
     } catch (err) {
-      outcome = { exit: "failed", unstarted: true, diagnostic: `could not start: ${text(err)}`, refused: { lasting: true } };
+      outcome = never(text(err));
     }
     await this.finish(name, living, outcome);
   }
@@ -690,6 +700,7 @@ const unknown = ({ purpose, task }: Run): boolean => purpose === "turn" && !task
 
 const text = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+const never = (why: string): Outcome => ({ exit: "failed", unstarted: true, diagnostic: `could not start: ${why}`, refused: { lasting: true } });
 const notNow = (why: string): Outcome => ({ exit: "interrupted", unstarted: true, diagnostic: `could not start: ${why}`, refused: { lasting: false } });
 
 const ago = <T extends { seenAt: string }>({ seenAt, ...rest }: T) => ({ ...rest, seenAgoMs: Math.max(0, Date.now() - Date.parse(seenAt)) });

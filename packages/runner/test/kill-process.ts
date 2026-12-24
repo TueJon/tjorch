@@ -3,10 +3,10 @@
  * in the directory that has the databases. The runner is the one named in the environment. It runs the compiled packages.
  */
 import { appendFileSync, rmSync } from "node:fs";
-import { connect, createServer, type Socket } from "node:net";
-import { createInterface } from "node:readline";
-import { Accounts, AgentCalls, Dispatcher, Engine, openDb, pair, person, Runners, type Docks, type End, type FromRunner, type ToRunner } from "@tjorch/core";
-import { Checkouts, Here, listen, Runner, RunnerRecords } from "../dist/index.js";
+import { createServer } from "node:http";
+import { Accounts, AgentCalls, Dispatcher, Engine, openDb, pair, person, Runners, type Docks } from "@tjorch/core";
+import { WebSocketServer } from "ws";
+import { Checkouts, connectTo, Here, listen, overSocket, Runner, RunnerRecords } from "../dist/index.js";
 
 const role = process.argv[2] as "server" | "runner" | "both";
 const root = process.cwd();
@@ -17,16 +17,6 @@ const docks: Docks = {
   command: async (cwd, { command, args }) => ({ command, args, cwd, env: {} }),
 };
 const agents = { fake: { command: `${root}/agent` } };
-
-/** Messages as lines of a socket. */
-const end = <Sent, Got>(socket: Socket): End<Sent, Got> => ({
-  send: (message) => void socket.write(`${JSON.stringify(message)}\n`),
-  close: () => socket.destroy(),
-  open: ({ message, closed }) => {
-    createInterface({ input: socket }).on("line", (line) => socket.destroyed || message(JSON.parse(line) as Got)).on("error", () => {});
-    socket.on("error", () => {}).on("close", closed);
-  },
-});
 
 let desk = "";
 function open(file: string) {
@@ -46,22 +36,20 @@ function answer(engine: Engine): void {
 }
 
 const stops: Array<() => Promise<unknown>> = [];
-let dial = () => new Promise<End<FromRunner, ToRunner>>((resolve, reject) => {
-  const socket = connect("line").on("error", reject).on("connect", () => resolve(end(socket)));
-});
+let dial = () => connectTo(`ws+unix:${root}/line:/`);
 const own = open(role === "runner" ? "runner.db" : "server.db");
 if (role !== "runner") {
   const { engine, accounts } = own;
   const runners = new Runners(engine, accounts, new AgentCalls(engine, { full: () => null, log }), log);
   if (role === "both") {
     dial = async () => {
-      const [there, here] = pair<FromRunner, ToRunner>();
+      const [there, here] = pair();
       runners.accept(here);
       return there;
     };
   } else {
     rmSync("line", { force: true });
-    createServer((socket) => runners.accept(end(socket))).listen("line");
+    new WebSocketServer({ server: createServer().listen("line") }).on("connection", (socket) => runners.accept(overSocket(socket)));
   }
   const dispatcher = new Dispatcher(engine, { accounts, runners, tickMs: 30, onTick: () => answer(engine), log });
   void dispatcher.start();

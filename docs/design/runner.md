@@ -97,7 +97,7 @@ after it.
 ```ts
 // The greeting. `challenge`, `refused` and the first fields of `hello` never change, so that any two versions can say what is wrong.
 type Challenge = { type: "challenge"; protocol: number; build: string; nonce: string };
-type Hello = { type: "hello"; protocol: number; build: string; runner: string; signature: string;
+type Hello = { type: "hello"; protocol: number; build: string; runner: string; signature: string | null;
                boot: string;   // new with every start of the process
                rev: number;    // the number of its latest record
                boots: [boot: string, from: number][];     // the starts that wrote one, each with its first number:
@@ -190,16 +190,18 @@ nothing but a whole number. A `call` is done once for its id: the server keeps t
 **Large things go in pages.** The output of a turn is read with `ask`: entries after a number, 256 KB at most, and if there
 are none yet the runner waits up to 20 seconds for some. Whoever reads slowly asks later, so nothing piles up anywhere.
 Files an agent attaches or fetches go through its call in pieces of 256 KB, each answered. Only the screen of a terminal is
-a stream: it begins with the replay, goes in pieces of 64 KB, and stops when 256 KB have not been taken. A piece of anything
-is sent only while less than 1 MB waits in the socket, so a record waits behind 1 MB at most. A frame has at most 4 MB, the
-findings of a probe 2 MB; a brief above that does not start, with the reason.
+a stream: it begins with the replay, goes in pieces of 64 KB, and stops when 256 KB have not been taken. As each of these
+pieces waits for its answer, a record never has more than some hundred KB per reader before it. A frame has at most 4 MB,
+the findings of a probe and a brief 2 MB; a turn whose brief is longer does not start, with the reason. A single entry of
+an output that is longer than a million characters is handed on with its beginning only, and says so.
 
 **Keys that are typed** belong to the connection they were typed in. Without one the terminal says so and takes none. What
 somebody typed ten minutes ago must not arrive now.
 
-**Alive.** The server pings every 20 seconds and closes after one that was not answered. A runner that has heard nothing for
-45 seconds closes and connects again, after 1, 2, 4 … 30 seconds with some chance in it. That only decides what is shown as
-offline. The machine has to reach the server directly at its HTTPS port; a proxy that is forced on it is not supported at
+**Alive.** Both sides ping every 20 seconds, and close when they have heard nothing for a minute: that is enough for the
+longest frame on a slow line, behind which an answer has to wait. The runner connects again after a quarter of a second,
+then after twice as long each time, up to 30 seconds. There is no chance in it: a server has a handful of runners, and what
+the simulator does stays the same for a seed. That only decides what is shown as offline. The machine has to reach the server directly at its HTTPS port; a proxy that is forced on it is not supported at
 first.
 
 **Versions.** `protocol` is one number, and both sides must have the same. It changes with the protocol, not with every
@@ -720,7 +722,7 @@ between counts neither as silence nor as running time, which holds today. The ag
 Most CLIs try again; if one gives up, that is trouble at the provider, and the turn is continued after 1, 5 and 15 minutes.
 The server sees the runner go and says "away since 18:02". It concludes nothing.
 
-**Waking up, another network.** The runner notices that its clock has jumped, or that nobody has answered for 45 seconds,
+**Waking up, another network.** The runner notices that its clock has jumped, or that nobody has answered for a minute,
 drops the socket and connects again at once. It does not matter from which network, as the connection goes outwards and the
 key says who it is. In a network that first wants a login on a web page, TLS fails and it tries every 30 seconds.
 

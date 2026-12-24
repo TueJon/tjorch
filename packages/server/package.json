@@ -11,7 +11,7 @@
     "ui"
   ],
   "scripts": {
-    "build": "tsc -b && (git describe --always --dirty --exclude='*' || true) > dist/commit",
+    "build": "tsc -b",
     "prepack": "cp ../../LICENSE ../../NOTICE ."
   },
   "dependencies": {

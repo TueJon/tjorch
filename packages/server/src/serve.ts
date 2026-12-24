@@ -2,10 +2,9 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { userInfo } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
-import { Accounts, AgentCalls, Automations, Checks, Dispatcher, Engine, Inquiries, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
+import { Accounts, AgentCalls, Automations, BUILD, Checks, Dispatcher, Engine, Inquiries, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, VERSION, within, type AccountConfig, type Docks } from "@tjorch/core";
 import { Checkouts, Here, listen, Runner, RunnerRecords, type AgentConfig, type Listener, type Login } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
@@ -105,11 +104,6 @@ export interface Running {
 }
 
 const PUSH_KEY = "push-key";
-const HERE = dirname(fileURLToPath(import.meta.url));
-const VERSION = (JSON.parse(readFileSync(join(HERE, "../package.json"), "utf8")) as { version: string }).version;
-const COMMIT = existsSync(join(HERE, "commit")) ? readFileSync(join(HERE, "commit"), "utf8").trim() : "";
-/** The version and the commit this was built from, which `pnpm build` writes beside the compiled files. */
-export const BUILD = COMMIT ? `${VERSION}+${COMMIT}` : VERSION;
 
 /** Reads the operator token of a data directory, creating it on first use (file mode 600). */
 export function operatorToken(dataDir: string): string {
@@ -213,7 +207,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     id: engine.firstRunner(),
     records,
     dial: async () => {
-      const [there, end] = pair<FromRunner, ToRunner>();
+      const [there, end] = pair();
       runners.accept(end);
       return there;
     },

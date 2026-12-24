@@ -20,6 +20,8 @@ export { protocol, renderBrief, describeTurn } from "./brief.js";
 export { describeCheck, describeWait, waitKey, checkKey, canonical } from "./waits.js";
 export { Automations, MAX_EVENT } from "./automations.js";
 export { Terminals, type TerminalRun } from "./terminals.js";
+export { BUILD, VERSION } from "./build.js";
+export { fits, ORDERS, QUESTIONS, toRunner } from "./frames.js";
 export * from "./protocol.js";
 export { AgentCalls, type CallOptions } from "./calls.js";
 export * from "./endings.js";

@@ -10,7 +10,7 @@ import { DAY, HEAD, HOUR, PEOPLE, SECOND, stopTheClock, World, type Agent, type 
 
 const MINUTE = 60 * SECOND;
 /** Longer than a runner waits before it connects again. */
-const AGAIN = 15 * SECOND;
+const AGAIN = 35 * SECOND;
 
 let world: World;
 let there: Machine;
@@ -628,9 +628,8 @@ describe("a worktree", () => {
       there.life!.wire!.fate = ({ type }) => (type === "release" && lost++ < 3 ? "breaks before" : "arrives");
       accept(end);
     };
-    await world.pass(AGAIN);
     expect(there.trees.size).toBe(1);
-    await world.pass(3 * AGAIN);
+    await world.pass(AGAIN);
     expect([lost, there.trees.size]).toEqual([4, 0]);
     world.checkRunners();
   });

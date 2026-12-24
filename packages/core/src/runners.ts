@@ -1,12 +1,16 @@
+import { randomBytes } from "node:crypto";
 import type { Accounts } from "./accounts.js";
 import { TJORCH } from "./actors.js";
+import { BUILD } from "./build.js";
 import { CommandError, type Actor, type Task } from "./types.js";
 import type { AgentCalls } from "./calls.js";
 import type { Engine } from "./engine.js";
+import { checkHello, fits, fromRunner, QUESTIONS, RECORDS } from "./frames.js";
 import { untilStored } from "./patience.js";
-import { OVER } from "./protocol.js";
-import type { AccountReading, AccountSaid, Answered, Ask, AtScreen, End, FromRunner, Hello, Questions, Recorded, RunnerRecord, RunOutcome, RunRecord, ScreenSize, StartOrder, Stop, StopOrder, TaskRef, ToRunner } from "./protocol.js";
+import { OVER, PROTOCOL } from "./protocol.js";
+import type { AccountReading, AccountSaid, Answered, Ask, AtScreen, End, FromRunner, Hello, Questions, Recorded, Refused, RunnerRecord, RunOutcome, RunRecord, ScreenSize, StartOrder, Stop, StopOrder, TaskRef, ToRunner } from "./protocol.js";
 import type { Looked, ToLookAt } from "./writes.js";
+import type { Schema } from "@tjorch/client/schema";
 
 /** A runner that can take orders. */
 export interface Ready {
@@ -46,7 +50,7 @@ export interface Screen extends ScreenSize {
 
 /** The connection of a runner. */
 interface Link {
-  end: End<ToRunner, FromRunner>;
+  end: End<ToRunner>;
   hello: Hello;
   places: number | null;
   /** It has said what became of all that is open here. */
@@ -58,6 +62,9 @@ interface Link {
   /** What it has been asked and has not answered. */
   questions: Map<number, { answered(answer: unknown): void; failed(err: Error): void }>;
 }
+
+/** So long a runner has to be let in. */
+const GREETING_MS = 10_000;
 
 const STOPPED: Stop = { exit: "stopped", why: "stopped on request" };
 
@@ -113,7 +120,16 @@ export class Runners {
       const link = this.links.get(runner);
       if (!link) return reject(new CommandError("busy", "the runner is not connected"));
       const id = ++this.asked;
-      link.questions.set(id, { answered: resolve as (answer: unknown) => void, failed: reject });
+      const answered = (answer: unknown) => {
+        const { answer: schema }: { answer: Schema<Questions[Name]["answer"]> } = QUESTIONS[name];
+        try {
+          fits(schema, answer, "the answer of the runner");
+          resolve(answer);
+        } catch (err) {
+          reject(err as Error);
+        }
+      };
+      link.questions.set(id, { answered, failed: reject });
       link.end.send({ type: "ask", id, name, body } as Ask);
     });
   }
@@ -180,11 +196,18 @@ export class Runners {
   }
 
   /** A runner has opened a connection. */
-  accept(end: End<ToRunner, FromRunner>): void {
+  accept(end: End<ToRunner>): void {
     const inbox: FromRunner[] = [];
+    let greeted = false;
     let link: Link | null = null;
     let open = true;
     let busy = false;
+    const give = (err: unknown) => {
+      this.log(`the connection to a runner is closed: ${text(err)}`);
+      end.close(text(err));
+    };
+    // Whoever is refused closes the connection, and may never do so.
+    const late = setTimeout(() => link ?? end.close("the greeting takes too long"), GREETING_MS).unref();
     // In order, and one that the database does not take now holds up those behind it: whatever is confirmed is stored.
     const drain = async () => {
       if (busy) return;
@@ -194,23 +217,31 @@ export class Runners {
           const message = inbox[0]!;
           await untilStored("what a runner says cannot be stored", () => {
             if (!open) return;
-            if (message.type === "hello") link ??= this.greet(end, message);
-            else if (link) this.hear(link, message);
+            if (message.type === "hello") link = this.greet(end, message);
+            else this.hear(link!, message);
           }, this.log);
         }
       } catch (err) {
-        this.log(`the connection to a runner is closed: ${err instanceof Error ? err.message : err}`);
-        end.close();
+        give(err);
       }
       busy = false;
     };
     end.open({
-      message: (message) => {
-        inbox.push(message);
+      message: (text) => {
+        if (!open) return;
+        try {
+          const message = fromRunner(text);
+          if (message.type === "hello" ? greeted : !link) throw new Error("the runner speaks before it is let in");
+          greeted = true;
+          inbox.push(message);
+        } catch (err) {
+          return give(err);
+        }
         void drain();
       },
       closed: () => {
         open = false;
+        clearTimeout(late);
         if (!link) return;
         if (this.links.get(link.hello.runner) === link) this.links.delete(link.hello.runner);
         for (const { failed } of link.questions.values()) failed(new CommandError("busy", "the connection to the runner was lost"));
@@ -219,16 +250,19 @@ export class Runners {
         for (const watcher of this.leave(({ runner }) => runner === link!.hello.runner)) watcher.gone();
       },
     });
+    end.send({ type: "challenge", protocol: PROTOCOL, build: BUILD, nonce: randomBytes(32).toString("base64url") });
   }
 
   /** Lets a runner in, if it is the one it says, and tells it what is known here. */
-  private greet(end: End<ToRunner, FromRunner>, hello: Hello): Link | null {
+  private greet(end: End<ToRunner>, hello: Hello): Link | null {
     const { engine } = this;
-    const { runner, boot } = hello;
-    const refuse = (why: "unknown" | "behind" | "taken", text: string) => {
+    const { runner, boot, protocol } = hello;
+    const refuse = (why: Refused["why"], text: string) => {
       end.send({ type: "refused", why, text });
       return null;
     };
+    if (protocol !== PROTOCOL) return refuse("protocol", `the tjorch of the runner (${hello.build}) and that of the server (${BUILD}) do not understand each other; bring the ${protocol < PROTOCOL ? "runner" : "server"} up to date`);
+    checkHello(hello);
     const row = engine.one("select rev, boot, machine from runners where id = ?", runner);
     if (!row) return refuse("unknown", "this server does not know the runner");
     const other = this.links.get(runner);
@@ -241,7 +275,7 @@ export class Runners {
     const machine = engine.machines.of(runner);
     link.places = machine?.places ?? null;
     this.links.set(runner, link);
-    other?.end.close(); // the runner has given it up
+    other?.end.close("the runner has opened another connection");
     const turns = engine.all("select run, stop_at from turns where runner_id = ? and ended_at is null order by id", runner);
     const open = [...turns.map((turn) => ({ run: turn.run as string, stop: turn.stop_at === null ? null : STOPPED })), ...this.keepers.flatMap((keeper) => keeper.open(runner))];
     end.send({
@@ -296,14 +330,18 @@ export class Runners {
     let then = () => {};
     engine.tx(() => {
       engine.run("update runners set rev = ?, boot = ?, seen_at = ? where id = ? and rev < ?", rev, writer(link.hello, rev) ?? null, engine.stamp(), runner, rev);
-      const store = () => void (then = this.store(link, record, ageMs));
+      const store = () => {
+        fits(RECORDS[record.kind] as Schema, record, "the record");
+        then = this.store(link, record, ageMs);
+      };
       const lost = (err: unknown) => this.log(`a record of a runner is lost, because it cannot be stored: ${text(err)}`);
       // The runner would send it for ever. An end that cannot be stored as it is ends the turn all the same.
       const without = (err: unknown) => {
         lost(err);
-        const turn = record.kind === "run" && OVER.includes(record.phase) && engine.one("select id from turns where run = ? and runner_id = ? and ended_at is null", record.run, runner);
-        if (turn) engine.apart(() => engine.giveUp(turn.id as number, `the end of the turn cannot be stored: ${text(err)}`), lost);
-        else if (record.kind === "run" && OVER.includes(record.phase)) for (const keeper of this.keepers) engine.apart(() => keeper.giveUp(runner, record.run, `the end of the run cannot be stored: ${text(err)}`), lost);
+        if (record.kind !== "run" || typeof record.run !== "string" || !OVER.includes(record.phase)) return;
+        const turn = engine.one("select id from turns where run = ? and runner_id = ? and ended_at is null", record.run, runner);
+        if (turn) return engine.apart(() => engine.giveUp(turn.id as number, `the end of the turn cannot be stored: ${text(err)}`), lost);
+        for (const keeper of this.keepers) engine.apart(() => keeper.giveUp(runner, record.run, `the end of the run cannot be stored: ${text(err)}`), lost);
       };
       engine.apart(store, (err) => (engine.mend(err) ? engine.apart(store, without) : without(err)));
     });

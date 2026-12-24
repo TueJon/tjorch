@@ -9,6 +9,7 @@ export { endMarked, supervise } from "./process.js";
 export { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 export { Outputs, Recorder, type Page } from "./output.js";
 export { RunnerRecords } from "./records.js";
+export { connectTo, LONGEST_FRAME, overSocket, type Pulse } from "./socket.js";
 export { runTerminal, type TerminalProgram } from "./terminal.js";
 export type { Screen } from "./screens.js";
 export { Checkouts, canonicalDirectory, commitNamed, lookAt, startDirectory } from "./checkouts.js";
