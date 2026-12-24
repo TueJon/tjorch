@@ -22,7 +22,8 @@ pnpm load-test    # a busy server over the database of a year; if you touched wh
 writes the new one there; `-u` with `packages/client/test/doc.test.ts` does the same for `docs/api.md`.
 
 What the tests write lies in one directory `tjorch-test-…` in `$TMPDIR` or `/tmp`, up to half a gigabyte, and is removed at the end;
-`TJORCH_TEST_KEEP=1` keeps it.
+`TJORCH_TEST_KEEP=1` keeps it. That directory needs a short path which every user may enter: sockets lie in it, and one test
+plays a second user. If your `$TMPDIR` is long or private, set another one: `TMPDIR=/tmp pnpm test`.
 The tests of the web UI use a Chromium on the PATH, or the one `TJORCH_TEST_BROWSER` names, and are left out without one.
 One file: `pnpm vitest run packages/core/test/dispatcher.test.ts`. Run your own server beside another one with a
 `TJORCH_HOME` and a `port` of its own.

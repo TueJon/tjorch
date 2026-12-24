@@ -52,7 +52,7 @@ export function usageReport(engine: Engine, { from, to, by = ["day"], spaces, li
          coalesce(sum(input), 0) input, coalesce(sum(cached), 0) cached, coalesce(sum(output), 0) output
        from parts join tasks t on t.id = parts.task_id ${mine ? `where ${mine[0]}` : ""} group by 1, 2
      )
-     select rows.*, ${dimension?.title ? `(select title from ${dimension.title} x where x.id = key)` : "null"} title, count(*) over () all_rows, sum(turns) over () all_turns,
+     select rows.*, ${dimension?.title ? `(select title from ${dimension.title} x where x.id = rows.key)` : "null"} title, count(*) over () all_rows, sum(turns) over () all_turns,
        sum(unknown) over () all_unknown, sum(input) over () all_input, sum(cached) over () all_cached, sum(output) over () all_output
      from rows order by day desc, input + output desc, turns desc, key limit ?`,
     first, before(last, -1), ...(mine ? [mine[1]] : []), limit,

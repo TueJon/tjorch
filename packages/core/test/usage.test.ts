@@ -47,6 +47,7 @@ describe("usage", () => {
     expect(report({ by: ["project", "day", "day"] }).by).toEqual(["day", "project"]);
     expect(report({ by: ["automation"] }).rows.map((r) => [r.key, r.title])).toEqual([[null, null], [automation.id, "Morning look"]]);
     expect(report({ by: ["space"] }).rows.map((r) => r.title)).toEqual(["ws", "kim"]);
+    expect(report({ by: ["task"] }).rows.map((r) => r.title)).toEqual([web.title, plain.title, hers.title]);
   });
 
   it("covers the days that are named and the spaces that are seen, and says what it leaves out", () => {
