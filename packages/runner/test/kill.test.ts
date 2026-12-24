@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { Engine, openDb } from "@tjorch/core";
 import { createTask, dockedAt, spaceAt } from "../../core/test/docks.js";
 import { jo } from "../../core/test/helpers.js";
+import { sleep } from "./helpers.js";
 
 /** The server, the runner, both, or the line between them are killed so often. `TJORCH_ROUNDS=100 pnpm vitest run packages/runner/test/kill.test.ts` for a longer look. */
 const ROUNDS = Number(process.env.TJORCH_ROUNDS ?? 16);
@@ -40,7 +41,6 @@ said=$(curl -s --max-time $patience -H "authorization: Turn $TJORCH_TURN.$TJORCH
 case $said in *'"ok":true'*) echo "$TJORCH_TURN" >> "$ROOT/told" ;; esac
 `;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const lines = (file: string): string[] => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : []);
 
 /** Two checkouts with three tasks each, which go on until there is a file "enough". */

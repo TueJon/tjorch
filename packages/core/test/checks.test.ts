@@ -1,5 +1,5 @@
 import { dockedAt, createTask, move } from "./docks.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Checks, person, renderBrief } from "@tjorch/core";
 import { endWith, jo, setup } from "./helpers.js";
 
@@ -117,8 +117,7 @@ describe("checks", () => {
     await new Promise((r) => setTimeout(r, 10));
     done = true;
     checks.signal("ci:run"); // … and the webhook arrives before it has answered
-    await new Promise((r) => setTimeout(r, 120));
-    expect(engine.getTask(task.id).state).toBe("queued");
+    await vi.waitFor(() => expect(engine.getTask(task.id).state).toBe("queued"), 10_000);
   });
 
   it("gives up on a poll that never answers and polls again", async () => {

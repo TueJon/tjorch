@@ -1,5 +1,5 @@
 import { createWriteStream, mkdirSync, rmSync, type WriteStream } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, readdir, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { PIECE, type Entry } from "@tjorch/core";
 import type { EntryBody } from "./adapters/types.js";
@@ -178,6 +178,15 @@ export class Outputs {
   forget(turn: number): void {
     if (this.printing.get(turn)?.lost(0).length) setTimeout(() => this.printing.delete(turn), 60_000).unref();
     else this.printing.delete(turn);
+  }
+
+  /** Removes what turns have printed that ended this long ago, which is when the last line was written. */
+  async drop(days: number): Promise<void> {
+    for (const name of await readdir(this.directory).catch(() => [])) {
+      const [, turn] = /^(\d+)\.jsonl$/.exec(name) ?? [];
+      const written = turn && (await stat(join(this.directory, name)).catch(() => null))?.mtimeMs;
+      if (written && written < Date.now() - days * 86_400_000 && !this.printing.has(Number(turn))) await rm(join(this.directory, name), { force: true });
+    }
   }
 
   /** What a turn has printed after an entry. If that is nothing yet, it waits a while, unless the turn ends or none is given that could. */

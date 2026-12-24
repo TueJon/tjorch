@@ -35,8 +35,10 @@ export const SERVER = {
   texts: { ...TEXT_LIMITS },
 };
 
-/** Those of a machine with agents, which may be the same one: nobody else can say what may run on it, and as whom. */
-const MACHINE = {
+/** Those of a machine with agents, which may be the same one: nobody else can say what may run on it, and as whom. A disk is on both, with files that agents have left. */
+export const MACHINE = {
+  minFreeGb: SERVER.minFreeGb,
+  keepFilesDays: SERVER.keepFilesDays,
   dock: undefined as string | undefined,
   maxParallel: 2,
   directories: ["/"],
@@ -50,10 +52,13 @@ const MACHINE = {
 
 type Unlimited = "turnBudget" | "tokenBudget" | "keepEventsDays" | "keepFilesDays";
 type ServerConfig = Omit<typeof SERVER, Unlimited> & Record<Unlimited, number | null>;
-export type MachineConfig = typeof MACHINE;
+export type MachineConfig = Omit<typeof MACHINE, "keepFilesDays"> & { keepFilesDays: number | null };
 export type Config = ServerConfig & MachineConfig;
 
 // In TOML whatever follows a table belongs to it, so the settings outside of tables come first.
+const ROOM_LINE = `minFreeGb = 2              # with less free space on the disk of this directory no turn starts; 0 = nobody looks
+`;
+
 const SERVER_LINES = `port = 4580
 host = "127.0.0.1"
 # runner = false           # no agents on this machine: they work on others, which \`tjorch runner invite\` lets in
@@ -68,14 +73,16 @@ keepEventsDays = 0         # delete the events of a task this long after its end
 keepFilesDays = 0          # delete the output and the attachments of a task this long after its end; 0 = keep them all
 keepBackups = 7            # daily copies of the database kept in backups/ of this directory, beside four weekly ones; 0 = none are made
 maxStorageGb = 20          # database, attachments and copies together: a warning at 80 percent, no new files at 95; 0 = no limit
-minFreeGb = 2              # with less free space on the disk of this directory no turn starts; 0 = nobody looks
-# metricsToken = "…"       # opens /metrics for Prometheus, which has to present it; at least 20 characters
+${ROOM_LINE}# metricsToken = "…"       # opens /metrics for Prometheus, which has to present it; at least 20 characters
 # person = "jo"            # who you are in the records; default: your user name on this machine
 checkIntervalSeconds = 30  # how often a condition tasks wait on is checked, unless its plugin says otherwise
 publicUrls = []            # addresses under which a proxy or tunnel makes the server reachable, e.g. ["https://tjorch.example.com"]
 login = "password"         # how people log in: "password", or the id of the plugin that does it (\`tjorch person\` invites them)
 # ui = "/srv/my-ui/dist"  # the built files of a web UI of your own, served instead of the one that comes along
 plugins = []               # npm packages or paths (relative to this directory) of tjorch plugins
+`;
+
+const OUTPUT_LINE = `keepFilesDays = 0          # delete the output of a turn this long after its end; 0 = keep them all
 `;
 
 const MACHINE_LINES = `maxParallel = 2            # turns running at the same time
@@ -131,7 +138,7 @@ export const MACHINE_COMMENTS = HERE + MACHINE_TABLES;
 /** Of a server with agents beside it, as it is without a word about it. */
 const DEFAULT_CONFIG = ["# tjorch configuration\n", SERVER_LINES, HERE + MACHINE_LINES, SERVER_TABLES, MACHINE_TABLES].join("\n");
 /** Of a machine whose server is somewhere else. */
-export const DEFAULT_MACHINE_CONFIG = ["# tjorch configuration of a machine with agents; the rest is set at its server\n", MACHINE_LINES, MACHINE_TABLES].join("\n");
+export const DEFAULT_MACHINE_CONFIG = ["# tjorch configuration of a machine with agents; the rest is set at its server\n", MACHINE_LINES + ROOM_LINE + OUTPUT_LINE, MACHINE_TABLES].join("\n");
 
 /** `$TJORCH_HOME`, or `~/.tjorch`. Holds the database, config, operator token and turn logs. */
 export function dataDir(): string {
@@ -231,7 +238,7 @@ const typeOf = (value: unknown) => (Array.isArray(value) ? "list" : typeof value
 /** Checks what was written instead of guessing: a misspelt or malformed setting stops the start and says so. */
 export function readConfig(raw: Record<string, unknown>): Config {
   checkSettings(raw, { ...SERVER, ...MACHINE });
-  const elsewhere = Object.keys(raw).filter((key) => key in MACHINE);
+  const elsewhere = Object.keys(raw).filter((key) => key in MACHINE && !(key in SERVER));
   if (raw.runner === false && elsewhere.length) throw new UsageError(`config.toml: with runner = false no agents work on this machine; ${elsewhere.join(", ")} belong${elsewhere.length > 1 ? "" : "s"} into the config.toml of the machine they work on`);
   const config = { ...SERVER, ...raw } as typeof SERVER;
   checkKeys("texts", config.texts, Object.keys(TEXT_LIMITS));
@@ -250,14 +257,13 @@ export function readConfig(raw: Record<string, unknown>): Config {
     turnBudget: config.turnBudget || null,
     tokenBudget: config.tokenBudget || null,
     keepEventsDays: config.keepEventsDays || null,
-    keepFilesDays: config.keepFilesDays || null,
     ...machineOf(raw),
   };
 }
 
 /** The same for a machine whose server is somewhere else. */
 export function readMachineConfig(raw: Record<string, unknown>): MachineConfig {
-  const elsewhere = Object.keys(raw).filter((key) => key in SERVER);
+  const elsewhere = Object.keys(raw).filter((key) => key in SERVER && !(key in MACHINE));
   if (elsewhere.length) throw new UsageError(`config.toml: the server of this machine is somewhere else; ${elsewhere.join(", ")} belong${elsewhere.length > 1 ? "" : "s"} into the config.toml over there`);
   checkSettings(raw, MACHINE);
   return machineOf(raw);
@@ -280,6 +286,7 @@ function checkTexts(key: string, list: unknown[]): void {
 function machineOf(raw: Record<string, unknown>): MachineConfig {
   const given = Object.fromEntries(Object.entries(raw).filter(([key]) => key in MACHINE));
   const config: MachineConfig = { ...MACHINE, ...given };
+  config.keepFilesDays ||= null;
   checkTexts("passEnv", config.passEnv);
   checkTexts("directories", config.directories);
   config.directories = config.directories.map((directory) => directory.replace(/^~(?=\/|$)/, homedir()));

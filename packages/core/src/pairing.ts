@@ -71,8 +71,8 @@ export class Pairing {
 
   /**
    * Makes a machine a runner. With the same code and key again it says the same again: the answer may have been lost. A
-   * machine that lacks records which are known of its runner here begins anew: this is the one place where a person vouches
-   * that there are not two of it.
+   * machine that lacks records which are known of its runner here begins anew, and only if the invitation names that runner:
+   * this is the one place where a person vouches that there are not two of it.
    */
   pair(code: string, machine: NewRunner): { id: string; name: string } {
     const { engine } = this;
@@ -87,9 +87,12 @@ export class Pairing {
       const own = engine.ownRunner();
       const replaces = invitation.replaces as string | null;
       // By its key as well: it may not have heard which id it has got.
-      const known = engine.one("select id, name, rev, boot from runners where id = ? or key = ? order by id = ? desc", machine.id, machine.key, machine.id);
+      const known = engine.one("select id, name, key, rev, boot from runners where id = ? or key = ? order by id = ? desc", machine.id, machine.key, machine.id);
       if (known && this.builtIn && known.id === own) throw new CommandError("conflict", "the records of this machine are a copy of those of the server itself; start with an empty data directory");
       if (known && replaces !== null && replaces !== known.id) throw new CommandError("conflict", `this machine is the runner "${known.name}" already; invite it without --replaces, or start with an empty data directory`);
+      // Its id is no secret. Which start wrote its last record is: only this server and that machine know.
+      const proven = known && (known.key === machine.key || (known.rev === 0 ? known.key === null : !isBehind(machine, known.rev as number, known.boot as string | null)));
+      if (known && replaces === null && !proven) throw new CommandError("conflict", `this machine says that it is the runner "${known.name}", but does not have all records this server has of that; if it is to take its place, invite it with \`tjorch runner invite --replaces ${known.name}\``);
       if (!known && machine.rev > 0) throw new CommandError("conflict", "this machine has worked as the runner of another server; start with an empty data directory");
       const before = replaces === null ? known : engine.one("select id, name, rev, boot from runners where id = ?", replaces)!;
       // On a server without a runner of its own the first machine takes the place of it: what is there already belongs to that.

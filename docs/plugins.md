@@ -468,8 +468,9 @@ not there for it, and change without notice.
 ## Adding, updating, removing
 
 Only an operator can do this. A plugin runs inside the server and can do whatever the server can: read its database,
-its files and the operator token, and act as anybody. The manifest catches mistakes; it does not lock anything in. So
-read what you add as you would read a change to TJorch itself, dependencies included.
+its files and the operator token, and act as anybody. If the agents are on another machine, it sees nothing of the files
+there. The manifest catches mistakes; it does not lock anything in. So read what you add as you would read a change to
+TJorch itself, dependencies included.
 
 What runs is what you added: TJorch copies the folder into `plugins/` of the data directory and compares the copy before every start. A
 change in your folder is another version, which you add again with the same command; the old one runs until then. The folder has to hold

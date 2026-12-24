@@ -59,7 +59,7 @@ describe("task lifecycle", () => {
     expect(reminder.turn.reminder).toBe(true);
     expect(renderBrief(engine.briefs.of(reminder.turn.id))).toContain("ended without a next action");
     // A login shell may have set its own PATH, so the command could not be found.
-    expect(renderBrief(engine.briefs.of(reminder.turn.id), [], { binDir: "/opt/tjorch/bin" })).toContain("run /opt/tjorch/bin/tjorch");
+    expect(renderBrief(engine.briefs.of(reminder.turn.id))).toContain('run "$TJORCH_COMMAND" instead');
     engine.endTurn(reminder.turn.id, { exit: "ok" });
     expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: expect.stringContaining("ended twice") });
   });

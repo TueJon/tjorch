@@ -138,6 +138,7 @@ titles, names or spaces, and the token opens nothing else.
 | `tjorch_memory_bytes`, `tjorch_memory_limit_bytes` | as in `/health` |
 | `tjorch_copy_age_seconds` | since the latest daily copy of the database |
 | `tjorch_turns_running` | turns that run now |
+| `tjorch_runners{connected}` | machines with agents that are connected, `true`, or are not, `false` |
 | `tjorch_tasks{state}` | unfinished tasks that are `queued`, `running` or `waiting` |
 
 What there is not is left out: a limit that is not set, the age of a copy before the first one.
@@ -167,6 +168,9 @@ groups:
         for: 5m
       - alert: TjorchCopy
         expr: tjorch_copy_age_seconds > 2 * 24 * 60 * 60
+      - alert: TjorchRunner # only if all machines with agents are always on
+        expr: tjorch_runners{connected="false"} > 0
+        for: 15m
 ```
 
 A server that is down tells nobody. The first of these alerts, or anything else that asks for `/health` from another
@@ -194,10 +198,11 @@ tjorch worktrees    # worktrees of finished tasks that are still there, and what
 
 A checkout is free when its task is finished: `tjorch task close <id>` if nothing comes of it any more.
 
-A worktree of a finished task stays while something would be lost with it: files that are not committed, files that
-git ignores (`.env`, a report in an ignored directory), commits in a submodule that no remote has. Commit it, move it or
-delete it, and the worktree is removed within the hour; `git worktree remove --force <path>` throws all of it away at once.
-The list says what was there at the last look, once an hour.
+A worktree of a finished task stays while something would be lost with it: files that are not committed, files that git
+ignores (`.env`, a report in an ignored directory), changes that git has been told to overlook (`assume-unchanged`,
+`skip-worktree`), commits in a submodule that no remote has. Commit it, move it or delete it, and the worktree is
+removed within the hour; `git worktree remove --force <path>` throws all of it away at once. The list says what was
+there at the last look, once an hour.
 
 These do not keep a worktree, if git ignores them, because tools make them again: `node_modules`, `bower_components`,
 `vendor`, `.venv`, `venv`, `__pycache__`, `*.pyc`, `*.egg-info`, `.tox`, `.nox`, `.gradle`, `.terraform`, `dist`, `build`,
@@ -227,6 +232,18 @@ after 30 minutes. Without `--when-idle` it stops at once, as with SIGTERM. A tur
 start if its agent can resume a session; otherwise its task comes to you. A terminal somebody has open ends as well; the
 session stays taken over. `tjorch stop` returns when the server is gone; ending that command does not take the stop back,
 but asking again with another time replaces it.
+
+**Agents on other machines.** Both sides have to understand each other, so update them one after the other, in any order. The
+one that is still old is refused, and both say which one that is (`tjorch runner list`, `tjorch runner status`). Until it is
+updated nothing new starts there, but agents that run go on, and what they come to is kept. On a machine with agents:
+
+```sh
+git pull && pnpm install && pnpm build
+tjorch runner stop --when-idle 30          # without it the running turns are cut off and go on afterwards
+systemctl --user restart tjorch-runner
+```
+
+The update of a server that has no agents beside it interrupts nobody.
 
 ## Copies of the database
 
@@ -258,6 +275,12 @@ where plugins keep what they need for themselves, and `push-key`, without which 
 Leave out `tjorch.db` itself, which cannot be copied while the server writes to it, and `worktrees/`, whose work is in the
 repositories once it is committed.
 
+A machine that only has agents makes no copies, and needs none: it holds the output of its turns, their worktrees, and
+what the server has not heard yet. If its disk is lost, or was set back to an older state,
+`tjorch runner invite --replaces <runner>` at the server prints the command for a machine that takes its place, with its
+spaces and its name. Turns that were open come to you; other tasks go on there from their notes. What was not pushed is
+gone, and the agents are told so.
+
 ### Restore
 
 ```sh
@@ -273,15 +296,16 @@ is output of turns in `turns/`.
 
 A `tjorch.db-wal` that stays behind belongs to the other database and would damage the restored one.
 
-What happened after the copy is gone from the server, but not from the world: commits, pushes and messages of the
-agents are still there, and so are their output in `turns/` and their worktrees in `worktrees/`. New tasks and turns get
-numbers after those, so nothing is mixed up. A worktree that was made after the copy, also one of a task the copy
-knows, is removed by nobody: look at what is in `worktrees/`, and remove what you do not need with
-`git worktree remove <path>`. Turns that ran while the copy was made count as cut off by a crash; those tasks go on by
-themselves, so pause first if you want to look at them (start, then `tjorch pause "restored"`). A client that has
-seen later events than the copy has is told so (`cursor_ahead`) and starts anew; the web UI and the CLI do that by themselves.
-A person you removed and a runner you revoked after the copy was made are let in again. The first start with a copy says from
-when it is and names the runners, so do that once more for whoever it concerns.
+What happened after the copy is gone from the server, but not from the world: commits, pushes and messages of the agents are
+still there, and so are their output in `turns/` and their worktrees in `worktrees/`. New tasks and turns get numbers after
+those, so nothing is mixed up. A worktree that was made after the copy, also one of a task the copy knows, is removed by
+nobody: look at what is in `worktrees/`, and remove what you do not need with `git worktree remove <path>`. Turns that ran
+while the copy was made count as cut off by a crash; those tasks go on by themselves, so pause first if you want to look at
+them (start, then `tjorch pause "restored"`). A client that has seen later events than the copy has is told so
+(`cursor_ahead`) and starts anew; the web UI and the CLI do that by themselves. What an agent on another machine did after
+the copy, the server hears again by itself: how a turn ended, and the notes. A turn the copy has never heard of is stopped
+there, and its task comes to you. A person you removed and a runner you revoked after the copy was made are let in again. The
+first start with a copy says from when it is and names the runners, so do that once more for whoever it concerns.
 
 A copy is for going back on the machine of the server. To take the server to another machine use
 [`tjorch server export`](setup.md#changing-the-layout): its file has everything the server needs, and it sees to it that
@@ -305,8 +329,10 @@ tjorch storage
 This and the page "Storage" of the web UI, both for operators only, say what takes the room: by kind, by space, and the
 twenty largest tasks; how much it was up to 30 days ago, and when the limit is reached if it goes on like that; and what
 `keepFilesDays` and `keepEventsDays` would free. Nothing is deleted from there. The output of the agents and the
-worktrees are shown beside it. They do not count: the output of a turn has its own limit, 32 MB, and worktrees go when
-their task is over. The shares of spaces and tasks in the database are estimates, by the length of their texts.
+worktrees are shown beside it, for each machine with agents; one that is not connected at this moment says nothing, and
+is missing in the numbers of spaces and tasks as well. They do not count: the output of a turn has its own limit, 32 MB,
+and worktrees go when their task is over. The shares of spaces and tasks in the database are estimates, by the length of
+their texts.
 
 What is deleted makes the file of the database no smaller, but the room in it is used again, so it does not count. Equal
 attachments are stored once, and go with the last task that has them.
@@ -315,8 +341,10 @@ attachments are stored once, and go with the last task that has them.
 starts. Running ones go on, and turns start again by themselves when there is room. `tjorch status`, the web UI and the
 log say so, and plugins get the events `server.disk_low` and `server.disk_ok`. When the disk is really full, whatever is
 asked for is refused and has changed nothing (`busy`), and what has happened meanwhile is written down as soon as there
-is room; `tjorch stop` works all the same. Only that one disk is looked at. If `/tmp` is small, give the agents another
-one: `env = { TMPDIR = "/var/tmp" }` in `[agents.<name>]`.
+is room; `tjorch stop` works all the same. A machine that only has agents does the same with its own disk and the
+`minFreeGb` of its own `config.toml`: its turns wait, those of the others start, and `tjorch status` names it. Only the disk
+of the data directory is looked at. If `/tmp` is small, give the agents another one: `env = { TMPDIR = "/var/tmp" }` in
+`[agents.<name>]`.
 
 Nothing a task has left behind is deleted unless you say so in `config.toml`:
 
@@ -325,9 +353,10 @@ keepFilesDays = 90     # output and attachments of a task, this long after its e
 keepEventsDays = 365   # its events, the same; plugins and `tjorch events` do not see them any more
 ```
 
-Nothing of an unfinished task is deleted. The tasks themselves, their questions and results stay in the database. Copies
-of it may still have the events: the daily and weekly ones for five weeks, those from before a change of the schema for
-longer.
+Nothing of an unfinished task is deleted. A machine that only has agents keeps the output of its turns by the
+`keepFilesDays` of its own `config.toml`, counted from the end of each turn, because it does not know when a task is
+over. The tasks themselves, their questions and results stay in the database. Copies of it may still have the events:
+the daily and weekly ones for five weeks, those from before a change of the schema for longer.
 
 ## Memory
 
@@ -391,3 +420,6 @@ rm -r ~/.tjorch                          # tasks, output, copies of the database
 
 Then delete the directory you have cloned. Your repositories keep the branches `tjorch/task-…`; `git worktree prune` makes
 git forget the worktrees that are gone. The logins of the agent CLIs were never touched.
+
+On a machine that only has agents the same goes, with `tjorch runner stop` instead of `tjorch stop`. `tjorch runner revoke
+<runner>` at the server is the last step.

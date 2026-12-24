@@ -22,7 +22,7 @@ function world() {
   const [here, there] = [s.ws("near"), s.ws("far")];
   const docks = (root: string, ids: string[]) => ids.map((id) => ({ id, title: id, directory: join(root, id), attachable: true }));
   const says = (runner: string, root: string, ids: string[], agents = ["fake"]) =>
-    engine.machines.says(runner, { places: 4, worktrees: join(root, "worktrees"), agents: agents.map((name) => agentThere(name)), agent: agents[0]!, accounts: [], docks: docks(root, ids), dock: ids[0]!, probes: true, battery: false, low: false });
+    engine.machines.says(runner, { places: 4, worktrees: join(root, "worktrees"), agents: agents.map((name) => agentThere(name)), agent: agents[0]!, accounts: [], docks: docks(root, ids), dock: ids[0]!, probes: true, battery: false, short: null });
   says(near, here, ["shop", "lib"]);
   says(FAR, there, ["shop", "lib"]);
   engine.spaces.create({ id: "shop", title: "Shop", dock: "shop", docks: [{ id: "lib", attach: "always" }], members: ["jo", "operator"] }, ann);

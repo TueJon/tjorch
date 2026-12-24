@@ -3,7 +3,8 @@ import { accountsOf, CommandError, within, type AccountLimits, type AccountReadi
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
 import { Agents } from "./agents.js";
 import { battery } from "./battery.js";
-import { commitNamed, leadsInto, lookAt, startDirectory, type Checkouts } from "./checkouts.js";
+import { commitNamed, leadsInto, lookAt, rootOf, startDirectory, type Checkouts } from "./checkouts.js";
+import { freeGb, tooFull } from "./directory.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { Inquiries } from "./inquiries.js";
 import { envOf, type Login } from "./logins.js";
@@ -11,6 +12,7 @@ import { Outputs } from "./output.js";
 import { runProbe } from "./probe.js";
 import { endMarked, markersOf, type Ended } from "./process.js";
 import type { Launcher, Start, Tell } from "./runner.js";
+import { storedIn } from "./stored.js";
 import { loadPty, runTerminal } from "./terminal.js";
 import { runTurn } from "./turn.js";
 import { asUser, checkUser } from "./user.js";
@@ -39,6 +41,10 @@ export interface HereOptions {
   passEnv?: string[];
   /** Tasks may only name directories that lie in one of these, besides those of the docks. Default: any. */
   directories?: string[];
+  /** With less than this on the disk of `dataDir` no turn starts. Default 0: nobody looks. */
+  minFreeGb?: number;
+  /** The output of a turn goes this long after its end. Null, the default: never. */
+  keepFilesDays?: number | null;
   /** Whether people may open the sessions of agents in a terminal. Default true. */
   terminals?: boolean;
   /** Whether the probes of automations may run here. Default true. */
@@ -57,6 +63,8 @@ export interface HereOptions {
 
 /** With less than this in the battery no agent is started any more. */
 const LOW = 0.2;
+/** Of so many turns and worktrees the server hears the size of each, which fits in a frame. */
+const SIZES_TOLD = 10_000;
 
 /**
  * The agents, docks, repositories and programs of this machine, as the server asks for them. The server decides what is
@@ -66,6 +74,7 @@ const LOW = 0.2;
 export class Here implements Launcher {
   readonly battery = battery() !== null;
   private readonly checked = new Map<string, Promise<{ home: string }>>();
+  private full = false;
 
   private readonly known: Agents;
   private readonly inquiries = new Inquiries();
@@ -81,9 +90,21 @@ export class Here implements Launcher {
     return this.options.programTimeoutMs ?? 20_000;
   }
 
-  low() {
-    const now = battery();
-    return now !== null && now.drains && now.left < LOW;
+  short() {
+    const now = this.battery ? battery() : null;
+    if (now !== null && now.drains && now.left < LOW) return "battery";
+    return this.lacksRoom() ? "disk" : null;
+  }
+
+  /** A little more than the limit is needed to go on, or it would change with every file. */
+  private lacksRoom(): boolean {
+    const { dataDir, minFreeGb = 0, log } = this.options;
+    if (minFreeGb === 0) return false;
+    const free = freeGb(dataDir);
+    const full = free < minFreeGb * (this.full ? 1.1 : 1);
+    if (full && !this.full) log?.(`no turn starts here: ${tooFull(dataDir, free, minFreeGb)}`);
+    if (!full && this.full) log?.("there is room on the disk again; turns start");
+    return (this.full = full);
   }
 
   get worktrees() {
@@ -144,10 +165,7 @@ export class Here implements Launcher {
 
   async look(directories: string[]) {
     this.allow(directories);
-    const found = await this.answer(lookAt(directories), "looking at its directories");
-    // The checkout a directory is in may lie further up.
-    this.allow([...found.values()].map(({ path }) => path));
-    return [...found];
+    return [...(await this.answer(lookAt(directories), "looking at its directories"))];
   }
 
   async prepare({ agent, dock, docks, ...task }: Prepare): Promise<Prepared> {
@@ -166,15 +184,23 @@ export class Here implements Launcher {
 
   async unpushed(agent: string, directories: string[]) {
     this.allow(directories);
-    return this.answer(this.options.checkouts.unpushed(directories, this.options.agents[agent]?.user ?? null), "git");
+    const { agents, checkouts } = this.options;
+    // As whom an agent has worked that is not in the settings any more is not known: not simply as the user of the runner.
+    const user = Object.hasOwn(agents, agent) ? (agents[agent]!.user ?? null) : undefined;
+    return this.answer(checkouts.unpushed(directories, user), "git");
+  }
+
+  storage() {
+    return storedIn(this.options.dataDir, SIZES_TOLD);
   }
 
   release(task: TaskRef, busy: (key: string) => boolean) {
     return this.options.checkouts.release(task, busy);
   }
 
-  tidy(busy: (key: string) => boolean, key?: string) {
-    return this.options.checkouts.tidy(busy, key);
+  async tidy(busy: (key: string) => boolean, key?: string) {
+    const { checkouts, keepFilesDays } = this.options;
+    await Promise.all([checkouts.tidy(busy, key), key === undefined && keepFilesDays ? this.outputs.drop(keepFilesDays) : undefined]);
   }
 
   async ready(order: TurnOrder, marker: string, token: string): Promise<Start> {
@@ -182,13 +208,21 @@ export class Here implements Launcher {
     const config = this.configOf(order.agent, order.account);
     const adapter = adapterOf(config);
     if (!adapter) throw new Error(`the agent "${order.agent}" has an adapter that tjorch does not know, "${config.adapter}"`);
-    this.allow([cwd]);
+    if (!this.options.docks.list().some(({ directory }) => directory === cwd)) this.allow([cwd]);
     const user = config.user ?? null;
     const home = await this.homeOf(user);
     const headless = adapter.headless(config, { brief, resume, model });
     const argv = await this.command(order, cwd, { command: config.command, args: headless.args, mode: "headless", sessionId: order.session });
+    const { binDir } = this.options;
     // The identity of the turn comes last: it replaces whatever the layers before it carried.
-    const env = agentEnvironment(this.environment(user), config.env, envOf(this.options.logins, order.account), argv.env, { TJORCH_URL: this.options.url(), TJORCH_RUNNER: this.options.desk(), TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token });
+    const env = agentEnvironment(this.environment(user), config.env, envOf(this.options.logins, order.account), argv.env, {
+      ...(binDir && { TJORCH_COMMAND: join(binDir, "tjorch") }), // a login shell may set a PATH of its own
+      TJORCH_URL: this.options.url(),
+      TJORCH_RUNNER: this.options.desk(),
+      TJORCH_TASK: String(task.id),
+      TJORCH_TURN: String(turn.id),
+      TJORCH_TOKEN: token,
+    });
     const launch = { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env }, config, brief, model, cwd }), limits: config };
     const { killGraceMs, endProcesses, log } = this.options;
     return (tell) => {
@@ -258,17 +292,20 @@ export class Here implements Launcher {
     return config;
   }
 
-  /** Beside the directories of the settings those of the docks are open, which nobody can set up from afar, and the worktrees that are made here. */
+  /**
+   * Beside the directories of the settings those of the docks are open, which nobody can set up from afar, and the worktrees
+   * that are made here. With a directory goes the whole checkout it is in, which may begin further up: that is what git works with.
+   */
   private allow(paths: string[]): void {
-    const { directories = ["/"], docks } = this.options;
-    const others = paths.filter((path) => !directories.some((directory) => leadsInto(path, directory)));
-    if (!others.length) return;
-    const own = [this.worktrees, ...docks.list().map(({ directory }) => directory)];
-    const outside = others.find((path) => !own.some((directory) => leadsInto(path, directory)));
+    const { directories, docks } = this.options;
+    if (!directories) return;
+    const others = paths.filter((path) => !leadsInto(path, this.worktrees)).flatMap((path) => [path, rootOf(path)]);
+    const open = [...directories, ...docks.list().map(({ directory }) => directory)];
+    const outside = others.find((path) => !open.some((directory) => leadsInto(path, directory)));
     if (outside !== undefined) throw new CommandError("invalid_input", `"${outside}" is outside of the \`directories\` that the config.toml of its machine allows`);
   }
 
-  /** The home directory of the user an agent runs as, once it is certain that the user cannot read the server's secrets. Null for the server's own user. */
+  /** The home directory of the user an agent runs as, once it is certain that the user cannot read the runner's secrets. Null for the runner's own user. */
   private async homeOf(user: string | null): Promise<string | null> {
     if (user === null) return null;
     let checked = this.checked.get(user);

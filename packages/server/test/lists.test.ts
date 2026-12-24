@@ -265,7 +265,7 @@ describe("attachments", () => {
     expect(engine.attachments.exists(a)).toBe(true);
   });
 
-  it("reach the agent as files under their own name, with the message they came with", async () => {
+  it("are named to the agent with the command that gets them, with the message they came with", async () => {
     const { api, engine, home, create } = await start();
     const task = create("t");
     const data = new Blob(["what the screen shows"]);
@@ -275,8 +275,8 @@ describe("attachments", () => {
     await expect(api.message(task.id, "again", { attachments: [shot.id] })).rejects.toThrow(/belongs to message 1/);
     const claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
     const brief = renderBrief(engine.briefs.of(claim.turn.id));
-    expect(brief).toContain(`## Files added to this task\n- ${join(home, "attachments", String(list.id), "Checkliste.pdf")}`);
-    expect(brief).toMatch(new RegExp(`see the picture\\n  with the file ${join(home, "attachments", String(shot.id), "screen.png")}`));
+    expect(brief).toContain(`## Files added to this task\n- Checkliste.pdf; get it with: tjorch turn fetch ${list.id}\n`);
+    expect(brief).toContain(`see the picture\n  with the file screen.png; get it with: tjorch turn fetch ${shot.id}\n`);
     expect(await (await api.attachment(shot.id)).text()).toBe("what the screen shows");
     expect((await api.task(task.id)).attachments.map((a) => a.name)).toEqual(["Checkliste.pdf", "screen.png"]);
   });
@@ -307,7 +307,7 @@ describe("evidence", () => {
     expect((await api.decision(1)).decision.evidence).toEqual({ ...evidence, attachments: [] });
     expect((await api.decisions()).items[0]).toMatchObject({ hasEvidence: true });
     expect((await api.decisions()).items[0]).not.toHaveProperty("evidence");
-    expect(JSON.stringify(engine.events({ limit: 100 }))).not.toContain("231 green");
+    expect(JSON.stringify([engine.events({ limit: 100 }), engine.one("select * from turns")])).not.toContain("231 green"); // it is stored once
   });
 
   it("that no client could show is refused", async () => {

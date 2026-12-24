@@ -160,7 +160,7 @@ describe("the service of a server", () => {
     expect(await report("setup", "--service")).toMatchObject({ code: 0, ok: true, next: [{ run: "tjorch open" }] });
     const unit = join(home, ".config/systemd/user/tjorch.service");
     const pid = readFileSync(join(manager.bin, "pid"), "utf8").trim();
-    expect(readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").sort()).toEqual(["", `HOME=${home}`, `PATH=${env.PATH}`, `PWD=${home}`, `TJORCH_HOME=${dir}`, "USER=jo"].sort());
+    if (process.platform === "linux") expect(readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").sort()).toEqual(["", `HOME=${home}`, `PATH=${env.PATH}`, `PWD=${home}`, `TJORCH_HOME=${dir}`, "USER=jo"].sort());
 
     env.PATH = `/opt/new:${env.PATH}`;
     expect(await report("setup", "--service")).toEqual({ code: 0, ok: true, layout: "single", ...NOTHING, done: [`wrote ${unit}`], next: [{ on: "this machine", run: "systemctl --user restart tjorch", why: expect.stringContaining("from its next start on") }] });

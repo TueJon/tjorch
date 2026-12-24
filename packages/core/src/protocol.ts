@@ -185,8 +185,8 @@ export interface MachineRecord {
   probes: boolean;
   /** Whether it has a battery, so that it is normal for it to be away. */
   battery: boolean;
-  /** It lives on a battery that is nearly empty. That is why it has no places now. */
-  low: boolean;
+  /** What there is too little of. That is why it has no places now. */
+  short: "battery" | "disk" | null;
 }
 
 /** A worktree of a task. */
@@ -249,6 +249,20 @@ export interface Questions {
    * printed so far is sent before the answer.
    */
   screen: { body: { run: string }; answer: ScreenSize };
+  /** What turns and tasks have left on the machine. */
+  storage: { body: null; answer: StoredThere };
+}
+
+/** What the output of turns takes, by the number of the turn, and worktrees, by the name of the directory of their task: `task-57`. Null if counting them took too long. */
+export interface StoredThere {
+  output: Sizes<number>;
+  worktrees: Sizes<string> | null;
+}
+
+export interface Sizes<Of> {
+  /** Of all there are. */
+  bytes: number;
+  largest: Array<[Of, bytes: number]>;
 }
 
 export interface ScreenSize {

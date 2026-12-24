@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -45,6 +45,21 @@ describe("a commit", () => {
     await expect(commitNamed({ directory: repo, ref: "gone" })).rejects.toThrow();
     await expect(commitNamed({ directory: repo, ref: "--all" })).rejects.toThrow();
   });
+
+  it("is looked for in what is there: a repository cannot have its machine fetch it, and run what it says for that", async () => {
+    const { root, repo } = repository();
+    const [clone, ran, script] = ["clone", "ran", "upload-pack"].map((name) => join(root, name)) as [string, string, string];
+    git(repo, "config", "uploadpack.allowFilter", "true");
+    git(root, "clone", "-q", "--filter=blob:none", `file://${repo}`, clone);
+    writeFileSync(script, `#!/bin/sh\ntouch "${ran}"\n`), chmodSync(script, 0o755);
+    git(clone, "config", "remote.origin.uploadpack", `'${script}'`);
+    const missing = "1".repeat(40);
+    expect(() => git(clone, "cat-file", "-e", missing)).toThrow();
+    expect(existsSync(ran)).toBe(true); // this is what git does by itself
+    rmSync(ran);
+    await expect(commitNamed({ directory: clone, ref: missing })).rejects.toThrow();
+    expect(existsSync(ran)).toBe(false);
+  });
 });
 
 describe("what is nowhere else", () => {
@@ -72,6 +87,29 @@ describe("what is nowhere else", () => {
     ]);
     git(path, "push", "-q", "origin", "HEAD");
     expect(await checkouts.unpushed([path], null)).toMatchObject([{ uncommitted: 2, unpushed: 0 }]);
+  });
+
+  it("is also what git has been told to overlook", async () => {
+    const { repo, install } = repository();
+    const { checkouts, create, prepare } = install();
+    const path = await prepare(create());
+    git(path, "update-index", "--skip-worktree", "file.txt");
+    expect(await checkouts.unpushed([path], null)).toMatchObject([{ uncommitted: 0 }]);
+    writeFileSync(join(path, "file.txt"), "changed");
+    expect(await checkouts.unpushed([path], null)).toMatchObject([{ uncommitted: 1 }]);
+    git(repo, "config", "status.showUntrackedFiles", "no"), writeFileSync(join(path, "new.txt"), "x");
+    expect(await checkouts.unpushed([path], null)).toMatchObject([{ uncommitted: 2 }]);
+  });
+
+  it("is not known where nobody can say whose checkout it is, but for the worktrees that were made here", async () => {
+    const { repo, root, install } = repository();
+    const { checkouts, create, prepare } = install();
+    const path = await prepare(create());
+    writeFileSync(join(path, "new.txt"), "x");
+    expect(await checkouts.unpushed([path, repo, join(root, "gone")], undefined)).toEqual([
+      { directory: path, branch: expect.any(String), uncommitted: 1, unpushed: expect.any(Number) },
+      { directory: repo, branch: null, uncommitted: null, unpushed: null },
+    ]);
   });
 });
 
@@ -212,7 +250,7 @@ describe("the worktree of a task", () => {
     const { engine, create, prepare, checkouts } = repository().install();
     const task = create();
     await prepare(task);
-    await expect(checkouts.prepare(placeOf(engine, task), "nobody")).rejects.toThrow(/^an agent that runs as the user of the server has worked on this task in .*, and one that runs as the user "nobody" cannot go on there\. Give the task to an agent that runs as the user of the server\. Or, .* commit what is in it, remove it with `git -C .* worktree remove .*`, and send the task back to work/);
+    await expect(checkouts.prepare(placeOf(engine, task), "nobody")).rejects.toThrow(/^an agent that runs as the user tjorch itself runs as has worked on this task in .*, and one that runs as the user "nobody" cannot go on there\. Give the task to an agent that runs as the user tjorch itself runs as\. Or, .* commit what is in it, remove it with `git -C .* worktree remove .*`, and send the task back to work/);
   });
 });
 
@@ -233,6 +271,16 @@ describe("a finished task's worktree", () => {
   it("stays for a file that git ignores and that is nowhere else", async () => {
     expect(await released((path) => (mkdirSync(join(path, "out")), writeFileSync(join(path, "out/report.pdf"), "the only copy"), writeFileSync(join(path, ".env"), "KEY=typed by a person")))).toBe("git ignores .env, out/, so they are nowhere else");
     expect(await released((path) => (writeFileSync(join(path, ".env"), "KEY=changed"), writeFileSync(join(path, "a b.txt"), "new")))).toBe("1 file is not committed, git ignores .env, so it is nowhere else");
+  });
+
+  it("stays for changes that git has been told to overlook", async () => {
+    const told = (path: string, how: string, then: () => void) => (git(path, "update-index", how, "file.txt"), then());
+    for (const how of ["--assume-unchanged", "--skip-worktree"]) {
+      expect(await released((path) => told(path, how, () => writeFileSync(join(path, "file.txt"), "a setting of its own")))).toBe("git has been told to overlook the changes of file.txt");
+      expect(await released((path) => told(path, how, () => {}))).toBeNull();
+      expect(await released((path) => told(path, how, () => rmSync(join(path, "file.txt"))))).toBeNull();
+    }
+    expect(await released((path, repo) => (git(repo, "config", "status.showUntrackedFiles", "no"), writeFileSync(join(path, "new.txt"), "x")))).toBe("1 file is not committed");
   });
 
   it("goes with what tools make again, with links, and with copies of what is in the shared checkout", async () => {

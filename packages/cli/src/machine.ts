@@ -3,7 +3,7 @@ import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { TjorchClient } from "@tjorch/client";
 import { BUILD, PROTOCOL } from "@tjorch/core";
-import { askToStop, checkMachine, checkRunnerHome, doorOf, identityAt, isServerHome, openRunnerHome, runAlone, RunnerRecords, statusOf, type RunAt, type RunnerStatus } from "@tjorch/runner";
+import { askToStop, checkMachine, checkRoom, checkRunnerHome, doorOf, identityAt, isServerHome, openRunnerHome, runAlone, RunnerRecords, statusOf, type RunAt, type RunnerStatus } from "@tjorch/runner";
 import { dataDir, loadMachineConfig, machineConfig, type MachineConfig } from "./config.js";
 import { agreed, needCount, out, readOptions, UsageError } from "./context.js";
 import { binDir, untilStopped } from "./foreground.js";
@@ -95,7 +95,7 @@ async function pair(report: Report, { address, code, name, service, yes, json }:
   const { operator, build, protocol } = await api.pairRunner(code);
   if (protocol !== PROTOCOL) throw new UsageError(`the server has tjorch ${build} and this machine ${BUILD}, and they do not understand each other; bring the older one up to date`);
   const { problems, notes, docks } = await checkMachine(config);
-  report.problems.push(...problems.map(problemOf));
+  report.problems.push(...[...checkRoom(dir, config.minFreeGb), ...problems].map(problemOf));
   report.notes.push(...notes);
   if (problems.some(({ stops }) => stops)) return;
 

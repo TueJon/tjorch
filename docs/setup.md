@@ -368,6 +368,7 @@ old machine away when no space is left on it.
 | "no machine that has some is connected: …" | It is off or asleep, or its runner does not run. `tjorch runner status` on that machine says why. |
 | "no connection since …" | The reason follows. The runner tries again by itself, every 30 seconds at the latest. |
 | "this code is wrong, has been used, or is older than ten minutes …" | `tjorch runner invite` at the server prints a new one. |
+| "this machine says that it is the runner …, but does not have all records …" | Its directory was brought back from an older copy, or is a copy of that of another machine. If the runner is to go on here, type the command at the server that the message names, and then the one it prints. |
 | "the connection to … would not be encrypted …" | A machine is let in only at an address with https. Without a certificate, a tunnel such as `ssh -L 4580:127.0.0.1:4580 <host>` and `http://localhost:4580` do it, too. |
 | "… and they do not understand each other; bring the older one up to date" | Both sides need the same version. Update the one with the older number and start it anew. |
 | "… is the data directory of a server. …" | This machine has a server with tasks of its own. Either that server [moves](#changing-the-layout) to the other machine, or this one gets a runner beside it: set `TJORCH_HOME=~/.tjorch-runner` before the command, there and in front of all others that are meant for that runner. |

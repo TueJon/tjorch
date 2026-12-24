@@ -189,16 +189,19 @@ describe("an order", () => {
     expect(startedOf(task)).toBe(1);
   });
 
-  it("is not sent to a machine whose battery is nearly empty before that is charged; what runs there goes on", async () => {
+  it.each([
+    ["battery", "runs on a battery that is nearly empty, and starts no turn before it is charged"],
+    ["disk", "has too little room on its disk, and starts no turn before there is more (minFreeGb in its config.toml)"],
+  ] as const)("is not sent to a machine with too little of its %s before there is more; what runs there goes on", async (what, why) => {
     const { agent } = await begin();
-    there.low = true;
+    there.short = what;
     await world.pass(60_000);
     const task = create();
     await tick();
-    expect(world.engine.getTask(task)).toMatchObject({ state: "queued", blocked: 'the machine "there" runs on a battery that is nearly empty, and starts no turn before it is charged' });
+    expect(world.engine.getTask(task)).toMatchObject({ state: "queued", blocked: `the machine "there" ${why}` });
     expect(world.runners.ready().has("there")).toBe(true); // for probes and terminals
     await done(agent);
-    there.low = false;
+    there.short = null;
     await world.pass(60_000);
     expect(startedOf(task)).toBe(1);
   });

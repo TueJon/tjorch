@@ -98,6 +98,18 @@ export function leaveBehind(engine: Engine, claim: ClaimedTurn): string {
   return run.mark;
 }
 
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Whether there is a process with this number. */
+export const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** What is stored of the output of a turn. */
 export const readEntries = (dataDir: string, turnId: number): Entry[] => {
   const file = join(dataDir, "turns", `${turnId}.jsonl`);

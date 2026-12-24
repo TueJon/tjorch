@@ -176,6 +176,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
     try {
       machine = await openMachine({
         ...options,
+        minFreeGb: 0, // the gate looks at this disk, for the turns of all machines
+        keepFilesDays: null, // the server removes what is in its directory, after the end of the task
         id: own,
         db,
         dial: async () => {
@@ -204,7 +206,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const clients = new TerminalClients({ engine, runners, terminals: new Terminals(engine, runners) });
 
   const gate = new Gate({ engine, dataDir, minFreeGb: options.minFreeGb ?? 0, running: () => dispatcher.activeTurns, log });
-  const storage = new Storage({ engine, dataDir, maxGb: options.maxStorageGb ?? 0, copies: () => backups.bytes(), log });
+  const storage: Storage = new Storage({ engine, pairing, runners, dataDir, maxGb: options.maxStorageGb ?? 0, copies: () => backups.bytes(), log });
   const memory = new Memory(engine, dataDir, log);
   const absences = new Absences(engine, runners, log);
   const inquiries = new Inquiries({ engine, runners, accounts, running: (runner, account) => dispatcher.running(runner, account), log });
@@ -251,7 +253,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
   dispatcher = new Dispatcher(engine, {
     runners,
     accounts,
-    binDir: options.binDir,
     tickMs: options.tickMs,
     log,
     hold: () => gate.reason,

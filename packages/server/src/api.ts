@@ -250,12 +250,11 @@ export function createApi(options: ApiOptions): Server {
     const task = number(r, "task");
     if (task !== undefined) spaces.require(r.by, "tasks", task);
     const space = task !== undefined ? engine.getTask(task).space : engine.spaceFor(text(r, "space"), r.by).id;
-    const user = task === undefined ? null : (machines.agent(engine.runnerOf(space), engine.getTask(task).agent)?.user ?? null);
     const sized = <T extends { text: string }>(part: T) => ({ ...part, bytes: Buffer.byteLength(part.text) });
     return {
       space,
       parts: { protocol: sized({ text: protocol(engine.texts) }), installation: sized(engine.instructions.get(null)), space: sized(engine.instructions.get(space)) },
-      brief: sized({ text: renderBrief(engine.briefs.preview(task !== undefined ? { task } : { space }), task === undefined ? undefined : engine.worktrees.of(engine.getTask(task)), { user }) }),
+      brief: sized({ text: renderBrief(engine.briefs.preview(task !== undefined ? { task } : { space }), task === undefined ? undefined : engine.worktrees.of(engine.getTask(task))) }),
     };
   });
   route("GET", "/instructions/:name/versions", (r) => engine.instructions.versions(partOf(r, text(r, "space")), paging(r)));
@@ -377,9 +376,9 @@ export function createApi(options: ApiOptions): Server {
   const withSecret = (by: Actor, automation: Automation) => ({ ...automations.detail(by, automation.id), ...(automation.webhook ? { secret: automations.secretOf(automation.id)! } : {}) });
   /** What a change may bring about. A refusal takes it back. */
   const checked = ({ identity }: Request, automation: Automation, before?: Automation) => {
-    // It runs as the user of the agent. Without one of its own that is the server's, who can read the operator token. In another space the same words can mean another program.
+    // It runs as the user of the agent. Without one of its own that is the one tjorch runs as there, who can read the operator token if the server is on the same machine. In another space the same words can mean another program.
     const same = JSON.stringify(automation.probe) === JSON.stringify(before?.probe) && automation.space === before?.space && automation.agent === before.agent;
-    if (automation.probe && !same && !identity?.operator) throw new CommandError("forbidden", "only an operator can say which probe runs, for which agent and in which space: it is a program that can run as the user of the server");
+    if (automation.probe && !same && !identity?.operator) throw new CommandError("forbidden", "only an operator can say which probe runs, for which agent and in which space: it is a program that can run as the user tjorch itself runs as");
     engine.checkAgent({ space: automation.space, agent: automation.agent });
     const plugin = automation.event?.split(":")[0];
     if (plugin !== undefined && !options.plugins.names.includes(plugin)) throw new CommandError("invalid_input", `there is no plugin "${plugin}" here that could send the event "${automation.event}"; there are: ${options.plugins.names.join(", ") || "none"}`);
@@ -501,7 +500,11 @@ export function createApi(options: ApiOptions): Server {
       return void res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" }).end(metrics({ ...options, activeTurns: options.dispatcher().activeTurns, ready: healthOf(options, startedAt).ready }));
     }
     if (req.method === "GET" && !url.pathname.startsWith(`${API_PREFIX}/`) && options.ui(req, res, url.pathname)) return;
-    void router.handle(req, res, url);
+    // Whatever goes wrong there has been answered. If even that fails, it is this one request that is lost.
+    router.handle(req, res, url).catch((err: unknown) => {
+      options.log(`a request could not be answered: ${err instanceof Error ? err.message : err}`);
+      res.destroy();
+    });
   });
   // Above the idle timeout of common reverse proxies, so the proxy never reuses a connection the server just closed.
   server.keepAliveTimeout = 120_000;

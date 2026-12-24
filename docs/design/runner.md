@@ -54,9 +54,9 @@ there.
 | Evidence file and `--diff` of a question | read by the agent's CLI, as today | what the agent chose to show |
 | The agent's `tjorch turn …`, and `tjorch task new` in a turn | to the runner on the same machine, which passes it on | the call, never the token |
 | Second OS user, `checkUser`, `sudo` (`user.ts`) | runner | nothing |
-| Free disk space (`gate.ts`) | both look at their own disk | "no turn starts here", with the reason |
+| Free disk space (`gate.ts`, `here.ts`) | both look at their own disk; the server's holds for the turns of all machines | "no turn starts here", with the reason |
 | Copies of the database | server. In layout 1 and 3 the runner's tables are in the same file; a runner by itself makes no copies, see "disk lost" | nothing |
-| Cleaning up (`keepFilesDays`) | each side its own files; at the runner counted from the end of the turn | nothing |
+| Cleaning up (`keepFilesDays`, a setting of each side) | each side its own files; at a machine with agents only counted from the end of the turn | nothing |
 | Plugins that docks offer (`Plugins.offered`) | goes: the docks are on another machine, and must not bring code to the server | nothing |
 | Agents that plugins add (`agents.register`), `env` in `AccountChoice` | goes: which programs run is said on the machine where they run | nothing |
 
@@ -154,8 +154,8 @@ interface Run {
 what keeps it then. `Account` is what was last said about one: its quotas and credits, each with its own age; that a login
 was refused is told by the end of the turn it was refused to. `Machine` is the rest: places, agents, docks, disk, the
 directory of the worktrees. A runner that is being stopped says `null` for its places and is sent nothing; one with 0 runs
-no agents, but still looks for automations and opens terminals. One whose battery is nearly empty says 0 as well, and that
-this is why.
+no agents, but still looks for automations and opens terminals. One whose battery is nearly empty or whose disk is nearly full
+says 0 as well, and which of the two it is (`short`).
 
 **Who is let in.** The server looks in this order, and says the first thing that is wrong. If it does not know the id, or the
 signature does not fit, it says `unknown` and nothing else, so nobody learns which runners there are. Then `revoked`, `protocol`,
@@ -168,11 +168,12 @@ address of somebody else's server is not among them, so a signature given there 
 them into ages when it sends.
 
 **The run's name** is random and given by `claim`, not the number of the turn. After a restore the server gives the same
-number to another turn; it never gives the same name. What today is one marker, `<random>@<user>`, comes apart: the runner
-stores the user from its own settings with the name, and puts both into the environment of the process, with its own id. If
-it is asked about a name it does not have, it looks under all its users. Tasks get a random `key` for the same reason;
-`TaskRef` is `{id, key}`, and the number only makes names people can read. If `task-57` is taken by another key, the next
-free name is used.
+number to another turn; it never gives the same name. What today is one marker, `<random>@<user>`, comes apart: the
+runner stores the user from its own settings with the name, and puts both into the environment of the process, with its
+own id. A name has letters, digits, dots, dashes and underscores only: with an `@` in it the server would choose the
+user after all. If it is asked about a name it does not have, it looks under all its users. Tasks get a random `key` for
+the same reason; `TaskRef` is `{id, key}`, and the number only makes names people can read. If `task-57` is taken by
+another key, the next free name is used.
 
 **Records, not a log.** The runner has one counter. Whenever something about a run, a worktree, an account or the
 machine changes, the *whole* record is stored under the next number. The server stores a record, its number and the boot
@@ -264,7 +265,7 @@ budget, and the next one does not take it for the turn before.
 | Server restored from a copy | `have` is lower than before, so all later records come again: ends, notes and chosen ends of turns the copy knows as open are applied as if nothing had been. Runs the copy has never heard of are stopped, not taken over. If the copy knows their task, by number and key, that goes to a person, with what the run came to: the machine is further than the server. That needs a runner with a database of its own. On a single machine its records are as old as the copy: it ends what still carries its id, and the tasks go on from where the copy has them. Answers people gave after the copy are gone, as today. A chosen end that names a task younger than itself (`wait --for-task 57`, and there is a new 57 by now) is refused, and the agent chooses anew. A runner that was revoked after the copy was made is let in again, like a person who was removed. A copy carries the time it was made; the first start with it says so and names all runners, so that this is done once more. |
 | Restored from a copy older than 30 days | The runner still knows the name and answers `forgotten`; the turn goes to a person. So does the task of a run the copy has never heard of, unless its agent never ran. |
 | Runner's disk lost | The key was on it, so it cannot connect; a machine has to be paired as its replacement (`tjorch runner invite --replaces <runner>`). That takes the place of the old one in all it had: its spaces, its accounts, its name. Its key is no longer good, all sessions stored there end, `have` goes back to nothing, and so does what was known of its quotas and worktrees. **Open turns go to the person who has invited it.** Other tasks go on with an empty context and their notes; the next brief says that the machine was replaced and that what was not pushed is gone. |
-| Runner's disk set back (snapshot), or two machines with one key | The server knows which boot wrote the last record it has. A runner is let in only if its own list has the same boot at that number, and its latest record is not older, or it is refused as `behind`: two clones may both have written a record 2, but not in the same boot. A runner whose disk nobody has touched is always let in. If both are connected at the same time, the second is refused as `taken` as long as the first answers a ping; the same boot replaces its own old connection at once. Nothing is stopped on the refused machine; its log and `tjorch runner status` say that it has to be paired anew. That is done with an ordinary code: the server knows the id, and if its records do not go on from what the server has, it is treated as in the row above. |
+| Runner's disk set back (snapshot), or two machines with one key | The server knows which boot wrote the last record it has. A runner is let in only if its own list has the same boot at that number, and its latest record is not older, or it is refused as `behind`: two clones may both have written a record 2, but not in the same boot. A runner whose disk nobody has touched is always let in. If both are connected at the same time, the second is refused as `taken` as long as the first answers a ping; the same boot replaces its own old connection at once. Nothing is stopped on the refused machine; its log and `tjorch runner status` say that it has to be paired anew. The code for that names it, like in the row above, and it is treated in the same way. |
 | An order comes twice | The second finds the primary key and gets the record as an answer. |
 | A person declares the turns of a runner lost | They end as `lost`, and the tasks go to that person, or to those of the space if it is not one of them. That is refused while the runner is connected. The dialog says that the agents may still be running, and may still push. That is `tjorch runner lost`. If the runner comes back, its records of living runs come first, whatever their number, and these are stopped before anything starts; what they came to is kept as an event and has no effect. |
 | Clocks differ, or are set | Ages of a record are measured by the runner's own clock, and never put an end before the start of its turn. A runner says its time when it connects, and more than a minute of difference is shown at the machine. |
@@ -404,16 +405,20 @@ What pairing makes of a machine follows from the id in its tables:
 
 - The server does not know it, and it has never worked: a new runner. The first one of a server that has none built in
   takes the place that is kept for it, with the spaces that were made before.
-- The server knows it, whether it was built in, was revoked, or has a new address: the new key replaces the old one, and if
-  its records go on from what the server has, nothing else changes. If they do not, it begins anew, as after a lost disk.
+- The server knows it, whether it was built in, was revoked, or has a new address: if its records go on from what the
+  server has, the new key replaces the old one, and nothing else changes. If they do not, it begins anew, as after a lost
+  disk, and the invitation has to name it (`--replaces`). For the id of a runner is no secret, everybody who may look at the
+  server sees it: whoever has a code for one more machine could take the place of another with it, with its name, its spaces
+  and its tasks. Which start of it wrote its last record, only the server and that machine know.
 - The server does not know it, but it has records: it has worked for another server. That is refused, or its open runs
   would be stopped as unknown ones.
 - It is connected at this moment, or it is the runner built into this very server: refused.
 
-**Revoking** (`tjorch runner revoke`) closes the connection and refuses the key. The turns that are open there end as `lost` in the
-same step, and their tasks go to a person. The runner ends its runs as soon as it is told, now or
-when it next asks to be let in, and leaves the worktrees. The server forgets its places, quotas and accounts, and keeps the list of
-its worktrees, because they are still there. The built-in one cannot be revoked: whoever does not want it sets `runner = false`.
+**Revoking** (`tjorch runner revoke`) closes the connection and refuses the key. The turns that are open there end as
+`lost` in the same step, and their tasks go to a person. Whoever waits for an answer from there, or looks at a terminal,
+hears at once that it is away. The runner ends its runs as soon as it is told, now or when it next asks to be let in,
+and leaves the worktrees. The server forgets its places, quotas and accounts, and keeps the list of its worktrees,
+because they are still there. The built-in one cannot be revoked: whoever does not want it sets `runner = false`.
 
 **What a taken-over server can do to the machine, said plainly: nearly everything the agents' OS user can.** It writes the
 briefs, and agents run commands without asking. It can type into a terminal, name a probe, read all kept output and files
@@ -438,6 +443,10 @@ directory belongs to has to lie inside as well, because the agent gets a worktre
 which leaves out nothing; an empty list leaves the docks. The list stops mistakes and says where an agent *starts*. It is
 no wall: an agent with a shell goes where its user may, and only another OS user, a container or a virtual machine changes that.
 
+**Git reads the configuration of the repository it works in**, and an agent can write that. So git runs as the user of the agent
+that works there. The one time it runs as the user of the runner, to find a commit by its name, it may not fetch anything: in a
+partial clone it would, with a program that the configuration names.
+
 **Where the runner does not check, and why.** The `reserve` of an account is kept by the server, which knows it from the
 machine's record: a person may say that an account works again before its quota starts anew, and the runner could not tell
 that word from one of the server. Limits by space are the server's too. So neither holds against a server that was taken
@@ -457,6 +466,10 @@ no second factor of its own. If `login` names a plugin, no password is taken any
 one way to log in. The way back in, when the service is gone or set up wrongly, is on the host: the operator token always
 works (`tjorch open`), and `login = "password"` with a restart and `tjorch person invite` brings passwords back. Terminals
 and probes work over the internet as they do on one machine; only operators set probes, as today.
+
+**What a machine that was taken over can do to the others: nothing.** What it says counts for what is on it: its own turns, its own
+accounts and worktrees, and the terminals that were opened there. If it names a task that has moved to another machine since, that
+is kept as an event, and the task goes on where it is now. An answer nobody can read fails one question and nothing else.
 
 **What becomes better.** The operator token is not on the agents' machine any more. An agent that runs as the runner's user
 can read the runner's key and lie about turns of this machine, but it cannot answer questions or act as a person.
@@ -533,7 +546,7 @@ lines, without what is only moved.
 | 9 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, the image, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs (built) | 15 | 1,000 | 50 | 600 |
 | 10 | Changing the layout (section 11): export, import, moving a space to another runner (built) | 8 | 450 | 0 | 450 |
 | 11 | Storage, memory and numbers (sections 15 and 16); it needs none of the others and can come first (built) | 11 | 800 | 100 | 500 |
-| 12 | The other guides, SECURITY.md, the tests on a Mac | 8 | 250 | 50 | 50 |
+| 12 | The other guides, SECURITY.md, the tests on a Mac (built, but for the run on a Mac: section 13) | 8 | 250 | 50 | 50 |
 
 Together about 7,350 new lines, 2,100 that go, and 5,050 lines of tests. The first draft, without setup, layouts and
 storage, had 4,900, 2,000 and 3,100.
@@ -877,10 +890,15 @@ does the service of another data directory; there is one server and one runner f
 | Mind | | background programs are not let into Desktop, Documents and Downloads without a question: checkouts lie elsewhere | |
 | State | supported | supported once the tests run there | WSL 2 only |
 
-**macOS** is code nobody tests today. Before it is called supported, the tests have to run on a Mac. The first thing to be
-shown is that the marker is found in the environment of *every* process an agent starts: all of section 3 rests on it, and
-macOS hides the environment of some of its own programs. If that fails there, those processes have to be found by group and
-parent, and the limits of that go into the guide.
+**macOS** is code whose tests have never run on a Mac. A job of the CI does it (`mac`), and may fail until it has been
+green once; only then is macOS called supported. The first thing it has to show is that the marker is found in the
+environment of *every* process an agent starts, because all of section 3 rests on it. Without `/proc` that is asked of
+`ps`, and this way is tested on Linux (`ps.test.ts`; all other tests passed there without `/proc` once, too). The sources
+of macOS say what to expect: its `ps` prints the environment of programs of the same user, as needed here, but the kernel
+withholds it for programs that are protected (`cs_restricted`), as those that come with the system seem to be. A shell
+command that has moved to a session of its own would then not be found, while a `node` started by it is. If the job shows
+that, such processes have to be found by group and parent, and the limits of that go into the guide. This is not built in
+advance, because nobody could say whether it works.
 
 **Windows** itself is not supported: there is no search for markers, no `sudo`, no process group and no POSIX shell. In WSL
 2 the runner is a Linux program, if repositories, docks and agent logins lie inside of it and systemd is switched on there.
@@ -1001,9 +1019,9 @@ question with a diff of 8 KB):
 | | Size | For 50 turns a day, in a year |
 |---|---|---|
 | A turn with its events | about 6 KB | 110 MB |
-| A question with its diff | about 32 KB | 175 MB |
+| A question with its diff | about 24 KB | 130 MB |
 | A task, with its text in the search | about 12 KB | 22 MB |
-| All of it, on average for a turn | 17 KB | 310 MB |
+| All of it, on average for a turn | 14 KB | 260 MB |
 | A copy of the database, compressed | about a third | 100 MB each |
 | Attachments | as they are, 25 MB each at most | the only thing that can become large quickly |
 
@@ -1013,9 +1031,13 @@ by far. They go when their task is over and nothing in them is nowhere else.
 **As built:**
 
 - **Stored once.** An attachment is kept under the SHA-256 of its content, and equal files are one file. It goes with the
-  last attachment that names it, `keepFilesDays` after the end of its task.
+  last attachment that names it, `keepFilesDays` after the end of its task. The evidence of a question, its
+  diffs above all, is with the question only; the ending of the turn that asked it does not repeat it. Notes are there
+  twice, because these are two things: the latest with the task, which the next turn begins with, and the older ones with
+  the events, which go after `keepEventsDays`.
 - **A limit for the whole**, `maxStorageGb = 20`: database, attachments and copies together. The disk has its own rule,
-  `minFreeGb`, which stays: with less than that no turn starts.
+  `minFreeGb`, which stays: with less than that no turn starts. A machine with agents has it for its own disk, with the
+  output of its turns and the worktrees on it.
 - **At 80 percent** one warning, in the app, by push to operators and as the event `server.storage_high`, which a plugin
   for chat delivers like any other. The next comes only after it was below 75. If the disk has less room than the server
   may still take, the same shares of the disk count: on a small disk a limit of 20 GB alone would warn too late.
@@ -1028,18 +1050,14 @@ by far. They go when their task is over and nothing in them is nowhere else.
   the room of the database; if that is not there, none is made, and it is reported. They are on the same disk;
   `docs/operation.md` says how to take them elsewhere.
 - **Numbers.** `GET /metrics` in the format of Prometheus: bytes for each kind, limit, free disk, memory and its limit,
-  age of the last copy, running turns, unfinished tasks by state. It needs a token of its own, `metricsToken`; without
-  one there is no such route. `/health` is public and gets only the memory. `docs/operation.md` has rules for alerts.
+  age of the last copy, running turns, unfinished tasks by state, runners that are connected or not. It needs a token of
+  its own, `metricsToken`; without one there is no such route. `/health` is public and gets only the memory.
+  `docs/operation.md` has rules for alerts.
 - **One page for operators**, "Storage", and `tjorch storage` with the same: what the database, attachments, copies and, for
   each runner, output and worktrees take; the same by space; the twenty largest tasks; growth in the last 30 days, and when
   the limit is reached if it goes on like that. Beside it stands what would make room, with the setting. Nothing is deleted
-  from there. It is measured in a process of its own, at most every ten minutes, because it reads the whole database.
-
-**Still open:**
-
-- A question's diff is stored twice, with the turn's ending and with the question, and notes up to twice; each gets one
-  place. That is in the engine's part around turns, which steps 3 to 5 change anyway.
-- The number of runners that are connected belongs into the metrics, and the output and worktrees of other machines into
-  the page. Since step 7 there are such runners.
+  from there. It is measured in a process of its own, at most every ten minutes, because it reads the whole database. The
+  other machines are asked meanwhile, and count their files themselves; one that is not connected, or has not answered after
+  90 seconds, is shown without numbers.
 
 What is deleted makes the file of the database no smaller, but its room is used again; the page shows both numbers.

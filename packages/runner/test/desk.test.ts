@@ -181,6 +181,18 @@ describe("without an answer", () => {
     expect(ending()).toMatchObject(DONE);
   });
 
+  it("a refusal of a kind that this runner does not know is an error, and ends nothing else", async () => {
+    const { agent, line } = await atDesk();
+    const { answers } = line;
+    line.answers = (answer) => {
+      Object.assign(answer, { ok: undefined, error: { code: "toString", message: "no" } });
+      return true;
+    };
+    await expect(agent.checkpoint("n")).rejects.toThrow("no");
+    line.answers = answers;
+    await agent.checkpoint("n");
+  });
+
   it("nothing counts as recorded that could not be written down", async () => {
     const { line, says, pass, caller, ending } = await withoutClock();
     caller.keep = () => {

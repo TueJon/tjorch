@@ -893,6 +893,11 @@ export const MIGRATIONS: string[] = [
       primary key (task_id, runner_id, directory)
     ) without rowid;
   `,
+
+  // The evidence of a question is kept with the question only.
+  `
+    update turns set ending = json_remove(ending, '$.decision.evidence') where ended_at is not null and json_valid(ending);
+  `,
 ];
 
 const SERVER: DatabaseKind = { applicationId: 0x746a6f72 /* "tjor" */, migrations: MIGRATIONS, prepare: (db, found) => (found === 1 ? takeOutUnreadable(db) : () => {}) };

@@ -155,8 +155,8 @@ export interface Machine {
   hidden: boolean;
   /** Nor can its docks. */
   unreadable: boolean;
-  /** It lives on a battery that is nearly empty. */
-  low: boolean;
+  /** What it has too little of to start agents. */
+  short: "battery" | "disk" | null;
   /** The worktrees on its disk, whose they are, and whether something in them is nowhere else. */
   trees: Map<string, { key: string; dirty: boolean }>;
 }
@@ -240,8 +240,8 @@ interface Said {
   /** The notes that may be the latest, and whether some were recorded. */
   notes: Set<string>;
   noted: boolean;
-  /** When it was told so last, in which life of its runner. */
-  at: number;
+  /** How many copies there were when it was told so last, and in which life of its runner that was. The clock would not do: it stands still between two steps. */
+  copies: number;
   life: Life | null;
   /** The server was brought back from a copy that is older than that. */
   older: boolean;
@@ -262,8 +262,8 @@ export class World {
   readonly log: string[] = [];
   /** The first is part of the server. */
   readonly machines: Machine[] = [
-    { name: "here", id: "", db: this.db, places: 3, life: null, cut: false, full: false, hidden: false, unreadable: false, low: false, trees: new Map() },
-    { name: "there", id: "there", db: openDb(":memory:"), places: 2, life: null, cut: false, full: false, hidden: false, unreadable: false, low: false, trees: new Map() },
+    { name: "here", id: "", db: this.db, places: 3, life: null, cut: false, full: false, hidden: false, unreadable: false, short: null, trees: new Map() },
+    { name: "there", id: "there", db: openDb(":memory:"), places: 2, life: null, cut: false, full: false, hidden: false, unreadable: false, short: null, trees: new Map() },
   ];
   engine!: MortalEngine;
   runners!: Runners;
@@ -283,7 +283,7 @@ export class World {
   readonly forgotten = new Set<string>();
   /** What has not been answered yet: agentdock, checks, the plugin that chooses accounts, what an agent needs before it starts. */
   open: Array<{ what: string; of: Machine; answer: (well: boolean) => void }> = [];
-  copy: { at: number; file: string; books: Books; started: Set<string>; said: Map<string, Said> } | null = null;
+  copy: { number: number; at: number; file: string; books: Books; started: Set<string>; said: Map<string, Said> } | null = null;
   /** Where every branch is, if the runner can say it. */
   head = HEAD;
   books: Books = { held: new Map(), answered: new Map(), premises: new Map(), messages: new Map(), children: new Set() };
@@ -450,12 +450,12 @@ export class World {
     const file = join(this.root, `copy-${++this.copies}.db`);
     this.db.exec(`vacuum into '${file}'`);
     this.note(`a copy is made: ${this.copies}`);
-    this.copy = { at: Date.now(), file, books: copyOf(this.books), started: new Set(this.started.keys()), said: saidIn(this.said) };
+    this.copy = { number: this.copies, at: Date.now(), file, books: copyOf(this.books), started: new Set(this.started.keys()), said: saidIn(this.said) };
   }
 
   /** Puts the copy in the place of the database. The server must be down. */
   bringBack(): void {
-    const { at, file, books, started, said } = this.copy!;
+    const { number, file, books, started, said } = this.copy!;
     this.note("the server is BROUGHT BACK from the copy");
     const own = `${file}-${++this.copies}`; // the copy can be needed once more
     copyFileSync(file, own);
@@ -466,7 +466,7 @@ export class World {
     // Also what the runner has been told to begin and has not begun yet.
     for (const run of [...this.sittings.map(({ order }) => order.run), ...this.there.db.prepare("select name from runner_records where kind = 'run'").all().map(({ name }) => name as string)]) if (!open.has(run)) this.unknown.add(run);
     // The records of the first runner are as old as the copy. The other one still has its own.
-    this.said = new Map([...saidIn(said), ...this.said].filter(([run, { machine }]) => machine !== this.here || said.has(run)).map(([run, it]) => [run, it.machine === this.here ? saidIn(said).get(run)! : { ...it, older: it.older || it.at > at, found: false }]));
+    this.said = new Map([...saidIn(said), ...this.said].filter(([run, { machine }]) => machine !== this.here || said.has(run)).map(([run, it]) => [run, it.machine === this.here ? saidIn(said).get(run)! : { ...it, older: it.older || it.copies >= number, found: false }]));
     for (const [run, { machine }] of this.started) if (machine === this.here && !started.has(run)) this.forgotten.add(run);
     // Whoever brings a copy back removes the worktrees it does not know, or knows as removed.
     const known = new Map(this.rows("select body ->> 'path' path, body ->> '$.task.key' key from runner_records where kind = 'tree' and body ->> 'state' not in ('gone', 'merged')").map((row) => [row.path, row.key]));
@@ -657,13 +657,14 @@ export class World {
       programs: async () => ({ agents: [], offered: [] }),
       models: async () => [],
       output: async () => ({ entries: [], at: 0 }),
+      storage: async () => ({ output: { bytes: 0, largest: [] }, worktrees: null }),
       quotas: (_, account) => {
         if (this.agents.some((agent) => agent.alive && agent.machine === machine && agent.order.account === account)) this.breaks(`the program of an agent is asked about the account ${account} beside a turn on it`);
         return this.answers<AccountReading>(`how much of the account ${account} is used`, machine, (well, resolve, reject) => (well ? resolve({ quotas: [{ window: "5h", used: 0.1, resetAt: null, seenAt: new Date().toISOString() }] }) : reject(new Error("it does not say it"))));
       },
       probes: true,
       battery: machine !== this.here,
-      low: () => machine.low,
+      short: () => machine.short,
       creditsKept: () => null,
       close: async () => {},
       user: (agent) => (agent === "other" ? "agent" : null),
@@ -933,7 +934,7 @@ export class World {
   }
 
   private saidBy({ order, machine }: Agent): Said {
-    const said = this.said.get(order.run) ?? { machine, tried: new Set(), recorded: false, notes: new Set(), noted: false, at: 0, life: null, older: false, found: false };
+    const said = this.said.get(order.run) ?? { machine, tried: new Set(), recorded: false, notes: new Set(), noted: false, copies: 0, life: null, older: false, found: false };
     this.said.set(order.run, said);
     return said;
   }
@@ -945,7 +946,7 @@ export class World {
     if (notes) said.notes.add(notes);
     const told = await this.asks(agent, `ends with ${inShort(ending)}`, (desk, caller, key) => desk.end(caller, key, { notes, ...ending }));
     if (!told) return;
-    Object.assign(said, { recorded: true, at: Date.now(), life: agent.machine.life, older: false });
+    Object.assign(said, { recorded: true, copies: this.copies, life: agent.machine.life, older: false });
     if (notes) Object.assign(said, { notes: new Set([notes]), noted: true });
     return told;
   }
@@ -955,7 +956,7 @@ export class World {
     const said = this.saidBy(agent);
     said.notes.add(notes);
     const told = await this.asks(agent, `notes ${notes}`, (desk, caller, key) => desk.checkpoint(caller, key, notes));
-    if (told) Object.assign(said, { notes: new Set([notes]), noted: true, at: Date.now(), life: agent.machine.life, older: false });
+    if (told) Object.assign(said, { notes: new Set([notes]), noted: true, copies: this.copies, life: agent.machine.life, older: false });
     return told;
   }
 
@@ -1153,7 +1154,7 @@ export class World {
       [there.cut ? 10 : 0, () => (there.cut = false)],
       [life?.wire?.held ? 12 : 0, () => (life!.wire!.held = false)],
       [there.full ? 12 : 0.5, () => (there.full = !there.full)],
-      [there.low ? 6 : 0.5, () => (there.low = !there.low)],
+      [there.short ? 6 : 0.5, () => (there.short = there.short ? null : r.pick(["battery", "disk"] as const))],
       [1, () => this.tidyUp()],
       [life ? 0.3 : 0, () => { there.places = r.int(1, 3); return r.chance(0.5) && this.stopRunner(there); }],
     ];
@@ -1285,7 +1286,7 @@ export class World {
       await this.settle();
       if (there.life?.wire) there.life.wire.held = false;
       there.full = false;
-      there.low = false;
+      there.short = null;
       await this.pass(10 * 60 * SECOND);
       this.dispatcher.tick();
       await this.settle();

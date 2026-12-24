@@ -17,9 +17,10 @@ What is there:
 - Agents on another machine than the server: `tjorch runner` works there and opens the one connection, so that machine needs no
   open port. It is let in with a code (`tjorch runner invite` and `pair`), has its own settings for what may run there, keeps
   what has happened until the server has it, and its agents go on while the connection is gone. A laptop does not fall asleep
-  for lack of input while an agent works on mains power, and starts none below 20 percent of its battery. One machine for everything
-  stays the default. [docs/setup.md](docs/setup.md) leads through each way to set it up, and a test types its commands. The
-  design is in [docs/design/runner.md](docs/design/runner.md).
+  for lack of input while an agent works on mains power, and starts none below 20 percent of its battery; no machine does with too
+  little room on its disk. Files you give a task are sent to the agent when it asks for them. One machine for everything stays the
+  default. [docs/setup.md](docs/setup.md) leads through each way to set it up, and a test types its commands. The design is in
+  [docs/design/runner.md](docs/design/runner.md).
 - Several such machines: a space is on one of them, and as soon as there are two, lists name them. If one is not connected, one line
   says what waits for it; what people do counts at once and takes effect when it is back. A task that is typed in a repository is
   refused if its space works on another machine, instead of writing at the same path there.
@@ -51,12 +52,13 @@ What is there:
   machine sleeps.
 - Every write of the API is checked against one schema, from which the types of the client and [docs/api.md](docs/api.md) follow.
 - Copies of the database, compressed, one a day and four weekly ones; a health address, a planned stop, and limits for
-  how long files are kept.
+  how long files are kept, on each machine its own.
 - A limit for everything the server stores (`maxStorageGb`), a warning on every way there is long before it or the disk
-  is full, and `tjorch storage` and a page that say what takes the room and what would make some.
+  is full, and `tjorch storage` and a page that say what takes the room, also on the machines with the agents, and what would
+  make some.
 - Attachments go to the disk as they arrive and are stored once if they are equal, so the server needs little memory
   however large they are. An example for Docker Compose with a hard limit of 1 GB; a warning before it is reached, and a
   word about it when the server was ended by it.
 - Numbers for Prometheus (`/metrics`), with a token of their own.
 
-What is missing or untested: a release, macOS (there is code for it, but nobody runs the tests there), Windows.
+What is missing or untested: a release, macOS (there is code for it, and a job that runs the tests on a Mac, but nobody has seen it yet), Windows.

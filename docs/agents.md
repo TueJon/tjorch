@@ -14,6 +14,10 @@ asking the program (`claude auth status`, `codex login status`, `opencode auth l
 the account the agent runs with. "Logged in" means that the program has a login. Whether the subscription
 behind it is paid shows with the first turn.
 
+Agents, logins and accounts are those of a machine. If there are [several](setup.md), each has its own `config.toml` with
+its own agents, and people log in there; two accounts of the same name on two machines are two accounts. `tjorch agents`
+shows all of them, `--runner <runner>` those of one machine, and in the API it is `?runner=<runner>`.
+
 ## Adding one
 
 For an agent of the catalogue `tjorch agents` prints the lines for `config.toml`. Any other needs the same:

@@ -120,6 +120,8 @@ interface Asked {
   body?: unknown;
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  /** "manual": it is for the server that was named, and goes to no other one. */
+  redirect?: "manual";
 }
 
 /**
@@ -187,7 +189,8 @@ export class TjorchClient {
   makeRunnerDefault = (runner: string) => this.post<RunnersResponse>("/runners/default", { runner });
   declareRunnerLost = (runner: string) => this.post<DeclareLostResponse>("/runners/lost", { runner });
   /** What such a code is good for. With a machine it is used. */
-  pairRunner = (code: string, machine?: NewRunner) => this.post<PairResponse>("/runner/pair", { code, machine });
+  pairRunner = async (code: string, machine?: NewRunner) =>
+    (await (await this.request("POST", "/runner/pair", { body: { code, machine }, headers: { "idempotency-key": crypto.randomUUID() }, redirect: "manual" })).json()) as PairResponse;
 
   /** On which of your devices you are told what waits for you or is done, and what you want to be told. */
   push = () => this.get<PushResponse>("/push");
@@ -330,12 +333,14 @@ export class TjorchClient {
         headers: { ...this.headers(), ...(init.body === undefined || init.body instanceof Blob ? {} : { "content-type": "application/json" }), ...init.headers },
         body: init.body === undefined || init.body instanceof Blob ? init.body : JSON.stringify(init.body),
         signal: init.signal,
+        redirect: init.redirect,
       });
     } catch (err) {
       if ((err as Error).name === "AbortError") throw err;
       throw new TjorchError(`cannot reach tjorch at ${this.options.url}`, 0, "unreachable");
     }
     if (res.ok) return res;
+    if (init.redirect && res.status >= 300 && res.status < 400) throw new TjorchError(`${this.options.url} sends this on to ${res.headers.get("location")}; if that is the right server, name its address yourself`, res.status, "error");
     const data = (await res.json().catch(() => ({}))) as { error?: string; code?: ErrorCode };
     throw new TjorchError(data.error ?? `request failed (${res.status})`, res.status, data.code ?? "error");
   }

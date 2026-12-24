@@ -31,6 +31,17 @@ it("an address may end with a slash", async () => {
   expect(client.terminal(3).url).toBe(`${url.replace("http", "ws")}/api/v1/sessions/3/terminal`);
 });
 
+it("a machine is paired with the server that was named, and with none that it is sent on to", async () => {
+  const other: string[] = [];
+  const elsewhere = createServer((req, res) => (other.push(req.url!), res.end("{}")));
+  await new Promise<void>((resolve) => elsewhere.listen(0, "127.0.0.1", resolve));
+  const there = `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}/api/v1/runner/pair`;
+  const { url } = await start((res) => res.writeHead(307, { location: there }).end());
+  await expect(new TjorchClient({ url }).pairRunner("AAAA-BBBB")).rejects.toThrow(`${url} sends this on to ${there}; if that is the right server, name its address yourself`);
+  elsewhere.close();
+  expect(other).toEqual([]);
+});
+
 it("a stream of events goes on where it was when its connection breaks, also before the first event", async () => {
   const { url, asked } = await start((res, _, n) => {
     if (n === 1) stream(res), setTimeout(() => res.destroy(), 20);

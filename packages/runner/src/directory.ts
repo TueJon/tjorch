@@ -1,5 +1,5 @@
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statfsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 /** What a data directory holds that is nobody else's business. */
@@ -39,6 +39,17 @@ export function lockDirectory(dataDir: string, file: string): () => void {
   }
   return () => lock.close();
 }
+
+/** The directory itself, or the next one above it that is there. */
+export const nearest = (directory: string): string => (existsSync(directory) ? directory : nearest(dirname(directory)));
+
+export const freeGb = (directory: string): number => {
+  const { bavail, bsize } = statfsSync(directory);
+  return (bavail * bsize) / 1e9;
+};
+
+/** Why nothing starts, for whoever can make room. */
+export const tooFull = (directory: string, free: number, minFreeGb: number): string => `only ${free.toFixed(1)} GB are free on the disk of ${directory}; turns start again above ${minFreeGb} GB (minFreeGb in config.toml)`;
 
 /** Whether a process is running on a data directory. It reads, which the lock does not let anybody do: taking it to find out would keep a process from starting just then. */
 export function isHeld(dataDir: string, file: string): boolean {

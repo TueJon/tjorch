@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TjorchClient } from "@tjorch/client";
-import { newKey, PROTOCOL, signed, type End, type FromRunner, type ToRunner } from "@tjorch/core";
+import { newKey, person, PROTOCOL, signed, type End, type FromRunner, type ToRunner } from "@tjorch/core";
 import { connectTo, doorOf, openRunnerHome } from "@tjorch/runner";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
@@ -44,7 +44,17 @@ async function connect(url: string, host = doorOf(url).host) {
   const { nonce } = heard[0] as { nonce: string };
   end.send({ type: "hello", protocol: PROTOCOL, build: "1.2.3", runner: "far", signature: signed(key, { host, nonce, runner: "far" }), boot: "boot", now: Date.now(), rev: 0, boots: [], tasks: [] });
   await until(() => heard.length === 2);
-  return { answer: heard[1]!, gone: () => until(() => closed !== null).then(() => closed), last: () => heard.at(-1) };
+  return {
+    answer: heard[1]!,
+    gone: () => until(() => closed !== null).then(() => closed),
+    last: () => heard.at(-1),
+    /** Waits for the question with this name and answers it. */
+    answers: async (name: string, ok: unknown) => {
+      const asked = () => heard.find((frame) => frame.type === "ask" && frame.name === name) as { id: number } | undefined;
+      await until(() => asked() !== undefined);
+      end.send({ type: "answer", id: asked()!.id, ok } as FromRunner);
+    },
+  };
 }
 
 describe("a runner on another machine", () => {
@@ -131,6 +141,34 @@ describe("a runner on another machine", () => {
     expect(await operator.spaceMove("field", { runner: "here" })).toEqual({ runner: own, name: "here", refused: [], away: null, places: [], left: [], missing: [] });
     const { revision } = (await operator.space("field")).space;
     expect((await operator.updateSpace("field", { runner: "here", revision })).space).toMatchObject({ runner: own, dock, revision: revision + 1 });
+  });
+
+  it("says what it stores for each task, which is missing as long as it is away", async () => {
+    const { url, operator, nobody } = await start();
+    const { engine } = server!;
+    const jo = person("jo");
+    await nobody.pairRunner((await operator.inviteRunner({ name: "laptop" })).code, machine);
+    await nobody.pairRunner((await operator.inviteRunner({ name: "attic" })).code, { ...machine, id: "attic", key: newKey().public });
+    const task = engine.createTask({ goal: "Over there", agent: "a", writes: [] }, jo);
+    const { turn } = engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" })!;
+    engine.endTurn(turn.id, { exit: "ok" });
+    engine.close(task.id, null, jo);
+    engine.run("update tasks set finished_at = '2020-01-01T00:00:00.000Z' where id = ?", task.id);
+    const line = await connect(url);
+
+    const asked = operator.storage();
+    // A turn and a directory that the server does not know count for the machine, and for no task.
+    await line.answers("storage", { output: { bytes: 7000, largest: [[turn.id, 5000], [999, 1000]] }, worktrees: { bytes: 90_000, largest: [[`task-${task.id}`, 60_000], ["else", 30_000]] } });
+    const { runners, tasks, spaces, room } = await asked;
+    expect(runners).toEqual([
+      { name: "here", output: 0, worktrees: 0 },
+      { name: "laptop", output: 7000, worktrees: 90_000 },
+      { name: "attic", output: null, worktrees: null },
+    ]);
+    expect(tasks).toMatchObject([{ id: task.id, output: 5000, worktrees: 60_000 }]);
+    expect(spaces).toMatchObject([{ space: "jo", output: 5000, worktrees: 60_000 }]);
+    // `keepFilesDays` of the server makes no room on another machine.
+    expect(room.filter(({ output }) => output > 0)).toEqual([]);
   });
 
   it("gets no connection through a page of somebody else", async () => {

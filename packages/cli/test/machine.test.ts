@@ -23,6 +23,7 @@ case "$brief" in
   *"DIG"*) echo hole > hole; tjorch turn ask "How deep?" --background "There is a hole." --recommend "deep: it holds" --option "flat: it is quick" --notes "the place is marked" ;;
   *"WHERE"*) echo "$(pwd) for $TJORCH_URL" > said; tjorch turn done "worked on over there" ;;
   *"PAIR"*) for what in "runner pair http://127.0.0.1:1 AAAA-BBBB" runner "runner stop" "login http://127.0.0.1:1" logout; do tjorch $what; done > said 2>&1; tjorch turn done "tried" ;;
+  *"READ"*) id=$(echo "$brief" | sed -n 's/^- .*tjorch turn fetch //p'); file=$("$TJORCH_COMMAND" turn fetch "$id") && { echo "$file"; cat "$file"; } > said; tjorch turn done "read" ;;
   *"WAIT"*) echo $$ >> said; while [ ! -e go ]; do sleep 0.1; done; rm go; tjorch turn done "waited" ;;
 esac
 `;
@@ -91,9 +92,22 @@ describe("a server and the machine with the agents apart", () => {
     expect(laptop.said()).toBe(`${join(laptop.home, "dock")} for ${server.url}\n`);
     expect(existsSync(join(server.home, "dock"))).toBe(false);
 
+    // A file somebody gives a task is on the server; the agent gets it over the connection, and not into a checkout.
+    await server.tjorch("pause", "until the file is there");
+    await server.tjorch("task", "new", "READ");
+    writeFileSync(join(server.home, "plan.txt"), "the plan\n");
+    expect(await server.tjorch("task", "attach", "2", join(server.home, "plan.txt"))).toMatchObject({ code: 0 });
+    await server.tjorch("unpause");
+    await vi.waitFor(async () => expect((await server.tjorch("task", "show", "2")).text).toMatch(/^state: +done/m), 20_000);
+    expect(laptop.said()).toMatch(/^\/.*\/tjorch-file-\w+\/plan\.txt\nthe plan\n$/);
+
     // What belongs to the server is asked there, and what belongs to this machine here.
     expect(await laptop.tjorch("task", "list")).toEqual({ code: 1, text: expect.stringContaining(`this machine works for ${server.url}; to give commands from here as well, log in: tjorch login ${server.url}`) });
     expect(await laptop.tjorch("check")).toEqual({ code: 0, text: "nothing is wrong\n" });
+    const settings = readFileSync(join(laptop.home, "config.toml"), "utf8");
+    writeFileSync(join(laptop.home, "config.toml"), `minFreeGb = 1000000000\n${settings}`);
+    expect(await laptop.tjorch("check")).toEqual({ code: 1, text: expect.stringMatching(/only \S+ GB are free where .* is; no turn starts with less than 1000000000 GB \(minFreeGb in config\.toml\)/) });
+    writeFileSync(join(laptop.home, "config.toml"), settings);
     expect(await laptop.tjorch("serve")).toEqual({ code: 1, text: expect.stringContaining("the agents of this machine work for http") });
     expect(await server.tjorch("runner")).toEqual({ code: 1, text: expect.stringContaining("is the data directory of a server") });
     expect(await laptop.tjorch(...(await server.invite()), "--yes")).toEqual({ code: 1, text: expect.stringMatching(/runs|running/) });

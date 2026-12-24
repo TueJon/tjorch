@@ -39,7 +39,7 @@ export function expendable(pid: number | undefined): void {
 /** sudo sets a PATH of its own, and the server may not even be allowed into the directory. So the user's shell does both, and then becomes the program. */
 const START = `{ echo ${FIRST_TO_GO} > /proc/self/oom_score_adj; } 2>/dev/null; ` + 'PATH=$TJORCH_PATH; export PATH; unset TJORCH_PATH; cd "$1" || exit 126; shift; exec "$@"';
 
-/** The same program, run by another user. Its environment is what `env` says, and what sudo says about the user. No value gets into the arguments, which everybody on the machine can read. sudo itself is found by the server's PATH, not by the agent's. */
+/** The same program, run by another user. Its environment is what `env` says, and what sudo says about the user. No value gets into the arguments, which everybody on the machine can read. sudo itself is found by the runner's PATH, not by the agent's. */
 export function asUser(user: string | null, program: Program): Program & { cwd: string } {
   const { command, args, cwd, env } = program;
   if (user === null) return { command, args, cwd: cwd ?? "/", env };
@@ -49,15 +49,15 @@ export function asUser(user: string | null, program: Program): Program & { cwd: 
 }
 
 /** Runs a short program to its end and returns what it printed. */
-export async function outputOf(user: string | null, command: string, args: string[], { cwd = null, timeout = 60_000 }: { cwd?: string | null; timeout?: number } = {}): Promise<string> {
-  const program = asUser(user, { command, args, cwd, env: { PATH: process.env.PATH ?? "" } });
+export async function outputOf(user: string | null, command: string, args: string[], { cwd = null, timeout = 60_000, env = {} }: { cwd?: string | null; timeout?: number; env?: Record<string, string> } = {}): Promise<string> {
+  const program = asUser(user, { command, args, cwd, env: { PATH: process.env.PATH ?? "", ...env } });
   // Without another user nothing is different from any other call: the environment stays as it is.
-  const options = { cwd: program.cwd, maxBuffer: 512 * 1024 * 1024, timeout, ...(user === null ? {} : { env: program.env }) };
+  const options = { cwd: program.cwd, maxBuffer: 512 * 1024 * 1024, timeout, env: user === null ? { ...process.env, ...env } : program.env };
   return (await promisify(execFile)(program.command, program.args, options)).stdout;
 }
 
 /**
- * Makes sure that a user can run agents and cannot read the server's secrets, and returns the user's
+ * Makes sure that a user can run agents and cannot read the runner's secrets, and returns the user's
  * home directory. Nothing is started for a user of whom that is not certain: a wall with a hole is
  * worse than none, because somebody relies on it.
  */
@@ -72,7 +72,7 @@ export async function checkUser(user: string, secrets: string[], program: string
     throw new Error(`nothing can be run as the user "${user}"; see docs/separate-user.md: ${((err as { stderr?: string }).stderr || (err as Error).message).trim()}`);
   }
   const said = (word: string) => lines.filter((line) => line.startsWith(`${word} `)).map((line) => line.slice(word.length + 1));
-  if (lines.at(-1) === own) throw new Error(`"${user}" is the user the server runs as, so nothing is kept from the agent`);
+  if (lines.at(-1) === own) throw new Error(`"${user}" is the user tjorch itself runs as, so nothing is kept from the agent`);
   if (said("reads").length) throw new Error(`the user "${user}" can read ${said("reads").join(" and ")}`);
   if (said("lacks").length) throw new Error(`the user "${user}" cannot run ${said("lacks")[0]}, without which no turn can end`);
   return { home: said("home")[0] ?? "/" };

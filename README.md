@@ -2,10 +2,10 @@
 
 Run coding agents on tasks, and hear from them only when you are needed. One server, one SQLite file, any agent CLI.
 
-You give TJorch a task. It starts an agent (Claude Code, Codex, OpenCode, or any other program) on your machine, with
-your own login. The agent works in *turns*, and **every turn must end with an explicit ending**: done, a question to
-you, a wait for a condition, stuck, or a fresh start. Waiting costs nothing, a crash comes to you with the reason, and
-TJorch never guesses what an agent meant.
+You give TJorch a task. It starts an agent (Claude Code, Codex, OpenCode, or any other program) with your own login, on
+the machine the server is on or on others. The agent works in *turns*, and **every turn must end with an explicit
+ending**: done, a question to you, a wait for a condition, stuck, or a fresh start. Waiting costs nothing, a crash comes
+to you with the reason, and TJorch never guesses what an agent meant.
 
 - **Questions you can answer cold**: a title, why it comes now, what each option brings about. From the command line, the web UI
   or a plugin for your chat app.
@@ -14,16 +14,17 @@ TJorch never guesses what an agent meant.
 - **Automations** that start work on a schedule, for an event, or when a probe finds something.
 
 **State: early.** There is no release and nothing on npm; commands, settings and the API still change
-([CHANGELOG.md](CHANGELOG.md)). It is developed and tested on Linux. There is code for macOS, but nobody tests it; Windows does not work.
+([CHANGELOG.md](CHANGELOG.md)). It is developed and tested on Linux. There is code for macOS, but the tests have never
+run there; Windows does not work.
 
 ## Know this before you start it
 
 **Agents run without asking for confirmation**: the default configuration switches off the permission checks of their
-CLI, because nobody is there to confirm anything. Such an agent can do whatever your user can. It can also read TJorch's own operator
-token, and with it answer its own questions. What keeps it from that is a user of its own on the machine
-([docs/separate-user.md](docs/separate-user.md)); without one, the limits TJorch sets are instructions and bookkeeping,
-not a wall. Agents also use up your subscription or cost money by themselves; `turnBudget` and `maxParallel` limit how much.
-[SECURITY.md](SECURITY.md) has the rest.
+CLI, because nobody is there to confirm anything. Such an agent can do whatever your user can. Beside the server it can
+also read TJorch's own operator token, and with it answer its own questions. What keeps it from that is a user of its
+own ([docs/separate-user.md](docs/separate-user.md)); without one, the limits TJorch sets are instructions and
+bookkeeping, not a wall. Agents also use up your subscription or cost money by themselves; `turnBudget` and
+`maxParallel` limit how much. [SECURITY.md](SECURITY.md) has the rest.
 
 ## Quick start
 
@@ -356,10 +357,12 @@ a session can type in it. Programs answer nothing.
 Everything lives in `~/.tjorch` (or `$TJORCH_HOME`): `tjorch.db`, `config.toml`, `operator-token`, the output of the
 turns, attachments, worktrees, the plugins you added and what they keep, and the first dock if TJorch made it. agentdock
 keeps the list of docks in `~/.config/agentdock`. What tasks leave behind is kept unless you say otherwise
-(`keepFilesDays`, `keepEventsDays`). Database, attachments and copies together take 20 GB at most (`maxStorageGb`):
-TJorch tells you at 80 percent, and at 95 it takes no new files; `tjorch storage` says what takes the room. The server
-copies its database once a day into `backups/`; `tjorch backup <file>` makes a copy at any time. What else to keep, and
-how to go back: [docs/operation.md](docs/operation.md#copies-of-the-database).
+(`keepFilesDays`, `keepEventsDays`). A machine that only has agents keeps the output and the worktrees of its own turns, and has a
+`keepFilesDays` of its own for the output.
+Database, attachments and copies together take 20 GB at most (`maxStorageGb`): TJorch tells you at 80 percent, and at 95
+it takes no new files; `tjorch storage` says what takes the room. The server copies its database once a day into
+`backups/`; `tjorch backup <file>` makes a copy at any time. What else to keep, and how to go back:
+[docs/operation.md](docs/operation.md#copies-of-the-database).
 
 ## More
 

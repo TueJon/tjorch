@@ -37,10 +37,10 @@ address in `publicUrls`. The web UI logs nobody in over plain http, except on `l
 
 ### What to know before letting somebody in
 
-- **Whoever is logged in can run commands on this machine**, through the agents. If an agent runs as the server's own
-  user, they can also read the operator token, and "member" is then no wall. Agents with a `user` of their own
-  cannot ([separate-user.md](separate-user.md)).
-- **The probe of an automation is a program**, and if the agent has no `user` of its own, it runs as the server's. So
+- **Whoever is logged in can run commands on every machine with agents**, through them. If an agent runs beside the server and as
+  its user, they can also read the operator token, and "member" is then no wall. Agents with a `user` of their own
+  ([separate-user.md](separate-user.md)) and those on another machine cannot.
+- **The probe of an automation is a program**, and if the agent has no `user` of its own, it runs as the one TJorch runs as. So
   only operators say which one: a member can make, change and run automations, but not give one a probe, change it, copy such an
   automation, give it to another agent or take it to another space. Keep the program and what it reads where no agent can write.
 - **Removing somebody** also stops their work; see below. If they could have read the operator token, delete

@@ -28,7 +28,10 @@ export async function storageCommand(args: string[]): Promise<number> {
   out(`copies:       ${size(s.copies)}`);
   out(`disk:         ${size(s.disk.free)} of ${size(s.disk.bytes)} are free`);
   if (s.growth) out(`growth:       ${size(s.growth.bytes)} since ${s.growth.since}${s.growth.limitOn ? `; if it goes on like that, the limit is reached on ${s.growth.limitOn}` : ""}`);
-  for (const { name, output, worktrees } of s.runners) out(`${`runner ${name}:`.padEnd(13)} ${size(output)} of output and ${worktrees === null ? "worktrees that took too long to measure" : `${size(worktrees)} of worktrees`}, which do not count`);
+  for (const { name, output, worktrees } of s.runners) {
+    const has = output === null ? "was not connected when this was measured" : `${size(output)} of output and ${worktrees === null ? "worktrees that took too long to measure" : `${size(worktrees)} of worktrees`}, which do not count`;
+    out(`${`runner ${name}:`.padEnd(13)} ${has}`);
+  }
   if (s.spaces.length) {
     out("");
     table(["space", ...KINDS], s.spaces.map((of) => [of.space, ...sizes(of)]), 1);

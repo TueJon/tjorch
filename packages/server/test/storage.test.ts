@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TjorchClient, type Attachment } from "@tjorch/client";
-import { Engine, openDb, person } from "@tjorch/core";
+import { Accounts, AgentCalls, Engine, openDb, Pairing, person, Runners } from "@tjorch/core";
 import { directoryDocks, beginAt } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
 import { Storage } from "../src/storage.js";
@@ -100,8 +100,10 @@ describe("what may be stored", () => {
     const engine = new Engine(openDb(join(dir, "tjorch.db")), { attachmentsDir: join(dir, "attachments") });
     beginAt(engine, dir);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-03-01T12:00:00Z") });
+    const runners = new Runners(engine, new Accounts(engine), new AgentCalls(engine, { full: () => null, log: () => {} }));
+    const pairing = new Pairing(engine, runners, true);
     let taken = 0;
-    const open = () => new Storage({ engine, dataDir: dir, maxGb, copies: () => taken * 1e9, log: () => {} });
+    const open = () => new Storage({ engine, pairing, runners, dataDir: dir, maxGb, copies: () => taken * 1e9, log: () => {} });
     let current = open();
     const look = (gb: number) => {
       taken = gb;
@@ -229,7 +231,7 @@ describe("GET /metrics", () => {
     expect([res.status, res.headers.get("content-type")]).toEqual([200, "text/plain; version=0.0.4; charset=utf-8"]);
     const text = await res.text();
     for (const line of text.trimEnd().split("\n")) expect(line).toMatch(/^(# (HELP|TYPE) tjorch_\w+ .+|tjorch_\w+(\{\w+="\w+"\})? \d+)$/);
-    for (const line of ["tjorch_ready 1", 'tjorch_tasks{state="queued"} 1', "tjorch_turns_running 0", "tjorch_storage_limit_bytes 20000000000", "tjorch_disk_free_bytes 900000000000"]) expect(text).toContain(`\n${line}\n`);
+    for (const line of ["tjorch_ready 1", 'tjorch_runners{connected="true"} 1', 'tjorch_runners{connected="false"} 0', 'tjorch_tasks{state="queued"} 1', "tjorch_turns_running 0", "tjorch_storage_limit_bytes 20000000000", "tjorch_disk_free_bytes 900000000000"]) expect(text).toContain(`\n${line}\n`);
     expect(text).not.toContain("secret");
     // What counts for the limit is everything but `database_free`.
     const stored = [...text.matchAll(/^tjorch_storage_bytes\{kind="(\w+)"\} (\d+)$/gm)].filter(([, kind]) => kind !== "database_free").reduce((sum, [, , bytes]) => sum + Number(bytes), 0);

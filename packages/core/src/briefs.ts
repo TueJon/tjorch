@@ -14,7 +14,7 @@ export interface BriefData {
   awaited: Array<{ id: number; state: TaskState; here: Pick<Task, "title" | "result" | "closed"> | null }>;
   messages: Message[];
   /** Files the agent has not been told of: all of them for a fresh one, otherwise those of the new messages. */
-  files: Array<{ id: number; messageId: number | null; name: string; path: string }>;
+  files: Array<{ id: number; messageId: number | null; name: string }>;
   /** True when the previous turn's ending was set aside because a message had arrived unseen. */
   superseded: boolean;
   /** True when the machine has begun anew since the previous turn: it is another one, or was brought back from a copy. */
@@ -112,7 +112,7 @@ export class Briefs {
   }
 
   private filesOf(attachments: Attachment[]): BriefData["files"] {
-    return attachments.map((a) => ({ id: a.id, messageId: a.messageId, name: a.name, path: this.engine.attachments.path(a) }));
+    return attachments.map((a) => ({ id: a.id, messageId: a.messageId, name: a.name }));
   }
 
   private scopeOf({ automationId }: Task): string | null {

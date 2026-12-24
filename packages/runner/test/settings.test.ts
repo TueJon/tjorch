@@ -8,6 +8,12 @@ import { openDb, type ProbeOrder, type TerminalOrder, type TurnOrder } from "@tj
 import { directoryDocks } from "../../core/test/docks.js";
 import { checkMachine, Checkouts, Here, openMachine, RunnerRecords, type HereOptions, type MachineOptions } from "../src/index.js";
 
+const disk = vi.hoisted(() => ({ free: null as number | null }));
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, statfsSync: (path: string) => (disk.free === null ? fs.statfsSync(path) : { bavail: disk.free * 1e6, bsize: 1000 }) };
+});
+
 /** A machine with a dock, a repository somewhere else, and an agent with two accounts. */
 function machine(settings: (root: string) => Partial<HereOptions>) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "tjorch-settings-")));
@@ -51,8 +57,21 @@ describe("the directories of a machine", () => {
   });
 
   it("do not let a task into the repository around them", async () => {
-    const { here, at } = machine(only("code/repo/sub"));
-    await expect(here.look([at("code/repo/sub")])).rejects.toThrow(`"${at("code/repo")}" is outside`);
+    const { here, prepare, turn, at } = machine(only("code/repo/sub"));
+    const directory = at("code/repo/sub");
+    for (const asked of [
+      () => here.look([directory]),
+      () => here.commit({ directory, ref: "HEAD" }),
+      () => here.unpushed("a", [directory]),
+      () => here.prepare({ ...prepare, writes: [{ directory, worktree: true, base: null, git: true }] }),
+      () => here.ready(turn({ cwd: directory }), "m", "t"),
+    ])
+      await expect(asked()).rejects.toThrow(`"${at("code/repo")}" is outside`);
+  });
+
+  it("do not keep an agent from a dock that is a part of a repository", async () => {
+    const { here, turn, at } = machine((root) => ({ directories: [], docks: directoryDocks({ list: () => [{ id: "sub", title: "sub", directory: join(root, "code/repo/sub"), attachable: false }] }) }));
+    await here.ready(turn({ cwd: at("code/repo/sub"), dock: "sub", docks: ["sub"] }), "m", "t");
   });
 
   it("leave open what the machine has set up itself: its docks, and the worktrees that are made here", async () => {
@@ -102,6 +121,20 @@ describe("a machine", () => {
     await expect(closed.here.probe(closed.probe, "m")).rejects.toThrow("no probe may run on this machine (`probes` in its config.toml)");
     await expect(closed.here.terminal(closed.terminal, "m")).rejects.toThrow("no session can be opened in a terminal on this machine: `terminals` in its config.toml says so");
     expect(readdirSync(closed.root)).not.toContain("worktrees");
+  });
+
+  it("starts no turn with less room on its disk than `minFreeGb`, says so once, and goes on when there is a little more", async () => {
+    const said: string[] = [];
+    const { here, root } = machine(() => ({ minFreeGb: 2, log: (line) => said.push(line) }));
+    const at = (free: number) => ((disk.free = free), here.short());
+    try {
+      expect([at(3), at(1.9), at(1), at(2.1), at(2.3), at(2.1)]).toEqual([null, "disk", "disk", "disk", null, null]);
+      expect(said).toEqual([`no turn starts here: only 1.9 GB are free on the disk of ${root}; turns start again above 2 GB (minFreeGb in config.toml)`, "there is room on the disk again; turns start"]);
+      disk.free = 0;
+      expect(machine(() => ({})).here.short()).toBeNull(); // nobody has asked for it
+    } finally {
+      disk.free = null;
+    }
   });
 
   it("does without node-pty: no session is opened in a terminal, the server hears so beforehand, and `tjorch check` says why", async () => {

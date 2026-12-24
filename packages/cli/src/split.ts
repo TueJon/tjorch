@@ -2,7 +2,7 @@
 import { userInfo } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { parse } from "smol-toml";
-import { DEFAULT_MACHINE_CONFIG, MACHINE_COMMENTS, SERVER, SERVER_TABLES, withUser } from "./config.js";
+import { DEFAULT_MACHINE_CONFIG, MACHINE, MACHINE_COMMENTS, SERVER, SERVER_TABLES, withUser } from "./config.js";
 import { UsageError } from "./context.js";
 
 /** What stays together in a `config.toml`: a setting or the head of a table with the comment right above it, or else a comment or an empty line. */
@@ -54,9 +54,14 @@ const textOf = (parts: Part[]): string =>
 
 const EMPTY: Part = { text: "\n", key: null, inTable: false };
 
+type Side = "server" | "machine";
+
+/** Some settings are for both, and one that nobody knows is left to the machine, which says so. */
+const isOf = (side: Side, key: string): boolean => (side === "server" ? key in SERVER : key in MACHINE || !(key in SERVER));
+
 /** A comment by itself is known to be about the one or the other only if tjorch has written it. */
-const belongsTo = (side: "server" | "machine", { text, key }: Part): boolean => {
-  if (key !== null) return key in SERVER === (side === "server");
+const belongsTo = (side: Side, { text, key }: Part): boolean => {
+  if (key !== null) return isOf(side, key);
   return !text.trim() || !(side === "server" ? MACHINE_COMMENTS : SERVER_TABLES).includes(text);
 };
 
@@ -76,7 +81,7 @@ function checked(text: string, meant: Record<string, unknown>): string {
 export function splitConfig(text: string): { server: string; machine: string | null } {
   const { runner, ...settings } = parse(text) as Record<string, unknown>;
   const parts = partsOf(text);
-  const of = (side: "server" | "machine") => Object.fromEntries(Object.entries(settings).filter(([key]) => key in SERVER === (side === "server")));
+  const of = (side: Side) => Object.fromEntries(Object.entries(settings).filter(([key]) => isOf(side, key)));
   // The name of the user is another one over there, and the records go on with this one.
   const here = { person: userInfo().username, ...of("server"), runner: false };
   let server = textOf(parts.map((part) => (part.key === "runner" ? { ...part, text: part.text.replace(/^([ \t]*runner\s*=\s*)\w+/m, "$1false") } : part)).filter((part) => belongsTo("server", part)));
@@ -85,14 +90,20 @@ export function splitConfig(text: string): { server: string; machine: string | n
   return { server: checked(server, here), machine: runner === false ? null : checked(textOf(parts.filter((part) => belongsTo("machine", part))), of("machine")) };
 }
 
-/** Of a server with agents beside it, out of that of each. */
+/**
+ * Of a server with agents beside it, out of that of each. What both say is said once then: by the machine, if it is not only the
+ * default. But for how long files are kept, the server says alone: with it they are also those that people have attached.
+ */
 export function joinConfig(server: string, machine = DEFAULT_MACHINE_CONFIG): string {
   const ofServer = partsOf(server).map((part) => (part.key === "runner" ? { ...part, text: part.text.replace(/^[ \t]*runner\s*=\s*\w+(?:  (?= +#))?/m, "# runner = false") } : part));
+  const { runner: _, ...there } = parse(server) as Record<string, unknown>;
+  const here = parse(machine) as Record<string, unknown>;
+  const holds = (side: Side, key: string) => (key === "keepFilesDays" ? side === "server" : !(key in there && key in here) || (side === "machine") !== isDeepStrictEqual(here[key], MACHINE[key as keyof typeof MACHINE]));
   const known = [DEFAULT_MACHINE_CONFIG.split("\n", 1)[0]!, ...ofServer.map(({ text }) => text.trim())];
   const ofMachine = partsOf(machine).filter(({ text, key }) => key !== null || !text.trim() || !known.includes(text.trim()));
-  const [outside, inside] = [false, true].map((inTable) => [ofServer, ofMachine].flatMap((parts) => [...parts.filter((part) => part.inTable === inTable), EMPTY]));
-  const { runner: _, ...settings } = parse(server) as Record<string, unknown>;
-  return checked(textOf([...outside!, ...inside!]), { ...settings, ...parse(machine) });
+  const said = [ofServer.filter(({ key }) => key === null || holds("server", key)), ofMachine.filter(({ key }) => key === null || holds("machine", key))];
+  const [outside, inside] = [false, true].map((inTable) => said.flatMap((parts) => [...parts.filter((part) => part.inTable === inTable), EMPTY]));
+  return checked(textOf([...outside!, ...inside!]), { ...there, ...Object.fromEntries(Object.entries(here).filter(([key]) => holds("machine", key))) });
 }
 
 /** Of a server that gets agents of its own. What it says of some already is what they are. */

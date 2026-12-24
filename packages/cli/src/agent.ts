@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { createWriteStream, readFileSync } from "node:fs";
+import { createWriteStream, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { EndTurn, Evidence, NewTask } from "@tjorch/client";
 import { belongs, needId, needText, openFile, out, ownTurn, parseTime, readArgs, readOptions, UsageError } from "./context.js";
@@ -36,7 +38,8 @@ While you work:
                                                     turn, or at once if it waits for this very task
 
   tjorch turn attach <file>                         keeps a file with the task, for the person or as evidence
-  tjorch turn fetch <id> [<path>]                   writes a file somebody gave you, if you cannot read it where it lies
+  tjorch turn fetch <id> [<path>]                   writes a file somebody gave you to <path>, or outside of every checkout,
+                                                    and prints where
   tjorch turn link <kind> <id> [--url <url>] [--title <text>] [--state <text>]
                                                     says what the task is about, e.g. pull_request acme/web#12
 
@@ -91,7 +94,7 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
   }
   if (command === "fetch") {
     const { name, data } = await turn.fetch(needId(positionals[0], "the number of a file"));
-    const path = positionals[1] ?? name;
+    const path = positionals[1] ?? join(mkdtempSync(join(tmpdir(), "tjorch-file-")), name); // in a worktree it would be work that is nowhere else
     await pipeline(data, createWriteStream(path, { flags: "wx" })); // never over something that is there
     out(path);
     return 0;

@@ -1,9 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { API_PREFIX, BODIES, FILE, type Body } from "@tjorch/client";
-import { CommandError, MAX_BYTES } from "@tjorch/core";
+import { CommandError, MAX_BYTES, STATUS } from "@tjorch/core";
 import type { Caller, Desk } from "./desk.js";
-import { asJson, fileHeaders, mediaTypeOf, readBody, send, STATUS } from "./http.js";
+import { asJson, fileHeaders, mediaTypeOf, readBody, send } from "./http.js";
 
 type Write = Extract<keyof typeof BODIES, `POST /turn/${string}`>;
 type Handlers = { [Route in Exclude<Write, "POST /turn/attachments">]: (caller: Caller, key: string, body: Body<Route>) => Promise<unknown> };

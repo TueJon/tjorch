@@ -1,5 +1,5 @@
 // What a turn prints is kept in a file on the machine of its runner, and read from there page by page.
-import { appendFileSync, chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -85,6 +85,19 @@ describe("the output of a turn", () => {
     recorder.write({ type: "text", text: "mine" });
     await recorder.close();
     expect(texts(await outputs.read(1, 0, 0))).toEqual(["mine"]);
+  });
+
+  it("goes so many days after the end of its turn, and that of a turn that still runs stays", async () => {
+    const directory = join(mkdtempSync(join(tmpdir(), "tjorch-output-")), "turns");
+    const outputs = new Outputs(directory);
+    await outputs.drop(30); // there is no directory yet
+    mkdirSync(directory);
+    outputs.record(3);
+    for (const name of ["1.jsonl", "2.jsonl", "3.jsonl", "notes.txt"]) writeFileSync(join(directory, name), "");
+    const days = (n: number) => new Date(Date.now() - n * 86_400_000);
+    for (const [name, ago] of [["1.jsonl", 31], ["2.jsonl", 29], ["3.jsonl", 31], ["notes.txt", 31]] as const) utimesSync(join(directory, name), days(ago), days(ago));
+    await outputs.drop(30);
+    expect(readdirSync(directory).sort()).toEqual(["2.jsonl", "3.jsonl", "notes.txt"]);
   });
 
   it("is looked for under a number and nothing else", async () => {

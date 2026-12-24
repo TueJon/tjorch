@@ -16,8 +16,6 @@ export interface DispatcherOptions {
   /** Who runs the agents. */
   runners: Runners;
   accounts: Accounts;
-  /** Directory that contains the `tjorch` executable; a brief names it where that may be missing on the PATH. */
-  binDir?: string;
   tickMs?: number;
   /** Called on every tick before tasks are started: checks, automations. */
   onTick?: () => void;
@@ -330,7 +328,7 @@ export class Dispatcher {
    */
   private order(task: Task, runner: string, { account }: ChosenAccount, agent: AgentThere, { cwd, checkouts }: Prepared): boolean {
     const { engine } = this;
-    const { runners, accounts, binDir } = this.options;
+    const { runners, accounts } = this.options;
     const there: Ready | undefined = runners.ready().get(runner);
     if (!there || !this.mayStart() || accounts.on(runner).refusal(account, this.count({ runner, account }) - 1) !== null) return false;
     const model = task.model ?? agent.model;
@@ -339,7 +337,7 @@ export class Dispatcher {
     const begun = engine.tx(() => {
       const claim = engine.claim(task.id, { revision: task.revision, adapter: agent.adapter!, account, sharedWith, model, cwd, boot: there.boot });
       if (!claim) return null;
-      const brief = renderBrief(engine.briefs.of(claim.turn.id), checkouts, { binDir, user: agent.user });
+      const brief = renderBrief(engine.briefs.of(claim.turn.id), checkouts);
       const length = Buffer.byteLength(JSON.stringify(brief));
       if (length > LONGEST_BRIEF) throw new Error(`the agent would have to read ${(length / 1e6).toFixed(1)} MB at once, and more than ${LONGEST_BRIEF / 1e6} MB are not sent`);
       return { ...claim, brief, tokensLeft: tokensLeft(engine, task.id) };

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { BUILD, CommandError, fits, insist, ORDERS, passes, PerCheckout, PROTOCOL, QUESTIONS, toRunner, userOf, type AccountLimits, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type FromRunner, type LeftBehind, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type Stop, type TaskRef, type TerminalOrder, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
+import { BUILD, CommandError, fits, insist, ORDERS, passes, PerCheckout, PROTOCOL, QUESTIONS, toRunner, userOf, type AccountLimits, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type FromRunner, type LeftBehind, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type StoredThere, type Stop, type TaskRef, type TerminalOrder, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
 import type { Schema } from "@tjorch/client/schema";
 import { Desk } from "./desk.js";
 import { newest, overspends } from "./logins.js";
@@ -48,8 +48,8 @@ export interface Launcher {
   readonly probes: boolean;
   /** Whether the machine has a battery. */
   readonly battery: boolean;
-  /** Whether that is what it lives on, and nearly empty. */
-  low(): boolean;
+  /** What there is too little of to start an agent. */
+  short(): Machine["short"];
   accounts(): AccountLimits[];
   docks(): DockInfo[];
   /** The dock the first space begins with. */
@@ -60,6 +60,8 @@ export interface Launcher {
   /** What checkouts an agent has worked in have that is nowhere else. */
   unpushed(agent: string, directories: string[]): Promise<LeftBehind[]>;
   programs(fresh: boolean): Promise<Questions["programs"]["answer"]>;
+  /** What the output of turns and the worktrees take. */
+  storage(): Promise<StoredThere>;
   models(agent: string): Promise<string[]>;
   /** Asks the program of an agent how much of an account is used. */
   quotas(agent: string, account: string): Promise<AccountReading>;
@@ -396,8 +398,8 @@ export class Runner {
 
   private machine(): Omit<Machine, "at"> {
     const { launcher, places } = this.options;
-    const low = launcher.battery && launcher.low();
-    return { places: this.stopping ? null : low ? 0 : places, worktrees: launcher.worktrees, agents: launcher.agents(), agent: launcher.agent, accounts: launcher.accounts(), docks: this.docks(), dock: launcher.dock, probes: launcher.probes, battery: launcher.battery, low };
+    const short = launcher.short();
+    return { places: this.stopping ? null : short ? 0 : places, worktrees: launcher.worktrees, agents: launcher.agents(), agent: launcher.agent, accounts: launcher.accounts(), docks: this.docks(), dock: launcher.dock, probes: launcher.probes, battery: launcher.battery, short };
   }
 
   /** A list that cannot be read takes away nothing that is known. */
@@ -463,6 +465,8 @@ export class Runner {
         const page = await launcher.output(turn, after, at, wait ? living?.done : undefined);
         return { ...page, over: !living && !page.entries.length };
       }
+      case "storage":
+        return launcher.storage();
       case "screen": {
         const { run } = ask.body;
         if (!this.screens.has(run)) {
@@ -483,7 +487,7 @@ export class Runner {
 
   private tidy(key?: string): void {
     if (this.stopping) return; // the next start does it
-    this.options.launcher.tidy(this.busy, key).catch((err) => this.options.log?.(`worktrees of finished tasks stay for now: ${text(err)}`));
+    this.options.launcher.tidy(this.busy, key).catch((err) => this.options.log?.(`what finished tasks have left stays for now: ${text(err)}`));
   }
 
   /* The runs */
@@ -766,6 +770,6 @@ const RECORD: Record<RunnerRecord["kind"], (name: string, body: Run & Account & 
   // The server gives up a turn it does not know, and with it the task. A terminal it does not know is only ended.
   run: (run, { purpose, task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, notes = null, ending = null, outcome = null }) => ({ kind: "run", run, task: purpose === "terminal" ? null : task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, notes, ending, outcome }),
   account: (account, { quotas, credits }) => ({ kind: "account", account, ...aged({ quotas, credits }) }),
-  machine: (_, { places, worktrees, agents, agent, accounts, docks, dock, probes, battery, low }) => ({ kind: "machine", places, worktrees, agents, agent, accounts, docks, dock, probes, battery, low }),
+  machine: (_, { places, worktrees, agents, agent, accounts, docks, dock, probes, battery, short }) => ({ kind: "machine", places, worktrees, agents, agent, accounts, docks, dock, probes, battery, short }),
   tree: (_, { task, checkout, path, branch, base, outdated, state, over, uncommitted, why }) => ({ kind: "tree", task, checkout, path, branch, base, outdated, state, over, uncommitted, why }),
 };
