@@ -39,7 +39,7 @@ export async function personCommand(command: string, args: string[]): Promise<nu
       const [old, first, second] = await askSecrets(["Old password: ", "New password, at least 12 characters: ", "The same again: "]);
       if (first !== second) throw new UsageError("the two new passwords are not the same; nothing has been changed");
       const { you } = await api.changePassword(old!, first!);
-      out(`the password of ${you.id} is changed, and every browser logged in with the old one is signed out`);
+      out(`the password of ${you.id} is changed, and every other browser and command line is signed out`);
       return 0;
     }
     default:

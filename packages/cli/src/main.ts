@@ -1,31 +1,46 @@
 import { TjorchError } from "@tjorch/client";
 import { BUILD } from "@tjorch/core";
-import { operatorToken, reportFullHeap, serve } from "@tjorch/server";
+import { reportFullHeap, serve } from "@tjorch/server";
 import { TURN_HELP, turnCommand } from "./agent.js";
 import { dataDir, loadConfig } from "./config.js";
 import { personCommand, pluginCommand } from "./admin.js";
-import { inTurn, out, serverUrl, UsageError } from "./context.js";
+import { inTurn, out, savedLogin, server, UsageError } from "./context.js";
 import { automationCommand } from "./automations.js";
 import { decisionCommand } from "./decisions.js";
 import { binDir, untilStopped } from "./foreground.js";
+import { checkCommand } from "./check.js";
 import { hereCommand, pairCommand, runCommand } from "./machine.js";
+import { loginCommand, logoutCommand } from "./login.js";
 import { OPERATE, operateCommand } from "./operate.js";
 import { OVERVIEW, overviewCommand } from "./overview.js";
 import { instructionsCommand } from "./instructions.js";
 import { spaceCommand } from "./spaces.js";
 import { taskCommand } from "./tasks.js";
 import { runnerCommand } from "./runner.js";
+import { serviceCommand } from "./service.js";
 import { sessionCommand } from "./session.js";
+import { setupCommand } from "./setup.js";
+
+const FOR_PERSONS = ["open", "login", "logout", "setup", "check", "service", ...OPERATE];
 
 const HELP = `tjorch — run coding agents on tasks
 
   tjorch serve                                   start the server (API, dispatcher, web UI)
-  tjorch check                                   whether the configuration and the plugins are in order; starts nothing
+  tjorch setup [--url <address>] [--agents here|elsewhere] [--agents-user <name>] [--service] [--json]
+                                                 set this machine up: the configuration, with --service one that starts by itself,
+                                                 and what is to be done next. --url: the address the server is reached at from
+                                                 outside; --agents elsewhere: none work on this machine
+  tjorch check [--json]                          whether all of it works, from the configuration to the machines with the agents;
+                                                 changes nothing
+  tjorch service status | remove                 the service \`--service\` has made: whether it runs, and how to get rid of it
   tjorch stop [--when-idle <minutes>]            stop the server; with --when-idle no turn starts any more, and the running
                                                  ones get that long to end. Those that are cut off go on at the next start
   tjorch backup <file>                           a copy of the database, also while the server runs
   tjorch --version                               the version of this command; \`tjorch status\` says that of the running server
   tjorch open                                    print the link to the web UI
+  tjorch login <address> [--name <name>]         give commands to a server from another machine, such as the one with the agents:
+                                                 let this command line in as you, in a browser where you are logged in
+  tjorch logout                                  end that
   tjorch status                                  agents, accounts, checks, plugins, and what about the server gets tight
   tjorch storage                                 what is stored, by space and task, how fast it grows, and what would make room
   tjorch agents [<name>] [--runner <runner>]     which agents are installed, logged in and usable, and how to add others;
@@ -41,8 +56,9 @@ const HELP = `tjorch — run coding agents on tasks
                                                  of them, --replaces: instead of one that is gone or has lost its data;
                                                  default: where new spaces begin, that of a new person among them;
                                                  lost: end the turns of one that does not come back, here
-  tjorch runner pair <address> <code> [--name <name>] [--yes] [--json]
-                                                 on that machine: let the server at this address start agents here
+  tjorch runner pair <address> <code> [--name <name>] [--service] [--yes] [--json]
+                                                 on that machine: let the server at this address start agents here;
+                                                 --service: and start with this machine from now on
   tjorch runner                                  on that machine: run the agents the server gives work to
   tjorch runner status [--json]                  on that machine: what runs, what the server does not have yet, and why there is no connection
   tjorch runner stop [--when-idle <minutes>]     on that machine: end it and what runs there; --when-idle: let running turns end first
@@ -55,10 +71,11 @@ const HELP = `tjorch — run coding agents on tasks
   tjorch task new "<goal>" [--agent <name>] [--model <name>] [--title <text>] [--parent <id>] [--project <name>] [--urgent] [--turns <n>] [--tokens <n>]
         [--space <id>]                           the space it lives in; default: your own
         [--dock <id> …]                          docks it needs besides those every task of the space has
-        [--writes <dir> …] [--worktree [--base <branch>] | --in-place] [--read-only]
+        [--writes <dir> …] [--worktree [--base <branch>] | --in-place] [--read-only] [--runner <runner>]
                                                  the checkouts it changes (default: this directory), locked for it until
                                                  it is finished, or in a git worktree of its own; the space says
-                                                 which of the two it is without either option
+                                                 which of the two it is without either option. It is refused if the space
+                                                 works on another machine than this one; --runner: the directories are on that
   tjorch task list [--state <state>[,<state>…]] [--space <id>] [--project <name>] [--all] [--limit <n>]
                                                  your unfinished tasks; done and closed ones only by --state; --all: everybody's
   tjorch task show <id>
@@ -144,12 +161,17 @@ export async function main(argv: string[]): Promise<number> {
     });
   }
   try {
-    // Starting what runs agents, giving a machine to a server and printing the link that carries the operator token are not for agents.
+    // Starting what runs agents, setting a machine up, giving it to a server and printing the link that carries the operator token are not for agents.
     const ofHere = group === "runner" && (command === "pair" || command === "stop");
-    if ((runs || ofHere || group === "open" || (group && OPERATE.includes(group))) && inTurn()) throw new UsageError(`"tjorch ${group}${ofHere ? ` ${command}` : ""}" is for a person, not for use inside a turn`);
+    if ((runs || ofHere || (group && FOR_PERSONS.includes(group))) && inTurn()) throw new UsageError(`"tjorch ${group}${ofHere ? ` ${command}` : ""}" is for a person, not for use inside a turn`);
     if (group === "--version") return out(`tjorch ${BUILD}`), 0;
     if (group === "serve") return await serveCommand();
-    if (group === "open") return out(`${serverUrl()}/#token=${operatorToken(dataDir())}`), 0;
+    if (group === "open") return openCommand();
+    if (group === "login") return await loginCommand(argv.slice(1));
+    if (group === "logout") return await logoutCommand(argv.slice(1));
+    if (group === "setup") return await setupCommand(argv.slice(1));
+    if (group === "check") return await checkCommand(argv.slice(1));
+    if (group === "service" && command) return await serviceCommand(command, rest);
     if (group && OPERATE.includes(group)) return await operateCommand(group, argv.slice(1));
     if (group === "task" && command) return await taskCommand(command, rest);
     if (group === "decision" && command) return await decisionCommand(command, rest);
@@ -168,12 +190,25 @@ export async function main(argv: string[]): Promise<number> {
     return group === undefined || group === "help" || group === "--help" ? 0 : 2;
   } catch (err) {
     if (err instanceof UsageError || err instanceof TjorchError || (err instanceof Error && ("syscall" in err || ("code" in err && String(err.code).startsWith("ERR_PARSE_ARGS"))))) {
-      const hint = err instanceof TjorchError && err.status === 0 && !inTurn() ? ". Is `tjorch serve` running?" : "";
-      process.stderr.write(`tjorch: ${err.message}${hint}\n`);
+      process.stderr.write(`tjorch: ${err.message}${err instanceof TjorchError && !inTurn() ? hintAt(err) : ""}\n`);
       return 1;
     }
     throw err;
   }
+}
+
+/** What a person may do about an answer of the server, or about there being none. */
+function hintAt({ status }: TjorchError): string {
+  const login = savedLogin();
+  if (status === 0 && !login) return ". Is `tjorch serve` running?";
+  return status === 401 && login ? `. The login of this command line has ended; for a new one: tjorch login ${login.url}` : "";
+}
+
+/** The link carries the operator token, but no token of somebody's own: a browser logs in by itself. */
+function openCommand(): number {
+  const { url, token, login } = server();
+  out(token && !login ? `${url}/#token=${token}` : `${url}/`);
+  return 0;
 }
 
 function serveCommand(): Promise<number> {

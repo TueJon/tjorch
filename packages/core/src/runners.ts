@@ -230,9 +230,10 @@ export class Runners {
     const reasons = new Map<string, string>();
     for (const { runner_id } of this.engine.all("select distinct runner_id from spaces")) {
       const runner = runner_id as string;
-      const link = this.links.get(runner);
+      const machine = this.links.get(runner)?.synced ? this.engine.machines.of(runner) : null;
       if ((this.awayMs(runner) ?? 0) > MOMENT_MS) reasons.set(runner, this.missing(runner));
-      else if (link?.synced && link.places === null && this.engine.machines.of(runner)) reasons.set(runner, `${this.called(runner)} is being stopped and starts nothing more`);
+      else if (machine?.places === null) reasons.set(runner, `${this.called(runner)} is being stopped and starts nothing more`);
+      else if (machine?.low) reasons.set(runner, `${this.called(runner)} runs on a battery that is nearly empty, and starts no turn before it is charged`);
     }
     return reasons;
   }
@@ -252,6 +253,14 @@ export class Runners {
 
   private called(runner: string): string {
     return `${MACHINE}${this.engine.one("select name from runners where id = ?", runner)?.name}"`;
+  }
+
+  /** The server ends, and its connections before the database: when a runner was last heard of has to be stored. */
+  close(): void {
+    for (const link of [...this.links.values()]) {
+      link.end.close("the server is being stopped");
+      this.drop(link);
+    }
   }
 
   /** Ends the connection of a runner that was revoked. */
@@ -340,7 +349,7 @@ export class Runners {
     try {
       engine.run("update runners set seen_at = ? where id = ?", engine.stamp(), runner);
     } catch (err) {
-      // This server has ended, or its database does not answer now.
+      // The database does not answer now.
       this.log(`since when a runner is away cannot be stored: ${text(err)}`);
     }
     for (const { failed } of link.questions.values()) failed(new CommandError("away", "the connection to the machine was lost"));
@@ -400,7 +409,7 @@ export class Runners {
       return link.end.send({ type: "more", id: message.id, length: message.data.length });
     }
     if (message.type === "call") return this.calls.take(link.hello.runner, message, (answer) => link.end.send(answer));
-    const was = isReady(link);
+    const was = opening(link);
     if (message.type === "current") {
       // What it was to be told while there was no connection.
       for (const task of link.hello.tasks) if (!this.isOpen(task)) this.release(link.hello.runner, task);
@@ -409,7 +418,7 @@ export class Runners {
       this.awaited = this.awaited.filter((other) => !heard.includes(other));
       for (const { resolve } of heard) resolve();
     } else this.take(link, message);
-    if (!was && isReady(link)) for (const listener of this.listeners) listener();
+    if (opening(link) > was) for (const listener of this.listeners) listener();
   }
 
   /** Those who see some runs. They will see nothing more of them. */
@@ -528,6 +537,8 @@ export function readingOf({ quotas, credits }: AccountSaid, now: Date): AccountR
 }
 
 const isReady = (link: Link): boolean => link.synced && !link.refused && link.strays.size === 0 && link.places !== null;
+/** What can be started there: nothing, all but turns, or everything. */
+const opening = (link: Link): number => (isReady(link) ? (link.places ? 2 : 1) : 0);
 
 /** Which start of a runner has written the record with a number. */
 const writer = ({ boot, rev: latest, boots }: Hello, rev: number): string | undefined => (rev > latest ? boot : startOf(boots, rev));

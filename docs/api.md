@@ -49,6 +49,31 @@ What stands below `/turn` is for the agent of a running turn. The runner answers
 }
 ```
 
+### POST /login/device
+
+```
+{
+  name: name
+  token: name
+}
+```
+
+### POST /login/device/confirm
+
+```
+{
+  code: name
+}
+```
+
+### POST /logins/end
+
+```
+{
+  login: name
+}
+```
+
 ### POST /logout
 
 ```
@@ -281,6 +306,7 @@ What stands below `/turn` is for the agent of a running turn. The runner answers
   space?: name
   docks?: [name, …]
   writes?: [{ directory: text; worktree?: true or false; base?: name or null }, …]
+  runner?: name
   title?: text
   parentId?: whole number
   urgent?: true or false
@@ -504,6 +530,7 @@ the file itself, at most 25 MB; its name is in the address, `?name=plan.pdf`, an
   space?: name
   docks?: [name, …]
   writes?: [{ directory: text; worktree?: true or false; base?: name or null }, …]
+  runner?: name
   timezone?: name or null
   title?: text
   probe?: [text, …] or null
@@ -528,6 +555,7 @@ the file itself, at most 25 MB; its name is in the address, `?name=plan.pdf`, an
   space?: name
   docks?: [name, …]
   writes?: [{ directory: text; worktree?: true or false; base?: name or null }, …]
+  runner?: name
   timezone?: name or null
   title?: text
   probe?: [text, …] or null

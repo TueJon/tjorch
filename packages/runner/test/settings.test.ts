@@ -3,10 +3,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openDb, type ProbeOrder, type TerminalOrder, type TurnOrder } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
-import { Checkouts, Here, RunnerRecords, type HereOptions } from "../src/index.js";
+import { checkMachine, Checkouts, Here, openMachine, RunnerRecords, type HereOptions, type MachineOptions } from "../src/index.js";
 
 /** A machine with a dock, a repository somewhere else, and an agent with two accounts. */
 function machine(settings: (root: string) => Partial<HereOptions>) {
@@ -100,7 +100,26 @@ describe("a machine", () => {
     const closed = machine(() => ({ terminals: false, probes: false }));
     expect([closed.here.probes, closed.here.agents()[0]!.opensTerminal]).toEqual([false, false]);
     await expect(closed.here.probe(closed.probe, "m")).rejects.toThrow("no probe may run on this machine (`probes` in its config.toml)");
-    await expect(closed.here.terminal(closed.terminal, "m")).rejects.toThrow("no session may be opened in a terminal on this machine (`terminals` in its config.toml)");
+    await expect(closed.here.terminal(closed.terminal, "m")).rejects.toThrow("no session can be opened in a terminal on this machine: `terminals` in its config.toml says so");
     expect(readdirSync(closed.root)).not.toContain("worktrees");
+  });
+
+  it("does without node-pty: no session is opened in a terminal, the server hears so beforehand, and `tjorch check` says why", async () => {
+    vi.doMock("node-pty", () => {
+      throw new Error("it was not compiled");
+    });
+    try {
+      const { here, terminal, root } = machine(() => ({}));
+      await expect(here.terminal(terminal, "m")).rejects.toThrow("no session can be opened in a terminal on this machine: `terminals` in its config.toml says so, or node-pty is missing there");
+      const settings = { agents: { a: { command: "true", adapter: "claude" } } };
+      const { launcher } = (await openMachine({ ...settings, docks: directoryDocks({ list: () => [{ id: root, title: "dock", directory: root, attachable: false }] }), db: openDb(":memory:"), dataDir: root, url: () => "" } as unknown as MachineOptions)).runner["options"];
+      expect(launcher.agents()[0]!.opensTerminal).toBe(false);
+      const note = "no session can be opened in a terminal here: node-pty is not installed, or could not be compiled, which takes make and a C++ compiler";
+      expect((await checkMachine(settings)).notes).toContain(note);
+      expect((await checkMachine({ ...settings, terminals: false })).notes).not.toContain(note);
+    } finally {
+      vi.doUnmock("node-pty");
+    }
+    expect((await checkMachine({ agents: {} })).notes).toEqual([]);
   });
 });

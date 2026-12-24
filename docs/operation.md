@@ -1,36 +1,44 @@
 # Running a server
 
+[Setting it up](setup.md) comes first; this is about what comes afterwards.
+
 ## As a service
 
-[contrib/tjorch.service](../contrib/tjorch.service) is an example for systemd. Copy it, correct the `PATH`,
-the path of `tjorch` (`command -v tjorch` tells it) and that of the directory you have cloned, and look over the
-memory limits:
-
 ```sh
-mkdir -p ~/.config/systemd/user
-cp contrib/tjorch.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now tjorch
-loginctl enable-linger          # it runs while you are not logged in, too
-journalctl --user -u tjorch -f
+tjorch setup --service          # a service of systemd on Linux, of launchd on a Mac; starts it, and at every boot from now on
+loginctl enable-linger          # Linux: it runs while you are not logged in, too
+tjorch service status           # whether it runs, where it says something, and what starts it anew
 ```
 
-What the service does not find on its `PATH` your agents do not find either. `tjorch agents` says what is missing.
+It is a service of your user, for the data directory you type this for, and has the `PATH` of the shell you type it in: what
+the service does not find there your agents do not find either, and `tjorch agents` says what is missing. After a change of the
+`PATH`, or when tjorch has moved, type it again; it says what to start anew. `tjorch service remove` ends the service and
+removes it, and nothing else.
+
+The file is written anew each time. What you want to change, such as the memory limits (`MemoryHigh=70%` and
+`MemoryMax=85%` of the machine), goes beside it with `systemctl --user edit tjorch`.
+
+For a **service of the system** take that file as an example: copy `~/.config/systemd/user/tjorch.service` to
+`/etc/systemd/system/`, add `User=` with your name below `[Service]`, and set `WantedBy=multi-user.target`.
 
 ## In a container
 
-[contrib/compose.yaml](../contrib/compose.yaml) is an example for Docker Compose on Linux. It builds an image from the
-directory you have cloned and starts the server in it, with **1 GB of memory at most**:
+[contrib/compose.yaml](../contrib/compose.yaml) is an example for Docker Compose on Linux. It builds an image of the server from
+the directory you have cloned and starts it with **1 GB of memory at most**. There is no git in it, no Python and no agent: those are on
+the machines you let in, as in [layout 2](setup.md#layout-2-the-server-on-a-host-the-agents-on-your-laptop).
 
 ```sh
 cd contrib
-docker compose up -d --build
-docker compose exec tjorch tjorch open      # prints the link to the web UI
-docker compose logs -f
+docker compose up -d --build --wait                                           # returns when the server answers
+docker compose exec tjorch tjorch setup --url https://tjorch.example.com      # the address people and machines come to
+docker compose restart && docker compose up -d --wait                         # it reads its settings at the start
+docker compose exec tjorch tjorch runner invite                               # the command for the machine with the agents
+docker compose exec tjorch tjorch person invite node                          # you are called `node` there; a link to set your password
 ```
 
-Every `tjorch` command of this document works like that, with `docker compose exec tjorch` in front of it. The server
-listens on `127.0.0.1` of the machine, as it does without a container, so a proxy finds it in the same place.
+Every `tjorch` command of this document works like that, with `docker compose exec tjorch` in front of it, and
+`docker compose logs -f` shows what the server says. It listens on `127.0.0.1` of the machine, as it does without a container, so
+a proxy finds it in the same place.
 
 Everything there is to keep is in the volume `tjorch_home`. This is how to change the settings:
 
@@ -42,22 +50,26 @@ docker compose restart
 
 - **Another limit** goes into a file `.env` beside `compose.yaml`: `TJORCH_MEMORY=2g`. `docker compose up -d` applies
   it. An empty value means 1 GB again; there is no way to forget the limit. Node.js takes its own share from it.
-- **Agents run in the same container.** Their programs have to be in the image: add them to `compose.yaml`, for example
-  `RUN npm install --global @anthropic-ai/claude-code`, and log in with `docker compose exec tjorch claude`. The limit
-  is for them as well, and 1 GB is little for an agent that builds something. The repositories have to be in the volume,
-  or in another one you add.
-- **Update**: a turn that is running is cut off and goes on afterwards, as with `tjorch stop`.
+- **Update**: what agents do on their machines goes on meanwhile. Those machines need the same version afterwards.
   ```sh
   git pull && docker compose build
   docker compose run --rm tjorch tjorch check      # the new version looks at your settings, plugins and database
   docker compose up -d
   ```
 - **Stop** it with `docker compose stop`. After `tjorch stop` it starts again, as it does after the machine has.
+- **Agents beside the server** are not what this image is for: whoever starts them needs their programs, their logins and your
+  repositories. Install tjorch on the machine itself for that, as in [layout 3](setup.md#layout-3-everything-on-a-host).
 
 ## Behind a proxy
 
-A proxy in front of the server has to speak HTTP/2 to the browsers: each open tab of the web UI keeps a stream of events, and over
-HTTP/1.1 a browser opens only six connections to a host, so the seventh tab would hang.
+The server speaks HTTP on `127.0.0.1`. What makes it reachable from elsewhere, and has the certificate, is a proxy or a tunnel in
+front of it. `tjorch setup --url <address>` tells the server that it is reached there. The proxy has to
+
+- pass on the `Host` header; the server answers only to names it knows,
+- speak HTTP/2 to the browsers: each open tab of the web UI keeps a stream of events, and over HTTP/1.1 a browser opens only six
+  connections to a host, so the seventh tab would hang,
+- let WebSockets through, for the machines with agents (`/api/v1/runner`) and for terminals. Both sides say something every 20
+  seconds, so a limit for silent connections of a minute does no harm.
 
 ## Is it working?
 
@@ -189,7 +201,10 @@ systemctl --user restart tjorch # starts it, in whatever state the stop has left
 
 `tjorch check` starts nothing, runs no plugin and changes nothing. A wrong setting or a directory that cannot be written
 would keep the server from starting; a broken plugin only switches itself off. In both cases it exits with 1, and also when
-there is too little room on the disk for turns. An agent that is not installed is only mentioned if there is another one.
+there is too little room on the disk for turns, or an agent is not logged in. An agent that is not installed is only mentioned
+if there is another one. While the server runs, it also looks at what only shows then: whether the addresses in `publicUrls`
+lead to it, whether anybody can log in there, and whether a machine with agents is connected. `--json` prints all of it as
+one object, whose form is in [design/runner.md](design/runner.md).
 
 After `tjorch stop --when-idle 30` no turn starts any more. The server stops when the running ones have ended, or
 after 30 minutes. Without `--when-idle` it stops at once, as with SIGTERM. A turn that is cut off goes on at the next
@@ -300,8 +315,8 @@ longer.
 large outputs while others search and twelve attachments of 25 MB arrive. What needs memory is agents and what they
 build.
 
-[The container](#in-a-container) has a limit of 1 GB, the service file one of 85 % of the machine. Both are for the
-server and all agents together. What is used, and the tightest limit there is, stand in `/health` and in the metrics;
+[The container](#in-a-container) has a limit of 1 GB, the service file one of 85 % of the machine, which is for the server and all
+agents beside it together. What is used, and the tightest limit there is, stand in `/health` and in the metrics;
 `limitMb` is null where nothing limits it. What the kernel keeps of files does not count, because it gives that back.
 
 - **Above 80 percent for five minutes** the operators are [told](#what-tells-you-before-something-is-full), with the
@@ -310,7 +325,7 @@ server and all agents together. What is used, and the tightest limit there is, s
   server goes on. If it is the server itself, it starts again and says so for a day: "The server was ended at 2026-01-31
   14:02 UTC because it needed more than its 1024 MB of memory. Raise TJORCH_MEMORY in .env and run `docker compose up
   -d`." What it had confirmed is stored, and turns that were cut off go on as after any other stop.
-- It knows that from [contrib/ended-for-memory](../contrib/ended-for-memory), which starts the server in the container
+- It knows that from [ended-for-memory](../packages/cli/bin/ended-for-memory), which starts the server in the container
   and is the `ExecStopPost` of the service. If Node.js runs out of its own share before that, it leaves a report, and
   the server says the same.
 
@@ -348,9 +363,7 @@ env = { PATH = "/home/me/.tjorch/limited:/home/me/.local/bin:/usr/local/bin:/usr
 ```sh
 tjorch worktrees                         # what is there and nowhere else
 tjorch stop
-systemctl --user disable tjorch          # if it is a service
-rm ~/.config/systemd/user/tjorch.service
-systemctl --user daemon-reload
+tjorch service remove                    # if it is a service
 rm ~/.local/bin/tjorch
 packages/agentdock/agentdock/bin/dock link tjorch --unlink   # in the directory you have cloned: only if TJorch made the first dock
 rm -r ~/.tjorch                          # tasks, output, copies of the database, worktrees, the first dock

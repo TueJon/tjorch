@@ -107,7 +107,8 @@ A space is on one machine, with its docks, agents and accounts, and stays there.
 has chosen for that. The queue is one for all: what waits for a machine that is full or away is passed over. A machine that is
 away is normal and no fault of a task. Everything a person does counts at once, the answer says that the agent hears of it when the
 machine is back, and only what must be looked at over there is refused (`away`). After ten minutes the machine is missed: one line and one
-event for all its tasks. One with a battery is missed only when a turn has been open on it for a day.
+event for all its tasks. One with a battery is missed only when a turn has been open on it for a day. Below 20 percent of it no turn
+starts there, and on mains power the machine is kept from falling asleep while an agent works.
 
 What an agent wants done goes through the runner as well, under an id: over a new connection it is sent again, and done
 once. If the server does not answer for 30 seconds, how the turn ends and its notes are written down at the runner and count
@@ -461,7 +462,8 @@ readable.
 - **Who is asking** is found out, never read from what the caller claims: the operator token, or the one way to
   log in that `login` names: the built-in password, or a plugin, which verifies every request or sends the browser
   to a login service and says who came back. Cookie, sessions and signing out are the server's in either case.
-  If the plugin is missing, nobody but the operator gets in ([docs/login.md](docs/login.md)). A person is an
+  If the plugin is missing, nobody but the operator gets in ([docs/login.md](docs/login.md)). A command line on another machine is
+  let in by a code that somebody types in a browser where they are logged in, and is a login of theirs like any other. A person is an
   operator or a member; operators see to people and plugins. Passwords, links and tokens are never in a receipt or
   an event, and are stored as hashes. A plugin acts as a service, or `as(person)` for somebody it has
   verified. The server answers only to its own address and the configured `publicUrls`, and takes writes only from
@@ -496,7 +498,7 @@ packages/
   server/            HTTP API, people and login, terminal, plugins, the small reference UI or another one, serve()
   cli/               the `tjorch` binary
   agentdock/         a pinned copy of agentdock, and how docks are found and agents started in them
-contrib/             a service file for systemd, an example for Docker Compose
+contrib/             the server in a container: an image without agents, and Docker Compose around it
 examples/
   first-plugin/      the smallest one, with its test
   company-plugin/    one that uses every part of the contract; docs/plugins.md is written along it

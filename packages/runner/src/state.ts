@@ -59,6 +59,17 @@ export class RunnerState {
   connected(why: string | null): void {
     this.since = new Date().toISOString();
     this.why = why;
+    try {
+      this.write(null);
+    } catch {
+      // The next exchange does it.
+    }
+  }
+
+  private write(have: number | null): void {
+    const now = JSON.stringify([this.since, this.why, have]);
+    if (now !== this.now) this.db.prepare("update state set since = ?, why = ?, have = coalesce(?, have)").run(this.since, this.why, have);
+    this.now = now;
   }
 
   /**
@@ -68,9 +79,7 @@ export class RunnerState {
    */
   exchange(have: number | null): number | null {
     try {
-      const now = JSON.stringify([this.since, this.why, have]);
-      if (now !== this.now) this.db.prepare("update state set since = ?, why = ?, have = coalesce(?, have)").run(this.since, this.why, have);
-      this.now = now;
+      this.write(have);
       const { stop_by, stops_by } = readState(this.db)!;
       if (stop_by !== stops_by) this.db.prepare("update state set stops_by = ?").run(stop_by);
       return stop_by;

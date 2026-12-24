@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { accountsOf, CommandError, within, type AccountLimits, type AccountReading, type AgentThere, type Docks, type NamedCommit, type Prepare, type Prepared, type ProbeOrder, type TaskRef, type TerminalOrder, type TurnOrder } from "@tjorch/core";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
 import { Agents } from "./agents.js";
-import { hasBattery } from "./battery.js";
+import { battery } from "./battery.js";
 import { commitNamed, leadsInto, lookAt, startDirectory, type Checkouts } from "./checkouts.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { Inquiries } from "./inquiries.js";
@@ -11,7 +11,7 @@ import { Outputs } from "./output.js";
 import { runProbe } from "./probe.js";
 import { endMarked, markersOf, type Ended } from "./process.js";
 import type { Launcher, Start, Tell } from "./runner.js";
-import { runTerminal } from "./terminal.js";
+import { loadPty, runTerminal } from "./terminal.js";
 import { runTurn } from "./turn.js";
 import { asUser, checkUser } from "./user.js";
 
@@ -55,13 +55,16 @@ export interface HereOptions {
   log?: (message: string) => void;
 }
 
+/** With less than this in the battery no agent is started any more. */
+const LOW = 0.2;
+
 /**
  * The agents, docks, repositories and programs of this machine, as the server asks for them. The server decides what is
  * done, the settings of the machine what may be: each request is held against them here, whatever the server believes them
  * to be, and refused for good if they do not allow it.
  */
 export class Here implements Launcher {
-  readonly battery = hasBattery();
+  readonly battery = battery() !== null;
   private readonly checked = new Map<string, Promise<{ home: string }>>();
 
   private readonly known: Agents;
@@ -76,6 +79,11 @@ export class Here implements Launcher {
 
   private get programTimeoutMs() {
     return this.options.programTimeoutMs ?? 20_000;
+  }
+
+  low() {
+    const now = battery();
+    return now !== null && now.drains && now.left < LOW;
   }
 
   get worktrees() {
@@ -200,7 +208,8 @@ export class Here implements Launcher {
   /** It comes from the same adapter and the same dock as a turn, so a person works under the same rules as the agent. */
   async terminal(order: TerminalOrder, marker: string) {
     const { logins, url, killGraceMs, terminals } = this.options;
-    if (terminals === false) throw new Error("no session may be opened in a terminal on this machine (`terminals` in its config.toml)");
+    const pty = terminals === false ? null : await loadPty();
+    if (!pty) throw new Error("no session can be opened in a terminal on this machine: `terminals` in its config.toml says so, or node-pty is missing there");
     const config = this.configOf(order.agent, order.account);
     const args = adapterOf(config)?.terminal?.(config, { nativeId: order.resume, model: order.model });
     if (!args) throw new Error(`the session of task ${order.task.id} cannot be opened in a terminal`);
@@ -209,7 +218,7 @@ export class Here implements Launcher {
     const user = config.user ?? null;
     // A person at the terminal is not a turn: there is no turn token.
     const env = agentEnvironment(this.environment(user), config.env, envOf(logins, order.account), argv.env, { TJORCH_URL: url(), TJORCH_TASK: String(order.task.id) });
-    return (tell: Tell) => runTerminal({ ...argv, env, user, marker, killGraceMs }, (left) => tell.progress({ left }));
+    return (tell: Tell) => runTerminal(pty, { ...argv, env, user, marker, killGraceMs }, (left) => tell.progress({ left }));
   }
 
   output(turn: number, after: number, at: number, ends?: Promise<unknown>) {

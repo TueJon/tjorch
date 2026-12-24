@@ -1,7 +1,7 @@
 // Everything a run of the tests writes lies in one directory, which is gone when the run is over: `tmpdir()` in the
 // tests, in the servers and agents they start and in git is this one. TJORCH_TEST_KEEP=1 leaves it there to look at.
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -28,6 +28,12 @@ export default function setup(): () => void {
   // The docks of whoever runs the tests are none of their business.
   process.env.AGENTDOCK_REGISTRY = join(root, "registry.json");
   process.env.AGENTDOCK_STATE_DIR = join(root, "agentdock-state");
+  // Nor whether this machine falls asleep, nor their agents and services: a test that needs some puts its own in front.
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  for (const name of ["systemd-inhibit", "caffeinate"]) writeFileSync(join(bin, name), "#!/bin/sh\nexec cat\n", { mode: 0o755 });
+  for (const name of ["claude", "codex", "systemctl", "loginctl", "journalctl", "launchctl"]) writeFileSync(join(bin, name), `#!/bin/sh\necho "${name}: not in the tests" >&2\nexit 1\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${process.env.PATH}`;
   return () => {
     if (keep) console.log(`what the tests wrote is in ${root}`);
     else spawnSync("sh", ["-c", CLEAN, "sh", root], { env, stdio: "ignore" });

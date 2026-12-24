@@ -67,6 +67,25 @@ describe("a space", () => {
     expect(() => engine.spaces.update("team", { revision, docks: [{ id: "lab", attach: "always" }] }, operator)).toThrow('there is no dock "lab" on that machine');
   });
 
+  it("takes no directories that whoever names them says are on another machine", () => {
+    const { engine, team, create } = setup();
+    engine.run("insert into runners (id, name) values ('far', 'workshop')");
+    team();
+    const near = engine.firstRunner();
+    for (const runner of [near, "here", undefined]) expect(create({ space: "team", runner }).id).toBeGreaterThan(0);
+    const elsewhere = 'the space "team" works on the machine "here", and the directories are on "workshop"; name some of "here", or a space that works where these are';
+    for (const runner of ["far", "workshop"]) expect(() => create({ space: "team", runner })).toThrow(elsewhere);
+    expect(() => create({ space: "team", runner: "gone" })).toThrow('the directories are on one this server does not know');
+    // It is refused before that machine is asked what is at the path.
+    expect(() => engine.directoriesOf({ space: "team", writes: [{ directory: "/x" }], runner: "far" }, jo)).toThrow(elsewhere);
+
+    const automations = new Automations(engine, nobodyThere(engine));
+    const automation = { schedule: "0 0 1 1 *", goal: "g", space: "team", writes: [] };
+    expect(() => automations.create({ ...automation, runner: "workshop" }, jo)).toThrow(elsewhere);
+    const { id, revision } = automations.create({ ...automation, runner: "here" }, jo);
+    expect(() => automations.update(id, { revision, runner: "far" }, jo)).toThrow(elsewhere);
+  });
+
   it("refuses a dock outside of its list, to people and agents alike, and says which there are", () => {
     const { engine, create, claim, team } = setup();
     team();

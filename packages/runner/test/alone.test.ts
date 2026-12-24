@@ -1,11 +1,11 @@
 // A runner by itself: its directory, its database, and who it is.
-import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { hashedCode, openDb, type DatabaseKind } from "@tjorch/core";
 import { RUNNER_DATABASE } from "../src/identity.js";
-import { askToStop, checkRunnerHome, identityAt, openRunnerHome, runAlone, RunnerRecords, serverOf, statusOf } from "../src/index.js";
+import { askToStop, checkRunnerHome, identityAt, LOGIN_FILE, openRunnerHome, runAlone, RunnerRecords, serverOf, statusOf } from "../src/index.js";
 import { RunnerState } from "../src/state.js";
 
 const directory = () => mkdtempSync(join(tmpdir(), "tjorch-alone-"));
@@ -41,6 +41,15 @@ describe("the directory of a runner by itself", () => {
     home.close();
     checkRunnerHome(dir);
     openRunnerHome(dir, { agents }).close();
+  });
+
+  it("keeps what is in it from agents of another user, the login of a command line too", () => {
+    const dir = directory();
+    writeFileSync(join(dir, LOGIN_FILE), "{}", { mode: 0o644 });
+    const { secrets, close } = openRunnerHome(dir, { agents: { fake: { adapter: "generic", command: "true", user: "somebody" } } });
+    onTestFinished(close);
+    expect(secrets).toEqual(["config.toml", LOGIN_FILE, "runner.db", "runner.lock", "turns"].map((name) => join(dir, name)));
+    for (const secret of secrets.filter((path) => existsSync(path))) expect(statSync(secret).mode & 0o077, secret).toBe(0);
   });
 
   it("is not that of a server, and looking whether it is changes nothing", async () => {

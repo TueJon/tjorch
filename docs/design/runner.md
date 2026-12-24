@@ -154,7 +154,8 @@ interface Run {
 what keeps it then. `Account` is what was last said about one: its quotas and credits, each with its own age; that a login
 was refused is told by the end of the turn it was refused to. `Machine` is the rest: places, agents, docks, disk, the
 directory of the worktrees. A runner that is being stopped says `null` for its places and is sent nothing; one with 0 runs
-no agents, but still looks for automations and opens terminals.
+no agents, but still looks for automations and opens terminals. One whose battery is nearly empty says 0 as well, and that
+this is why.
 
 **Who is let in.** The server looks in this order, and says the first thing that is wrong. If it does not know the id, or the
 signature does not fit, it says `unknown` and nothing else, so nobody learns which runners there are. Then `revoked`, `protocol`,
@@ -245,8 +246,8 @@ starts from what holds now, not from the old order. If it is another process, it
 and nobody knows; then the turn goes to a person. That is rarely more than was needed: connection and runner have to fail
 within the moment between order and record. On a single machine a kill in that moment is enough.
 
-**A start the runner refuses** has the outcome `refused`. For a passing reason (all places taken, disk, battery, a run still
-in the checkout) the task goes back to the queue, and nothing is tried on that runner before its next `Machine` record. It
+**A start the runner refuses** has the outcome `refused`. For a passing reason (all places taken, disk, a run still in the
+checkout) the task goes back to the queue, and nothing is tried on that runner before its next `Machine` record. It
 writes one as soon as the reason may have passed, and at each start: the refusal may reach the server only after a kill. For
 a lasting one (no such agent, directory not allowed) it goes to a person. A turn that was never begun does not count for a
 budget, and the next one does not take it for the turn before.
@@ -529,7 +530,7 @@ lines, without what is only moved.
 | 6 | Terminals, probes with their markers, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go (built) | 17 | 800 | 650 | 500 |
 | 7 | WebSocket, pairing, keys, several connections, `tjorch runner`, settings of server and machine told apart; the runner checks each order against its settings; declaring lost, which the engine can do since step 3, for people (built) | 14 | 1,150 | 100 | 850 |
 | 8 | What people see: offline, away, late; the runner of a space; web interface and CLI (built) | 10 | 600 | 50 | 400 |
-| 9 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, the image, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs | 15 | 1,000 | 50 | 600 |
+| 9 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, the image, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs (built) | 15 | 1,000 | 50 | 600 |
 | 10 | Changing the layout (section 11): export, import, moving a space to another runner | 8 | 450 | 0 | 450 |
 | 11 | Storage, memory and numbers (sections 15 and 16); it needs none of the others and can come first (built) | 11 | 800 | 100 | 500 |
 | 12 | The other guides, SECURITY.md, the tests on a Mac | 8 | 250 | 50 | 50 |
@@ -577,7 +578,7 @@ of this kind.
   gets in other pieces, cuts in the middle of a frame, and holds a connection open without delivering.
 - *Layouts* (steps 9 and 10): each of the changes in section 11 there and back, with tasks that wait, that have questions,
   and that hold work nobody pushed; a kill between export and import. Setup in a container without a terminal, only by
-  `--json`.
+  `--json` (`image.test.ts`; it builds the image, so it runs only where `TJORCH_DOCKER=1` is set, as in CI).
 - *Versions, keys*: another protocol number, a cloned and a set-back `runner.db`, a used and an expired code, a revoked key.
 
 **Risks.** Step 3 touches the heart. What was one synchronous call becomes a message, so tests that look right after a start
@@ -723,9 +724,18 @@ Worktrees, sessions and output are where they were.
 **`tjorch serve` in a fresh install is layout 1.** It asks nothing, as today.
 
 **On a host** `tjorch setup --url https://tjorch.example.com` asks one question: *"Do agents also work on this machine?
-[y/N]"*. It writes `config.toml`, installs the service if `--service` says so, starts, waits until `/health` is ready, and
-prints what comes next. Without agents on it, the host needs neither Python nor a login of an agent CLI. In a container it
-is the same command, run once with `--json` in the image (section 15). TLS is the work of the proxy in front, as today.
+[y/N]"*. It writes `config.toml`, names what is wrong, and prints what comes next. With `--service` it also installs the
+service, starts it and waits until `/health` is ready. Without `--service` it starts nothing: a server that nobody restarts
+would be gone with the terminal or the next boot, and nobody would know why, so `tjorch serve` stands in `next` instead.
+Without agents on it, the host needs neither Python nor a login of an agent CLI. In a container it is the same command, typed
+in the container that runs, with `--json` where nobody sits there (section 15). TLS is the work of the proxy in front, as today.
+
+Nothing is written before it is known that the server would start with it. Otherwise a `--agents here` without any agent would
+leave a file behind that refuses the other answer.
+
+**A `config.toml` that is there belongs to its owner.** `setup` adds an address to `publicUrls`, because that is one line,
+and comments and everything else stay as they are. Whatever would change more is refused, with the setting that says
+otherwise. If the server runs already, the command that starts it anew is in `next`: `setup` cuts off no turn.
 
 **On the machine with the agents** `tjorch runner pair <url> <code>` shows the server's address, its operator, and which
 agents, docks and users it will be able to use, and asks one question: *"Let this server start agents here? [y/N]"*. If the
@@ -733,14 +743,16 @@ data directory there has tasks of its own, it refuses and names `tjorch server e
 
 **The server shows the finished command**, at the end of `tjorch setup`, in the web interface as long as it has no runner,
 and with `tjorch runner invite`: address and code are in it, a button makes a new code, and beside it stands until when it
-is good. When the runner has connected, the page goes on by itself.
+is good. When the runner has connected, the page goes on by itself. The page asks for a code when the
+operator first sees it, and keeps that one until the button is pressed. It draws itself every few seconds, and a code each time would
+be hundreds that all let a machine in.
 
 **Without questions.** Each question has a flag. Without a terminal nothing is ever asked: what is missing is refused and
 named.
 
 | Command | Decides | Exit code |
 |---|---|---|
-| `tjorch setup [--url <address>] [--agents here\|elsewhere] [--agents-user <name>]  [--service] [--json]` | layout 1, 2, 3 | 0 it runs, 1 it failed, 2 a decision is missing |
+| `tjorch setup [--url <address>] [--agents here\|elsewhere] [--agents-user <name>] [--service] [--json]` | layout 1, 2, 3 | 0 it is set up, 1 it failed, 2 a decision is missing |
 | `tjorch runner invite [--name <name>] [--replaces <runner>] [--json]` | | the same |
 | `tjorch runner pair <url> <code> [--name <name>] [--service] [--yes] [--json]` | the runner | the same |
 | `tjorch check [--json]` | nothing; says whether all of it works, from address and login to a runner that is connected | the same |
@@ -753,29 +765,43 @@ named.
   "done": ["wrote /home/jo/.tjorch/config.toml"],
   "missing": [{ "flag": "--agents", "values": ["here", "elsewhere"], "question": "Do agents also work on this machine?" }],
   "problems": [{ "about": "agent claude", "text": "not logged in", "fix": "claude", "needsPerson": true }],
-  "next": [{ "on": "the machine with the agents", "run": "tjorch runner pair https://tjorch.example.com 7Q4M-…", "until": "2027-01-04T10:12:00Z" }] }
+  "notes": [],
+  "next": [{ "on": "the machine with the agents", "run": "tjorch runner pair https://tjorch.example.com 7Q4M-…",
+             "until": "2027-01-04T10:12:00Z", "why": "`tjorch runner invite` prints a new code" }] }
 ```
+
+`ok` says whether the command has done what it is for. Problems can be there all the same: a server starts without an agent
+that is not logged in. The ones that keep it from starting have `stops`. For `tjorch check`, which is for nothing but problems,
+one is enough for `ok: false`. `notes` are no problems, but good to know.
 
 `needsPerson` marks what an agent must not or cannot do: log in to a provider, set the first password. Every command can be
 repeated: what is already so stays and is not in `done`. None of them works inside a turn of TJorch, like `tjorch serve`
 today: an agent that works for TJorch does not rebuild it. An agent somebody has started by hand may.
 
-Built with step 7: `runner invite` and `runner pair`, as in the table but without `--service`; what `pair` prints with `--json`
-has no `fix`, `needsPerson` and `until` yet.
-
 **The CLI at a server without agents.** A path typed there is not one of theirs. So `tjorch task new` does not send the
 directory it is typed in, as it does with the agents beside it; the task writes in the directory of its space. With `--writes` the
 directory over there is named, with its whole path.
 
-**The CLI at the runner.** Today the CLI acts with the operator token beside the database. In layout 2 there is none on the
+**The CLI at the runner.** Beside the server the CLI acts with the operator token. In layout 2 there is none on the
 laptop, on purpose. `tjorch login <url>` gets a token of its own for the person, confirmed in the browser and listed there
-to be ended. Pairing does not do that by itself, because an agent of the same OS user can use that token as well. `tjorch
-task new` in a repository sends which runner this directory belongs to, and is refused if the space works on another
-machine, instead of writing at the same path there.
+to be ended. Pairing does not do that by itself, because an agent of the same OS user can use that token as well.
 
-**One page, `docs/setup.md`**, for people and for agents. It is written with the step that builds the commands, and a test
-runs its commands as they stand. It has this table, then for each layout the commands and what they print, then changing the
-layout, then what may go wrong by the texts of `problems`:
+- The command makes the token and sends its hash, and the server answers with a code of eight letters and digits, good for ten
+  minutes and for one login. So neither the code nor the answer is worth anything to somebody else, and the code is typed, not clicked: a
+  link that lets in whoever sent it would be easy to send. The codes are in memory; after a restart one asks again.
+- The login ends with the one of the browser at the latest. Otherwise somebody who had a browser for a minute could keep their way in
+  beyond it. For the same reason a command line lets in no other.
+- `tjorch login` is refused in the data directory of a server, where the operator token is, and inside a turn.
+
+`tjorch task new` in a repository sends which runner this directory belongs to, and is refused if the space works on another
+machine, instead of writing at the same path there. `--runner` says that the directories are on another one. `tjorch space new` does
+not take the machine it is typed on: that would pass over the default the operator has set, without a word.
+
+**One page, `docs/setup.md`**, for people and for agents. A test types its commands as they stand, in that order, on machines
+that begin empty, and compares what they print with the page. Two texts, one in the code and one in the guide, cannot drift apart
+like that, and `-u` writes a changed one into the page. A second test looks for the quoted problems in the code. The page
+has this table, then for each layout the commands and what they print, then changing the layout, then what may go wrong by the texts
+of `problems`:
 
 | If | then | Commands |
 |---|---|---|
@@ -801,21 +827,28 @@ event for a chat app; only what waits for it says so. A turn that is still open 
 same, because every wait ends. If the server does not let the machine in, that is no lid that was closed, and it is missed like any other.
 
 **Sleep by itself.** While a turn runs and the machine has mains power, the runner keeps it from falling asleep for lack of
-input (`systemd-inhibit --what=idle`, `caffeinate -i`). It does not fight a closed lid, and nothing is held on battery.
+input (`systemd-inhibit --what=idle`, `caffeinate -i`): from the start of the turn until at most a minute after the last
+one, and never longer than the runner itself lives. It does not fight a closed lid, and nothing is held on battery. Where
+the program is missing or not let to do it, as in a container, nothing is held and nothing fails. A desktop whose own timer
+does not ask systemd has to be told by its user.
 
-**Battery.** On battery everything goes on. Below 20 percent no turn starts, in the same way and with the same kind of
-reason as with a nearly full disk; running turns go on.
+**Battery.** On battery everything goes on. Below 20 percent the runner says that it has no places, and that the battery is
+why. So no turn starts, a waiting task names the reason, and running turns go on, as do quotas, automations and terminals:
+they cost little, and a refusal would have stopped them too. An order that is already on its way is still carried out; the
+last fifth of a battery lasts longer than that.
 
 **Somebody works there too.** A person has the same checkouts open. Spaces of a laptop should therefore give their tasks
 worktrees; `docs/setup.md` says so at layout 1 and 2.
 
 **As a service.** `--service` writes and starts it, `tjorch service status|remove` shows and removes it. It is always a
 service of the user, never of the system, and has the `PATH` of the shell it was installed from, because services read no
-profile.
+profile. Set up again from a shell with another `PATH`, the file is written anew, and the command that starts the service
+anew is named and not run: it would cut off turns. A file of that name that tjorch has not written stays as it is, and so
+does the service of another data directory; there is one server and one runner for each user, as there is one `~/.tjorch`.
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
-| Service | systemd user unit, from the example in `contrib` | LaunchAgent in `~/Library/LaunchAgents`, `KeepAlive` | none |
+| Service | systemd user unit | LaunchAgent in `~/Library/LaunchAgents`, `KeepAlive` | none |
 | Runs without a login | after `loginctl enable-linger`, which `setup` names and does not do | no; a LaunchDaemon would not reach logins in the keychain | no |
 | Mind | | background programs are not let into Desktop, Documents and Downloads without a question: checkouts lie elsewhere | |
 | State | supported | supported once the tests run there | WSL 2 only |
@@ -866,16 +899,19 @@ runner is away. Each of them needs to know that the first machine has stopped, a
 In layout 2 the server starts no program for a task. Its load is SQLite and streams, and a small host with other services
 beside it is enough.
 
-**The image** of step 9 has Node.js, the server, the CLI and the web interface. It has no git, no Python, no `node-pty`
-and no agent CLI, because `packages/runner` is not in it; `runner = false` is set there, and `--agents here` is refused
-with the reason. Data is in one volume.
+**The image** (`contrib/Dockerfile`) has Node.js, the server, the CLI and the web interface. It has no git, no Python, no
+`node-pty`, no compiler and no agent CLI. `packages/runner` is in it, because the server loads it for the connection to the
+others; it starts nothing there: `runner = false` stands in the configuration a new volume begins with, and `--agents here` is
+refused because of that line. Data is in one volume.
 
-**What there is now** is `contrib/compose.yaml`, an example that holds the limit and everything around it; step 9 only
-changes what is in the image.
+`node-pty` is optional everywhere, not only there. It is the one part that has to be compiled, and only sessions in a terminal
+need it. Where it is missing the machine says so with everything else it can do, so nobody is offered one, and `tjorch check`
+says what helps.
 
-- It builds the checkout it lies in. Mounting the checkout into a plain Node.js image would be smaller, but the server
-  loads `node-pty`, which is compiled against the C library of the machine that built it, and would not start in another
-  one.
+`contrib/compose.yaml` is an example that holds the limit and everything around it.
+
+- It builds the checkout it lies in, in two stages. What is built in the first never gets into the second but for the finished
+  packages and what they need.
 - It uses the network of the host. The server listens on `127.0.0.1`, and like this that is the machine's: the settings
   are those of a server without a container, `tjorch open` prints the right link, and a proxy finds it. A port of its
   own would need another address to listen on and another name to be reached by, and Docker opens published ports past
@@ -916,7 +952,7 @@ there is no second number to change with it.
 - Above 80 percent for five minutes there is the event `server.memory_high` and a line in the app for operators, with the
   setting to change; below 70 percent it goes. `ready` stays true: a restart by a monitor would not help.
 - At the limit the kernel ends the server, and it is started again. In layout 2 no agent notices, and what had been
-  acknowledged is stored. The container's first process is a small script, `contrib/ended-for-memory`. When the server
+  acknowledged is stored. The container's first process is a small script, `packages/cli/bin/ended-for-memory`. When the server
   was ended with SIGKILL and `memory.events` counts an `oom_kill`, it leaves a note in the data directory. With systemd
   it is the `ExecStopPost`, which gets the same from `$EXIT_STATUS`: `$SERVICE_RESULT` does not say `oom-kill` for a
   service with `OOMPolicy=continue`, which it needs because of the agents. If the heap was full before the limit was

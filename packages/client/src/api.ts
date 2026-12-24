@@ -39,6 +39,7 @@ import type {
   OfferedAgent,
   Page,
   Pause,
+  OwnLogin,
   Person,
   PluginState,
   PushDevice,
@@ -132,6 +133,26 @@ export interface InvitationResponse {
   person: string;
   name: string | null;
   you: Identity | null;
+}
+/**
+ * POST /login/device { name, token }: the command line of a machine called `name` wants to be let in. It has made its token itself, long and
+ * random, and sends only the SHA-256 of it, in hex. A person who is logged in types the code on the page; from then on the
+ * token counts, as `Authorization: Bearer <token>`, and GET /login says who that is.
+ */
+export interface DeviceLoginResponse {
+  code: string;
+  page: string;
+  /** How long the code is good for. */
+  minutes: number;
+}
+/** GET /logins: where you are logged in, the latest use first. POST /logins/end { login } ends one of them. */
+export interface LoginsResponse {
+  logins: OwnLogin[];
+}
+/** POST /login/device/confirm { code }, from a browser. The new login ends at the latest when the one of that browser would. */
+export interface ConfirmedDeviceResponse extends LoginsResponse {
+  /** What the machine says it is called. */
+  device: string;
 }
 /** POST /logout { everywhere? } */
 export interface LogoutResponse {
@@ -251,6 +272,8 @@ export interface HealthResponse {
   /** Why it is not ready. */
   reason: string | null;
   build: string;
+  /** Since when this server runs, by which it can be told from another one. */
+  startedAt: string;
   /** Seconds since the tasks were last looked through without an error; null before the first time. */
   tickAgeSeconds: number | null;
   memory: MemoryUse;

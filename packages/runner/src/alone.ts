@@ -10,7 +10,10 @@ import { openMachine, type Machine, type MachineOptions, type MachineSettings } 
 import { connectTo } from "./socket.js";
 import { RUNNER_LOCK, RunnerState } from "./state.js";
 
-const KEPT: Kept = { directories: ["turns"], files: ["config.toml"], databases: ["runner.db", RUNNER_LOCK] };
+/** Where a command line in this directory keeps the login of a person (`tjorch login`). The runner has no use for it, but keeps its agents from it. */
+export const LOGIN_FILE = "login.json";
+
+const KEPT: Kept = { directories: ["turns"], files: ["config.toml", LOGIN_FILE], databases: ["runner.db", RUNNER_LOCK] };
 
 /** How often a runner looks whether somebody has asked it to stop. */
 const LOOK_MS = 1000;

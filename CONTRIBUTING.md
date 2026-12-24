@@ -16,6 +16,10 @@ pnpm test         # half a minute; needs no agent CLI, no login and no network
 pnpm load-test    # a busy server over the database of a year; if you touched what runs all the time
 ```
 
+`TJORCH_DOCKER=1 pnpm vitest run packages/cli/test/image.test.ts` also builds the image of `contrib` and sets it up; it needs Docker.
+`docs/setup.md` holds what the commands in it print. When you change such a text, `pnpm vitest run packages/cli/test/guide.test.ts -u`
+writes the new one there; `-u` with `packages/client/test/doc.test.ts` does the same for `docs/api.md`.
+
 What the tests write lies in one directory `tjorch-test-…` in `$TMPDIR` or `/tmp`, up to half a gigabyte, and is removed at the end;
 `TJORCH_TEST_KEEP=1` keeps it.
 The tests of the web UI use a Chromium on the PATH, or the one `TJORCH_TEST_BROWSER` names, and are left out without one.

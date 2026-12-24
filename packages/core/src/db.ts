@@ -875,6 +875,11 @@ export const MIGRATIONS: string[] = [
     ) without rowid;
     update runners set machine = null; -- it says more of itself now, and does so whenever its runner starts
   `,
+
+  // A command line can be logged in, not only a browser.
+  `
+    alter table logins add column device text; -- what the machine of that command line is called; null for a browser
+  `,
 ];
 
 const SERVER: DatabaseKind = { applicationId: 0x746a6f72 /* "tjor" */, migrations: MIGRATIONS, prepare: (db, found) => (found === 1 ? takeOutUnreadable(db) : () => {}) };

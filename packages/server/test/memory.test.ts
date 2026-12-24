@@ -134,7 +134,7 @@ describe("operators", () => {
   });
 
   it("are told so by a script that starts the server in a container: it passes on how the server ended and what stops it, and says nothing about any other end", async () => {
-    const script = join(import.meta.dirname, "../../../contrib/ended-for-memory");
+    const script = join(import.meta.dirname, "../../cli/bin/ended-for-memory");
     const TJORCH_HOME = folder();
     const env = { ...process.env, TJORCH_HOME };
     const ended = (command: string) => spawnSync(script, ["sh", "-c", command], { env }).status;

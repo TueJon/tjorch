@@ -30,7 +30,7 @@ not a wall. Agents also use up your subscription or cost money by themselves; `t
 You need
 
 - Linux, git, [Node.js](https://nodejs.org) 24 or newer and [pnpm](https://pnpm.io/installation) 10.26 or newer,
-- Python 3.9 or newer as `python3`, and `make` and a C++ compiler for the terminal,
+- Python 3.9 or newer as `python3`, and `make` and a C++ compiler for sessions in a terminal (everything else works without them),
 - an agent CLI you are logged in with, such as `claude` or `codex`. To look around first, see [without an agent](#without-an-agent).
 
 ```sh
@@ -55,8 +55,11 @@ Every task starts in a *dock*, a directory with instructions and tools for this 
 [agentdock](https://github.com/TueJon/agentdock) defines it. If you have none, the first start makes one in `~/.tjorch/dock`; write
 into its `AGENTS.md` what every agent should know. If you have several, it asks you to name one.
 
-`tjorch stop`, or Ctrl-C, ends the server; the next start goes on where it was. To keep it running, as a service or in a
-container, and for updates, copies and limits, see [docs/operation.md](docs/operation.md).
+`tjorch stop`, or Ctrl-C, ends the server; the next start goes on where it was.
+
+That is everything on one machine. [docs/setup.md](docs/setup.md) shows step by step how to make it a service that starts with the
+machine, and how to have the server on a host and the agents on your laptop or on several machines. For updates, copies and limits see
+[docs/operation.md](docs/operation.md).
 
 ### Without an agent
 
@@ -336,7 +339,7 @@ again for everything else; a new build is there with the next visit. A page may 
 ## Access
 
 TJorch listens on `127.0.0.1`. The CLI uses the operator token in `~/.tjorch/operator-token`; whoever has it is
-you. To reach TJorch from elsewhere, put a proxy, VPN or tunnel with HTTPS in front and name the address:
+you. On another machine `tjorch login <address>` lets it in as whoever confirms that in a browser. To reach TJorch from elsewhere, put a proxy, VPN or tunnel with HTTPS in front and name the address:
 `publicUrls = ["https://tjorch.example.com"]`. With such an address TJorch can also tell people on their devices when something
 waits for them ([docs/push.md](docs/push.md)).
 
@@ -361,6 +364,7 @@ how to go back: [docs/operation.md](docs/operation.md#copies-of-the-database).
 
 | | |
 |---|---|
+| [docs/setup.md](docs/setup.md) | everything on one machine, or server and agents on different ones; what may go wrong |
 | [docs/api.md](docs/api.md) | what every write of the API takes |
 | [docs/operation.md](docs/operation.md) | run it as a service or in a container, update, copy and restore, limits, monitoring |
 | [docs/agents.md](docs/agents.md) | agents, logins, several accounts |

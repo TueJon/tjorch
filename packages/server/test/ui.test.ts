@@ -3,7 +3,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, describe, it, vi } from "vitest";
+import { TjorchClient } from "@tjorch/client";
 import { person } from "@tjorch/core";
+import { openRunnerHome, runAlone } from "@tjorch/runner";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
 import { browse, chromium, type Browser } from "./browser.js";
@@ -31,7 +33,7 @@ async function go(route: string, selector: string) {
   await there(selector);
 }
 const there = (selector: string) => vi.waitUntil(() => page.run(`document.querySelector(${JSON.stringify(selector)}) !== null`), { timeout: 10_000 });
-const sees = (text: string) => vi.waitUntil(() => page.run(`document.body.textContent.includes(${JSON.stringify(text)})`), { timeout: 10_000 });
+const sees = (text: string) => vi.waitUntil(() => page.run(`document.body?.textContent.includes(${JSON.stringify(text)})`), { timeout: 10_000 });
 /** Waits until the page has been drawn anew by itself, which it does every three seconds. */
 async function refreshed() {
   await page.run("void (window.old = document.querySelector('#app > *'))");
@@ -126,12 +128,76 @@ describe.skipIf(!chromium && !process.env.CI)("the web UI", () => {
     expect(await text()).toContain("Field on workshop");
   }, 60_000);
 
+  it("shows the command that lets the first machine in, as long as there is none, and goes on by itself then", async () => {
+    await server.close();
+    server = await serve({ dataDir: mkdtempSync(join(tmpdir(), "tjorch-ui-alone-")), port: 0, person: "jo", login: "password", runner: false, agents: {}, log: () => {} });
+    const api = new TjorchClient({ url: server.url, token: server.operatorToken });
+    // Whoever cannot invite a machine reads who can.
+    await page.open((await api.invite("kim")).link);
+    await there("form input[type=password]");
+    for (const nth of [0, 1]) {
+      await page.run(`document.querySelectorAll('input[type=password]')[${nth}].focus()`);
+      await page.type("a long password of kim");
+    }
+    await page.key("Enter");
+    await sees("An operator of this server lets a machine with agents in");
+    expect(server.engine.all("select 1 from runner_invites")).toEqual([]);
+
+    await page.open("about:blank"); // or the browser would only follow the link within the page
+    await page.open(`${server.url}/#token=${server.operatorToken}`);
+    await sees("Let the first machine in");
+    const command = () => page.run<string>("document.querySelector('.box code').textContent");
+    const first = await command();
+    expect(first).toMatch(new RegExp(`^tjorch runner pair ${server.url} [\\w-]{20,}$`));
+    await refreshed();
+    expect(await command()).toBe(first);
+    await page.run("[...document.querySelectorAll('button')].find((b) => b.textContent === 'New code').click()");
+    await vi.waitFor(async () => expect(await command()).not.toBe(first), { timeout: 5000 });
+
+    // Typed at the machine it is for, that has this server go on.
+    const [address, code] = (await command()).split(" ").slice(3) as [string, string];
+    const dataDir = mkdtempSync(join(tmpdir(), "tjorch-ui-machine-"));
+    const { identity, close } = openRunnerHome(dataDir, { agents: {} });
+    const { runner } = await api.pairRunner(code, { id: identity.id, key: identity.ask().public, name: null, host: "far.local", rev: 0, boots: [] });
+    identity.letIn({ server: address, id: runner!.id, code });
+    close();
+    const machine = await runAlone({ dataDir, docks: directoryDocks({ first: home }), agents: { a: { command: "true" } }, log: () => {} });
+    try {
+      await sees("No tasks yet.");
+      expect(await page.run<string>("document.getElementById('app').innerText")).not.toContain("machine");
+    } finally {
+      await machine.close();
+    }
+  }, 60_000);
+
+  it("lets a command line in by the code it shows, and ends it", async () => {
+    const api = new TjorchClient({ url: server.url });
+    const { code, page: address } = await api.askForLogin("laptop", "0".repeat(64));
+    expect(address).toBe(`${server.url}/#/logins`);
+    await go("#/logins", "form");
+    await sees("Nowhere. You are here with the operator token.");
+    const click = (text: string) => page.run(`[...document.querySelectorAll('button')].find((b) => b.textContent === ${JSON.stringify(text)}).click()`);
+    await page.run("document.querySelector('[aria-label=Code]').focus()");
+    await page.type("AAAA-BBBB");
+    await click("Let it in");
+    await sees("no command line has this code");
+    expect(await page.run("document.querySelector('[aria-label=Code]').value")).toBe("AAAA-BBBB");
+    await page.run("document.querySelector('[aria-label=Code]').select()");
+    await page.type(code);
+    await click("Let it in");
+    await sees("The command line on laptop is logged in as you.");
+    await there("[aria-label='End laptop']");
+    await click("End");
+    await sees("Nowhere. You are here with the operator token.");
+    expect(server.engine.all("select 1 from logins")).toEqual([]);
+  }, 60_000);
+
   it("shows all automations and names every field, and fits on a small telephone", async () => {
     ask(`${"x".repeat(80)}?`);
     for (let i = 1; i <= 120; i++) server.automations.create({ goal: `automation ${i} that looks after something`, writes: [] }, jo);
     await page.size(360, 740);
     const width = () => page.run("document.documentElement.scrollWidth");
-    for (const [route, selector] of [["#/", ".row"], ["#/task/1", ".needs-box"], ["#/new", "textarea"], ["#/instructions", "textarea"], ["#/password", "form"], ["#/storage", ".stored"], ["#/automations", ".row"]] as const) {
+    for (const [route, selector] of [["#/", ".row"], ["#/task/1", ".needs-box"], ["#/new", "textarea"], ["#/instructions", "textarea"], ["#/password", "form"], ["#/logins", "form"], ["#/storage", ".stored"], ["#/automations", ".row"]] as const) {
       await go(route, selector);
       await page.run("document.querySelectorAll('details').forEach((d) => (d.open = true))");
       expect([route, await width()]).toEqual([route, 360]);

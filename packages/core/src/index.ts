@@ -21,7 +21,7 @@ export { describeCheck, describeWait, waitKey, checkKey, canonical } from "./wai
 export { Automations, MAX_EVENT } from "./automations.js";
 export { Terminals, type TerminalRun } from "./terminals.js";
 export { BUILD, VERSION } from "./build.js";
-export { hashedCode, isSigned, newKey, signed, type Greeted, type Key } from "./keys.js";
+export { hashedCode, isSigned, newCode, newKey, readCode, signed, type Greeted, type Key } from "./keys.js";
 export { Pairing } from "./pairing.js";
 export { fits, ORDERS, QUESTIONS, toRunner } from "./frames.js";
 export * from "./protocol.js";

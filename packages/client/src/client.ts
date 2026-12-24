@@ -7,7 +7,9 @@ import {
   type AttachmentResponse,
   type AutomationDetail,
   type AutomationRunResponse,
+  type ConfirmedDeviceResponse,
   type DeclareLostResponse,
+  type DeviceLoginResponse,
   type DocksResponse,
   type SpaceResponse,
   type SpacesResponse,
@@ -23,6 +25,7 @@ import {
   type InviteRunnerResponse,
   type LoggedInResponse,
   type LoginResponse,
+  type LoginsResponse,
   type LogoutResponse,
   type LocksResponse,
   type WorktreesResponse,
@@ -161,6 +164,13 @@ export class TjorchClient {
   logOut = (everywhere = false) => this.post<LogoutResponse>("/logout", { everywhere });
   /** Changes your own password. */
   changePassword = (old: string, password: string) => this.post<LoggedInResponse>("/login/password", { old, new: password });
+  /** Asks for the login of a command line. `token` is the SHA-256, in hex, of the one it will use. */
+  askForLogin = (name: string, token: string) => this.post<DeviceLoginResponse>("/login/device", { name, token });
+  /** Lets the command line in that has shown this code. */
+  confirmLogin = (code: string) => this.post<ConfirmedDeviceResponse>("/login/device/confirm", { code });
+  /** Where you are logged in. */
+  logins = () => this.get<LoginsResponse>("/logins");
+  endLogin = (login: string) => this.post<LoginsResponse>("/logins/end", { login });
   people = () => this.get<PeopleResponse>("/people");
   /** Changes how you are called. */
   rename = (name: string) => this.post<PeopleResponse>("/people/name", { name });

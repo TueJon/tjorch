@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { ServerResponse } from "node:http";
-import { API_PREFIX, type InvitationResponse, type InviteResponse, type LoggedInResponse, type LoginResponse, type LogoutResponse, type PeopleResponse, type RemovedPersonResponse } from "@tjorch/client";
-import { CommandError, untilStored, within } from "@tjorch/core";
+import { API_PREFIX, type ConfirmedDeviceResponse, type DeviceLoginResponse, type InvitationResponse, type InviteResponse, type LoggedInResponse, type LoginResponse, type LoginsResponse, type LogoutResponse, type PeopleResponse, type RemovedPersonResponse } from "@tjorch/client";
+import { CommandError, newCode, readCode, untilStored, within } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import type { Request, Router } from "./http.js";
 import { cookieName, cookieOf, type Authentication } from "./identity.js";
@@ -11,6 +11,8 @@ const AWAY_MS = 10 * 60_000;
 const PATIENCE_MS = 20_000;
 /** How long the web UI can ask why a login service let nobody in. */
 const REFUSED_SECONDS = 60;
+/** How long the code a command line shows is good for. */
+const CODE_MINUTES = 10;
 
 /**
  * Logging in, signing out, and the people who may. All writes here are `external`: a receipt would store
@@ -70,7 +72,7 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
   }, anybody);
   route("POST", "/login/password", async (r): Promise<LoggedInResponse> => {
     await people.changePassword(r.by.id, r.body.old ?? "", r.body.new, r.login ?? "operator token");
-    return r.login ? enter(r, () => people.begin(r.by.id)) : { you: r.identity! };
+    return r.login && people.deviceOf(r.login) === null ? enter(r, () => people.begin(r.by.id)) : { you: r.identity! };
   }, { external: true });
 
   // ---- at a login service, through a plugin
@@ -126,10 +128,46 @@ export function loginRoutes(route: Router["add"], { authentication, allowed, log
     return { ok: true };
   }, { webhook: true, maxBody: 50_000 });
 
+  // ---- a command line
+  /** Which of them want to be let in, by the code they show. Lost with a restart; they ask again. */
+  const asking = new Map<string, { token: string; device: string; until: number }>();
+  const noCommandLines = () => {
+    if (authentication.kind === "request") throw new CommandError("invalid_state", `the login "${authentication.active}" is in front of this server and has to see every request, so a command line cannot be logged in here`);
+    const wrong = problem();
+    if (wrong) throw new CommandError("invalid_state", wrong);
+  };
+  route("POST", "/login/device", (r): DeviceLoginResponse => {
+    noCommandLines();
+    const { token, name: device } = r.body;
+    if (!/^[0-9a-f]{64}$/.test(token)) throw new CommandError("invalid_input", "token must be the SHA-256 of the token, in hex; keep the token itself");
+    if (!device.trim()) throw new CommandError("invalid_input", "name must say what the machine is called");
+    // Whoever asks once more has not seen the first answer.
+    for (const [code, other] of asking) if (other.until < Date.now() || other.token === token || asking.size >= 1000) asking.delete(code);
+    const code = newCode(8);
+    asking.set(code, { token, device: device.trim(), until: Date.now() + CODE_MINUTES * 60_000 });
+    return { code: `${code.slice(0, 4)}-${code.slice(4)}`, page: `${allowed.best(r.req.headers.host)}/#/logins`, minutes: CODE_MINUTES };
+  }, anybody);
+  route("POST", "/login/device/confirm", async (r): Promise<ConfirmedDeviceResponse> => {
+    noCommandLines();
+    if (r.by.kind !== "person") throw new CommandError("forbidden", "only a person can let a command line in");
+    const code = readCode(r.body.code);
+    const found = asking.get(code);
+    if (!found || found.until < Date.now()) throw new CommandError("not_found", "no command line has this code: there is a mistake in it, it has been used, or it is older than ten minutes");
+    await untilStored("a login could not be stored", () => people.admit(r.by.id, r.login, found), log);
+    asking.delete(code);
+    return { device: found.device, logins: people.logins(r.by.id, r.login) };
+  }, { external: true });
+  route("GET", "/logins", (r): LoginsResponse => ({ logins: people.logins(r.by.id, r.login) }));
+  route("POST", "/logins/end", async (r): Promise<LoginsResponse> => {
+    await untilStored("the end of a login could not be stored", () => people.endOne(r.by.id, r.body.login), log);
+    return { logins: people.logins(r.by.id, r.login) };
+  }, { external: true });
+
   route("POST", "/logout", async (r): Promise<LogoutResponse> => {
+    const browser = !r.login || people.deviceOf(r.login) === null;
     const keep = await untilStored("the end of a login could not be stored", () => people.signOut(r.by.id, r.login, r.body.everywhere === true), log);
     cookie(r, "login", "", 0);
-    if (!r.login || !authentication.provider?.end) return { redirect: null };
+    if (!r.login || !browser || !authentication.provider?.end) return { redirect: null };
     // Here it is over already, whatever the login service says.
     const left = await within(authentication.provider.end({ person: r.by.id, keep, returnTo: `${origin(r)}/` }), PATIENCE_MS, "the login").catch((err: Error) => (log(`signing out at the login service failed: ${err.message}`), null));
     return { redirect: left?.redirect ?? null };

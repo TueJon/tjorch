@@ -87,9 +87,22 @@ export interface Person {
   operator: boolean;
   /** False while an invitation has not been accepted. */
   joined: boolean;
-  /** Browsers they are logged in with. */
+  /** How many browsers and command lines they are logged in with. */
   logins: number;
   invitedUntil: string | null;
+}
+
+/** Where somebody is logged in. */
+export interface OwnLogin {
+  id: string;
+  /** What the machine of a command line is called. Null for a browser. */
+  device: string | null;
+  /** When it was used last, to the hour. */
+  seenAt: string;
+  /** When it ends in any case. Null for one from before there was such an end. */
+  endsAt: string | null;
+  /** Whether it is the one that asks. */
+  current: boolean;
 }
 
 /** What starts the agents of a machine. */

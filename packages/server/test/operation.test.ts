@@ -56,7 +56,7 @@ describe("GET /health", () => {
     const { url, api } = await start();
     const { status, body } = await health(url);
     expect(status).toBe(200);
-    expect(body).toEqual({ ready: true, reason: null, build: (await api.status()).build, tickAgeSeconds: 0, memory: { usedMb: expect.any(Number), limitMb: expect.toSatisfy((limit) => limit === null || limit > 0) } });
+    expect(body).toEqual({ ready: true, reason: null, build: (await api.status()).build, startedAt: (await api.status()).startedAt, tickAgeSeconds: 0, memory: { usedMb: expect.any(Number), limitMb: expect.toSatisfy((limit) => limit === null || limit > 0) } });
   });
 
   it("says 503 and why while the disk has too little room for turns or takes nothing, and /alive says 200 all the same", async () => {
@@ -187,6 +187,42 @@ describe("a planned stop", () => {
     await server!.stopRequested;
     await server!.close();
     expect((await start({ dataDir: home })).engine.listTurns(task)).toMatchObject([{ exit: "interrupted", failure: { kind: "restart", planned: true } }]);
+  });
+});
+
+describe("the end of a server", () => {
+  it("is an end of its connections too, and says of its own machine when that was", async () => {
+    const { home, logs } = await start({ agents: {} });
+    await server!.close();
+    server = undefined;
+    expect(logs.join("\n")).not.toContain("cannot be stored");
+    const db = new DatabaseSync(join(home, "tjorch.db"), { readOnly: true });
+    expect(db.prepare("select seen_at from runners").all()).toEqual([{ seen_at: expect.stringMatching(/^\d{4}-/) }]);
+    db.close();
+  });
+});
+
+describe("the machine an agent works on", () => {
+  it("is kept awake from the start of the first turn, and no longer than the server runs", async () => {
+    const home = folder();
+    const held = join(home, "held");
+    const path = process.env.PATH;
+    mkdirSync(join(home, "bin"));
+    for (const name of ["systemd-inhibit", "caffeinate"]) writeFileSync(join(home, "bin", name), `#!/bin/sh\necho held >> "${held}"\ncat\necho let go >> "${held}"\n`, { mode: 0o755 });
+    process.env.PATH = `${join(home, "bin")}:${path}`;
+    try {
+      const { create } = await start({ dataDir: home });
+      expect(existsSync(held)).toBe(false);
+      create();
+      await until(() => existsSync(held), "the hold");
+      await until(() => existsSync(join(home, "began")), "the turn");
+      expect(readFileSync(held, "utf8")).toBe("held\n");
+      await server!.close();
+      server = undefined;
+      await until(() => readFileSync(held, "utf8") === "held\nlet go\n", "its end");
+    } finally {
+      process.env.PATH = path;
+    }
   });
 });
 

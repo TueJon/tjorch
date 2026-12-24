@@ -155,6 +155,8 @@ export interface Machine {
   hidden: boolean;
   /** Nor can its docks. */
   unreadable: boolean;
+  /** It lives on a battery that is nearly empty. */
+  low: boolean;
   /** The worktrees on its disk, whose they are, and whether something in them is nowhere else. */
   trees: Map<string, { key: string; dirty: boolean }>;
 }
@@ -260,8 +262,8 @@ export class World {
   readonly log: string[] = [];
   /** The first is part of the server. */
   readonly machines: Machine[] = [
-    { name: "here", id: "", db: this.db, places: 3, life: null, cut: false, full: false, hidden: false, unreadable: false, trees: new Map() },
-    { name: "there", id: "there", db: openDb(":memory:"), places: 2, life: null, cut: false, full: false, hidden: false, unreadable: false, trees: new Map() },
+    { name: "here", id: "", db: this.db, places: 3, life: null, cut: false, full: false, hidden: false, unreadable: false, low: false, trees: new Map() },
+    { name: "there", id: "there", db: openDb(":memory:"), places: 2, life: null, cut: false, full: false, hidden: false, unreadable: false, low: false, trees: new Map() },
   ];
   engine!: MortalEngine;
   runners!: Runners;
@@ -659,7 +661,8 @@ export class World {
         return this.answers<AccountReading>(`how much of the account ${account} is used`, machine, (well, resolve, reject) => (well ? resolve({ quotas: [{ window: "5h", used: 0.1, resetAt: null, seenAt: new Date().toISOString() }] }) : reject(new Error("it does not say it"))));
       },
       probes: true,
-      battery: false,
+      battery: machine !== this.here,
+      low: () => machine.low,
       creditsKept: () => null,
       close: async () => {},
       user: (agent) => (agent === "other" ? "agent" : null),
@@ -967,7 +970,8 @@ export class World {
     }
     if (r.chance(0.1)) return void (await this.saves(agent, `N${++this.texts}.`));
     if (r.chance(0.25)) return void (await this.makes(agent, `part ${++this.texts}`, r.chance(0.4) ? { writes: [] } : {}));
-    const task = () => r.pick(this.rows("select id from tasks")).id as number;
+    // The copy a server was brought back from may be older than its first task.
+    const task = () => (r.pick<Record<string, unknown> | undefined>(this.rows("select id from tasks")) ?? { id: 1 }).id as number;
     if (r.chance(0.1)) return this.tells(agent, task(), `M${++this.texts}.`);
     const hasChildren = this.rows("select 1 from tasks where parent_id = ? and finished_at is null", agent.taskId).length > 0;
     const reason = `W${++this.texts}`;
@@ -1123,6 +1127,7 @@ export class World {
       [there.cut ? 10 : 0, () => (there.cut = false)],
       [life?.wire?.held ? 12 : 0, () => (life!.wire!.held = false)],
       [there.full ? 12 : 0.5, () => (there.full = !there.full)],
+      [there.low ? 6 : 0.5, () => (there.low = !there.low)],
       [1, () => this.tidyUp()],
       [life ? 0.3 : 0, () => { there.places = r.int(1, 3); return r.chance(0.5) && this.stopRunner(there); }],
     ];
@@ -1212,6 +1217,7 @@ export class World {
     for (const task of engine.queue()) {
       if (!free(task.runner) || inside.slots.has(task.id) || inside.looking.has(task.id) || inside.accounts.has(task.id)) continue;
       if (task.blocked === null) throw new Error(`BROKEN: task ${task.id} does not start and does not say why`);
+      if (task.blocked.startsWith("the machine ")) throw new Error(`BROKEN: task ${task.id} waits for a machine that is there: ${task.blocked}`);
       const [, holder] = /^task (\d+) is working in/.exec(task.blocked) ?? [];
       if (holder && !engine.one("select 1 from locks where task_id = ?", Number(holder))) throw new Error(`BROKEN: task ${task.id} waits for task ${holder}, which works nowhere`);
     }
@@ -1249,6 +1255,7 @@ export class World {
       await this.settle();
       if (there.life?.wire) there.life.wire.held = false;
       there.full = false;
+      there.low = false;
       await this.pass(10 * 60 * SECOND);
       this.dispatcher.tick();
       await this.settle();

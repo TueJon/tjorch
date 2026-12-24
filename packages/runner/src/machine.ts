@@ -4,6 +4,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { agentdock } from "@tjorch/agentdock";
 import type { Docks } from "@tjorch/core";
 import type { AgentConfig } from "./adapters/index.js";
+import { Agents } from "./agents.js";
+import { Awake } from "./awake.js";
 import { Checkouts } from "./checkouts.js";
 import { onPath } from "./environment.js";
 import { firstDock } from "./first-dock.js";
@@ -12,6 +14,8 @@ import { listen, type Listener } from "./listener.js";
 import type { Login } from "./logins.js";
 import { RunnerRecords } from "./records.js";
 import { Runner, type RunnerOptions } from "./runner.js";
+import { loadPty } from "./terminal.js";
+import { checkUser } from "./user.js";
 
 /** What `config.toml` says about a machine that has agents. */
 export interface MachineSettings {
@@ -70,8 +74,9 @@ export async function openMachine(options: MachineOptions): Promise<Machine> {
   const dock = options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: records.dock ?? options.before, create: () => own.ensure(join(dataDir, "dock")) }));
   const checkouts = new Checkouts(records, join(dataDir, "worktrees"), log);
   let desk: Listener | undefined;
-  const launcher = new Here({ agents, defaultAgent, docks, dock, checkouts, logins: accounts, dataDir, url, desk: () => desk!.url, binDir, secrets, passEnv, directories, terminals, probes, killGraceMs, log });
-  const runner = new Runner({ id, records, dial, sign, connection, launcher, places: maxParallel, log });
+  const launcher = new Here({ agents, defaultAgent, docks, dock, checkouts, logins: accounts, dataDir, url, desk: () => desk!.url, binDir, secrets, passEnv, directories, terminals: terminals !== false && (await loadPty()) !== null, probes, killGraceMs, log });
+  const awake = new Awake();
+  const runner = new Runner({ id, records, dial, sign, connection, launcher, places: maxParallel, busy: (busy) => awake.look(busy), log });
   return {
     runner,
     async start() {
@@ -80,6 +85,7 @@ export async function openMachine(options: MachineOptions): Promise<Machine> {
     },
     async stop() {
       await runner.stop();
+      awake.look(false);
       await desk?.close();
     },
   };
@@ -90,13 +96,18 @@ export interface SetupProblem {
   about: string;
   problem: string;
   stops: boolean;
+  /** What is typed against it. */
+  fix?: string;
+  /** Only a person can do that. */
+  needsPerson?: boolean;
 }
 
 /**
- * What is wrong with the part of a machine that has agents, as far as that can be told without starting it. Changes
- * nothing. `notes` are no problems, but good to know before a start; `docks` are those a server could use.
+ * What is wrong with the part of a machine that has agents, as far as that can be told without starting it: whether its
+ * docks and programs are there, and what the agents say of their logins. Changes nothing. `notes` are no problems, but
+ * good to know before a start; `docks` are those a server could use.
  */
-export async function checkMachine({ agents, defaultAgent, dock, directories = [], before }: MachineSettings & { before?: string }): Promise<{ problems: SetupProblem[]; notes: string[]; docks: string[] }> {
+export async function checkMachine({ agents, accounts = {}, defaultAgent, passEnv, dock, directories = [], terminals, before }: MachineSettings & { before?: string }): Promise<{ problems: SetupProblem[]; notes: string[]; docks: string[] }> {
   const problems: SetupProblem[] = [];
   const notes: string[] = [];
   const docks = agentdock();
@@ -106,7 +117,9 @@ export async function checkMachine({ agents, defaultAgent, dock, directories = [
 
   for (const directory of directories) if (!existsSync(directory)) problems.push({ about: "directories", problem: `there is no "${directory}"`, stops: false });
 
-  // Another user has a PATH of their own; whether they can run it is found out when a turn starts.
+  if (terminals !== false && !(await loadPty())) notes.push("no session can be opened in a terminal here: node-pty is not installed, or could not be compiled, which takes make and a C++ compiler");
+
+  // Another user has a PATH of their own, and only they can be asked what is on it.
   const absent = Object.entries(agents).filter(([, { command, user }]) => !user && !(command.includes("/") ? existsSync(command) : onPath(command)));
   const others = Object.keys(agents).filter((name) => !absent.some(([gone]) => gone === name));
   for (const [name, { command }] of absent) {
@@ -114,6 +127,17 @@ export async function checkMachine({ agents, defaultAgent, dock, directories = [
     // Nobody needs every agent the first configuration names.
     if (!others.length) problems.push({ about: `agent ${name}`, problem, stops: false });
     else notes.push(`agent ${name}: ${problem}${name === defaultAgent ? `. Tasks that name no agent would get it; \`defaultAgent = "${others[0]}"\` in config.toml changes that` : ""}`);
+  }
+
+  const users = new Map(await Promise.all([...new Set(Object.values(agents).flatMap(({ user }) => user ?? []))].map(async (user) => [user, await checkUser(user, [], null).then(() => null, (err: Error) => err.message)] as const)));
+  for (const [user, problem] of users) if (problem) problems.push({ about: `the user ${user}`, problem, stops: false });
+  const askable = Object.entries(agents).filter(([name, { user }]) => others.includes(name) && !(user && users.get(user)));
+  const asked = await new Agents({ agents: Object.fromEntries(askable), logins: accounts, environment: (user) => ({ passEnv, user }), timeoutMs: 20_000 }).list();
+  for (const agent of asked) {
+    if (agent.problem) problems.push({ about: `agent ${agent.name}`, problem: agent.problem, stops: false });
+    for (const { name, loggedIn, login } of agent.accounts) {
+      if (loggedIn === false) problems.push({ about: name === agent.name ? `agent ${name}` : `agent ${agent.name}, account ${name}`, problem: "not logged in", stops: false, ...(login ? { fix: login } : {}), needsPerson: true });
+    }
   }
   return { problems, notes, docks: problems.some(({ stops }) => stops) ? [] : docks.list().map(({ id }) => id) };
 }

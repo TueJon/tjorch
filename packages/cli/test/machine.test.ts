@@ -1,9 +1,10 @@
 // A machine with the agents and a server on another one, as somebody sets them up: two data directories, two processes, and what is typed at each.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TjorchClient } from "@tjorch/client";
 
 const bin = join(import.meta.dirname, "../bin/tjorch");
 const running: ChildProcess[] = [];
@@ -19,7 +20,7 @@ const AGENT = `#!/bin/sh
 brief=$(cat)
 case "$brief" in
   *"WHERE"*) echo "$(pwd) for $TJORCH_URL" > said; tjorch turn done "worked on over there" ;;
-  *"PAIR"*) for what in "pair http://127.0.0.1:1 AAAA-BBBB" "" stop; do tjorch runner $what; done > said 2>&1; tjorch turn done "tried" ;;
+  *"PAIR"*) for what in "runner pair http://127.0.0.1:1 AAAA-BBBB" runner "runner stop" "login http://127.0.0.1:1" logout; do tjorch $what; done > said 2>&1; tjorch turn done "tried" ;;
   *"WAIT"*) echo $$ >> said; while [ ! -e go ]; do sleep 0.1; done; rm go; tjorch turn done "waited" ;;
 esac
 `;
@@ -76,7 +77,7 @@ describe("a server and the machine with the agents apart", () => {
 
     const pair = await server.invite("--name", "laptop");
     expect(pair).toEqual(["runner", "pair", server.url, expect.stringMatching(/^([A-Z2-9]{4}-){4}[A-Z2-9]{4}$/)]);
-    expect(await laptop.tjorch(...pair, "--yes")).toEqual({ code: 0, text: `paired with ${server.url} as "laptop"\nnext, on this machine: tjorch runner\n` });
+    expect(await laptop.tjorch(...pair, "--yes")).toEqual({ code: 0, text: `paired with ${server.url} as "laptop"\nnext, on this machine: tjorch runner\n  it runs until you end it; with --service it would start with this machine\n` });
     expect((await server.tjorch("runner", "list")).text).toBe("laptop: has not connected so far\n");
 
     const runner = await laptop.start("connected to", "runner");
@@ -89,7 +90,7 @@ describe("a server and the machine with the agents apart", () => {
     expect(existsSync(join(server.home, "dock"))).toBe(false);
 
     // What belongs to the server is asked there, and what belongs to this machine here.
-    expect(await laptop.tjorch("task", "list")).toEqual({ code: 1, text: expect.stringContaining(`this machine works for ${server.url}; that is where such commands are given`) });
+    expect(await laptop.tjorch("task", "list")).toEqual({ code: 1, text: expect.stringContaining(`this machine works for ${server.url}; to give commands from here as well, log in: tjorch login ${server.url}`) });
     expect(await laptop.tjorch("check")).toEqual({ code: 0, text: "nothing is wrong\n" });
     expect(await laptop.tjorch("serve")).toEqual({ code: 1, text: expect.stringContaining("is the data directory of a runner, which works for") });
     expect(await server.tjorch("runner")).toEqual({ code: 1, text: expect.stringContaining("is the data directory of a server") });
@@ -109,7 +110,7 @@ describe("a server and the machine with the agents apart", () => {
     await laptop.start("connected to", "runner");
     await server.tjorch("task", "new", "PAIR");
     await vi.waitFor(async () => expect((await server.tjorch("task", "show", "1")).text).toContain("tried"), 20_000);
-    expect(laptop.said()).toBe('tjorch: "tjorch runner pair" is for a person, not for use inside a turn\ntjorch: "tjorch runner" is for a person, not for use inside a turn\ntjorch: "tjorch runner stop" is for a person, not for use inside a turn\n');
+    expect(laptop.said()).toBe(["runner pair", "runner", "runner stop", "login", "logout"].map((command) => `tjorch: "tjorch ${command}" is for a person, not for use inside a turn\n`).join(""));
   }, 60_000);
 });
 
@@ -133,7 +134,8 @@ describe("a server with agents of its own and a laptop", () => {
     expect(await text("space", "list")).toMatch(/^jo .* on here\nfield .* on laptop\nyard .* on here\n$/);
     expect(await text("space", "show", "field")).toContain("machine:   laptop\n");
     expect(await text("status")).toMatch(/machine: {3}here\nmachine: {3}laptop\n/);
-    expect(await text("task", "new", "WAIT", "--space", "field")).toBe("task 2 created: WAIT\n");
+    expect(await text("task", "new", "WAIT", "--space", "field")).toContain('the space "field" works on the machine "laptop", and the directories are on "here"');
+    expect(await text("task", "new", "WAIT", "--space", "field", "--runner", "laptop")).toBe("task 2 created: WAIT\n");
     await vi.waitFor(() => expect(laptop.said()).toMatch(/^\d+\n$/), 20_000);
     expect(await text("task", "list", "--state", "running")).toMatch(/^ *2 .*on laptop/);
     expect(await text("task", "show", "2")).toContain("machine:   laptop\n");
@@ -142,7 +144,7 @@ describe("a server with agents of its own and a laptop", () => {
     await said(/laptop: not connected; heard of last at /, "runner", "list");
     expect(await text("status")).toMatch(/machine: {3}laptop, not connected since \S+\n/);
     expect(await text("task", "message", "2", "and mind the step")).toMatch(/\nThe machine laptop has not been connected since \S+Z\. The agent there hears of it when it is back\.\n$/);
-    expect(await text("task", "new", "WHERE", "--space", "field")).toMatch(/^task 3 created: WHERE\nThe machine laptop has not been connected since \S+Z\. The task goes on when it is back\.\n$/);
+    expect(await text("task", "new", "WHERE", "--space", "field", "--runner", "laptop")).toMatch(/^task 3 created: WHERE\nThe machine laptop has not been connected since \S+Z\. The task goes on when it is back\.\n$/);
     expect(await text("task", "new", "WHERE", "--space", "yard")).toBe("task 4 created: WHERE\n");
     expect(await text("task", "log", "2")).toMatch(/^tjorch: the machine "laptop" has not been connected since /);
     expect(await text("agents", "--runner", "laptop")).toMatch(/^tjorch: the machine "laptop" has not been connected since /);
@@ -156,6 +158,72 @@ describe("a server with agents of its own and a laptop", () => {
     await said("waited", "task", "show", "2");
     await said("worked on over there", "task", "show", "3");
   }, 90_000);
+});
+
+describe("tjorch login", () => {
+  /** Logs the command line of a machine in, as the operator confirms it. */
+  async function logIn(server: Awaited<ReturnType<typeof host>>, laptop: ReturnType<typeof machine>, ...args: string[]) {
+    const line = await laptop.start("Waiting", "login", server.url, ...args);
+    const [, page, code] = /^Open (\S+) in a browser where you are logged in, and type this code there: (\S+)\n/.exec(line.log())!;
+    expect(page).toBe(`${server.url}/#/logins`);
+    const operator = new TjorchClient({ url: server.url, token: readFileSync(join(server.home, "operator-token"), "utf8").trim() });
+    const { device } = await operator.confirmLogin(code!);
+    await vi.waitFor(() => expect(line.child.exitCode).toBe(0), 20_000);
+    return { device, operator, said: line.log().split("Waiting …\n")[1]! };
+  }
+
+  it("lets a person give commands from the machine with the agents, until it is ended", async () => {
+    const server = await host();
+    const laptop = withAgent();
+    await laptop.tjorch(...(await server.invite("--name", "laptop")), "--yes");
+    await laptop.start("connected to", "runner");
+    expect(await laptop.tjorch("logout")).toEqual({ code: 1, text: "tjorch: this command line is not logged in anywhere\n" });
+    expect(await laptop.tjorch("login", "http://tjorch.example.com")).toEqual({ code: 1, text: expect.stringContaining("would not be encrypted") });
+    expect(await server.tjorch("login", server.url)).toEqual({ code: 1, text: expect.stringContaining("belongs to a server, and commands are for that one") });
+
+    const { device, operator, said } = await logIn(server, laptop, "--name", "my laptop");
+    expect(device).toBe("my laptop");
+    expect(said).toMatch(/^logged in at http:\S+ as jo, until \d{4}-\d\d-\d\d at the latest; `tjorch logout` ends it\.\nWhatever runs as your user on this machine can use this login too, an agent as well\.\n$/);
+    expect(statSync(join(laptop.home, "login.json")).mode & 0o777).toBe(0o600);
+    expect(await laptop.tjorch("login", server.url)).toEqual({ code: 0, text: `logged in at ${server.url} as jo already\n` });
+    expect(await laptop.tjorch("login", "https://tjorch.example.com")).toEqual({ code: 1, text: expect.stringContaining(`this command line is logged in at ${server.url}; \`tjorch logout\` ends that`) });
+
+    // It works in the directory where it is typed, which the server has not got.
+    expect(await laptop.tjorch("task", "new", "WHERE")).toEqual({ code: 0, text: "task 1 created: WHERE\n" });
+    await vi.waitFor(async () => expect((await laptop.tjorch("task", "show", "1")).text).toContain("worked on over there"), 20_000);
+    expect((await operator.task(1)).task.writes).toMatchObject([{ directory: realpathSync(laptop.home) }]);
+    // The link to the web UI carries nothing that lets somebody in, and what belongs to the server is left alone from here.
+    expect(await laptop.tjorch("open")).toEqual({ code: 0, text: `${server.url}/\n` });
+    expect(await laptop.tjorch("stop")).toEqual({ code: 1, text: expect.stringContaining("is stopped on the machine it runs on; `tjorch runner stop` ends what runs on this one") });
+
+    expect(await laptop.tjorch("logout")).toEqual({ code: 0, text: `logged out at ${server.url}\n` });
+    expect(existsSync(join(laptop.home, "login.json"))).toBe(false);
+    expect((await operator.logins()).logins).toEqual([]);
+    expect(await laptop.tjorch("task", "list")).toEqual({ code: 1, text: expect.stringContaining("log in: tjorch login") });
+  }, 60_000);
+
+  it("knows which machine a directory is on: a space that works on another one does not write at the same path there", async () => {
+    const server = await host(withAgent(SERVER));
+    const laptop = withAgent();
+    await laptop.tjorch(...(await server.invite("--name", "laptop")), "--yes");
+    await laptop.start("connected to", "runner");
+    const { operator } = await logIn(server, laptop);
+    const elsewhere = { code: 1, text: expect.stringContaining('the space "jo" works on the machine "here", and the directories are on "laptop"; name some of "here", or a space that works where these are') };
+    expect(await laptop.tjorch("task", "new", "WHERE")).toEqual(elsewhere);
+    expect(await laptop.tjorch("automation", "new", "WHERE", "--schedule", "0 0 1 1 *")).toEqual(elsewhere);
+    expect(await laptop.tjorch("task", "new", "WHERE", "--runner", "here", "--writes", ".")).toEqual({ code: 1, text: expect.stringContaining("name the directory over there with its whole path") });
+    expect(await laptop.tjorch("task", "new", "WHERE", "--read-only")).toMatchObject({ code: 0 });
+    expect(await laptop.tjorch("task", "new", "WHERE", "--runner", "here", "--writes", server.home)).toMatchObject({ code: 0 });
+    expect((await operator.task(2)).task.writes).toMatchObject([{ directory: realpathSync(server.home) }]);
+    expect(await laptop.tjorch("space", "new", "field", "--entry", "tjorch", "--runner", "laptop")).toMatchObject({ code: 0 });
+    expect(await laptop.tjorch("task", "new", "WHERE", "--space", "field")).toMatchObject({ code: 0 });
+    expect(await server.tjorch("task", "new", "WHERE", "--space", "field")).toEqual({ code: 1, text: expect.stringContaining('works on the machine "laptop", and the directories are on "here"') });
+
+    // Ended somewhere else.
+    await operator.endLogin((await operator.logins()).logins[0]!.id);
+    expect(await laptop.tjorch("task", "list")).toEqual({ code: 1, text: expect.stringContaining(`The login of this command line has ended; for a new one: tjorch login ${server.url}\n`) });
+    expect(await laptop.tjorch("logout")).toEqual({ code: 0, text: `logged out at ${server.url}\n` });
+  }, 60_000);
 });
 
 describe("tjorch runner status, stop and lost", () => {
@@ -213,7 +281,7 @@ describe("tjorch runner pair", () => {
     expect(text).toMatch(/^http:\S+ is run by jo\. It could start fake \(as \S+\) here, in a dock that is made for it and in every directory their user may use, and have done with them what their user may do on this machine\. Let this server start agents here\?\n--yes says yes; without a terminal nobody is asked\n$/);
     const told = await laptop.tjorch(...pair, "--json");
     expect(told.code).toBe(2);
-    expect(JSON.parse(told.text)).toEqual({ ok: false, layout: "runner", done: [], missing: [{ flag: "--yes", values: [], question: expect.stringContaining("is run by jo") }], problems: [], next: [] });
+    expect(JSON.parse(told.text)).toEqual({ ok: false, layout: "runner", done: [], missing: [{ flag: "--yes", values: [], question: expect.stringContaining("is run by jo") }], problems: [], notes: [], next: [] });
     expect(existsSync(join(laptop.home, "runner.db"))).toBe(false);
     expect((await server.tjorch("runner", "list")).text).toContain("there is no machine with agents yet");
   }, 30_000);
@@ -224,13 +292,13 @@ describe("tjorch runner pair", () => {
     const pair = [...(await server.invite()), "--yes", "--json"];
     const file = join(laptop.home, "config.toml");
     const first = await laptop.tjorch(...pair);
-    const next = [{ on: "this machine", run: "tjorch runner" }];
-    expect(JSON.parse(first.text)).toEqual({ ok: true, layout: "runner", done: [expect.stringMatching(/^paired with http/), `wrote ${file}, which says what may run here`], missing: [], problems: expect.any(Array), next });
+    const next = [{ on: "this machine", run: "tjorch runner", why: expect.stringContaining("--service") }];
+    expect(JSON.parse(first.text)).toEqual({ ok: true, layout: "runner", done: [expect.stringMatching(/^paired with http/), `wrote ${file}, which says what may run here`], missing: [], problems: expect.any(Array), notes: [], next });
     expect(first.code).toBe(0);
     expect(readFileSync(file, "utf8")).toContain("[agents.");
     const again = await laptop.tjorch(...pair);
     expect(again.code).toBe(0);
-    expect(JSON.parse(again.text)).toEqual({ ok: true, layout: "runner", done: [], missing: [], problems: [], next });
+    expect(JSON.parse(again.text)).toEqual({ ok: true, layout: "runner", done: [], missing: [], problems: [], notes: [], next });
   }, 30_000);
 
   it("says what is in the way", async () => {

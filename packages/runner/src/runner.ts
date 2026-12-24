@@ -48,6 +48,8 @@ export interface Launcher {
   readonly probes: boolean;
   /** Whether the machine has a battery. */
   readonly battery: boolean;
+  /** Whether that is what it lives on, and nearly empty. */
+  low(): boolean;
   accounts(): AccountLimits[];
   docks(): DockInfo[];
   /** The dock the first space begins with. */
@@ -96,6 +98,8 @@ export interface RunnerOptions {
   launcher: Launcher;
   /** So many agents may run at a time. */
   places: number;
+  /** Hears that an agent is started, and once a minute whether any is at work. */
+  busy?(busy: boolean): void;
   log?: (message: string) => void;
 }
 
@@ -390,7 +394,8 @@ export class Runner {
 
   private machine(): Omit<Machine, "at"> {
     const { launcher, places } = this.options;
-    return { places: this.stopping ? null : places, worktrees: launcher.worktrees, agents: launcher.agents(), agent: launcher.agent, accounts: launcher.accounts(), docks: this.docks(), dock: launcher.dock, probes: launcher.probes, battery: launcher.battery };
+    const low = launcher.battery && launcher.low();
+    return { places: this.stopping ? null : low ? 0 : places, worktrees: launcher.worktrees, agents: launcher.agents(), agent: launcher.agent, accounts: launcher.accounts(), docks: this.docks(), dock: launcher.dock, probes: launcher.probes, battery: launcher.battery, low };
   }
 
   /** A list that cannot be read takes away nothing that is known. */
@@ -403,8 +408,9 @@ export class Runner {
     }
   }
 
-  /** Docks come and go without a word to the runner. */
+  /** Docks come and go without a word to the runner, and so does the mains. */
   private lookAround(): void {
+    this.options.busy?.([...this.living.values()].some(({ turn }) => turn !== null));
     this.tryTo("what there is on this machine now", () => {
       const { at, ...said } = this.records.read<Machine>("machine", "")!.body;
       if (!isDeepStrictEqual(said, this.machine())) this.sayMachine();
@@ -516,6 +522,7 @@ export class Runner {
     const living = this.watch(order.run, run, order);
     const token = this.desk.open({ run: order.run, turn: order.turn.id, task: order.task.id, kept: () => living.run, keep: (what, certain) => this.keep(order.run, living, what, certain) });
     living.done = this.run(order.run, living, () => launcher.ready(order, mark, token));
+    this.options.busy?.(true);
   }
 
   private watch(name: string, run: Run, order: TurnOrder | null = null): Living {
@@ -755,6 +762,6 @@ const RECORD: Record<RunnerRecord["kind"], (name: string, body: Run & Account & 
   // The server gives up a turn it does not know, and with it the task. A terminal it does not know is only ended.
   run: (run, { purpose, task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, notes = null, ending = null, outcome = null }) => ({ kind: "run", run, task: purpose === "terminal" ? null : task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, notes, ending, outcome }),
   account: (account, { quotas, credits }) => ({ kind: "account", account, ...aged({ quotas, credits }) }),
-  machine: (_, { places, worktrees, agents, agent, accounts, docks, dock, probes, battery }) => ({ kind: "machine", places, worktrees, agents, agent, accounts, docks, dock, probes, battery }),
+  machine: (_, { places, worktrees, agents, agent, accounts, docks, dock, probes, battery, low }) => ({ kind: "machine", places, worktrees, agents, agent, accounts, docks, dock, probes, battery, low }),
   tree: (_, { task, checkout, path, branch, base, outdated, state, over, uncommitted, why }) => ({ kind: "tree", task, checkout, path, branch, base, outdated, state, over, uncommitted, why }),
 };

@@ -164,9 +164,19 @@ export class Engine extends Records {
   }
 
   /** The directories a new task or automation names, and whom to ask about them before it is stored. */
-  directoriesOf(input: Pick<NewTask, "space" | "parentId" | "writes">, by: Actor): ToLookAt {
+  directoriesOf(input: Pick<NewTask, "space" | "parentId" | "writes" | "runner">, by: Actor): ToLookAt {
     const space = this.spaceFor(input.space ?? (input.parentId === undefined ? undefined : this.getTask(input.parentId).space), by);
+    this.checkMachine(space, input.runner);
     return { runner: this.runnerOf(space.id), directories: unlooked(readWrites(input.writes, this.spaces.directoryOf(space))) };
+  }
+
+  /** Refuses directories of another machine: where the space works, there would be something else at the same path. */
+  checkMachine(space: Space, named: string | undefined): void {
+    const its = this.runnerOf(space.id);
+    const nameOf = (id: string) => this.one("select name from runners where id = ?", id)?.name as string | undefined;
+    if (named === undefined || named === its || named === nameOf(its)) return;
+    const other = nameOf(named) ?? this.one("select name from runners where name = ?", named)?.name;
+    throw new CommandError("invalid_input", `the space "${space.id}" works on the machine "${nameOf(its)}", and the directories are on ${other ? `"${other}"` : "one this server does not know"}; name some of "${nameOf(its)}", or a space that works where these are`);
   }
 
   /**
@@ -179,6 +189,7 @@ export class Engine extends Records {
       const parent = input.parentId === undefined ? null : this.getTask(input.parentId);
       if (parent) this.spaces.seenBy(by, parent.space);
       const space = this.spaceFor(input.space ?? parent?.space, by);
+      this.checkMachine(space, input.runner);
       if (by.kind === "agent" && space.id !== parent?.space) throw new CommandError("forbidden", `a child task stays in the space of its parent, "${parent?.space}"; only a person moves it`);
       const { agent, model } = this.agentFor(space, input);
       const docks = this.spaces.reach(space, input.docks);

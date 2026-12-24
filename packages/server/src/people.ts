@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
-import type { Identity, Person } from "@tjorch/client";
+import type { Identity, OwnLogin, Person } from "@tjorch/client";
 import { CommandError, passes, person as asPerson, type Actor, type Engine } from "@tjorch/core";
 import type { LoggedIn } from "@tjorch/plugin-api";
 import { sameSecret } from "./identity.js";
@@ -35,7 +35,7 @@ export async function checkPassword(password: string, stored: string): Promise<b
 }
 
 export interface Login {
-  /** The hash of the token in the cookie; names the login on the server. */
+  /** The hash of the token; names the login on the server. */
   id: string;
   identity: Identity;
 }
@@ -163,7 +163,7 @@ export class People {
     const stored = await this.turn("known", () => hashPassword(this.goodPassword(password, id)));
     this.engine.tx(() => {
       if (!this.engine.one("update people set password = ? where id = ? and password = ? returning id", stored, id, before)) throw new CommandError("conflict", "the password was changed meanwhile");
-      this.endAll(id);
+      this.endAll(id, login);
     });
   }
 
@@ -173,11 +173,15 @@ export class People {
     const wanted = name.trim();
     if (!wanted || wanted.length > 100 || /\p{Cc}/u.test(wanted)) throw new CommandError("invalid_input", "a name is one line of at most 100 characters");
     return this.engine.tx(() => {
-      // The operator may never have been invited: the token is enough for them.
-      this.engine.run("insert into people (id, name, operator, created_at) values (?, ?, ?, ?) on conflict (id) do update set name = excluded.name", id, wanted, id === this.engine.operator ? 1 : 0, this.engine.stamp());
+      this.know(id, wanted);
       this.engine.emit(null, null, asPerson(id), "person.renamed", { person: id });
       return this.list();
     });
+  }
+
+  /** The operator may never have been invited: the token is enough for them. */
+  private know(id: string, name: string | null): void {
+    this.engine.run("insert into people (id, name, operator, created_at) values (?, ?, ?, ?) on conflict (id) do update set name = coalesce(excluded.name, name)", id, name, id === this.engine.operator ? 1 : 0, this.engine.stamp());
   }
 
   nameOf(id: string): string | null {
@@ -212,11 +216,55 @@ export class People {
     });
   }
 
-  /** A new login. Returns the token for the cookie; only its hash is stored. */
-  begin(id: string, { endsAt = null, session = null, keep }: { endsAt?: string | null; session?: string | null; keep?: unknown } = {}): string {
+  /** A new login of a browser. Returns the token for the cookie; only its hash is stored. */
+  begin(id: string, more: { endsAt?: string | null; session?: string | null; keep?: unknown } = {}): string {
     const token = newToken();
-    this.engine.run("insert into logins (token, person, source, session, keep, seen_at, ends_at) values (?, ?, ?, ?, ?, ?, ?)", hashed(token), id, this.active, session, keep === undefined ? null : JSON.stringify(keep), this.engine.stamp(), endsAt ?? this.after(LONGEST_LOGIN_DAYS));
+    this.store(hashed(token), id, more);
     return token;
+  }
+
+  private store(token: string, id: string, { endsAt = null, session = null, keep, device = null }: { endsAt?: string | null; session?: string | null; keep?: unknown; device?: string | null }): void {
+    this.engine.run(
+      "insert into logins (token, person, source, session, keep, device, seen_at, ends_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
+      token, id, this.active, session, keep === undefined ? null : JSON.stringify(keep), device, this.engine.stamp(), endsAt ?? this.after(LONGEST_LOGIN_DAYS),
+    );
+  }
+
+  /**
+   * Lets the command line in that uses this token; `token` is its hash. `login` is the one of the browser it is confirmed in,
+   * null for the operator token. The new one ends when that one would at the latest, and with the same session at a login
+   * service. Otherwise a stolen login could go on for ever by letting in others.
+   */
+  admit(id: string, login: string | null, { token, device }: { token: string; device: string }): void {
+    this.engine.tx(() => {
+      const from = login === null ? null : this.engine.one("select device, session, ends_at from logins where token = ?", login);
+      if (from === undefined) throw new CommandError("unauthorized", "you are signed out");
+      if (typeof from?.device === "string") throw new CommandError("forbidden", "a command line cannot let in another one; do it in a browser");
+      if (this.has(token)) throw new CommandError("conflict", "this command line is logged in already");
+      this.know(id, null);
+      this.store(token, id, { device, session: (from?.session as string | null | undefined) ?? null, endsAt: (from?.ends_at as string | null | undefined) ?? null });
+      this.engine.emit(null, null, asPerson(id), "person.device_admitted", { person: id, device });
+    });
+  }
+
+  /** Where somebody is logged in. */
+  logins(id: string, current: string | null): OwnLogin[] {
+    return this.engine
+      .all("select token, device, seen_at, ends_at from logins where person = ? and source = ? and seen_at > ? and (ends_at is null or ends_at > ?) order by seen_at desc, token", id, this.active, this.after(-LOGIN_DAYS), this.engine.stamp())
+      .map((r) => ({ id: r.token as string, device: r.device as string | null, seenAt: r.seen_at as string, endsAt: r.ends_at as string | null, current: r.token === current }));
+  }
+
+  /** What the machine of a command line is called. Null for the login of a browser. */
+  deviceOf(login: string): string | null {
+    return (this.engine.one("select device from logins where token = ?", login)?.device as string | null | undefined) ?? null;
+  }
+
+  /** Ends a login of somebody's own. */
+  endOne(id: string, login: string): void {
+    this.engine.tx(() => {
+      if (!this.engine.one("select 1 from logins where token = ? and person = ?", login, id)) throw new CommandError("not_found", "you have no such login any more");
+      this.end(login);
+    });
   }
 
   find(token: string): Login | null {
@@ -256,8 +304,8 @@ export class People {
     });
   }
 
-  endAll(id: string): void {
-    for (const { token } of this.engine.all("select token from logins where person = ?", id)) this.end(token as string);
+  endAll(id: string, except: string | null = null): void {
+    for (const { token } of this.engine.all("select token from logins where person = ? and token is not ?", id, except)) this.end(token as string);
   }
 
   endSession(session: string): void {

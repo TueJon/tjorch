@@ -16,12 +16,23 @@ What is there:
 - Spaces with members, docks, instructions with their history, automations with schedules, events, webhooks and probes.
 - Agents on another machine than the server: `tjorch runner` works there and opens the one connection, so that machine needs no
   open port. It is let in with a code (`tjorch runner invite` and `pair`), has its own settings for what may run there, keeps
-  what has happened until the server has it, and its agents go on while the connection is gone. One machine for everything
-  stays the default. The design is in [docs/design/runner.md](docs/design/runner.md); there is no guide yet.
+  what has happened until the server has it, and its agents go on while the connection is gone. A laptop does not fall asleep
+  for lack of input while an agent works on mains power, and starts none below 20 percent of its battery. One machine for everything
+  stays the default. [docs/setup.md](docs/setup.md) leads through each way to set it up, and a test types its commands. The
+  design is in [docs/design/runner.md](docs/design/runner.md).
 - Several such machines: a space is on one of them, and as soon as there are two, lists name them. If one is not connected, one line
-  says what waits for it; what people do counts at once and takes effect when it is back.
-- A command line, an HTTP API with a client for TypeScript, a small web UI, a terminal to take a session over.
-- People with passwords or a login of your own.
+  says what waits for it; what people do counts at once and takes effect when it is back. A task that is typed in a repository is
+  refused if its space works on another machine, instead of writing at the same path there.
+- `tjorch setup` writes the configuration for a server with agents or without, makes it a service of systemd or launchd with
+  `--service`, and says what comes next, down to the command for the machine with the agents. `tjorch check` says whether all of it
+  works. Both ask nothing without a terminal, and `--json` prints what an agent that sets a machine up has to know. The web UI shows the
+  command that lets the first machine in as long as there is none.
+- An image for a server without agents (`contrib/Dockerfile`, 340 MB), and Docker Compose around it. The image that was there before had
+  room for agents beside the server; install tjorch on the machine itself for that.
+- A command line, an HTTP API with a client for TypeScript, a small web UI, a terminal to take a session over. The terminal needs
+  `make` and a C++ compiler at the installation; without them everything else works.
+- People with passwords or a login of your own. `tjorch login` lets a command line on another machine in, with a code that is typed in
+  the browser; "Logins" lists where you are logged in and ends what should not be.
 - Push to the devices of a person when a question waits for them or a task of theirs is done, without the content if they want it
   so ([docs/push.md](docs/push.md)). It needs a public https address; the web UI that comes along does not offer it yet.
 - Plugins: checks, events, automations, agents, accounts, logins, pages and webhooks, each with a directory of its own. What one brings
