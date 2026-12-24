@@ -100,6 +100,14 @@ What stands below `/turn` is for the agent of a running turn. The runner answers
 }
 ```
 
+### POST /runners/lost
+
+```
+{
+  runner: name
+}
+```
+
 ### POST /runner/pair
 
 ```

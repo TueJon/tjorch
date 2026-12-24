@@ -3,9 +3,9 @@ import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { TjorchClient, TjorchError } from "@tjorch/client";
 import { BUILD, PROTOCOL } from "@tjorch/core";
-import { checkMachine, checkRunnerHome, doorOf, identityAt, openRunnerHome, runAlone, RunnerRecords } from "@tjorch/runner";
+import { askToStop, checkMachine, checkRunnerHome, doorOf, identityAt, isServerHome, openRunnerHome, runAlone, RunnerRecords, statusOf, type RunAt } from "@tjorch/runner";
 import { dataDir, loadMachineConfig, machineConfig, type MachineConfig } from "./config.js";
-import { agreed, out, readOptions, UsageError } from "./context.js";
+import { agreed, needCount, out, readOptions, UsageError } from "./context.js";
 import { binDir, untilStopped } from "./foreground.js";
 import { print, type Report } from "./report.js";
 
@@ -19,6 +19,47 @@ export function runCommand(): Promise<number> {
     () => runAlone({ ...config, dataDir: dir, binDir, log }),
     ({ server }) => out(`this machine works for ${server}\n  data: ${dir}\n  agents: ${Object.keys(config.agents).join(", ") || "(none configured)"}`),
   );
+}
+
+/** `tjorch runner status` and `stop`: a look at the runner of this machine, and its end. Neither needs the server. */
+export async function hereCommand(command: string, args: string[]): Promise<number> {
+  const { values } = readOptions("runner", command, args, { json: { type: "boolean" }, "when-idle": { type: "string" } }, { status: [0, "json"], stop: [0, "when-idle"] });
+  const dir = dataDir();
+  if (command === "status") return status(dir, values.json);
+  return stop(dir, needCount(values["when-idle"], "when-idle") ?? 0);
+}
+
+function status(dir: string, json?: boolean): number {
+  const now = statusOf(dir);
+  if (json) return out(JSON.stringify(now, null, 2)), 0;
+  if (now.server === null) {
+    out(isServerHome(dir) ? `${dir} is the directory of a server, whose runner is part of it; \`tjorch status\` shows it` : "no server has let this machine in yet; `tjorch runner invite` at the server prints the command for it");
+    return 0;
+  }
+  out(`this machine works for ${now.server}`);
+  if (!now.running) out(now.startedAt ? `not running; it was started last at ${now.startedAt}` : "not running; `tjorch runner` starts it");
+  else if (now.connection) out(now.connection.why === null ? `connected since ${now.connection.since}` : `no connection since ${now.connection.since}: ${now.connection.why}`);
+  if (now.stopsBy) out(`stops when nothing runs any more, at ${now.stopsBy} at the latest`);
+  if (now.runs.length > 0) out(`${now.running ? "runs" : "was cut off, which the next start tells the server"}: ${now.runs.map(named).join(", ")}`);
+  else if (now.running) out("nothing runs");
+  if (now.undelivered) {
+    const { ended, others } = now.undelivered;
+    const parts = [...ended.map((run) => `the end of ${named(run)}`), ...(others > 0 ? [`${others} other ${others === 1 ? "record" : "records"}`] : [])];
+    if (parts.length > 0) out(`the server does not have yet: ${parts.join(", ")}`);
+  }
+  return 0;
+}
+
+const named = ({ purpose, task }: RunAt): string => (task === null ? `a ${purpose}` : `a ${purpose} of task ${task}`);
+
+async function stop(dir: string, minutes: number): Promise<number> {
+  const { running, startedAt, runs } = statusOf(dir);
+  if (!running || !startedAt || !askToStop(dir, startedAt, new Date(Date.now() + minutes * 60_000))) throw new UsageError("the runner of this machine does not run");
+  out(runs.length > 0 && minutes > 0 ? `this machine takes nothing more; the runner stops when the ${runs.length} running have ended, in ${minutes} minutes at the latest` : "the runner stops");
+  // It is gone when nothing runs, or when somebody has started it again already.
+  for (let now = statusOf(dir); now.running && now.startedAt === startedAt; now = statusOf(dir)) await new Promise((r) => setTimeout(r, 300));
+  out("stopped");
+  return 0;
 }
 
 /** `tjorch runner pair`: lets a server start agents on this machine. */

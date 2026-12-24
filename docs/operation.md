@@ -248,6 +248,8 @@ knows, is removed by nobody: look at what is in `worktrees/`, and remove what yo
 `git worktree remove <path>`. Turns that ran while the copy was made count as cut off by a crash; those tasks go on by
 themselves, so pause first if you want to look at them (start, then `tjorch pause "restored"`). A client that has
 seen later events than the copy has is told so (`cursor_ahead`) and starts anew; the web UI and the CLI do that by themselves.
+A person you removed and a runner you revoked after the copy was made are let in again. The first start with a copy says from
+when it is and names the runners, so do that once more for whoever it concerns.
 
 To go back to an older version of TJorch after an update, build that version and restore `before-schema-<number>.db.gz`:
 it cannot read the newer database.

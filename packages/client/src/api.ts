@@ -158,6 +158,14 @@ export interface InviteResponse {
 export interface RunnersResponse {
   runners: KnownRunner[];
 }
+/**
+ * POST /runners/lost { runner }, for one that does not come back: its open turns end as lost, and their tasks go to whoever says
+ * so. The agents may still be running there. Refused while the runner is connected. Only for operators.
+ */
+export interface DeclareLostResponse {
+  /** Whose turns have ended by it. */
+  tasks: number[];
+}
 /** POST /runners/invite { name?, replaces? }. `replaces` names a runner whose machine is gone or has lost its data. Only for operators. */
 export interface InviteRunnerResponse {
   /** Secret, good for one machine and for ten minutes. */

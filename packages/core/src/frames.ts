@@ -178,7 +178,7 @@ const stopOrder = having({ type: oneOf("stop"), run: name, ...stop });
 /** The first of them say who is there, and never change: any two versions can tell each other why they do not get on. */
 const CHALLENGE: Schema<Challenge> = having({ type: oneOf("challenge"), protocol: whole, build: words, nonce: words });
 const WHO = having({ type: oneOf("hello"), protocol: whole, build: words, runner: name, signature: nullable(words) });
-const HELLO: Schema<Omit<Hello, keyof Infer<typeof WHO>>> = having({ boot: name, rev: whole, boots: list(both(name, whole)), tasks: list(task) });
+const HELLO: Schema<Omit<Hello, keyof Infer<typeof WHO>>> = having({ boot: name, now: number, rev: whole, boots: list(both(name, whole)), tasks: list(task) });
 
 type Frames<T extends { type: string }> = { [Type in T["type"]]: Schema };
 

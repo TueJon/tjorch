@@ -1,6 +1,6 @@
 export { doorOf } from "./address.js";
 export { acpAdapter, adapterOf, opensTerminal, claudeAdapter, codexAdapter, genericAdapter, opencodeAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
-export { checkRunnerHome, openRunnerHome, runAlone, type RunnerHome } from "./alone.js";
+export { checkRunnerHome, isServerHome, openRunnerHome, runAlone, type RunnerHome } from "./alone.js";
 export { identityAt, serverOf, type Identity, type Paired } from "./identity.js";
 export { lockDirectory, protect, type Kept } from "./directory.js";
 export { Here, type HereOptions } from "./here.js";
@@ -14,6 +14,7 @@ export { endMarked, supervise } from "./process.js";
 export { agentEnvironment, onPath, type EnvironmentOptions } from "./environment.js";
 export { Outputs, Recorder, type Page } from "./output.js";
 export { RunnerRecords } from "./records.js";
+export { askToStop, statusOf, type RunAt, type RunnerStatus } from "./state.js";
 export { connectTo, LONGEST_FRAME, overSocket, type Pulse } from "./socket.js";
 export { runTerminal, type TerminalProgram } from "./terminal.js";
 export type { Screen } from "./screens.js";

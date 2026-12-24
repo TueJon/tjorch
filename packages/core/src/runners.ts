@@ -53,6 +53,8 @@ export interface Screen extends ScreenSize {
 interface Link {
   end: End<ToRunner>;
   hello: Hello;
+  /** How far its clock is ahead of the one here. */
+  clockMs: number;
   places: number | null;
   /** It has said what became of all that is open here. */
   synced: boolean;
@@ -191,8 +193,9 @@ export class Runners {
     this.links.get(runner)?.end.send({ ...stop, type: "stop", run });
   }
 
-  connection(runner: string): { connected: boolean; refused: TurnedAway | null } {
-    return { connected: this.links.has(runner), refused: this.refused.get(runner) ?? null };
+  connection(runner: string): { connected: boolean; clockMs: number | null; refused: TurnedAway | null } {
+    const link = this.links.get(runner);
+    return { connected: link !== undefined, clockMs: link?.clockMs ?? null, refused: this.refused.get(runner) ?? null };
   }
 
   /** Ends the connection of a runner that was revoked. */
@@ -305,7 +308,7 @@ export class Runners {
     if (isBehind(hello, have, row.boot as string | null)) return refuse("behind", "the runner does not have all records that are known of it here; it was brought back from a copy, or there are two of it. If there is only this one, pair it again");
     this.refused.delete(runner);
     engine.run("update runners set seen_at = ? where id = ?", engine.stamp(), runner);
-    const link: Link = { end, hello, places: null, synced: false, refused: false, strays: new Set(), questions: new Map() };
+    const link: Link = { end, hello, clockMs: hello.now - engine.now().getTime(), places: null, synced: false, refused: false, strays: new Set(), questions: new Map() };
     const machine = engine.machines.of(runner);
     link.places = machine?.places ?? null;
     if (other) {

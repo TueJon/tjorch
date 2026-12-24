@@ -20,7 +20,7 @@ function connected() {
     };
     return { sent, closed, say, last: () => sent.at(-1) };
   };
-  const hello = { type: "hello", protocol: PROTOCOL, build: "1.2.3", runner: engine.firstRunner(), signature: null, boot: "boot", rev: 0, boots: [], tasks: [] };
+  const hello = { type: "hello", protocol: PROTOCOL, build: "1.2.3", runner: engine.firstRunner(), signature: null, boot: "boot", now: engine.now().getTime(), rev: 0, boots: [], tasks: [] };
   /** One that has been let in. */
   const greeted = async (more: object = {}) => {
     const line = dial();

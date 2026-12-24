@@ -40,7 +40,7 @@ async function alone(more: Partial<RunnerOptions> = {}) {
   await pass(0);
   const texts = { questionTitle: 1, background: 1, effect: 1, taskTitle: 1, resultLine: 1, instructions: 1 };
   const welcome = { type: "welcome", have: 0, open: [], stop: [], texts } satisfies ToRunner;
-  return { lines, line: () => lines.at(-1)!, logs, pass, welcome, leave: (why: string | null) => (away = why) };
+  return { runner, lines, line: () => lines.at(-1)!, logs, pass, welcome, leave: (why: string | null) => (away = why) };
 }
 const CHALLENGE = { type: "challenge", protocol: PROTOCOL, build: "1.2.3", nonce: "n" };
 
@@ -123,6 +123,37 @@ describe("the connection of a runner", () => {
       expect(line().sent).toHaveLength(1);
       await pass(30_000);
     }
+  });
+
+  it("tells the server that it takes nothing more when it is to drain, and has when the last agent has ended", async () => {
+    let over!: (outcome: Outcome) => void;
+    const running: Running = { done: new Promise((resolve) => (over = resolve)), interrupt: () => expect.unreachable() };
+    const { runner, line, pass, welcome } = await alone({ launcher: { ready: async () => () => running } as unknown as Launcher });
+    await line().say(CHALLENGE);
+    expect(runner.confirmed).toBeNull();
+    await line().say(welcome);
+    expect(runner.confirmed).toBe(0);
+    const order = { type: "start", purpose: "turn", run: "r", task: { key: "1", id: 1 }, cwd: "/", agent: "a", account: "a", model: null, resume: null, brief: "b", tokensLeft: null, locks: [], turn: { id: 1, number: 1 }, session: 1, dock: "/", docks: [] };
+    /** The server takes one record after the other, up to the latest. */
+    const taken = async () => {
+      await pass(1000);
+      const records = () => line().sent.flatMap((message) => (message.type === "record" ? [message] : []));
+      for (let next = 0; next < records().length; next++) await line().say({ type: "ack", rev: records()[next]!.rev });
+      return records().at(-1)!;
+    };
+    await line().say(order);
+    expect(await taken()).toMatchObject({ record: { run: "r", phase: "begun" } });
+    let drained = false;
+    void runner.drain().then(() => (drained = true));
+    const last = await taken();
+    expect(last).toMatchObject({ record: { kind: "machine", places: null } });
+    expect(runner.confirmed).toBe(last.rev);
+    await line().say({ ...order, run: "s" });
+    expect(await taken()).toMatchObject({ record: { run: "s", phase: "ended", outcome: { refused: { lasting: false } } } });
+    expect(drained).toBe(false);
+    over({ exit: "ok" });
+    await pass(1000);
+    expect(drained).toBe(true);
   });
 
   it("brings no order whose model or session would be an option of the agent's program", async () => {

@@ -246,6 +246,7 @@ export const BODIES = {
   "POST /people/remove": object({ id: name }),
   "POST /runners/invite": object({ name: maybe(name), replaces: maybe(name) }),
   "POST /runners/revoke": object({ runner: name }),
+  "POST /runners/lost": object({ runner: name }),
   "POST /runner/pair": object({ code: text, machine: maybe(newRunner) }),
   "POST /push/settings": object({ waiting: maybe(flag), finished: maybe(flag), content: maybe(flag) }),
   "POST /push/subscribe": pushSubscription,

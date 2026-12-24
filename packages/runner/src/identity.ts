@@ -29,6 +29,14 @@ export const RUNNER_DATABASE: DatabaseKind = {
     code text, -- the one it was let in with, hashed
     asked text -- a key that was sent to a server whose answer has not come
   );
+  create table state ( -- of the latest start, for other processes of the machine
+    one integer primary key check (one = 1),
+    started text not null,
+    since text not null, -- the connection is there, or is not, since then
+    why text, -- there is none; null while there is one
+    have integer not null default 0, -- the number of the latest record the server is known to have
+    stop_by integer -- somebody wants it stopped by then, in ms
+  );
   `,
   ],
 };
@@ -39,18 +47,21 @@ export interface Paired {
   key: Key;
 }
 
-/** Looks at who the runner of a data directory is, which may run at the same time. Null where there is none. */
-export function identityAt<T>(dataDir: string, look: (identity: Identity) => T): T | null {
+/** Looks into the database of a data directory's runner, which may run at the same time. Null where there is none. */
+export function lookInto<T>(dataDir: string, look: (db: DatabaseSync) => T): T | null {
   const file = join(dataDir, "runner.db");
   if (!statSync(file, { throwIfNoEntry: false })?.size) return null;
   const db = new DatabaseSync(file, { readOnly: true, timeout: 5000 });
   try {
-    // A first start that was cut off has left it without tables.
-    return db.prepare("select 1 from sqlite_master where name = 'identity'").get() ? look(new Identity(db)) : null;
+    // What makes it may have been cut off before there were tables, or anything in them.
+    return db.prepare("select 1 from sqlite_master where name = 'identity'").get() && db.prepare("select 1 from identity").get() ? look(db) : null;
   } finally {
     db.close();
   }
 }
+
+/** Looks at who that runner is. */
+export const identityAt = <T>(dataDir: string, look: (identity: Identity) => T): T | null => lookInto(dataDir, (db) => look(new Identity(db)));
 
 /** Address of the server a data directory's runner works for. Null where no server has let one in. */
 export const serverOf = (dataDir: string): string | null => identityAt(dataDir, ({ paired }) => paired?.server ?? null);

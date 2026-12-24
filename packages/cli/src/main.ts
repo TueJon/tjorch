@@ -8,7 +8,7 @@ import { inTurn, out, serverUrl, UsageError } from "./context.js";
 import { automationCommand } from "./automations.js";
 import { decisionCommand } from "./decisions.js";
 import { binDir, untilStopped } from "./foreground.js";
-import { pairCommand, runCommand } from "./machine.js";
+import { hereCommand, pairCommand, runCommand } from "./machine.js";
 import { OPERATE, operateCommand } from "./operate.js";
 import { OVERVIEW, overviewCommand } from "./overview.js";
 import { instructionsCommand } from "./instructions.js";
@@ -36,12 +36,15 @@ const HELP = `tjorch — run coding agents on tasks
                                                  credits, and which account a new task gets
   tjorch person list | invite <id> [--name <name>] [--operator] | remove <id> | name <your name> | password
                                                  who may log in; the invitation is a link with which they set a password
-  tjorch runner list | invite [--name <name>] [--replaces <runner>] | revoke <runner>
+  tjorch runner list | invite [--name <name>] [--replaces <runner>] | revoke <runner> | lost <runner> [--yes]
                                                  the machines with the agents; the invitation is a command that is run on one more
-                                                 of them, --replaces: instead of one that is gone or has lost its data
+                                                 of them, --replaces: instead of one that is gone or has lost its data;
+                                                 lost: end the turns of one that does not come back, here
   tjorch runner pair <address> <code> [--name <name>] [--yes] [--json]
                                                  on that machine: let the server at this address start agents here
   tjorch runner                                  on that machine: run the agents the server gives work to
+  tjorch runner status [--json]                  on that machine: what runs, what the server does not have yet, and why there is no connection
+  tjorch runner stop [--when-idle <minutes>]     on that machine: end it and what runs there; --when-idle: let running turns end first
   tjorch plugin list | add <folder|package> | check [<id>|<folder>] | remove <id> [--data]
                                                  plugins run inside the server; adding one allows the version it has now
   tjorch release <account>                       lift what holds an account: somebody has logged in or paid, or there is more quota
@@ -141,8 +144,8 @@ export async function main(argv: string[]): Promise<number> {
   }
   try {
     // Starting what runs agents, giving a machine to a server and printing the link that carries the operator token are not for agents.
-    const pairs = group === "runner" && command === "pair";
-    if ((runs || pairs || group === "open" || (group && OPERATE.includes(group))) && inTurn()) throw new UsageError(`"tjorch ${group}${pairs ? " pair" : ""}" is for a person, not for use inside a turn`);
+    const ofHere = group === "runner" && (command === "pair" || command === "stop");
+    if ((runs || ofHere || group === "open" || (group && OPERATE.includes(group))) && inTurn()) throw new UsageError(`"tjorch ${group}${ofHere ? ` ${command}` : ""}" is for a person, not for use inside a turn`);
     if (group === "--version") return out(`tjorch ${BUILD}`), 0;
     if (group === "serve") return await serveCommand();
     if (group === "open") return out(`${serverUrl()}/#token=${operatorToken(dataDir())}`), 0;
@@ -154,7 +157,8 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "space" && command) return await spaceCommand(command, rest);
     if (group === "session" && command) return await sessionCommand(command, rest);
     if (group === "person" && command) return await personCommand(command, rest);
-    if (pairs) return await pairCommand(rest);
+    if (group === "runner" && command === "pair") return await pairCommand(rest);
+    if (group === "runner" && (command === "status" || command === "stop")) return await hereCommand(command, rest);
     if (group === "runner") return await (command ? runnerCommand(command, rest) : runCommand());
     if (group === "plugin" && command) return await pluginCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);

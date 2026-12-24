@@ -61,6 +61,8 @@ export interface Hello extends Written {
   /** See `Greeted`. Null within the process of the server. */
   signature: string | null;
   boot: string;
+  /** What its clock says, in ms. */
+  now: number;
   /** The tasks it keeps worktrees for, as far as it knows they are not over. */
   tasks: TaskRef[];
 }

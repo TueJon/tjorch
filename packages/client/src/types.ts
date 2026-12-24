@@ -99,6 +99,8 @@ export interface KnownRunner {
   /** It is part of the server. */
   builtIn: boolean;
   connected: boolean;
+  /** How far its clock is ahead of the server's, as of the start of the connection. Null while there is none. */
+  clockMs: number | null;
   /** When it was let in last. */
   seenAt: string | null;
   pairedAt: string | null;

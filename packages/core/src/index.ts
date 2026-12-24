@@ -1,7 +1,7 @@
 export * from "./types.js";
 export { checkText, cut, TEXT_LIMITS } from "./texts.js";
 export { MIGRATIONS, openDb, whyUnreadable, type DatabaseKind } from "./db.js";
-export { copyDbFile, packDbAside, packDbNow } from "./backup.js";
+export { broughtBack, copyDbFile, packDbAside, packDbNow } from "./backup.js";
 export { Store } from "./store.js";
 export type { Row } from "./rows.js";
 export { actorOf, actorText, describeActor, person, service, TJORCH } from "./actors.js";

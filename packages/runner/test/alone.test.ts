@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { hashedCode, openDb, type DatabaseKind } from "@tjorch/core";
 import { RUNNER_DATABASE } from "../src/identity.js";
-import { checkRunnerHome, identityAt, openRunnerHome, runAlone, serverOf } from "../src/index.js";
+import { askToStop, checkRunnerHome, identityAt, openRunnerHome, runAlone, RunnerRecords, serverOf, statusOf } from "../src/index.js";
+import { RunnerState } from "../src/state.js";
 
 const directory = () => mkdtempSync(join(tmpdir(), "tjorch-alone-"));
 const agents = {};
@@ -97,5 +98,60 @@ describe("who a runner is", () => {
     expect(identityAt(dir, ({ id }) => id)).toBe("one");
     close();
     expect(serverOf(dir)).toBe(SERVER);
+  });
+});
+
+describe("a look at a runner by itself from another process", () => {
+  const paired = (dir: string) => {
+    const home = openRunnerHome(dir, { agents });
+    home.identity.ask();
+    home.identity.letIn({ server: SERVER, id: "one", code: "AAAA-BBBB" });
+    return home;
+  };
+
+  it("shows what runs, what the server does not have, and why there is no connection", () => {
+    const dir = directory();
+    expect(statusOf(dir)).toEqual({ server: null, running: false, startedAt: null, connection: null, stopsBy: null, runs: [], undelivered: null });
+    expect(readdirSync(dir)).toEqual([]);
+
+    const { db, close } = paired(dir);
+    const state = new RunnerState(db);
+    const records = new RunnerRecords(db);
+    const run = (name: string, purpose: string, id: number | null, phase: string) => records.write("run", name, { purpose, task: id && { key: name, id }, phase });
+    expect(statusOf(dir)).toMatchObject({ running: true, connection: { why: "it has only just been started" }, undelivered: { ended: [], others: 0 } });
+    run("a", "turn", 12, "ended");
+    state.connected(null);
+    state.exchange(1);
+    expect(statusOf(dir)).toEqual({ server: SERVER, running: true, startedAt: expect.any(String), connection: { since: expect.any(String), why: null }, stopsBy: null, runs: [], undelivered: null });
+
+    run("b", "turn", 13, "begun");
+    run("c", "probe", null, "ended");
+    run("d", "turn", 14, "ended");
+    records.write("machine", "", {});
+    state.connected("nobody answers");
+    state.exchange(null); // it is as far as it was
+    const undelivered = { ended: [{ purpose: "probe", task: null }, { purpose: "turn", task: 14 }], others: 2 };
+    expect(statusOf(dir)).toMatchObject({ connection: { why: "nobody answers" }, runs: [{ purpose: "turn", task: 13 }], undelivered });
+    close();
+    expect(statusOf(dir)).toMatchObject({ server: SERVER, running: false, connection: null, runs: [{ purpose: "turn", task: 13 }], undelivered });
+    expect(state.exchange(5)).toBeNull(); // the database takes nothing: no reason to end anything
+  });
+
+  it("asks this start of it to stop, and none after it", () => {
+    const dir = directory();
+    const { db, close } = paired(dir);
+    const state = new RunnerState(db);
+    state.exchange(7);
+    const { startedAt } = statusOf(dir);
+    const by = new Date(Date.now() + 60_000);
+    expect(askToStop(dir, "another start", by)).toBe(false);
+    expect(state.exchange(7)).toBeNull();
+    expect(askToStop(dir, startedAt!, by)).toBe(true);
+    expect(state.exchange(7)).toBe(by.getTime());
+    expect(statusOf(dir).stopsBy).toBe(by.toISOString());
+    expect(new RunnerState(db).exchange(null)).toBeNull();
+    expect(statusOf(dir).stopsBy).toBeNull();
+    expect(db.prepare("select have from state").get()).toEqual({ have: 7 });
+    close();
   });
 });

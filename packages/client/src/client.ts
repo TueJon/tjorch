@@ -7,6 +7,7 @@ import {
   type AttachmentResponse,
   type AutomationDetail,
   type AutomationRunResponse,
+  type DeclareLostResponse,
   type DocksResponse,
   type SpaceResponse,
   type SpacesResponse,
@@ -171,6 +172,7 @@ export class TjorchClient {
   /** A code with which one more machine can be paired, or one instead of a runner that is gone. */
   inviteRunner = (options: { name?: string; replaces?: string } = {}) => this.post<InviteRunnerResponse>("/runners/invite", options);
   revokeRunner = (runner: string) => this.post<RunnersResponse>("/runners/revoke", { runner });
+  declareRunnerLost = (runner: string) => this.post<DeclareLostResponse>("/runners/lost", { runner });
   /** What such a code is good for. With a machine it is used. */
   pairRunner = (code: string, machine?: NewRunner) => this.post<PairResponse>("/runner/pair", { code, machine });
 

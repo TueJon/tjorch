@@ -19,14 +19,14 @@ function server({ builtIn = false } = {}) {
     const key = newKey();
     const itself: NewRunner = { id, key: key.public, name: null, host: `${id}.local`, rev: 0, boots: [], ...more };
     /** Connects as it says it is, signs for `host`, and gives the answer of the server with the line itself. */
-    const connect = async ({ runner = id, host = HOSTS[0]!, by = key, boot = "boot", rev = 0, boots = [] as NewRunner["boots"] } = {}) => {
+    const connect = async ({ runner = id, host = HOSTS[0]!, by = key, boot = "boot", rev = 0, boots = [] as NewRunner["boots"], ahead = 0 } = {}) => {
       const sent: ToRunner[] = [];
       const closed: string[] = [];
       let on: Parameters<End<ToRunner>["open"]>[0];
       runners.accept({ send: (message) => void sent.push(message), close: (why) => void (closed.push(why), on.closed(why)), open: (listeners) => void (on = listeners) }, HOSTS);
       const { nonce } = sent[0] as { nonce: string };
       const say = (frame: object) => (on.message(JSON.stringify(frame)), new Promise((resolve) => setImmediate(resolve)));
-      await say({ type: "hello", protocol: PROTOCOL, build: "1.2.3", runner, signature: signed(by, { host, nonce, runner }), boot, rev, boots, tasks: [] });
+      await say({ type: "hello", protocol: PROTOCOL, build: "1.2.3", runner, signature: signed(by, { host, nonce, runner }), boot, now: engine.now().getTime() + ahead, rev, boots, tasks: [] });
       return { answer: sent[1] as Extract<ToRunner, { type: "welcome" | "refused" }>, sent, closed, say, cut: () => on.closed("cut") };
     };
     return { itself, key, connect, pair: (code = invite()) => pairing.pair(code, itself) };
@@ -82,7 +82,7 @@ describe("a machine that is paired", () => {
     expect((await one.connect({ ...as, host: "evil.example.com" })).answer).toEqual(refusal("unknown"));
     expect(pairing.list()).toMatchObject([{ connected: false, seenAt: null, refused: null }]);
     expect((await one.connect({ ...as, host: HOSTS[1]! })).answer).toMatchObject({ type: "welcome", have: 0 });
-    expect(pairing.list()).toEqual([{ id, name: "a.local", builtIn: false, connected: true, seenAt: expect.any(String), pairedAt: expect.any(String), revokedAt: null, refused: null }]);
+    expect(pairing.list()).toEqual([{ id, name: "a.local", builtIn: false, connected: true, clockMs: expect.any(Number), seenAt: expect.any(String), pairedAt: expect.any(String), revokedAt: null, refused: null }]);
   });
 
   it("takes the place of the runner that a server without one has, and the next ones get a place of their own", () => {
@@ -207,6 +207,36 @@ describe("a machine that is paired again", () => {
     expect(() => machine("b").pair(code)).toThrow(/"a\.local" is connected; end it first/);
     line.cut();
     expect(machine("b").pair(code).id).toBe(first);
+  });
+});
+
+describe("a runner that does not come back", () => {
+  it("is declared lost by a person, who gets its tasks", async () => {
+    const { machine, first, pairing, engine, create, claim } = server();
+    const one = machine("a");
+    one.pair();
+    const line = await one.connect({ runner: first });
+    const { id: task } = create();
+    const { turn } = claim(task);
+    expect(() => pairing.declareLost("b.local", kim)).toThrow(/runner/);
+    expect(() => pairing.declareLost("a.local", kim)).toThrow("this runner is connected; stop its tasks instead");
+    line.cut();
+    expect(() => pairing.declareLost("a.local", ci)).toThrow(/person/);
+    expect(pairing.declareLost("a.local", kim)).toMatchObject([{ id: task, state: "waiting" }]);
+    expect(engine.getTurn(turn.id)).toMatchObject({ failure: { kind: "lost" }, diagnostic: "kim has declared the machine lost on which its agent ran" });
+    expect(pairing.declareLost("a.local", kim)).toEqual([]);
+    // It is still one of this server, and is let in when it does come back.
+    expect((await one.connect({ runner: first })).answer).toMatchObject({ type: "welcome" });
+  });
+
+  it("may have had another time than the server, which is shown as long as it is connected", async () => {
+    const { machine, first, pairing } = server();
+    const one = machine("a");
+    one.pair();
+    const line = await one.connect({ runner: first, ahead: -5 * MINUTE });
+    expect(Math.round(pairing.list()[0]!.clockMs! / MINUTE)).toBe(-5);
+    line.cut();
+    expect(pairing.list()).toMatchObject([{ connected: false, clockMs: null }]);
   });
 });
 

@@ -4,7 +4,7 @@ import type { Engine } from "./engine.js";
 import { hashedCode } from "./keys.js";
 import type { Row } from "./rows.js";
 import { isBehind, type Runners } from "./runners.js";
-import { CommandError, type Actor, type KnownRunner, type NewRunner, type RunnerInvitation } from "./types.js";
+import { CommandError, type Actor, type KnownRunner, type NewRunner, type RunnerInvitation, type Task } from "./types.js";
 
 /** Without letters and digits that look alike. */
 const LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -108,6 +108,11 @@ export class Pairing {
       engine.emit(null, null, by, "runner.paired", { runner: id, name, anew });
       return { id, name };
     });
+  }
+
+  /** Gives up what runs on a runner that does not come back. Returns the tasks whose turns have ended by it. */
+  declareLost(which: string, by: Actor): Task[] {
+    return this.runners.declareLost(this.named(which).id, by);
   }
 
   /** From now on a runner is not let in any more. Its open turns are given up like those of a lost one, but it is told, and ends them. */

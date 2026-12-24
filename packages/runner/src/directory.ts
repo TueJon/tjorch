@@ -29,7 +29,8 @@ export function protect(dataDir: string, otherUsers: boolean, kept: Kept): strin
  * SQLite holds a lock of the operating system on the file, which is gone the moment the process is.
  */
 export function lockDirectory(dataDir: string, file: string): () => void {
-  const lock = new DatabaseSync(join(dataDir, file));
+  // Whoever only looks whether it is held holds it for a moment.
+  const lock = new DatabaseSync(join(dataDir, file), { timeout: 200 });
   try {
     lock.exec("pragma locking_mode = exclusive; begin exclusive");
   } catch {
@@ -37,4 +38,15 @@ export function lockDirectory(dataDir: string, file: string): () => void {
     throw new Error(`tjorch is already running on ${dataDir}`);
   }
   return () => lock.close();
+}
+
+/** Whether a process is running on a data directory. */
+export function isHeld(dataDir: string, file: string): boolean {
+  if (!existsSync(join(dataDir, file))) return false;
+  try {
+    lockDirectory(dataDir, file)();
+    return false;
+  } catch {
+    return true;
+  }
 }

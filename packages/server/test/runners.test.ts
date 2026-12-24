@@ -41,7 +41,7 @@ async function connect(url: string, host = doorOf(url).host) {
   };
   await until(() => heard.length === 1);
   const { nonce } = heard[0] as { nonce: string };
-  end.send({ type: "hello", protocol: PROTOCOL, build: "1.2.3", runner: "far", signature: signed(key, { host, nonce, runner: "far" }), boot: "boot", rev: 0, boots: [], tasks: [] });
+  end.send({ type: "hello", protocol: PROTOCOL, build: "1.2.3", runner: "far", signature: signed(key, { host, nonce, runner: "far" }), boot: "boot", now: Date.now(), rev: 0, boots: [], tasks: [] });
   await until(() => heard.length === 2);
   return { answer: heard[1]!, gone: () => until(() => closed !== null).then(() => closed), last: () => heard.at(-1) };
 }
@@ -58,14 +58,16 @@ describe("a runner on another machine", () => {
     const line = await connect(url);
     expect(line.answer).toMatchObject({ type: "welcome", have: 0, open: [] });
     expect((await operator.runners()).runners).toMatchObject([{ name: "here", builtIn: true, connected: true }, { id: "far", name: "laptop", builtIn: false, connected: true }]);
+    await expect(operator.declareRunnerLost("laptop")).rejects.toMatchObject({ code: "invalid_state" });
     expect((await operator.revokeRunner("laptop")).runners).toMatchObject([{ name: "here" }, { id: "far", connected: false, revokedAt: expect.any(String) }]);
     expect(await line.gone()).toBe("this runner was revoked at the server");
     expect(line.last()).toMatchObject({ type: "refused", why: "revoked" });
+    expect(await operator.declareRunnerLost("laptop")).toEqual({ tasks: [] });
   });
 
   it("is a matter of operators, and of nobody without a code", async () => {
     const { operator, nobody } = await start();
-    for (const refused of [nobody.runners(), nobody.inviteRunner({}), nobody.revokeRunner("here")]) await expect(refused).rejects.toMatchObject({ status: 401 });
+    for (const refused of [nobody.runners(), nobody.inviteRunner({}), nobody.revokeRunner("here"), nobody.declareRunnerLost("here")]) await expect(refused).rejects.toMatchObject({ status: 401 });
     await expect(nobody.pairRunner("AAAA-BBBB")).rejects.toMatchObject({ status: 404, message: expect.stringMatching(/this code is wrong/) });
     await expect(operator.revokeRunner("here")).rejects.toMatchObject({ message: expect.stringMatching(/part of this server/) });
   });

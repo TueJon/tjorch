@@ -19,7 +19,8 @@ const AGENT = `#!/bin/sh
 brief=$(cat)
 case "$brief" in
   *"WHERE"*) echo "$(pwd) for $TJORCH_URL" > said; tjorch turn done "worked on over there" ;;
-  *"PAIR"*) tjorch runner pair http://127.0.0.1:1 AAAA-BBBB > said 2>&1; tjorch runner >> said 2>&1; tjorch turn done "tried" ;;
+  *"PAIR"*) for what in "pair http://127.0.0.1:1 AAAA-BBBB" "" stop; do tjorch runner $what; done > said 2>&1; tjorch turn done "tried" ;;
+  *"WAIT"*) echo $$ >> said; while [ ! -e go ]; do sleep 0.1; done; rm go; tjorch turn done "waited" ;;
 esac
 `;
 
@@ -39,7 +40,7 @@ function machine(config?: string) {
       if (!log.includes(text) && !ended(child)) throw new Error(`"${text}" has not been said: ${log}`);
     }, 20_000);
     if (ended(child)) throw new Error(log);
-    return { log: () => log, stop: () => stop(child) };
+    return { log: () => log, child, stop: () => stop(child) };
   };
   /** What an agent has left in the first dock of this machine. */
   const said = () => readFileSync(join(home, "dock/said"), "utf8");
@@ -107,8 +108,54 @@ describe("a server and the machine with the agents apart", () => {
     await laptop.start("connected to", "runner");
     await server.tjorch("task", "new", "PAIR");
     await vi.waitFor(async () => expect((await server.tjorch("task", "show", "1")).text).toContain("tried"), 20_000);
-    expect(laptop.said()).toBe('tjorch: "tjorch runner pair" is for a person, not for use inside a turn\ntjorch: "tjorch runner" is for a person, not for use inside a turn\n');
+    expect(laptop.said()).toBe('tjorch: "tjorch runner pair" is for a person, not for use inside a turn\ntjorch: "tjorch runner" is for a person, not for use inside a turn\ntjorch: "tjorch runner stop" is for a person, not for use inside a turn\n');
   }, 60_000);
+});
+
+describe("tjorch runner status, stop and lost", () => {
+  it("show a machine from its own side, stop it when it has nothing to do, and give up what ran on one that is gone", async () => {
+    const server = await host();
+    const laptop = withAgent();
+    const status = async () => (await laptop.tjorch("runner", "status")).text;
+    expect(await status()).toContain("no server has let this machine in yet");
+    expect(await laptop.tjorch("runner", "stop")).toEqual({ code: 1, text: "tjorch: the runner of this machine does not run\n" });
+    await laptop.tjorch(...(await server.invite("--name", "laptop")), "--yes");
+    expect(await status()).toBe(`this machine works for ${server.url}\nnot running; \`tjorch runner\` starts it\n`);
+
+    const first = await laptop.start("connected to", "runner");
+    await vi.waitFor(async () => expect(await status()).toMatch(/^this machine works for .*\nconnected since \S+\nnothing runs\n$/), 20_000);
+    await server.tjorch("task", "new", "WAIT");
+    await vi.waitFor(async () => expect(await status()).toMatch(/\nruns: a turn of task 1\n/), 20_000);
+    let stopped = false;
+    const stopping = laptop.tjorch("runner", "stop", "--when-idle", "5").finally(() => (stopped = true));
+    await vi.waitFor(async () => expect(await status()).toContain("stops when nothing runs any more, at "), 20_000);
+    await server.tjorch("task", "new", "WAIT for the next start");
+    await vi.waitFor(() => expect(laptop.said()).toMatch(/^\d+\n$/), 20_000);
+    expect(stopped).toBe(false);
+    writeFileSync(join(laptop.home, "dock/go"), "");
+    expect(await stopping).toEqual({ code: 0, text: "this machine takes nothing more; the runner stops when the 1 running have ended, in 5 minutes at the latest\nstopped\n" });
+    await vi.waitFor(() => expect(first.child.exitCode).toBe(0), 20_000);
+    expect((await server.tjorch("task", "show", "1")).text).toContain("waited");
+    expect(laptop.said()).toMatch(/^\d+\n$/);
+    expect(await status()).toMatch(/\nnot running; it was started last at \S+\n$/);
+
+    // This time it is gone without a word, and its agent works on.
+    const { child } = await laptop.start("connected to", "runner");
+    await vi.waitFor(() => expect(laptop.said()).toMatch(/^\d+\n\d+\n$/), 20_000);
+    const agent = Number(laptop.said().split("\n")[1]);
+    expect(await server.tjorch("runner", "lost", "laptop", "--yes")).toEqual({ code: 1, text: expect.stringContaining("this runner is connected") });
+    child.kill("SIGKILL");
+    await vi.waitFor(async () => expect((await server.tjorch("runner", "list")).text).toContain("laptop: not connected"), 20_000);
+    expect(await status()).toContain("was cut off, which the next start tells the server: a turn of task 2\n");
+    expect(await server.tjorch("runner", "lost", "laptop")).toEqual({ code: 1, text: expect.stringContaining("Its agents may still be running, and may still push.") });
+    expect(await server.tjorch("runner", "lost", "laptop", "--yes")).toEqual({ code: 0, text: "given up: task 2\n" });
+    expect(await server.tjorch("runner", "lost", "laptop", "--yes")).toEqual({ code: 0, text: "nothing was running on laptop\n" });
+    expect(process.kill(agent, 0)).toBe(true);
+    const last = await laptop.start("connected to", "runner");
+    await vi.waitFor(() => expect(() => process.kill(agent, 0)).toThrow(), 20_000);
+    expect(await laptop.tjorch("runner", "stop")).toEqual({ code: 0, text: "the runner stops\nstopped\n" });
+    await vi.waitFor(() => expect(last.child.exitCode).toBe(0), 20_000);
+  }, 90_000);
 });
 
 describe("tjorch runner pair", () => {

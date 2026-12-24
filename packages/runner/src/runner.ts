@@ -192,6 +192,7 @@ export class Runner {
   private readonly unseen = new Map<string | null, string>();
   private stopping = false;
   private closed = false;
+  private has: number | null = null;
   /** Ends the wait for the next connection. */
   private wake = () => {};
   private idle: Array<() => void> = [];
@@ -222,15 +223,30 @@ export class Runner {
     void this.stayConnected();
   }
 
+  /** The number of the latest record the server is known to have. Null as long as it has not said. */
+  get confirmed(): number | null {
+    return this.has;
+  }
+
+  /** Takes nothing more, and resolves when all that runs has ended by itself. `stop` need not wait for that. */
+  async drain(): Promise<void> {
+    await this.takeNothing();
+    await Promise.all([...this.living.values()].map((living) => living.done));
+  }
+
+  /** The server hears that there is no place left. An order that crosses this is refused, and the refusal arrives too: none is lost with the connection. */
+  private async takeNothing(): Promise<void> {
+    this.stopping = true;
+    await insist("that this machine takes nothing more is not written down", () => this.closed || this.sayMachine(), this.options.log);
+  }
+
   /** Ends all agents and says so, as far as that works within the limit. What is left then, or cannot be said without a connection, the next start ends and says. */
   async stop(limitMs = 30_000): Promise<void> {
-    this.stopping = true;
+    const full = this.takeNothing();
     clearInterval(this.tidying);
     clearInterval(this.looking);
     const { diagnostic: why, exit, failure } = restarted(true, false);
     for (const name of this.living.keys()) this.end(name, { exit, why: why!, failure });
-    // An order that crosses this is refused, and the refusal arrives too: none is lost with the connection.
-    const full = insist("that this machine takes nothing more is not written down", () => this.closed || this.sayMachine(), this.options.log);
     const quiet = Promise.all([full, this.options.launcher.close(), ...[...this.living.values()].map((living) => living.done)]).then(() => this.delivered());
     let limit: NodeJS.Timeout;
     await Promise.race([quiet, new Promise((r) => (limit = setTimeout(r, limitMs)))]);
@@ -300,7 +316,7 @@ export class Runner {
   }
 
   private hear(link: Link, message: ToRunner): void {
-    if (message.type === "challenge") return link.end.send({ type: "hello", protocol: PROTOCOL, build: BUILD, runner: this.options.id, signature: this.options.sign?.(message.nonce) ?? null, boot: this.boot, rev: this.records.rev, boots: this.records.boots(), tasks: this.records.tasksWithTrees() });
+    if (message.type === "challenge") return link.end.send({ type: "hello", protocol: PROTOCOL, build: BUILD, runner: this.options.id, signature: this.options.sign?.(message.nonce) ?? null, boot: this.boot, now: Date.now(), rev: this.records.rev, boots: this.records.boots(), tasks: this.records.tasksWithTrees() });
     if (message.type === "welcome") return this.compare(link, message);
     if (message.type === "start") return this.accept(message);
     if (message.type === "stop") return this.end(message.run, message);
@@ -308,6 +324,7 @@ export class Runner {
     if (message.type === "release") return this.free(message.task);
     if (message.type === "answer") return this.desk.hear(message);
     if (message.type === "ack") {
+      this.has = Math.max(this.has ?? 0, message.rev);
       for (const [key, rev] of link.flying) if (rev === message.rev) link.flying.delete(key);
       this.tryTo("that the server knows how a probe or a terminal has ended", () => this.records.forgetOthers(message.rev));
       return this.send(link);
@@ -321,6 +338,7 @@ export class Runner {
   /** Says everything the server has not heard, and what became of the runs it takes for open. */
   private compare(link: Link, { have, open, stop, texts }: Welcome): void {
     this.desk.texts = texts;
+    this.has = have;
     this.records.forgetBoots(have);
     this.records.forgetRuns(have, Date.now() - KEPT_MS);
     this.records.forgetOthers(have);

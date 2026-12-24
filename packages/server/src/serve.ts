@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { Accounts, AgentCalls, Automations, BUILD, Checks, Dispatcher, Engine, Inquiries, Pairing, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, VERSION, within } from "@tjorch/core";
+import { Accounts, AgentCalls, Automations, broughtBack, BUILD, Checks, Dispatcher, Engine, Inquiries, Pairing, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, VERSION, within } from "@tjorch/core";
 import { lockDirectory, openMachine, protect, serverOf, type Machine, type MachineOptions, type MachineSettings } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
@@ -163,6 +163,14 @@ export async function serve(options: ServeOptions): Promise<Running> {
   checks.register("git:commit", commitCheck(runners));
   const pairing = new Pairing(engine, runners, builtIn);
   const own = builtIn ? pairing.buildIn() : null;
+  const copiedAt = broughtBack(db);
+  if (copiedAt) {
+    const runners = pairing.list().filter((runner) => !runner.builtIn && runner.revokedAt === null);
+    log(
+      `this database is a copy from ${copiedAt}. Whoever was removed or revoked since then is let in again; do that once more: people (\`tjorch person list\`)` +
+        (runners.length > 0 ? ` and runners (\`tjorch runner revoke\`): ${runners.map(({ name }) => name).join(", ")}` : ""),
+    );
+  }
   let machine: Machine | undefined;
   if (own !== null) {
     try {
