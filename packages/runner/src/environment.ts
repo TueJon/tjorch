@@ -1,8 +1,8 @@
 import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
 /**
- * What an agent gets of the server's own environment. Everything else (tokens of bots, credentials
- * of plugins) stays with the server unless `passEnv` in the configuration names it.
+ * What an agent gets of the runner's own environment. Everything else (tokens of bots, credentials
+ * of plugins) stays with the runner unless `passEnv` in the configuration names it.
  */
 const PASSED = [
   "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LANGUAGE", "LC_*", "TZ", "TERM", "COLORTERM", "TMPDIR", "XDG_*", "SSH_AUTH_SOCK",
@@ -14,11 +14,11 @@ export interface EnvironmentOptions {
   passEnv?: string[];
   /** Directories with the `tjorch` and the `dock` command; put first on the PATH. */
   binDirs?: string[];
-  /** The user the agent runs as, if it is not the server's. */
+  /** The user the agent runs as, if it is not the runner's. */
   user?: string | null;
 }
 
-/** What belongs to the server's user and is wrong, or none of the business, of another one. */
+/** What belongs to the runner's user and is wrong, or none of the business, of another one. */
 const PERSONAL = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "XDG_*", "SSH_AUTH_SOCK"];
 
 /**

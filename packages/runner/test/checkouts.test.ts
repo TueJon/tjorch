@@ -212,7 +212,7 @@ describe("the worktree of a task", () => {
     const { engine, create, prepare, checkouts } = repository().install();
     const task = create();
     await prepare(task);
-    await expect(checkouts.prepare(placeOf(engine, task), "nobody")).rejects.toThrow(/^an agent that runs as the user of the server has worked on this task in .*, and one that runs as the user "nobody" cannot go on there\. Give the task to an agent that runs as the user of the server\. Or, .* commit what is in it, remove it with `git -C .* worktree remove .*`, and send the task back to work/);
+    await expect(checkouts.prepare(placeOf(engine, task), "nobody")).rejects.toThrow(/^an agent that runs as the user tjorch itself runs as has worked on this task in .*, and one that runs as the user "nobody" cannot go on there\. Give the task to an agent that runs as the user tjorch itself runs as\. Or, .* commit what is in it, remove it with `git -C .* worktree remove .*`, and send the task back to work/);
   });
 });
 

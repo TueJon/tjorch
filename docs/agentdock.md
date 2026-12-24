@@ -11,7 +11,8 @@ install but Python 3.9 or newer. A `dock` that is installed beside it uses the s
 the copy as `dock` on their PATH. To update: replace the directory, change `AGENTDOCK_VERSION`, run the tests.
 
 TJorch reads the registry (`$AGENTDOCK_REGISTRY`, or `~/.config/agentdock/registry.json`) and each dock's
-`agentdock.json`, because no command prints them for programs yet. It writes neither. Only where there is no
+`agentdock.json`, because no command prints them for programs yet. They are those of the machine with the agents, of the user
+TJorch runs as there. It writes neither. Only where there is no
 dock at all, the first start makes one with `dock init` and `dock link`.
 
 ## How it works today

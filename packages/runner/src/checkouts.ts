@@ -161,7 +161,7 @@ export class Checkouts {
     if (before?.state === "making") await this.discard(git, before);
     const path = join(this.root, before?.path ?? this.placeOf(task, checkout, index));
     if (before?.state === "there" && before.user !== user && (await isThere(gitOf(before.user), path))) {
-      const as = (name: string | null) => (name === null ? "the user of the server" : `the user "${name}"`);
+      const as = (name: string | null) => (name === null ? "the user tjorch itself runs as" : `the user "${name}"`);
       throw new Error(`an agent that runs as ${as(before.user)} has worked on this task in ${path}, and one that runs as ${as(user)} cannot go on there. Give the task to an agent that runs as ${as(before.user)}. Or, as ${as(before.user)}, commit what is in it, remove it with \`git -C ${checkout} worktree remove ${path}\`, and send the task back to work; it goes on from the same branch then`);
     }
     if (await isThere(git, path)) {

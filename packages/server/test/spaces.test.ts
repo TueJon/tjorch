@@ -243,7 +243,7 @@ describe("spaces", () => {
 });
 
 describe("a probe", () => {
-  it("can run as the user of the server, so only operators say which, for which agent and where", async () => {
+  it("can run as the user tjorch itself runs as, so only operators say which, for which agent and where", async () => {
     const { as, url } = await start();
     const [jo, kim] = [new TjorchClient({ url, token: server!.operatorToken }), as("kim")];
     const refused = { status: 403, message: expect.stringContaining("only an operator can say which probe runs") };

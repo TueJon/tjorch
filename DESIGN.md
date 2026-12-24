@@ -254,10 +254,10 @@ other docks included. Where that matters, give agents a user of their own
 agentdock is the only way a task gets its context. A pinned copy ships in `packages/agentdock`, unchanged, and
 agents are started through its `dock run`, turns and terminals alike. It is a Python program without
 dependencies, so TJorch needs `python3`, 3.9 or newer: without it the server does not start, says so, and has
-created nothing. The docks are those of the user the server runs as, so a `dock` installed beside TJorch sees
-the same ones. Which dock the first space begins in: the one `dock` in the configuration names, or the only one
-there is; with several the server asks for that setting, and with none it makes one in its data directory. The
-interface `Docks` in the core exists for tests and is no setting.
+created nothing. The docks are those of the machine with the agents, of the user TJorch runs as there, so a `dock`
+installed beside it sees the same ones. Which dock the first space begins in: the one `dock` in the configuration
+names, or the only one there is; with several the server asks for that setting, and with none it makes one in its
+data directory. The interface `Docks` in the core exists for tests and is no setting.
 
 ## Writes
 
@@ -446,8 +446,8 @@ finding counts only once it has lasted, and is over only once it has been missin
 most ten tasks, first for what has needed one the longest. Exit codes other than 0 are failed runs, reported
 after two in a row. A probe runs like an agent: as the user of its automation's agent, with the same environment
 and nothing else of the server's, marked, and over only when all it started is gone. After five minutes, or 2 MB
-of output, it is ended. Without a `user` that is the server's own, which can read the operator token; so only an
-operator sets, changes, copies or moves one, or gives it to another agent.
+of output, it is ended. Without a `user` that is the one TJorch runs as, which can read the operator token beside
+the server; so only an operator sets, changes, copies or moves one, or gives it to another agent.
 
 An automation states its purpose and its scope: what its tasks may do without asking. That is a text for
 their brief; the server compares nothing with it. How many questions its tasks have asked this month is
@@ -488,8 +488,8 @@ readable.
   behind, switches it off with a reason and takes back what it had added; the server knows by the asynchronous
   context whose code it was. What cannot be blamed on a plugin ends the server ([docs/plugins.md](docs/plugins.md)).
 
-What an agent may not do is enforced by tokens at the API. An agent that runs as the server's own user can read
-the operator token and get around that; one with a `user` of its own cannot.
+What an agent may not do is enforced by tokens at the API. An agent that runs as the server's own user, on its
+machine, can read the operator token and get around that; one with a `user` of its own cannot.
 
 ## Packages
 

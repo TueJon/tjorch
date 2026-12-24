@@ -4,8 +4,8 @@
  * there is nothing to install but Python. Agents are started through `dock run`; what a dock gives
  * them is agentdock's business, and tjorch keeps no knowledge about it.
  *
- * The docks are those of the user the server runs as: tjorch reads the same registry as a `dock` that
- * is installed beside it. docs/agentdock.md says what is used and what is missing.
+ * The docks are those of the machine with the agents, of the user tjorch runs as there: it reads the same
+ * registry as a `dock` that is installed beside it. docs/agentdock.md says what is used and what is missing.
  */
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";

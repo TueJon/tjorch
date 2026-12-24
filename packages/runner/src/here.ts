@@ -292,7 +292,7 @@ export class Here implements Launcher {
     if (outside !== undefined) throw new CommandError("invalid_input", `"${outside}" is outside of the \`directories\` that the config.toml of its machine allows`);
   }
 
-  /** The home directory of the user an agent runs as, once it is certain that the user cannot read the server's secrets. Null for the server's own user. */
+  /** The home directory of the user an agent runs as, once it is certain that the user cannot read the runner's secrets. Null for the runner's own user. */
   private async homeOf(user: string | null): Promise<string | null> {
     if (user === null) return null;
     let checked = this.checked.get(user);

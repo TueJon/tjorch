@@ -376,9 +376,9 @@ export function createApi(options: ApiOptions): Server {
   const withSecret = (by: Actor, automation: Automation) => ({ ...automations.detail(by, automation.id), ...(automation.webhook ? { secret: automations.secretOf(automation.id)! } : {}) });
   /** What a change may bring about. A refusal takes it back. */
   const checked = ({ identity }: Request, automation: Automation, before?: Automation) => {
-    // It runs as the user of the agent. Without one of its own that is the server's, who can read the operator token. In another space the same words can mean another program.
+    // It runs as the user of the agent. Without one of its own that is the one tjorch runs as there, who can read the operator token if the server is on the same machine. In another space the same words can mean another program.
     const same = JSON.stringify(automation.probe) === JSON.stringify(before?.probe) && automation.space === before?.space && automation.agent === before.agent;
-    if (automation.probe && !same && !identity?.operator) throw new CommandError("forbidden", "only an operator can say which probe runs, for which agent and in which space: it is a program that can run as the user of the server");
+    if (automation.probe && !same && !identity?.operator) throw new CommandError("forbidden", "only an operator can say which probe runs, for which agent and in which space: it is a program that can run as the user tjorch itself runs as");
     engine.checkAgent({ space: automation.space, agent: automation.agent });
     const plugin = automation.event?.split(":")[0];
     if (plugin !== undefined && !options.plugins.names.includes(plugin)) throw new CommandError("invalid_input", `there is no plugin "${plugin}" here that could send the event "${automation.event}"; there are: ${options.plugins.names.join(", ") || "none"}`);

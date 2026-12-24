@@ -533,7 +533,7 @@ lines, without what is only moved.
 | 9 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, the image, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs (built) | 15 | 1,000 | 50 | 600 |
 | 10 | Changing the layout (section 11): export, import, moving a space to another runner (built) | 8 | 450 | 0 | 450 |
 | 11 | Storage, memory and numbers (sections 15 and 16); it needs none of the others and can come first (built) | 11 | 800 | 100 | 500 |
-| 12 | The other guides, SECURITY.md, the tests on a Mac | 8 | 250 | 50 | 50 |
+| 12 | The other guides, SECURITY.md, the tests on a Mac (built, but for the run on a Mac: section 13) | 8 | 250 | 50 | 50 |
 
 Together about 7,350 new lines, 2,100 that go, and 5,050 lines of tests. The first draft, without setup, layouts and
 storage, had 4,900, 2,000 and 3,100.

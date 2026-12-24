@@ -228,6 +228,18 @@ start if its agent can resume a session; otherwise its task comes to you. A term
 session stays taken over. `tjorch stop` returns when the server is gone; ending that command does not take the stop back,
 but asking again with another time replaces it.
 
+**Agents on other machines.** Both sides have to understand each other, so update them one after the other, in any order. The
+one that is still old is refused, and both say which one that is (`tjorch runner list`, `tjorch runner status`). Until it is
+updated nothing new starts there, but agents that run go on, and what they come to is kept. On a machine with agents:
+
+```sh
+git pull && pnpm install && pnpm build
+tjorch runner stop --when-idle 30          # without it the running turns are cut off and go on afterwards
+systemctl --user restart tjorch-runner
+```
+
+The update of a server that has no agents beside it interrupts nobody.
+
 ## Copies of the database
 
 The server makes one a day, in `backups/` of the data directory, for example `backups/daily-2026-01-31.db.gz`; the days
@@ -258,6 +270,11 @@ where plugins keep what they need for themselves, and `push-key`, without which 
 Leave out `tjorch.db` itself, which cannot be copied while the server writes to it, and `worktrees/`, whose work is in the
 repositories once it is committed.
 
+A machine that only has agents makes no copies, and needs none: it holds the output of its turns, their worktrees, and what
+the server has not heard yet. If its disk is lost, `tjorch runner invite --replaces <runner>` at the server prints the
+command for a machine that takes its place, with its spaces and its name. Turns that were open come to you; other tasks go on
+there from their notes. What was not pushed is gone, and the agents are told so.
+
 ### Restore
 
 ```sh
@@ -273,15 +290,16 @@ is output of turns in `turns/`.
 
 A `tjorch.db-wal` that stays behind belongs to the other database and would damage the restored one.
 
-What happened after the copy is gone from the server, but not from the world: commits, pushes and messages of the
-agents are still there, and so are their output in `turns/` and their worktrees in `worktrees/`. New tasks and turns get
-numbers after those, so nothing is mixed up. A worktree that was made after the copy, also one of a task the copy
-knows, is removed by nobody: look at what is in `worktrees/`, and remove what you do not need with
-`git worktree remove <path>`. Turns that ran while the copy was made count as cut off by a crash; those tasks go on by
-themselves, so pause first if you want to look at them (start, then `tjorch pause "restored"`). A client that has
-seen later events than the copy has is told so (`cursor_ahead`) and starts anew; the web UI and the CLI do that by themselves.
-A person you removed and a runner you revoked after the copy was made are let in again. The first start with a copy says from
-when it is and names the runners, so do that once more for whoever it concerns.
+What happened after the copy is gone from the server, but not from the world: commits, pushes and messages of the agents are
+still there, and so are their output in `turns/` and their worktrees in `worktrees/`. New tasks and turns get numbers after
+those, so nothing is mixed up. A worktree that was made after the copy, also one of a task the copy knows, is removed by
+nobody: look at what is in `worktrees/`, and remove what you do not need with `git worktree remove <path>`. Turns that ran
+while the copy was made count as cut off by a crash; those tasks go on by themselves, so pause first if you want to look at
+them (start, then `tjorch pause "restored"`). A client that has seen later events than the copy has is told so
+(`cursor_ahead`) and starts anew; the web UI and the CLI do that by themselves. What an agent on another machine did after
+the copy, the server hears again by itself: how a turn ended, and the notes. A turn the copy has never heard of is stopped
+there, and its task comes to you. A person you removed and a runner you revoked after the copy was made are let in again. The
+first start with a copy says from when it is and names the runners, so do that once more for whoever it concerns.
 
 A copy is for going back on the machine of the server. To take the server to another machine use
 [`tjorch server export`](setup.md#changing-the-layout): its file has everything the server needs, and it sees to it that
@@ -393,3 +411,6 @@ rm -r ~/.tjorch                          # tasks, output, copies of the database
 
 Then delete the directory you have cloned. Your repositories keep the branches `tjorch/task-…`; `git worktree prune` makes
 git forget the worktrees that are gone. The logins of the agent CLIs were never touched.
+
+On a machine that only has agents the same goes, with `tjorch runner stop` instead of `tjorch stop`. `tjorch runner revoke
+<runner>` at the server is the last step.

@@ -199,10 +199,10 @@ async function kill(pid: number, marker: string, signal: NodeJS.Signals): Promis
 
 const LINUX = existsSync("/proc/self/environ");
 
-/** The markers of all processes of a user, null for the server's own. */
+/** The markers of all processes of a user, null for the runner's own. */
 export const markersOf = async (user: string | null): Promise<string[]> => [...new Set((await marked(user)).map(({ marker }) => marker))];
 
-/** All processes of a user, by default the server's own, with a marker in the environment they were started with. */
+/** All processes of a user, by default the runner's own, with a marker in the environment they were started with. */
 async function marked(user: string | null): Promise<Array<{ pid: number; marker: string }>> {
   // Another user may not be set up yet. Then nothing can be asked as that user, and nothing runs either.
   return lookedAt(user).catch(async (err) => {
