@@ -340,7 +340,8 @@ What building step 6 decided:
   an agent stay on the machine.
 - **When a program is asked how much of an account is used is decided by the server, whether it may be asked now by the runner.**
   Only the server knows what is unknown, because a person can say there that a quota is no longer true; only the runner knows for
-  certain that no turn runs on the account at this moment. One question at a time is open for each runner, so that a machine that
+  certain that no turn runs on the account at this moment. As long as it cannot look for what an earlier start has left behind,
+  it does not know it either and refuses. One question at a time is open for each runner, so that a machine that
   does not answer holds up no other.
 - **The limits of accounts (turns side by side, the reserve) stay in the settings of the server during this step.** They go into
   the record of the machine in step 7, when the settings are split.

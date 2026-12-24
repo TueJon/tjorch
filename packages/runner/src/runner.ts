@@ -400,8 +400,8 @@ export class Runner {
         return launcher.models(ask.body.agent);
       case "quotas": {
         const { agent, account } = ask.body;
-        // Of one that an earlier start has left it is not known on which account it is.
-        if (this.stopping || [...this.living.values()].some((living) => living.account === account || unknown(living.run))) throw new CommandError("busy", `the program of "${agent}" is not asked now`);
+        // Of one that an earlier start has left it is not known on which account it is, and as long as nobody can look, not whether there is one.
+        if (this.stopping || this.unseen.size || [...this.living.values()].some((living) => living.account === account || unknown(living.run))) throw new CommandError("busy", `the program of "${agent}" is not asked now`);
         return aged(await launcher.quotas(agent, account));
       }
       case "output": {

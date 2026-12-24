@@ -739,6 +739,24 @@ describe("a server brought back from a copy", () => {
     expect(startedOf(task)).toBe(2);
   });
 
+  it("asks no agent how much of an account is used before what runs there could be looked at", async () => {
+    const task = create({ space: undefined });
+    world.save();
+    await tick();
+    const agent = working(task);
+    world.here.hidden = true;
+    await bringBack();
+    const ask = () => told(world.runners.ask(world.here.id, "quotas", { agent: "fake", account: "fake" }).catch((err: Error) => err.message));
+    expect(await ask()).toBe('the program of "fake" is not asked now');
+    expect(agent.alive).toBe(true);
+    world.here.hidden = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await world.settle();
+    expect(agent.alive).toBe(false);
+    await done(working(task));
+    expect(await ask()).toMatchObject({ quotas: [{ window: "5h", used: 0.1 }] });
+  });
+
   it("older than what the runner keeps asks a person, for a turn it knows and for one it does not", async () => {
     const known = await begin();
     const unknown = create();
