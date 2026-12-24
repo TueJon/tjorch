@@ -168,11 +168,12 @@ address of somebody else's server is not among them, so a signature given there 
 them into ages when it sends.
 
 **The run's name** is random and given by `claim`, not the number of the turn. After a restore the server gives the same
-number to another turn; it never gives the same name. What today is one marker, `<random>@<user>`, comes apart: the runner
-stores the user from its own settings with the name, and puts both into the environment of the process, with its own id. If
-it is asked about a name it does not have, it looks under all its users. Tasks get a random `key` for the same reason;
-`TaskRef` is `{id, key}`, and the number only makes names people can read. If `task-57` is taken by another key, the next
-free name is used.
+number to another turn; it never gives the same name. What today is one marker, `<random>@<user>`, comes apart: the
+runner stores the user from its own settings with the name, and puts both into the environment of the process, with its
+own id. A name has letters, digits, dots, dashes and underscores only: with an `@` in it the server would choose the
+user after all. If it is asked about a name it does not have, it looks under all its users. Tasks get a random `key` for
+the same reason; `TaskRef` is `{id, key}`, and the number only makes names people can read. If `task-57` is taken by
+another key, the next free name is used.
 
 **Records, not a log.** The runner has one counter. Whenever something about a run, a worktree, an account or the
 machine changes, the *whole* record is stored under the next number. The server stores a record, its number and the boot
@@ -439,11 +440,11 @@ directory belongs to has to lie inside as well, because the agent gets a worktre
 which leaves out nothing; an empty list leaves the docks. The list stops mistakes and says where an agent *starts*. It is
 no wall: an agent with a shell goes where its user may, and only another OS user, a container or a virtual machine changes that.
 
-**Where the runner does not check, and why.** The `reserve` of an account is kept by the server, which knows it from the
 **Git reads the configuration of the repository it works in**, and an agent can write that. So git runs as the user of the agent
 that works there. The one time it runs as the user of the runner, to find a commit by its name, it may not fetch anything: in a
 partial clone it would, with a program that the configuration names.
 
+**Where the runner does not check, and why.** The `reserve` of an account is kept by the server, which knows it from the
 machine's record: a person may say that an account works again before its quota starts anew, and the runner could not tell
 that word from one of the server. Limits by space are the server's too. So neither holds against a server that was taken
 over. A session (`resume`) may be any: the runner's records of ended runs are thinned out in time, and are gone with a lost
@@ -463,11 +464,11 @@ one way to log in. The way back in, when the service is gone or set up wrongly, 
 works (`tjorch open`), and `login = "password"` with a restart and `tjorch person invite` brings passwords back. Terminals
 and probes work over the internet as they do on one machine; only operators set probes, as today.
 
-**What becomes better.** The operator token is not on the agents' machine any more. An agent that runs as the runner's user
 **What a machine that was taken over can do to the others: nothing.** What it says counts for what is on it: its own turns, its own
 accounts and worktrees, and the terminals that were opened there. If it names a task that has moved to another machine since, that
 is kept as an event, and the task goes on where it is now. An answer nobody can read fails one question and nothing else.
 
+**What becomes better.** The operator token is not on the agents' machine any more. An agent that runs as the runner's user
 can read the runner's key and lie about turns of this machine, but it cannot answer questions or act as a person.
 
 **What leaves the machine and is stored on the server, copies included:** goals, notes, results, questions with their
