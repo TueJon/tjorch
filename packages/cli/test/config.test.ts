@@ -74,7 +74,8 @@ describe("config.toml", () => {
     expect(readConfig(parse("runner = false\nport = 1"))).toMatchObject({ runner: false, port: 1, agents: {} });
     expect([readConfig(parse("runner = false\nminFreeGb = 5")).minFreeGb, readMachineConfig(parse(`minFreeGb = 5\n${agents}`)).minFreeGb]).toEqual([5, 5]); // each has a disk
     expect(said(() => readMachineConfig(parse(`port = 1\n${agents}`)))).toBe("config.toml: the server of this machine is somewhere else; port belongs into the config.toml over there");
-    expect(readMachineConfig(parse(agents))).toEqual({ minFreeGb: 2, dock: undefined, maxParallel: 4, directories: ["/"], terminals: true, probes: true, passEnv: [], accounts: {}, defaultAgent: "x", agents: { x: { command: "x" } } });
+    expect(readMachineConfig(parse(agents))).toEqual({ minFreeGb: 2, keepFilesDays: null, dock: undefined, maxParallel: 4, directories: ["/"], terminals: true, probes: true, passEnv: [], accounts: {}, defaultAgent: "x", agents: { x: { command: "x" } } });
+    expect([readConfig(parse("keepFilesDays = 9")).keepFilesDays, readMachineConfig(parse("keepFilesDays = 9")).keepFilesDays, readConfig({}).keepFilesDays]).toEqual([9, 9, null]); // and files on it
     expect(readMachineConfig(parse('directories = ["~/code", "~", "/srv"]\nterminals = false'))).toMatchObject({ directories: [join(homedir(), "code"), homedir(), "/srv"], terminals: false, probes: true });
     expect(readMachineConfig(parse("directories = []")).directories).toEqual([]);
     expect(said(() => readMachineConfig(parse('directories = ["code"]')))).toBe('config.toml: directories has "code", which must begin with / or ~/');

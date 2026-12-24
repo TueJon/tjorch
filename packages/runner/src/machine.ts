@@ -39,6 +39,8 @@ export interface MachineSettings {
   probes?: boolean;
   /** With less than this on the disk of the data directory no turn starts. Default 0: nobody looks. */
   minFreeGb?: number;
+  /** The output of a turn goes this long after its end. Null, the default: never. */
+  keepFilesDays?: number | null;
 }
 
 export interface MachineOptions extends MachineSettings, Pick<RunnerOptions, "id" | "dial" | "sign" | "connection"> {
@@ -70,14 +72,14 @@ export interface Machine {
 
 /** The same for a server with a runner of its own and for a runner by itself: they differ in the database and in how the server is reached. */
 export async function openMachine(options: MachineOptions): Promise<Machine> {
-  const { id, dial, sign, connection, db, dataDir, agents, defaultAgent, accounts = {}, maxParallel = 2, url, secrets, binDir, passEnv, directories, terminals, probes, minFreeGb, killGraceMs, log } = options;
+  const { id, dial, sign, connection, db, dataDir, agents, defaultAgent, accounts = {}, maxParallel = 2, url, secrets, binDir, passEnv, directories, terminals, probes, minFreeGb, keepFilesDays, killGraceMs, log } = options;
   const own = agentdock();
   const docks = options.docks ?? own;
   const records = new RunnerRecords(db);
   const dock = options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: records.dock ?? options.before, create: () => own.ensure(join(dataDir, "dock")) }));
   const checkouts = new Checkouts(records, join(dataDir, "worktrees"), log);
   let desk: Listener | undefined;
-  const launcher = new Here({ agents, defaultAgent, docks, dock, checkouts, logins: accounts, dataDir, url, desk: () => desk!.url, binDir, secrets, passEnv, directories, terminals: terminals !== false && (await loadPty()) !== null, probes, minFreeGb, killGraceMs, log });
+  const launcher = new Here({ agents, defaultAgent, docks, dock, checkouts, logins: accounts, dataDir, url, desk: () => desk!.url, binDir, secrets, passEnv, directories, terminals: terminals !== false && (await loadPty()) !== null, probes, minFreeGb, keepFilesDays, killGraceMs, log });
   const awake = new Awake();
   const runner = new Runner({ id, records, dial, sign, connection, launcher, places: maxParallel, busy: (busy) => awake.look(busy), log });
   return {

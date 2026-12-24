@@ -357,7 +357,8 @@ a session can type in it. Programs answer nothing.
 Everything lives in `~/.tjorch` (or `$TJORCH_HOME`): `tjorch.db`, `config.toml`, `operator-token`, the output of the
 turns, attachments, worktrees, the plugins you added and what they keep, and the first dock if TJorch made it. agentdock
 keeps the list of docks in `~/.config/agentdock`. What tasks leave behind is kept unless you say otherwise
-(`keepFilesDays`, `keepEventsDays`). A machine that only has agents keeps the output and the worktrees of its own turns.
+(`keepFilesDays`, `keepEventsDays`). A machine that only has agents keeps the output and the worktrees of its own turns, and has a
+`keepFilesDays` of its own for the output.
 Database, attachments and copies together take 20 GB at most (`maxStorageGb`): TJorch tells you at 80 percent, and at 95
 it takes no new files; `tjorch storage` says what takes the room. The server copies its database once a day into
 `backups/`; `tjorch backup <file>` makes a copy at any time. What else to keep, and how to go back:

@@ -483,7 +483,7 @@ export class Runner {
 
   private tidy(key?: string): void {
     if (this.stopping) return; // the next start does it
-    this.options.launcher.tidy(this.busy, key).catch((err) => this.options.log?.(`worktrees of finished tasks stay for now: ${text(err)}`));
+    this.options.launcher.tidy(this.busy, key).catch((err) => this.options.log?.(`what finished tasks have left stays for now: ${text(err)}`));
   }
 
   /* The runs */

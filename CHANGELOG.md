@@ -52,7 +52,7 @@ What is there:
   machine sleeps.
 - Every write of the API is checked against one schema, from which the types of the client and [docs/api.md](docs/api.md) follow.
 - Copies of the database, compressed, one a day and four weekly ones; a health address, a planned stop, and limits for
-  how long files are kept.
+  how long files are kept, on each machine its own.
 - A limit for everything the server stores (`maxStorageGb`), a warning on every way there is long before it or the disk
   is full, and `tjorch storage` and a page that say what takes the room and what would make some.
 - Attachments go to the disk as they arrive and are stored once if they are equal, so the server needs little memory

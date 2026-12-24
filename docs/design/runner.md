@@ -56,7 +56,7 @@ there.
 | Second OS user, `checkUser`, `sudo` (`user.ts`) | runner | nothing |
 | Free disk space (`gate.ts`, `here.ts`) | both look at their own disk; the server's holds for the turns of all machines | "no turn starts here", with the reason |
 | Copies of the database | server. In layout 1 and 3 the runner's tables are in the same file; a runner by itself makes no copies, see "disk lost" | nothing |
-| Cleaning up (`keepFilesDays`) | each side its own files; at the runner counted from the end of the turn | nothing |
+| Cleaning up (`keepFilesDays`, a setting of each side) | each side its own files; at a machine with agents only counted from the end of the turn | nothing |
 | Plugins that docks offer (`Plugins.offered`) | goes: the docks are on another machine, and must not bring code to the server | nothing |
 | Agents that plugins add (`agents.register`), `env` in `AccountChoice` | goes: which programs run is said on the machine where they run | nothing |
 

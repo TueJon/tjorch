@@ -90,12 +90,15 @@ export function splitConfig(text: string): { server: string; machine: string | n
   return { server: checked(server, here), machine: runner === false ? null : checked(textOf(parts.filter((part) => belongsTo("machine", part))), of("machine")) };
 }
 
-/** Of a server with agents beside it, out of that of each. What both say is said once then: by the machine, if it is not only the default. */
+/**
+ * Of a server with agents beside it, out of that of each. What both say is said once then: by the machine, if it is not only the
+ * default. But for how long files are kept, the server says alone: with it they are also those that people have attached.
+ */
 export function joinConfig(server: string, machine = DEFAULT_MACHINE_CONFIG): string {
   const ofServer = partsOf(server).map((part) => (part.key === "runner" ? { ...part, text: part.text.replace(/^[ \t]*runner\s*=\s*\w+(?:  (?= +#))?/m, "# runner = false") } : part));
   const { runner: _, ...there } = parse(server) as Record<string, unknown>;
   const here = parse(machine) as Record<string, unknown>;
-  const holds = (side: Side, key: string) => !(key in there && key in here) || (side === "machine") !== isDeepStrictEqual(here[key], MACHINE[key as keyof typeof MACHINE]);
+  const holds = (side: Side, key: string) => (key === "keepFilesDays" ? side === "server" : !(key in there && key in here) || (side === "machine") !== isDeepStrictEqual(here[key], MACHINE[key as keyof typeof MACHINE]));
   const known = [DEFAULT_MACHINE_CONFIG.split("\n", 1)[0]!, ...ofServer.map(({ text }) => text.trim())];
   const ofMachine = partsOf(machine).filter(({ text, key }) => key !== null || !text.trim() || !known.includes(text.trim()));
   const said = [ofServer.filter(({ key }) => key === null || holds("server", key)), ofMachine.filter(({ key }) => key === null || holds("machine", key))];

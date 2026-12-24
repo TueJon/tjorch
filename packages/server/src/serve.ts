@@ -177,6 +177,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
       machine = await openMachine({
         ...options,
         minFreeGb: 0, // the gate looks at this disk, for the turns of all machines
+        keepFilesDays: null, // the server removes what is in its directory, after the end of the task
         id: own,
         db,
         dial: async () => {

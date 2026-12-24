@@ -94,6 +94,13 @@ command = "codex"
     expect([room("minFreeGb = 1"), room("minFreeGb = 1", "minFreeGb = 2"), room("minFreeGb = 1", "minFreeGb = 5"), room("", "minFreeGb = 5"), room("port = 1", "maxParallel = 3")]).toEqual([1, 1, 5, 5, 2]);
   });
 
+  it("have the days that files are kept on both sides, and together those of the server, which are also for attachments", () => {
+    const { server, machine } = splitConfig("keepFilesDays = 90\nport = 1\nmaxParallel = 3\n");
+    expect([server, machine]).toEqual([expect.stringContaining("keepFilesDays = 90"), "keepFilesDays = 90\nmaxParallel = 3\n"]);
+    const days = (there: string, here: string) => readConfigText(joinConfig(`runner = false\n${there}`, here)).keepFilesDays;
+    expect([days("keepFilesDays = 90", "keepFilesDays = 0"), days("keepFilesDays = 0", "keepFilesDays = 7"), days("", "keepFilesDays = 7"), days("keepFilesDays = 90", "")]).toEqual([90, null, null, 90]);
+  });
+
   it("say who the operator is, because that is somebody else's name on another machine", () => {
     expect(parse(splitConfig("port = 1\n").server)).toEqual({ port: 1, runner: false, person: userInfo().username });
     expect(parse(splitConfig('person = "ann"\n').server)).toEqual({ runner: false, person: "ann" });
