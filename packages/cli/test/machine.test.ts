@@ -76,7 +76,7 @@ describe("a server and the machine with the agents apart", () => {
 
     const pair = await server.invite("--name", "laptop");
     expect(pair).toEqual(["runner", "pair", server.url, expect.stringMatching(/^([A-Z2-9]{4}-){4}[A-Z2-9]{4}$/)]);
-    expect(await laptop.tjorch(...pair, "--yes")).toEqual({ code: 0, text: `paired with ${server.url} as "laptop"\nnext, on this machine: tjorch runner\n` });
+    expect(await laptop.tjorch(...pair, "--yes")).toEqual({ code: 0, text: `paired with ${server.url} as "laptop"\nnext, on this machine: tjorch runner\n  it runs until you end it; with --service it would start with this machine\n` });
     expect((await server.tjorch("runner", "list")).text).toBe("laptop: has not connected so far\n");
 
     const runner = await laptop.start("connected to", "runner");
@@ -213,7 +213,7 @@ describe("tjorch runner pair", () => {
     expect(text).toMatch(/^http:\S+ is run by jo\. It could start fake \(as \S+\) here, in a dock that is made for it and in every directory their user may use, and have done with them what their user may do on this machine\. Let this server start agents here\?\n--yes says yes; without a terminal nobody is asked\n$/);
     const told = await laptop.tjorch(...pair, "--json");
     expect(told.code).toBe(2);
-    expect(JSON.parse(told.text)).toEqual({ ok: false, layout: "runner", done: [], missing: [{ flag: "--yes", values: [], question: expect.stringContaining("is run by jo") }], problems: [], next: [] });
+    expect(JSON.parse(told.text)).toEqual({ ok: false, layout: "runner", done: [], missing: [{ flag: "--yes", values: [], question: expect.stringContaining("is run by jo") }], problems: [], notes: [], next: [] });
     expect(existsSync(join(laptop.home, "runner.db"))).toBe(false);
     expect((await server.tjorch("runner", "list")).text).toContain("there is no machine with agents yet");
   }, 30_000);
@@ -224,13 +224,13 @@ describe("tjorch runner pair", () => {
     const pair = [...(await server.invite()), "--yes", "--json"];
     const file = join(laptop.home, "config.toml");
     const first = await laptop.tjorch(...pair);
-    const next = [{ on: "this machine", run: "tjorch runner" }];
-    expect(JSON.parse(first.text)).toEqual({ ok: true, layout: "runner", done: [expect.stringMatching(/^paired with http/), `wrote ${file}, which says what may run here`], missing: [], problems: expect.any(Array), next });
+    const next = [{ on: "this machine", run: "tjorch runner", why: expect.stringContaining("--service") }];
+    expect(JSON.parse(first.text)).toEqual({ ok: true, layout: "runner", done: [expect.stringMatching(/^paired with http/), `wrote ${file}, which says what may run here`], missing: [], problems: expect.any(Array), notes: [], next });
     expect(first.code).toBe(0);
     expect(readFileSync(file, "utf8")).toContain("[agents.");
     const again = await laptop.tjorch(...pair);
     expect(again.code).toBe(0);
-    expect(JSON.parse(again.text)).toEqual({ ok: true, layout: "runner", done: [], missing: [], problems: [], next });
+    expect(JSON.parse(again.text)).toEqual({ ok: true, layout: "runner", done: [], missing: [], problems: [], notes: [], next });
   }, 30_000);
 
   it("says what is in the way", async () => {

@@ -28,10 +28,11 @@ export default function setup(): () => void {
   // The docks of whoever runs the tests are none of their business.
   process.env.AGENTDOCK_REGISTRY = join(root, "registry.json");
   process.env.AGENTDOCK_STATE_DIR = join(root, "agentdock-state");
-  // Nor whether this machine falls asleep.
+  // Nor whether this machine falls asleep, nor their agents and services: a test that needs some puts its own in front.
   const bin = join(root, "bin");
   mkdirSync(bin);
   for (const name of ["systemd-inhibit", "caffeinate"]) writeFileSync(join(bin, name), "#!/bin/sh\nexec cat\n", { mode: 0o755 });
+  for (const name of ["claude", "codex", "systemctl", "loginctl", "journalctl", "launchctl"]) writeFileSync(join(bin, name), `#!/bin/sh\necho "${name}: not in the tests" >&2\nexit 1\n`, { mode: 0o755 });
   process.env.PATH = `${bin}:${process.env.PATH}`;
   return () => {
     if (keep) console.log(`what the tests wrote is in ${root}`);

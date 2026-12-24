@@ -21,6 +21,9 @@ What is there:
   stays the default. The design is in [docs/design/runner.md](docs/design/runner.md); there is no guide yet.
 - Several such machines: a space is on one of them, and as soon as there are two, lists name them. If one is not connected, one line
   says what waits for it; what people do counts at once and takes effect when it is back.
+- `tjorch setup` writes the configuration for a server with agents or without, makes it a service of systemd or launchd with
+  `--service`, and says what comes next, down to the command for the machine with the agents. `tjorch check` says whether all of it
+  works. Both ask nothing without a terminal, and `--json` prints what an agent that sets a machine up has to know.
 - A command line, an HTTP API with a client for TypeScript, a small web UI, a terminal to take a session over.
 - People with passwords or a login of your own.
 - Push to the devices of a person when a question waits for them or a task of theirs is done, without the content if they want it

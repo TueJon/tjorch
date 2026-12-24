@@ -55,8 +55,8 @@ Every task starts in a *dock*, a directory with instructions and tools for this 
 [agentdock](https://github.com/TueJon/agentdock) defines it. If you have none, the first start makes one in `~/.tjorch/dock`; write
 into its `AGENTS.md` what every agent should know. If you have several, it asks you to name one.
 
-`tjorch stop`, or Ctrl-C, ends the server; the next start goes on where it was. To keep it running, as a service or in a
-container, and for updates, copies and limits, see [docs/operation.md](docs/operation.md).
+`tjorch stop`, or Ctrl-C, ends the server; the next start goes on where it was. `tjorch setup --service` makes it a service
+that starts with the machine. For that, containers, updates, copies and limits see [docs/operation.md](docs/operation.md).
 
 ### Without an agent
 

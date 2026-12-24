@@ -1,5 +1,6 @@
 import type { KnownRunner } from "@tjorch/client";
 import { agreed, client, out, readOptions, UsageError } from "./context.js";
+import { AGENTS_MACHINE, print, reportOn } from "./report.js";
 
 /** `tjorch runner …`: the machines with the agents, as the server knows them. */
 export async function runnerCommand(command: string, args: string[]): Promise<number> {
@@ -27,8 +28,12 @@ export async function runnerCommand(command: string, args: string[]): Promise<nu
     case "invite": {
       const { json, ...options } = values;
       const answer = await api.inviteRunner(options);
-      if (json) return out(JSON.stringify(answer, null, 2)), 0;
-      out(`tjorch runner pair ${answer.address} ${answer.code}\n\nRun this on the machine with the agents within ten minutes. The code works once, and whoever has it can give agents' work to a machine of theirs: send it to nobody else.`);
+      const run = `tjorch runner pair ${answer.address} ${answer.code}`;
+      if (json) {
+        const { runners } = await api.runners();
+        return print({ ...reportOn(runners.some(({ builtIn }) => builtIn) ? "single" : "server"), ok: true, next: [{ on: AGENTS_MACHINE, run, until: answer.until }] }, true);
+      }
+      out(`${run}\n\nRun this on the machine with the agents within ten minutes. The code works once, and whoever has it can give agents' work to a machine of theirs: send it to nobody else.`);
       return 0;
     }
     case "revoke": {

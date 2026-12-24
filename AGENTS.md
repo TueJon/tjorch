@@ -21,7 +21,7 @@ pnpm, vitest. TJorch in prose; `tjorch` as package, command and repository.
 | `packages/server` | HTTP API, login, plugins, terminal, web UI (`ui/`), `serve()` |
 | `packages/cli` | the `tjorch` command and `config.toml` |
 | `packages/agentdock` | a pinned, unchanged copy of agentdock; do not edit it |
-| `contrib`, `examples`, `scripts` | a service file, plugins and a probe, the load test |
+| `contrib`, `examples`, `scripts` | a container, plugins and a probe, the load test |
 
 ## Commands
 

@@ -1,13 +1,15 @@
 import { existsSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
-import { TjorchClient, TjorchError } from "@tjorch/client";
+import { TjorchClient } from "@tjorch/client";
 import { BUILD, PROTOCOL } from "@tjorch/core";
 import { askToStop, checkMachine, checkRunnerHome, doorOf, identityAt, isServerHome, openRunnerHome, runAlone, RunnerRecords, statusOf, type RunAt, type RunnerStatus } from "@tjorch/runner";
 import { dataDir, loadMachineConfig, machineConfig, type MachineConfig } from "./config.js";
 import { agreed, needCount, out, readOptions, UsageError } from "./context.js";
 import { binDir, untilStopped } from "./foreground.js";
-import { print, type Report } from "./report.js";
+import { isRunning } from "./health.js";
+import { HERE, problemOf, reporting, reportOn, type Report } from "./report.js";
+import { installService } from "./service.js";
 
 /** `tjorch runner`: the agents of this machine work for the server that has let it in, until somebody stops it. */
 export function runCommand(): Promise<number> {
@@ -72,25 +74,19 @@ async function stop(dir: string, minutes: number): Promise<number> {
 
 /** `tjorch runner pair`: lets a server start agents on this machine. */
 export async function pairCommand(args: string[]): Promise<number> {
-  const { positionals, values } = readOptions("runner", "pair", args, { name: { type: "string" }, yes: { type: "boolean" }, json: { type: "boolean" } }, { pair: [2, "name", "yes", "json"] });
+  const { positionals, values } = readOptions("runner", "pair", args, { name: { type: "string" }, service: { type: "boolean" }, yes: { type: "boolean" }, json: { type: "boolean" } }, { pair: [2, "name", "service", "yes", "json"] });
   const [address, code] = positionals;
   if (!address || !code) throw new UsageError("`tjorch runner pair` needs the address of the server and a code; `tjorch runner invite` over there prints the whole command");
-  const report: Report = { ok: false, layout: "runner", done: [], missing: [], problems: [], next: [] };
-  try {
-    await pair(report, { ...values, address, code });
-  } catch (err) {
-    if (!(err instanceof Error) || !(err instanceof TjorchError || err instanceof UsageError || err.constructor === Error)) throw err;
-    report.problems.push({ about: err instanceof TjorchError ? "the server" : "this machine", text: err.message });
-  }
-  return print(report, values.json);
+  return reporting(reportOn("runner"), values.json, (report) => pair(report, { ...values, address, code }));
 }
 
-async function pair(report: Report, { address, code, name, yes, json }: { address: string; code: string; name?: string; yes?: boolean; json?: boolean }): Promise<void> {
+async function pair(report: Report, { address, code, name, service, yes, json }: { address: string; code: string; name?: string; service?: boolean; yes?: boolean; json?: boolean }): Promise<void> {
   const dir = dataDir();
   const { origin } = doorOf(address);
-  const finished = () => {
+  const finished = async () => {
+    if (service) await installService(dir, report);
+    else if (!isRunning(dir)) report.next.push({ on: HERE, run: "tjorch runner", why: "it runs until you end it; with --service it would start with this machine" });
     report.ok = true;
-    report.next.push({ on: "this machine", run: "tjorch runner" });
   };
   if (identityAt(dir, (identity) => identity.isPairedWith(origin, code))) return finished();
   checkRunnerHome(dir);
@@ -98,8 +94,9 @@ async function pair(report: Report, { address, code, name, yes, json }: { addres
   const api = new TjorchClient({ url: origin });
   const { operator, build, protocol } = await api.pairRunner(code);
   if (protocol !== PROTOCOL) throw new UsageError(`the server has tjorch ${build} and this machine ${BUILD}, and they do not understand each other; bring the older one up to date`);
-  const { problems, docks } = await checkMachine(config);
-  report.problems.push(...problems.map(({ about, problem }) => ({ about, text: problem })));
+  const { problems, notes, docks } = await checkMachine(config);
+  report.problems.push(...problems.map(problemOf));
+  report.notes.push(...notes);
   if (problems.some(({ stops }) => stops)) return;
 
   const directories = config.directories.includes("/") ? "in every directory their user may use" : config.directories.length ? `in ${config.directories.join(", ")}` : "nowhere else";
@@ -125,7 +122,7 @@ async function pair(report: Report, { address, code, name, yes, json }: { addres
     loadMachineConfig(dir);
     report.done.push(`wrote ${file}, which says what may run here`);
   }
-  finished();
+  await finished();
 }
 
 /** The agents of a machine, each with the user it runs as. */

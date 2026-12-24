@@ -8,6 +8,7 @@ import { inTurn, out, serverUrl, UsageError } from "./context.js";
 import { automationCommand } from "./automations.js";
 import { decisionCommand } from "./decisions.js";
 import { binDir, untilStopped } from "./foreground.js";
+import { checkCommand } from "./check.js";
 import { hereCommand, pairCommand, runCommand } from "./machine.js";
 import { OPERATE, operateCommand } from "./operate.js";
 import { OVERVIEW, overviewCommand } from "./overview.js";
@@ -15,12 +16,22 @@ import { instructionsCommand } from "./instructions.js";
 import { spaceCommand } from "./spaces.js";
 import { taskCommand } from "./tasks.js";
 import { runnerCommand } from "./runner.js";
+import { serviceCommand } from "./service.js";
 import { sessionCommand } from "./session.js";
+import { setupCommand } from "./setup.js";
+
+const FOR_PERSONS = ["open", "setup", "check", "service", ...OPERATE];
 
 const HELP = `tjorch — run coding agents on tasks
 
   tjorch serve                                   start the server (API, dispatcher, web UI)
-  tjorch check                                   whether the configuration and the plugins are in order; starts nothing
+  tjorch setup [--url <address>] [--agents here|elsewhere] [--agents-user <name>] [--service] [--json]
+                                                 set this machine up: the configuration, with --service one that starts by itself,
+                                                 and what is to be done next. --url: the address the server is reached at from
+                                                 outside; --agents elsewhere: none work on this machine
+  tjorch check [--json]                          whether all of it works, from the configuration to the machines with the agents;
+                                                 changes nothing
+  tjorch service status | remove                 the service \`--service\` has made: whether it runs, and how to get rid of it
   tjorch stop [--when-idle <minutes>]            stop the server; with --when-idle no turn starts any more, and the running
                                                  ones get that long to end. Those that are cut off go on at the next start
   tjorch backup <file>                           a copy of the database, also while the server runs
@@ -41,8 +52,9 @@ const HELP = `tjorch — run coding agents on tasks
                                                  of them, --replaces: instead of one that is gone or has lost its data;
                                                  default: where new spaces begin, that of a new person among them;
                                                  lost: end the turns of one that does not come back, here
-  tjorch runner pair <address> <code> [--name <name>] [--yes] [--json]
-                                                 on that machine: let the server at this address start agents here
+  tjorch runner pair <address> <code> [--name <name>] [--service] [--yes] [--json]
+                                                 on that machine: let the server at this address start agents here;
+                                                 --service: and start with this machine from now on
   tjorch runner                                  on that machine: run the agents the server gives work to
   tjorch runner status [--json]                  on that machine: what runs, what the server does not have yet, and why there is no connection
   tjorch runner stop [--when-idle <minutes>]     on that machine: end it and what runs there; --when-idle: let running turns end first
@@ -144,12 +156,15 @@ export async function main(argv: string[]): Promise<number> {
     });
   }
   try {
-    // Starting what runs agents, giving a machine to a server and printing the link that carries the operator token are not for agents.
+    // Starting what runs agents, setting a machine up, giving it to a server and printing the link that carries the operator token are not for agents.
     const ofHere = group === "runner" && (command === "pair" || command === "stop");
-    if ((runs || ofHere || group === "open" || (group && OPERATE.includes(group))) && inTurn()) throw new UsageError(`"tjorch ${group}${ofHere ? ` ${command}` : ""}" is for a person, not for use inside a turn`);
+    if ((runs || ofHere || (group && FOR_PERSONS.includes(group))) && inTurn()) throw new UsageError(`"tjorch ${group}${ofHere ? ` ${command}` : ""}" is for a person, not for use inside a turn`);
     if (group === "--version") return out(`tjorch ${BUILD}`), 0;
     if (group === "serve") return await serveCommand();
     if (group === "open") return out(`${serverUrl()}/#token=${operatorToken(dataDir())}`), 0;
+    if (group === "setup") return await setupCommand(argv.slice(1));
+    if (group === "check") return await checkCommand(argv.slice(1));
+    if (group === "service" && command) return await serviceCommand(command, rest);
     if (group && OPERATE.includes(group)) return await operateCommand(group, argv.slice(1));
     if (group === "task" && command) return await taskCommand(command, rest);
     if (group === "decision" && command) return await decisionCommand(command, rest);

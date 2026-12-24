@@ -51,7 +51,8 @@ describe("tjorch check", () => {
       for (const command of ["check", "serve"]) {
         const { code, text } = await tjorch(command);
         expect(code).toBe(1);
-        expect(text).toContain(said);
+        expect(text).toContain(command === "check" ? said!.replace(/^tjorch: config\.toml:?/, "config.toml:") : said);
+        if (command === "check") expect(text).toMatch(/\nthe server would not start$/);
         expect(text).not.toContain("    at "); // no stack
       }
     }

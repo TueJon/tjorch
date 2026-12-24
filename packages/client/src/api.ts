@@ -251,6 +251,8 @@ export interface HealthResponse {
   /** Why it is not ready. */
   reason: string | null;
   build: string;
+  /** Since when this server runs, by which it can be told from another one. */
+  startedAt: string;
   /** Seconds since the tasks were last looked through without an error; null before the first time. */
   tickAgeSeconds: number | null;
   memory: MemoryUse;

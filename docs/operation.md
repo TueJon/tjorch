@@ -2,20 +2,22 @@
 
 ## As a service
 
-[contrib/tjorch.service](../contrib/tjorch.service) is an example for systemd. Copy it, correct the `PATH`,
-the path of `tjorch` (`command -v tjorch` tells it) and that of the directory you have cloned, and look over the
-memory limits:
-
 ```sh
-mkdir -p ~/.config/systemd/user
-cp contrib/tjorch.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now tjorch
-loginctl enable-linger          # it runs while you are not logged in, too
-journalctl --user -u tjorch -f
+tjorch setup --service          # a service of systemd on Linux, of launchd on a Mac; starts it, and at every boot from now on
+loginctl enable-linger          # Linux: it runs while you are not logged in, too
+tjorch service status           # whether it runs, where it says something, and what starts it anew
 ```
 
-What the service does not find on its `PATH` your agents do not find either. `tjorch agents` says what is missing.
+It is a service of your user, for the data directory you type this for, and has the `PATH` of the shell you type it in: what
+the service does not find there your agents do not find either, and `tjorch agents` says what is missing. After a change of the
+`PATH`, or when tjorch has moved, type it again; it says what to start anew. `tjorch service remove` ends the service and
+removes it, and nothing else.
+
+The file is written anew each time. What you want to change, such as the memory limits (`MemoryHigh=70%` and
+`MemoryMax=85%` of the machine), goes beside it with `systemctl --user edit tjorch`.
+
+For a **service of the system** take that file as an example: copy `~/.config/systemd/user/tjorch.service` to
+`/etc/systemd/system/`, add `User=` with your name below `[Service]`, and set `WantedBy=multi-user.target`.
 
 ## In a container
 
@@ -189,7 +191,10 @@ systemctl --user restart tjorch # starts it, in whatever state the stop has left
 
 `tjorch check` starts nothing, runs no plugin and changes nothing. A wrong setting or a directory that cannot be written
 would keep the server from starting; a broken plugin only switches itself off. In both cases it exits with 1, and also when
-there is too little room on the disk for turns. An agent that is not installed is only mentioned if there is another one.
+there is too little room on the disk for turns, or an agent is not logged in. An agent that is not installed is only mentioned
+if there is another one. While the server runs, it also looks at what only shows then: whether the addresses in `publicUrls`
+lead to it, whether anybody can log in there, and whether a machine with agents is connected. `--json` prints all of it as
+one object, whose form is in [design/runner.md](design/runner.md).
 
 After `tjorch stop --when-idle 30` no turn starts any more. The server stops when the running ones have ended, or
 after 30 minutes. Without `--when-idle` it stops at once, as with SIGTERM. A turn that is cut off goes on at the next
@@ -310,7 +315,7 @@ server and all agents together. What is used, and the tightest limit there is, s
   server goes on. If it is the server itself, it starts again and says so for a day: "The server was ended at 2026-01-31
   14:02 UTC because it needed more than its 1024 MB of memory. Raise TJORCH_MEMORY in .env and run `docker compose up
   -d`." What it had confirmed is stored, and turns that were cut off go on as after any other stop.
-- It knows that from [contrib/ended-for-memory](../contrib/ended-for-memory), which starts the server in the container
+- It knows that from [ended-for-memory](../packages/cli/bin/ended-for-memory), which starts the server in the container
   and is the `ExecStopPost` of the service. If Node.js runs out of its own share before that, it leaves a report, and
   the server says the same.
 
@@ -348,9 +353,7 @@ env = { PATH = "/home/me/.tjorch/limited:/home/me/.local/bin:/usr/local/bin:/usr
 ```sh
 tjorch worktrees                         # what is there and nowhere else
 tjorch stop
-systemctl --user disable tjorch          # if it is a service
-rm ~/.config/systemd/user/tjorch.service
-systemctl --user daemon-reload
+tjorch service remove                    # if it is a service
 rm ~/.local/bin/tjorch
 packages/agentdock/agentdock/bin/dock link tjorch --unlink   # in the directory you have cloned: only if TJorch made the first dock
 rm -r ~/.tjorch                          # tasks, output, copies of the database, worktrees, the first dock

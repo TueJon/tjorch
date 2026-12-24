@@ -255,6 +255,14 @@ export class Runners {
     return `${MACHINE}${this.engine.one("select name from runners where id = ?", runner)?.name}"`;
   }
 
+  /** The server ends, and its connections before the database: when a runner was last heard of has to be stored. */
+  close(): void {
+    for (const link of [...this.links.values()]) {
+      link.end.close("the server is being stopped");
+      this.drop(link);
+    }
+  }
+
   /** Ends the connection of a runner that was revoked. */
   turnAway(runner: string): void {
     const link = this.links.get(runner);
@@ -341,7 +349,7 @@ export class Runners {
     try {
       engine.run("update runners set seen_at = ? where id = ?", engine.stamp(), runner);
     } catch (err) {
-      // This server has ended, or its database does not answer now.
+      // The database does not answer now.
       this.log(`since when a runner is away cannot be stored: ${text(err)}`);
     }
     for (const { failed } of link.questions.values()) failed(new CommandError("away", "the connection to the machine was lost"));

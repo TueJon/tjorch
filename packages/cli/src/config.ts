@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parse } from "smol-toml";
 import { TEXT_LIMITS } from "@tjorch/core";
 import { accountsProblem, adapterOf, type AgentConfig, type Login } from "@tjorch/runner";
@@ -139,6 +140,27 @@ export function dataDir(): string {
 export function loadConfig(dir = dataDir()): Config {
   writeOnce(dir, DEFAULT_CONFIG);
   return readConfigFile(join(dir, "config.toml"));
+}
+
+/** The first `config.toml` of a server for which somebody has decided more than nothing. */
+export function newConfig({ agents, url, user }: { agents: "here" | "elsewhere"; url?: string; user?: string }): string {
+  let text = agents === "here" ? DEFAULT_CONFIG : ["# tjorch configuration\n", SERVER_LINES.replace("# runner = false ", "runner = false   "), SERVER_TABLES].join("\n");
+  if (url) text = withAddress(text, url)!;
+  return user ? text.replace(/^command = .+$/gm, (line) => `${line}\nuser = ${JSON.stringify(user)}`) : text;
+}
+
+/** The text of a `config.toml` with a further public address in it and everything else as it was, or null if that cannot be said of what comes out. */
+export function withAddress(text: string, url: string): string | null {
+  const before = parse(text) as { publicUrls?: string[] };
+  const publicUrls = [...(before.publicUrls ?? []), url];
+  const line = `publicUrls = [${publicUrls.map((address) => JSON.stringify(address)).join(", ")}]`;
+  // Settings of the server stand before the first table, so a new one goes to the top, below what is said there.
+  const after = before.publicUrls ? text.replace(/^publicUrls\s*=\s*\[[^\]\n]*\]/m, () => line) : text.replace(/^(?:[ \t]*(?:#.*)?\r?\n)*/, (head) => `${head}${line}\n`);
+  try {
+    return isDeepStrictEqual({ ...parse(after) }, { ...before, publicUrls }) ? after : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Whether this is a server whose agents all work on other machines. */

@@ -470,13 +470,13 @@ export function createApi(options: ApiOptions): Server {
       delete req.headers.accept;
     }
     if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/alive")) {
-      const health = healthOf(options);
+      const health = healthOf(options, startedAt);
       return send(res, health.ready || url.pathname === "/alive" ? 200 : 503, health);
     }
     if (req.method === "GET" && url.pathname === "/metrics" && options.metricsToken) {
       const [, token = ""] = /^Bearer (.+)$/.exec(req.headers.authorization ?? "") ?? [];
       if (!sameSecret(token, options.metricsToken)) return send(res, 401, { error: "present the metricsToken of config.toml as `Authorization: Bearer <token>`", code: "unauthorized" });
-      return void res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" }).end(metrics({ ...options, activeTurns: options.dispatcher().activeTurns, ready: healthOf(options).ready }));
+      return void res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" }).end(metrics({ ...options, activeTurns: options.dispatcher().activeTurns, ready: healthOf(options, startedAt).ready }));
     }
     if (req.method === "GET" && !url.pathname.startsWith(`${API_PREFIX}/`) && options.ui(req, res, url.pathname)) return;
     void router.handle(req, res, url);
@@ -487,10 +487,10 @@ export function createApi(options: ApiOptions): Server {
 }
 
 /** Whether turns can be started and their results be stored. Everybody may read it, so it names no path. */
-function healthOf({ dispatcher, gate, memory, build }: ApiOptions): HealthResponse {
+function healthOf({ dispatcher, gate, memory, build }: ApiOptions, startedAt: string): HealthResponse {
   const { tickedAt } = dispatcher();
   const tickAgeSeconds = tickedAt === null ? null : Math.round((Date.now() - tickedAt) / 1000);
   const late = tickAgeSeconds === null ? "the server is starting" : tickAgeSeconds >= 60 ? `the tasks could not be looked through for ${tickAgeSeconds} seconds; the log says why` : null;
   const reason = gate.trouble ?? late;
-  return { ready: reason === null, reason, build, tickAgeSeconds, memory: memory.use };
+  return { ready: reason === null, reason, build, startedAt, tickAgeSeconds, memory: memory.use };
 }

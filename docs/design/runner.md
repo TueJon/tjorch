@@ -724,9 +724,15 @@ Worktrees, sessions and output are where they were.
 **`tjorch serve` in a fresh install is layout 1.** It asks nothing, as today.
 
 **On a host** `tjorch setup --url https://tjorch.example.com` asks one question: *"Do agents also work on this machine?
-[y/N]"*. It writes `config.toml`, installs the service if `--service` says so, starts, waits until `/health` is ready, and
-prints what comes next. Without agents on it, the host needs neither Python nor a login of an agent CLI. In a container it
-is the same command, run once with `--json` in the image (section 15). TLS is the work of the proxy in front, as today.
+[y/N]"*. It writes `config.toml`, names what is wrong, and prints what comes next. With `--service` it also installs the
+service, starts it and waits until `/health` is ready. Without `--service` it starts nothing: a server that nobody restarts
+would be gone with the terminal or the next boot, and nobody would know why, so `tjorch serve` stands in `next` instead.
+Without agents on it, the host needs neither Python nor a login of an agent CLI. In a container it is the same command, run
+once with `--json` in the image (section 15). TLS is the work of the proxy in front, as today.
+
+**A `config.toml` that is there belongs to its owner.** `setup` adds an address to `publicUrls`, because that is one line,
+and comments and everything else stay as they are. Whatever would change more is refused, with the setting that says
+otherwise. If the server runs already, the command that starts it anew is in `next`: `setup` cuts off no turn.
 
 **On the machine with the agents** `tjorch runner pair <url> <code>` shows the server's address, its operator, and which
 agents, docks and users it will be able to use, and asks one question: *"Let this server start agents here? [y/N]"*. If the
@@ -741,7 +747,7 @@ named.
 
 | Command | Decides | Exit code |
 |---|---|---|
-| `tjorch setup [--url <address>] [--agents here\|elsewhere] [--agents-user <name>]  [--service] [--json]` | layout 1, 2, 3 | 0 it runs, 1 it failed, 2 a decision is missing |
+| `tjorch setup [--url <address>] [--agents here\|elsewhere] [--agents-user <name>] [--service] [--json]` | layout 1, 2, 3 | 0 it is set up, 1 it failed, 2 a decision is missing |
 | `tjorch runner invite [--name <name>] [--replaces <runner>] [--json]` | | the same |
 | `tjorch runner pair <url> <code> [--name <name>] [--service] [--yes] [--json]` | the runner | the same |
 | `tjorch check [--json]` | nothing; says whether all of it works, from address and login to a runner that is connected | the same |
@@ -754,15 +760,18 @@ named.
   "done": ["wrote /home/jo/.tjorch/config.toml"],
   "missing": [{ "flag": "--agents", "values": ["here", "elsewhere"], "question": "Do agents also work on this machine?" }],
   "problems": [{ "about": "agent claude", "text": "not logged in", "fix": "claude", "needsPerson": true }],
-  "next": [{ "on": "the machine with the agents", "run": "tjorch runner pair https://tjorch.example.com 7Q4M-…", "until": "2027-01-04T10:12:00Z" }] }
+  "notes": [],
+  "next": [{ "on": "the machine with the agents", "run": "tjorch runner pair https://tjorch.example.com 7Q4M-…",
+             "until": "2027-01-04T10:12:00Z", "why": "`tjorch runner invite` prints a new code" }] }
 ```
+
+`ok` says whether the command has done what it is for. Problems can be there all the same: a server starts without an agent
+that is not logged in. The ones that keep it from starting have `stops`. For `tjorch check`, which is for nothing but problems,
+one is enough for `ok: false`. `notes` are no problems, but good to know.
 
 `needsPerson` marks what an agent must not or cannot do: log in to a provider, set the first password. Every command can be
 repeated: what is already so stays and is not in `done`. None of them works inside a turn of TJorch, like `tjorch serve`
 today: an agent that works for TJorch does not rebuild it. An agent somebody has started by hand may.
-
-Built with step 7: `runner invite` and `runner pair`, as in the table but without `--service`; what `pair` prints with `--json`
-has no `fix`, `needsPerson` and `until` yet.
 
 **The CLI at a server without agents.** A path typed there is not one of theirs. So `tjorch task new` does not send the
 directory it is typed in, as it does with the agents beside it; the task writes in the directory of its space. With `--writes` the
@@ -817,11 +826,13 @@ worktrees; `docs/setup.md` says so at layout 1 and 2.
 
 **As a service.** `--service` writes and starts it, `tjorch service status|remove` shows and removes it. It is always a
 service of the user, never of the system, and has the `PATH` of the shell it was installed from, because services read no
-profile.
+profile. Set up again from a shell with another `PATH`, the file is written anew, and the command that starts the service
+anew is named and not run: it would cut off turns. A file of that name that tjorch has not written stays as it is, and so
+does the service of another data directory; there is one server and one runner for each user, as there is one `~/.tjorch`.
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
-| Service | systemd user unit, from the example in `contrib` | LaunchAgent in `~/Library/LaunchAgents`, `KeepAlive` | none |
+| Service | systemd user unit | LaunchAgent in `~/Library/LaunchAgents`, `KeepAlive` | none |
 | Runs without a login | after `loginctl enable-linger`, which `setup` names and does not do | no; a LaunchDaemon would not reach logins in the keychain | no |
 | Mind | | background programs are not let into Desktop, Documents and Downloads without a question: checkouts lie elsewhere | |
 | State | supported | supported once the tests run there | WSL 2 only |
@@ -922,7 +933,7 @@ there is no second number to change with it.
 - Above 80 percent for five minutes there is the event `server.memory_high` and a line in the app for operators, with the
   setting to change; below 70 percent it goes. `ready` stays true: a restart by a monitor would not help.
 - At the limit the kernel ends the server, and it is started again. In layout 2 no agent notices, and what had been
-  acknowledged is stored. The container's first process is a small script, `contrib/ended-for-memory`. When the server
+  acknowledged is stored. The container's first process is a small script, `packages/cli/bin/ended-for-memory`. When the server
   was ended with SIGKILL and `memory.events` counts an `oom_kill`, it leaves a note in the data directory. With systemd
   it is the `ExecStopPost`, which gets the same from `$EXIT_STATUS`: `$SERVICE_RESULT` does not say `oom-kill` for a
   service with `OOMPolicy=continue`, which it needs because of the agents. If the heap was full before the limit was

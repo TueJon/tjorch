@@ -109,10 +109,13 @@ export function operatorToken(dataDir: string): string {
   return token;
 }
 
+/** Held by the server that runs on a data directory. */
+export const SERVER_LOCK = "server.lock";
+
 const KEPT = {
   directories: ["turns", "attachments", PLUGIN_DATA],
   files: ["operator-token", PUSH_KEY, "config.toml"],
-  databases: ["tjorch.db", "server.lock"],
+  databases: ["tjorch.db", SERVER_LOCK],
 };
 
 /**
@@ -129,7 +132,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const ui = createUi(options.ui && resolve(dataDir, options.ui));
   const log = options.log ?? ((message: string) => process.stderr.write(message + "\n"));
   const secrets = [...protect(dataDir, builtIn && Object.values(options.agents).some((agent) => agent.user), KEPT), join(dataDir, "backups")];
-  const unlock = lockDirectory(dataDir, "server.lock");
+  const unlock = lockDirectory(dataDir, SERVER_LOCK);
   const backups = new Backups({ dataDir, keep: options.keepBackups ?? 0, minFreeGb: options.minFreeGb ?? 0, maxBytes: options.maxStorageGb ? (options.maxStorageGb * 1e9) / 4 : Infinity, log });
   let db: DatabaseSync;
   try {
@@ -321,6 +324,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
       for (const event of mistakes) process.off(event, uncaught);
       api.closeAllConnections();
       await new Promise<void>((resolve) => api.close(() => resolve()));
+      runners.close();
       db.close();
       unlock();
     },

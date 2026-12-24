@@ -12,7 +12,7 @@ services:
         WORKDIR /app
         COPY . .
         RUN pnpm install --frozen-lockfile && pnpm build && ln -s /app/packages/cli/bin/tjorch /usr/local/bin/tjorch
-    entrypoint: [/app/contrib/ended-for-memory]
+    entrypoint: [/app/packages/cli/bin/ended-for-memory]
     command: [tjorch, serve]
     user: node
     # Database, copies, attachments, config.toml and logins: everything there is to keep.

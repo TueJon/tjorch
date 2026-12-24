@@ -497,7 +497,7 @@ packages/
   server/            HTTP API, people and login, terminal, plugins, the small reference UI or another one, serve()
   cli/               the `tjorch` binary
   agentdock/         a pinned copy of agentdock, and how docks are found and agents started in them
-contrib/             a service file for systemd, an example for Docker Compose
+contrib/             an example for Docker Compose
 examples/
   first-plugin/      the smallest one, with its test
   company-plugin/    one that uses every part of the contract; docs/plugins.md is written along it

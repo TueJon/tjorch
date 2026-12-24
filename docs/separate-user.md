@@ -16,7 +16,7 @@ args = ["--dangerously-skip-permissions"]
 
 runs as `tjorch-agent`: its turns, the terminal when you take it over, its git worktrees, and the search
 for what it has left running. All of it goes through `sudo`. The agent has the token of its own turn and
-nothing else.
+nothing else. `tjorch setup --agents-user tjorch-agent` writes the first `config.toml` like that.
 
 Before the first start TJorch looks, as that user, whether the operator token, the database, the
 configuration and the output of the turns are out of reach. If one of them can be read, or the user turns
