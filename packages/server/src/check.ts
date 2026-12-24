@@ -5,9 +5,9 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { MIGRATIONS, whyUnreadable } from "@tjorch/core";
-import { checkMachine, RunnerRecords, type SetupProblem } from "@tjorch/runner";
+import { checkMachine, checkRoom, nearest, RunnerRecords, type SetupProblem } from "@tjorch/runner";
 import { damagedDatabase, lostDatabase } from "./backups.js";
-import { freeGb, unwritable } from "./gate.js";
+import { unwritable } from "./gate.js";
 import { addedPlugin, namedPlugin, type Described } from "./plugins.js";
 import type { ServeOptions } from "./serve.js";
 
@@ -23,8 +23,7 @@ export async function checkSetup(options: Pick<ServeOptions, "dataDir" | "runner
 
   const disk = cannotWrite(dataDir);
   if (disk) add("the data directory", true, `nothing can be written to ${dataDir}: ${disk}`);
-  const free = freeGb(nearest(dataDir));
-  if (free < minFreeGb) add("the disk", false, `only ${free.toFixed(1)} GB are free where ${dataDir} is; no turn starts with less than ${minFreeGb} GB (minFreeGb in config.toml)`);
+  problems.push(...checkRoom(dataDir, minFreeGb));
 
   const { unreadable, schema, dock, added } = readDatabase(dataDir);
   if (unreadable) add("the database", true, unreadable);
@@ -47,9 +46,6 @@ export async function checkSetup(options: Pick<ServeOptions, "dataDir" | "runner
   if (loginMissing) add("the login", false, `config.toml names "${login}", and no plugin of that name can run; nobody but the operator could log in`);
   return { problems, notes };
 }
-
-/** The directory itself, or the next one above it that is there. */
-const nearest = (dir: string): string => (existsSync(dir) ? dir : nearest(dirname(dir)));
 
 /** Why the server could not keep anything in its directory, or could not make it. */
 function cannotWrite(dataDir: string): string | null {

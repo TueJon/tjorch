@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { packDbAside, packDbNow, TJORCH, type Engine } from "@tjorch/core";
-import { freeGb } from "./gate.js";
+import { freeGb } from "@tjorch/runner";
 
 const DAILY = "daily-";
 const BEFORE = "before-schema-";

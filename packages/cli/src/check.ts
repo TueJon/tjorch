@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { checkMachine, serverOf, statusOf, type SetupProblem } from "@tjorch/runner";
+import { checkMachine, checkRoom, serverOf, statusOf, type SetupProblem } from "@tjorch/runner";
 import { checkSetup, whyNoServer } from "@tjorch/server";
 import { dataDir, machineConfig, readConfig, readConfigFile, type Config } from "./config.js";
 import { out, readOptions, UsageError } from "./context.js";
@@ -38,7 +38,9 @@ const add = (report: Report, { problems, notes }: { problems: SetupProblem[]; no
 };
 
 async function lookAtRunner(dir: string, report: Report): Promise<void> {
-  add(report, await checkMachine(machineConfig(dir)));
+  const config = machineConfig(dir);
+  add(report, { problems: checkRoom(dir, config.minFreeGb), notes: [] });
+  add(report, await checkMachine(config));
   const { server, running, connection } = statusOf(dir);
   if (running && connection?.why) report.problems.push({ about: server!, text: `no connection since ${connection.since}: ${connection.why}` });
 }

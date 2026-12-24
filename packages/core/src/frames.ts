@@ -96,7 +96,7 @@ export const RECORDS: { [Kind in RunnerRecord["kind"]]: Schema<Extract<RunnerRec
     dock: words,
     probes: flag,
     battery: flag,
-    low: flag,
+    short: nullable(oneOf("battery", "disk")),
   }),
 };
 

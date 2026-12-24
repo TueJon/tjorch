@@ -86,6 +86,14 @@ command = "codex"
     expect(joinConfig(server, machine!).split("\n").filter((line) => !DEFAULT_CONFIG.includes(line))).toEqual([expect.stringContaining(PERSON)]);
   });
 
+  it("have the room that has to stay on a disk on both sides, and together the one that somebody has decided on the machine", () => {
+    const { server, machine } = splitConfig("# Small disk\nminFreeGb = 1 # for now\nport = 1\nmaxParallel = 3\n");
+    expect(machine).toBe("# Small disk\nminFreeGb = 1 # for now\nmaxParallel = 3\n");
+    expect(joinConfig(server, machine!)).toContain("# Small disk\nminFreeGb = 1 # for now\n");
+    const room = (there: string, here?: string) => readConfigText(joinConfig(`runner = false\n${there}`, here)).minFreeGb;
+    expect([room("minFreeGb = 1"), room("minFreeGb = 1", "minFreeGb = 2"), room("minFreeGb = 1", "minFreeGb = 5"), room("", "minFreeGb = 5"), room("port = 1", "maxParallel = 3")]).toEqual([1, 1, 5, 5, 2]);
+  });
+
   it("say who the operator is, because that is somebody else's name on another machine", () => {
     expect(parse(splitConfig("port = 1\n").server)).toEqual({ port: 1, runner: false, person: userInfo().username });
     expect(parse(splitConfig('person = "ann"\n').server)).toEqual({ runner: false, person: "ann" });

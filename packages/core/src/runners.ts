@@ -72,6 +72,12 @@ const GREETING_MS = 10_000;
 /** So long a lost connection is nothing to talk about. */
 const MOMENT_MS = 60_000;
 
+/** Why one that is there starts nothing, by what it has too little of. */
+const SHORT_OF = {
+  battery: "runs on a battery that is nearly empty, and starts no turn before it is charged",
+  disk: "has too little room on its disk, and starts no turn before there is more (minFreeGb in its config.toml)",
+};
+
 /** How whatever is said of a machine begins. */
 const MACHINE = 'the machine "';
 
@@ -235,7 +241,7 @@ export class Runners {
       const machine = this.links.get(runner)?.synced ? this.engine.machines.of(runner) : null;
       if ((this.awayMs(runner) ?? 0) > MOMENT_MS) reasons.set(runner, this.missing(runner));
       else if (machine?.places === null) reasons.set(runner, `${this.called(runner)} is being stopped and starts nothing more`);
-      else if (machine?.low) reasons.set(runner, `${this.called(runner)} runs on a battery that is nearly empty, and starts no turn before it is charged`);
+      else if (machine?.short) reasons.set(runner, `${this.called(runner)} ${SHORT_OF[machine.short]}`);
     }
     return reasons;
   }

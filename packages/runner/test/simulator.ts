@@ -155,8 +155,8 @@ export interface Machine {
   hidden: boolean;
   /** Nor can its docks. */
   unreadable: boolean;
-  /** It lives on a battery that is nearly empty. */
-  low: boolean;
+  /** What it has too little of to start agents. */
+  short: "battery" | "disk" | null;
   /** The worktrees on its disk, whose they are, and whether something in them is nowhere else. */
   trees: Map<string, { key: string; dirty: boolean }>;
 }
@@ -262,8 +262,8 @@ export class World {
   readonly log: string[] = [];
   /** The first is part of the server. */
   readonly machines: Machine[] = [
-    { name: "here", id: "", db: this.db, places: 3, life: null, cut: false, full: false, hidden: false, unreadable: false, low: false, trees: new Map() },
-    { name: "there", id: "there", db: openDb(":memory:"), places: 2, life: null, cut: false, full: false, hidden: false, unreadable: false, low: false, trees: new Map() },
+    { name: "here", id: "", db: this.db, places: 3, life: null, cut: false, full: false, hidden: false, unreadable: false, short: null, trees: new Map() },
+    { name: "there", id: "there", db: openDb(":memory:"), places: 2, life: null, cut: false, full: false, hidden: false, unreadable: false, short: null, trees: new Map() },
   ];
   engine!: MortalEngine;
   runners!: Runners;
@@ -663,7 +663,7 @@ export class World {
       },
       probes: true,
       battery: machine !== this.here,
-      low: () => machine.low,
+      short: () => machine.short,
       creditsKept: () => null,
       close: async () => {},
       user: (agent) => (agent === "other" ? "agent" : null),
@@ -1153,7 +1153,7 @@ export class World {
       [there.cut ? 10 : 0, () => (there.cut = false)],
       [life?.wire?.held ? 12 : 0, () => (life!.wire!.held = false)],
       [there.full ? 12 : 0.5, () => (there.full = !there.full)],
-      [there.low ? 6 : 0.5, () => (there.low = !there.low)],
+      [there.short ? 6 : 0.5, () => (there.short = there.short ? null : r.pick(["battery", "disk"] as const))],
       [1, () => this.tidyUp()],
       [life ? 0.3 : 0, () => { there.places = r.int(1, 3); return r.chance(0.5) && this.stopRunner(there); }],
     ];
@@ -1285,7 +1285,7 @@ export class World {
       await this.settle();
       if (there.life?.wire) there.life.wire.held = false;
       there.full = false;
-      there.low = false;
+      there.short = null;
       await this.pass(10 * 60 * SECOND);
       this.dispatcher.tick();
       await this.settle();

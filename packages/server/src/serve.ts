@@ -176,6 +176,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     try {
       machine = await openMachine({
         ...options,
+        minFreeGb: 0, // the gate looks at this disk, for the turns of all machines
         id: own,
         db,
         dial: async () => {

@@ -7,6 +7,7 @@ import type { AgentConfig } from "./adapters/index.js";
 import { Agents } from "./agents.js";
 import { Awake } from "./awake.js";
 import { Checkouts } from "./checkouts.js";
+import { freeGb, nearest } from "./directory.js";
 import { onPath } from "./environment.js";
 import { firstDock } from "./first-dock.js";
 import { Here } from "./here.js";
@@ -36,6 +37,8 @@ export interface MachineSettings {
   terminals?: boolean;
   /** Whether the probes of automations may run here. Default true. */
   probes?: boolean;
+  /** With less than this on the disk of the data directory no turn starts. Default 0: nobody looks. */
+  minFreeGb?: number;
 }
 
 export interface MachineOptions extends MachineSettings, Pick<RunnerOptions, "id" | "dial" | "sign" | "connection"> {
@@ -67,14 +70,14 @@ export interface Machine {
 
 /** The same for a server with a runner of its own and for a runner by itself: they differ in the database and in how the server is reached. */
 export async function openMachine(options: MachineOptions): Promise<Machine> {
-  const { id, dial, sign, connection, db, dataDir, agents, defaultAgent, accounts = {}, maxParallel = 2, url, secrets, binDir, passEnv, directories, terminals, probes, killGraceMs, log } = options;
+  const { id, dial, sign, connection, db, dataDir, agents, defaultAgent, accounts = {}, maxParallel = 2, url, secrets, binDir, passEnv, directories, terminals, probes, minFreeGb, killGraceMs, log } = options;
   const own = agentdock();
   const docks = options.docks ?? own;
   const records = new RunnerRecords(db);
   const dock = options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: records.dock ?? options.before, create: () => own.ensure(join(dataDir, "dock")) }));
   const checkouts = new Checkouts(records, join(dataDir, "worktrees"), log);
   let desk: Listener | undefined;
-  const launcher = new Here({ agents, defaultAgent, docks, dock, checkouts, logins: accounts, dataDir, url, desk: () => desk!.url, binDir, secrets, passEnv, directories, terminals: terminals !== false && (await loadPty()) !== null, probes, killGraceMs, log });
+  const launcher = new Here({ agents, defaultAgent, docks, dock, checkouts, logins: accounts, dataDir, url, desk: () => desk!.url, binDir, secrets, passEnv, directories, terminals: terminals !== false && (await loadPty()) !== null, probes, minFreeGb, killGraceMs, log });
   const awake = new Awake();
   const runner = new Runner({ id, records, dial, sign, connection, launcher, places: maxParallel, busy: (busy) => awake.look(busy), log });
   return {
@@ -100,6 +103,12 @@ export interface SetupProblem {
   fix?: string;
   /** Only a person can do that. */
   needsPerson?: boolean;
+}
+
+/** What `tjorch check` says of a disk on which no turn starts. */
+export function checkRoom(dataDir: string, minFreeGb = 0): SetupProblem[] {
+  const free = freeGb(nearest(dataDir));
+  return free < minFreeGb ? [{ about: "the disk", problem: `only ${free.toFixed(1)} GB are free where ${dataDir} is; no turn starts with less than ${minFreeGb} GB (minFreeGb in config.toml)`, stops: false }] : [];
 }
 
 /**

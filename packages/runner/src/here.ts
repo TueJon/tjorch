@@ -4,6 +4,7 @@ import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js"
 import { Agents } from "./agents.js";
 import { battery } from "./battery.js";
 import { commitNamed, leadsInto, lookAt, startDirectory, type Checkouts } from "./checkouts.js";
+import { freeGb, tooFull } from "./directory.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { Inquiries } from "./inquiries.js";
 import { envOf, type Login } from "./logins.js";
@@ -39,6 +40,8 @@ export interface HereOptions {
   passEnv?: string[];
   /** Tasks may only name directories that lie in one of these, besides those of the docks. Default: any. */
   directories?: string[];
+  /** With less than this on the disk of `dataDir` no turn starts. Default 0: nobody looks. */
+  minFreeGb?: number;
   /** Whether people may open the sessions of agents in a terminal. Default true. */
   terminals?: boolean;
   /** Whether the probes of automations may run here. Default true. */
@@ -66,6 +69,7 @@ const LOW = 0.2;
 export class Here implements Launcher {
   readonly battery = battery() !== null;
   private readonly checked = new Map<string, Promise<{ home: string }>>();
+  private full = false;
 
   private readonly known: Agents;
   private readonly inquiries = new Inquiries();
@@ -81,9 +85,21 @@ export class Here implements Launcher {
     return this.options.programTimeoutMs ?? 20_000;
   }
 
-  low() {
-    const now = battery();
-    return now !== null && now.drains && now.left < LOW;
+  short() {
+    const now = this.battery ? battery() : null;
+    if (now !== null && now.drains && now.left < LOW) return "battery";
+    return this.lacksRoom() ? "disk" : null;
+  }
+
+  /** A little more than the limit is needed to go on, or it would change with every file. */
+  private lacksRoom(): boolean {
+    const { dataDir, minFreeGb = 0, log } = this.options;
+    if (minFreeGb === 0) return false;
+    const free = freeGb(dataDir);
+    const full = free < minFreeGb * (this.full ? 1.1 : 1);
+    if (full && !this.full) log?.(`no turn starts here: ${tooFull(dataDir, free, minFreeGb)}`);
+    if (!full && this.full) log?.("there is room on the disk again; turns start");
+    return (this.full = full);
   }
 
   get worktrees() {
@@ -187,6 +203,7 @@ export class Here implements Launcher {
     const home = await this.homeOf(user);
     const headless = adapter.headless(config, { brief, resume, model });
     const argv = await this.command(order, cwd, { command: config.command, args: headless.args, mode: "headless", sessionId: order.session });
+    const { binDir } = this.options;
     // The identity of the turn comes last: it replaces whatever the layers before it carried.
     const env = agentEnvironment(this.environment(user), config.env, envOf(this.options.logins, order.account), argv.env, {
       ...(binDir && { TJORCH_COMMAND: join(binDir, "tjorch") }), // a login shell may set a PATH of its own
@@ -210,7 +227,6 @@ export class Here implements Launcher {
     const { docks, probeTimeoutMs = 300_000 } = this.options;
     if (!this.probes) throw new Error("no probe may run on this machine (`probes` in its config.toml)");
     const user = this.configOf(agent).user ?? null;
-    const { binDir } = this.options;
     await this.homeOf(user);
     const cwd = docks.list().find(({ id }) => id === dock)?.directory;
     if (cwd === undefined) throw new Error(`there is no dock "${dock}" on this machine`);

@@ -1,8 +1,8 @@
-import { rmSync, statfsSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TJORCH, type Actor, type Engine } from "@tjorch/core";
+import { freeGb, tooFull } from "@tjorch/runner";
 
-const GB = 1e9;
 const TRY_EVERY_MS = 10_000;
 
 export interface GateOptions {
@@ -15,11 +15,6 @@ export interface GateOptions {
   running: () => number;
   log: (message: string) => void;
 }
-
-export const freeGb = (directory: string): number => {
-  const { bavail, bsize } = statfsSync(directory);
-  return (bavail * bsize) / GB;
-};
 
 /** Why nothing can be written to a directory, or null. Free space does not tell: a volume may be read-only, or have no inodes or quota left. */
 export function unwritable(directory: string): string | null {
@@ -70,7 +65,7 @@ export class Gate {
   }
 
   private get lowDisk(): string | null {
-    return this.free === null ? null : `only ${this.free.toFixed(1)} GB are free on the disk of ${this.options.dataDir}; turns start again above ${this.options.minFreeGb} GB (minFreeGb in config.toml)`;
+    return this.free === null ? null : tooFull(this.options.dataDir, this.free, this.options.minFreeGb);
   }
 
   /** Looks at the disk; called with every tick. */

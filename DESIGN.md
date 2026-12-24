@@ -112,7 +112,7 @@ has chosen for that. The queue is one for all: what waits for a machine that is 
 away is normal and no fault of a task. Everything a person does counts at once, the answer says that the agent hears of it when the
 machine is back, and only what must be looked at over there is refused (`away`). After ten minutes the machine is missed: one line and one
 event for all its tasks. One with a battery is missed only when a turn has been open on it for a day. Below 20 percent of it no turn
-starts there, and on mains power the machine is kept from falling asleep while an agent works.
+starts there, nor with too little room on its disk, and on mains power the machine is kept from falling asleep while an agent works.
 
 What an agent wants done goes through the runner as well, under an id: over a new connection it is sent again, and done
 once. If the server does not answer for 30 seconds, how the turn ends and its notes are written down at the runner and count
@@ -361,7 +361,7 @@ in a tenth of that. Totals kept beside the turns would be a second truth to keep
 - **What is stored has a limit**, for database, attachments and copies together. At 95 percent new files are refused, and
   nothing else: what an agent has done has to be stored, and rows are small beside files. Nothing is deleted to make room.
 - **A nearly full disk** lets no turn start, and running ones go on: SQLite survives a full disk, the work of an agent
-  often does not.
+  often does not. The server's disk counts for the turns of all machines, that of a machine with agents for its own.
 - **Stop.** `tjorch stop --when-idle` lets no turn start and gives the running ones time. It is kept in memory only,
   unlike a pause: after the stop everything begins as usual.
 - **Copies.** The database is one file, and its schema only changes forward. So it is copied once a day, in a process

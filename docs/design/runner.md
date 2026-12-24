@@ -54,7 +54,7 @@ there.
 | Evidence file and `--diff` of a question | read by the agent's CLI, as today | what the agent chose to show |
 | The agent's `tjorch turn …`, and `tjorch task new` in a turn | to the runner on the same machine, which passes it on | the call, never the token |
 | Second OS user, `checkUser`, `sudo` (`user.ts`) | runner | nothing |
-| Free disk space (`gate.ts`) | both look at their own disk | "no turn starts here", with the reason |
+| Free disk space (`gate.ts`, `here.ts`) | both look at their own disk; the server's holds for the turns of all machines | "no turn starts here", with the reason |
 | Copies of the database | server. In layout 1 and 3 the runner's tables are in the same file; a runner by itself makes no copies, see "disk lost" | nothing |
 | Cleaning up (`keepFilesDays`) | each side its own files; at the runner counted from the end of the turn | nothing |
 | Plugins that docks offer (`Plugins.offered`) | goes: the docks are on another machine, and must not bring code to the server | nothing |
@@ -154,8 +154,8 @@ interface Run {
 what keeps it then. `Account` is what was last said about one: its quotas and credits, each with its own age; that a login
 was refused is told by the end of the turn it was refused to. `Machine` is the rest: places, agents, docks, disk, the
 directory of the worktrees. A runner that is being stopped says `null` for its places and is sent nothing; one with 0 runs
-no agents, but still looks for automations and opens terminals. One whose battery is nearly empty says 0 as well, and that
-this is why.
+no agents, but still looks for automations and opens terminals. One whose battery is nearly empty or whose disk is nearly full
+says 0 as well, and which of the two it is (`short`).
 
 **Who is let in.** The server looks in this order, and says the first thing that is wrong. If it does not know the id, or the
 signature does not fit, it says `unknown` and nothing else, so nobody learns which runners there are. Then `revoked`, `protocol`,
@@ -1015,7 +1015,8 @@ by far. They go when their task is over and nothing in them is nowhere else.
 - **Stored once.** An attachment is kept under the SHA-256 of its content, and equal files are one file. It goes with the
   last attachment that names it, `keepFilesDays` after the end of its task.
 - **A limit for the whole**, `maxStorageGb = 20`: database, attachments and copies together. The disk has its own rule,
-  `minFreeGb`, which stays: with less than that no turn starts.
+  `minFreeGb`, which stays: with less than that no turn starts. A machine with agents has it for its own disk, with the
+  output of its turns and the worktrees on it.
 - **At 80 percent** one warning, in the app, by push to operators and as the event `server.storage_high`, which a plugin
   for chat delivers like any other. The next comes only after it was below 75. If the disk has less room than the server
   may still take, the same shares of the disk count: on a small disk a limit of 20 GB alone would warn too late.
