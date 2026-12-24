@@ -26,8 +26,6 @@ import { checkText, cut, TEXT_LIMITS } from "./texts.js";
 import { CommandError, type Actor, type CheckEvidence, type CheckRef, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type PersonCause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write, type WriteInput } from "./types.js";
 
 export interface EngineOptions {
-  /** What tasks run with when neither they nor their space name an agent. Default: the first agent of the machine. */
-  defaultAgent?: string;
   /** The person for whom services and automations work when nobody else is named. Default "operator". */
   operator?: string;
   /** Turns a task without a parent may use, together with the tasks created from it. Default 50; null for no limit. */
@@ -225,7 +223,7 @@ export class Engine extends Records {
 
   /** What a new record in a space runs with. The model of a space belongs to its agent. */
   agentFor(space: Space, given: { agent?: string; model?: string | null }): { agent: string; model: string | null } {
-    const agent = given.agent?.trim() || space.agent || this.options.defaultAgent || this.machines.of(this.runnerOf(space.id))?.agents[0]?.name;
+    const agent = given.agent?.trim() || space.agent || this.machines.of(this.runnerOf(space.id))?.agent;
     if (!agent) throw new CommandError("invalid_input", "agent must not be empty");
     return { agent, model: given.model?.trim() || (given.model === undefined && agent === space.agent ? space.model : null) };
   }

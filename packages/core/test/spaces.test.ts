@@ -14,7 +14,7 @@ function setup() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "tjorch-spaces-")));
   const known = ["home", "team", "lab", "shop", "shut"].map((id) => (mkdirSync(join(root, id)), { id, title: id, directory: join(root, id), attachable: id !== "shut" }));
   const docks = directoryDocks({ list: () => known });
-  const engine = new Engine(openDb(":memory:"), { operator: "ann", defaultAgent: "a", holdSeconds: 0 });
+  const engine = new Engine(openDb(":memory:"), { operator: "ann", holdSeconds: 0 });
   dockedAt(engine, [], { docks });
   engine.spaces.begin("home");
   const team = (extra: Partial<NewSpace> = {}) => engine.spaces.create({ id: "team", title: "Team", dock: "team", docks: [{ id: "lab", attach: "always" }, { id: "shop", attach: "on_request" }], members: ["jo", "kim"], ...extra }, operator);
@@ -35,7 +35,7 @@ describe("a space", () => {
   it("gives its tasks their entry dock, the docks that are always there, the agent, and nothing else", () => {
     const { create, team } = setup();
     team({ agent: "codex", model: "big" });
-    expect(create()).toMatchObject({ space: "jo", dock: "home", docks: [], agent: "a", model: null });
+    expect(create()).toMatchObject({ space: "jo", dock: "home", docks: [], agent: "fake", model: null });
     expect(create({ space: "team" })).toMatchObject({ space: "team", dock: "team", docks: ["lab"], agent: "codex", model: "big" });
     expect(create({ space: "team", agent: "other" })).toMatchObject({ agent: "other", model: null }); // a model belongs to an agent
     expect(create({ space: "team", docks: ["shop"] }).docks).toEqual(["lab", "shop"]);

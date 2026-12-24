@@ -21,9 +21,9 @@ const agents = { fake: { command: `${root}/agent` } };
 let desk = "";
 function open(file: string) {
   const engine = new Engine(openDb(file), { holdSeconds: 0, turnBudget: null });
-  const accounts = new Accounts(engine, { fake: { parallel: 10 } });
+  const accounts = new Accounts(engine);
   const records = new RunnerRecords(engine.db);
-  const here = new Here({ agents, docks, dock: "", checkouts: new Checkouts(records, `${root}/worktrees`, log), logins: {}, dataDir: `${root}/${role}`, url: () => "", desk: () => desk, passEnv: ["ROOT"], killGraceMs: 200, log });
+  const here = new Here({ agents, docks, dock: "", checkouts: new Checkouts(records, `${root}/worktrees`, log), logins: { fake: { parallel: 10 } }, dataDir: `${root}/${role}`, url: () => "", desk: () => desk, passEnv: ["ROOT"], killGraceMs: 200, log });
   return { engine, accounts, here, records };
 }
 

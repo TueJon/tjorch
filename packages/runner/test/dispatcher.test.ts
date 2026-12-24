@@ -27,7 +27,7 @@ afterEach(async () => {
 
 function setup(options: Partial<Together> = {}, docks: Partial<Docks> = {}) {
   const root = mkdtempSync(join(tmpdir(), "tjorch-dispatch-"));
-  const engine = new Engine(openDb(join(root, "tjorch.db")), { defaultAgent: "a", holdSeconds: 0 });
+  const engine = new Engine(openDb(join(root, "tjorch.db")), { holdSeconds: 0 });
   const ws = (name: string) => (mkdirSync(join(root, name), { recursive: true }), join(root, name));
   // The agent appends its task id to a shared file when it starts, waits for its go file, then ends through the API-less shortcut: exit 0.
   const script = join(root, "agent.sh");

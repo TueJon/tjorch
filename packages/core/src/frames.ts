@@ -88,6 +88,8 @@ export const RECORDS: { [Kind in RunnerRecord["kind"]]: Schema<Extract<RunnerRec
     places: nullable(whole),
     worktrees: words,
     agents: list(agentThere),
+    agent: nullable(name),
+    accounts: list(having({ name, parallel: nullable(whole), reserve: number, credits: nullable(number) })),
     docks: list(having({ id: words, title: words, directory: words, attachable: flag })),
     dock: words,
   }),

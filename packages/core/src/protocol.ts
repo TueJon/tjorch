@@ -150,6 +150,17 @@ export interface AgentThere {
   opensTerminal: boolean;
 }
 
+/** How far the turns of agents may use an account. */
+export interface AccountLimits {
+  name: string;
+  /** Turns that may run at the same time; null for no limit of its own. */
+  parallel: number | null;
+  /** The share of the provider's quota that is kept for the person, from 0 to 1. */
+  reserve: number;
+  /** Beyond the quota turns go on while more prepaid credits than this are left; null if none are ever spent. */
+  credits: number | null;
+}
+
 /**
  * What there is on the machine. Written with every start, when some of it has changed, when the server asks, and when something
  * that made the runner refuse has passed: the server then tries again.
@@ -161,6 +172,10 @@ export interface MachineRecord {
   /** The directory of all worktrees. */
   worktrees: string;
   agents: AgentThere[];
+  /** The one a task gets that names none; null without any. */
+  agent: string | null;
+  /** The accounts that are configured. */
+  accounts: AccountLimits[];
   docks: DockInfo[];
   /** The dock the first space begins with. */
   dock: string;

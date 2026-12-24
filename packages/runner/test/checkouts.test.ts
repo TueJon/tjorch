@@ -21,7 +21,7 @@ function repository() {
   commit(repo, "file.txt", "main work");
   const install = (data = "data") => {
     mkdirSync(join(root, data), { recursive: true });
-    const engine = new Engine(openDb(join(root, data, "t.db")), { defaultAgent: "a", holdSeconds: 0 });
+    const engine = new Engine(openDb(join(root, data, "t.db")), { holdSeconds: 0 });
     beginAt(engine, root);
     const records = new RunnerRecords(engine.db);
     const checkouts = new Checkouts(records, join(root, data, "worktrees"));

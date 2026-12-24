@@ -866,6 +866,7 @@ export const MIGRATIONS: string[] = [
       until text not null,
       key text -- of the machine that has used it, which may ask again
     ) without rowid;
+    update runners set machine = null; -- it says more of itself now, and does so whenever its runner starts
   `,
 ];
 

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { BUILD, CommandError, fits, insist, ORDERS, passes, PerCheckout, PROTOCOL, QUESTIONS, toRunner, userOf, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type FromRunner, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type Stop, type TaskRef, type TerminalOrder, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
+import { BUILD, CommandError, fits, insist, ORDERS, passes, PerCheckout, PROTOCOL, QUESTIONS, toRunner, userOf, type AccountLimits, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type FromRunner, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type Stop, type TaskRef, type TerminalOrder, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
 import type { Schema } from "@tjorch/client/schema";
 import { Desk } from "./desk.js";
 import { newest, overspends } from "./logins.js";
@@ -42,6 +42,9 @@ export interface Launcher {
   /** The directory of all worktrees. */
   readonly worktrees: string;
   agents(): AgentThere[];
+  /** The agent of tasks that name none. */
+  readonly agent: string | null;
+  accounts(): AccountLimits[];
   docks(): DockInfo[];
   /** The dock the first space begins with. */
   readonly dock: string;
@@ -52,8 +55,8 @@ export interface Launcher {
   models(agent: string): Promise<string[]>;
   /** Asks the program of an agent how much of an account is used. */
   quotas(agent: string, account: string): Promise<AccountReading>;
-  /** Down to how many credits turns on an account may go, once its quota is used up; undefined if they may spend none. */
-  creditsKept(account: string): number | undefined;
+  /** Down to how many credits turns on an account may go, once its quota is used up; null if they may spend none. */
+  creditsKept(account: string): number | null;
   /** A task is over. `busy` says of the key of a task whether an agent may still be in its worktrees; they stay as long. */
   release(task: TaskRef, busy: (key: string) => boolean): Promise<void>;
   /** Removes what the task with this key, or every one, has left that is over. */
@@ -360,7 +363,7 @@ export class Runner {
 
   private machine(): Omit<Machine, "at"> {
     const { launcher, places } = this.options;
-    return { places: this.stopping ? null : places, worktrees: launcher.worktrees, agents: launcher.agents(), docks: this.docks(), dock: launcher.dock };
+    return { places: this.stopping ? null : places, worktrees: launcher.worktrees, agents: launcher.agents(), agent: launcher.agent, accounts: launcher.accounts(), docks: this.docks(), dock: launcher.dock };
   }
 
   /** A list that cannot be read takes away nothing that is known. */
@@ -716,6 +719,6 @@ const RECORD: Record<RunnerRecord["kind"], (name: string, body: Run & Account & 
   // The server gives up a turn it does not know, and with it the task. A terminal it does not know is only ended.
   run: (run, { purpose, task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, notes = null, ending = null, outcome = null }) => ({ kind: "run", run, task: purpose === "terminal" ? null : task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, notes, ending, outcome }),
   account: (account, { quotas, credits }) => ({ kind: "account", account, ...aged({ quotas, credits }) }),
-  machine: (_, { places, worktrees, agents, docks, dock }) => ({ kind: "machine", places, worktrees, agents, docks, dock }),
+  machine: (_, { places, worktrees, agents, agent, accounts, docks, dock }) => ({ kind: "machine", places, worktrees, agents, agent, accounts, docks, dock }),
   tree: (_, { task, checkout, path, branch, base, outdated, state, over, uncommitted, why }) => ({ kind: "tree", task, checkout, path, branch, base, outdated, state, over, uncommitted, why }),
 };

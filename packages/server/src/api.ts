@@ -33,7 +33,6 @@ export interface ApiOptions {
   agentdock: string;
   authentication: Authentication;
   allowed: AllowedHosts;
-  defaultAgent?: string;
   plugins: Plugins;
   pluginHttp: PluginHttp;
   push: Push;
@@ -159,7 +158,7 @@ export function createApi(options: ApiOptions): Server {
     warnings: identity?.operator ? [...options.storage.warnings, ...options.memory.warnings] : [],
     agents: perRunner(({ agents }) => agents.map(({ name, adapter, named, model, accounts, opensTerminal }) => ({ name, adapter: adapter ?? named ?? "generic", model, accounts, takeOver: opensTerminal }))),
     accounts: perRunner(accountStates),
-    defaultAgent: options.defaultAgent ?? machines.of(engine.firstRunner())?.agents[0]?.name ?? null,
+    defaultAgent: machines.of(engine.firstRunner())?.agent ?? null,
     lastBackup: options.backups.latest,
     agentdock: options.agentdock,
     texts: engine.texts,

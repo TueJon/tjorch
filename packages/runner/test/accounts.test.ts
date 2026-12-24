@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AccountChoice, ChooseAccount } from "@tjorch/plugin-api";
-import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
-import { Accounts, Dispatcher, Engine, openDb, type AccountConfig } from "@tjorch/core";
+import { createTask, directoryDocks, limited, spaceAt } from "../../core/test/docks.js";
+import { Accounts, Dispatcher, Engine, openDb } from "@tjorch/core";
 import type { AgentConfig, Login } from "../src/index.js";
 import { ci, jo, kim, setup as engineSetup, usage } from "../../core/test/helpers.js";
 import { dispatcherOf } from "./helpers.js";
@@ -24,12 +24,12 @@ afterEach(async () => {
 });
 
 /** Agents that write down on which account they were started and then run until `go` exists. */
-function setup(accounts: Record<string, AccountConfig & Login> = {}, agents: Record<string, Partial<AgentConfig>> = {}) {
+function setup(accounts: Record<string, Login> = {}, agents: Record<string, Partial<AgentConfig>> = {}) {
   const root = mkdtempSync(join(tmpdir(), "tjorch-accounts-"));
   const engine = new Engine(openDb(join(root, "tjorch.db")), { holdSeconds: 0 });
   const script = join(root, "agent.sh");
   writeFileSync(script, `#!/bin/sh\necho "$TJORCH_TASK on $ACCOUNT" >> ${root}/order\nwhile [ ! -e ${root}/go-$TJORCH_TASK ] && [ ! -e ${root}/go ]; do sleep 0.02; done\n`, { mode: 0o755 });
-  const registry = new Accounts(engine, accounts);
+  const registry = new Accounts(engine);
   const configured = Object.fromEntries(Object.entries({ a: {}, ...agents }).map(([name, config]) => [name, { command: script, ...config }]));
   const dispatcher = dispatcherOf(engine, { agents: configured, docks: directoryDocks(), accounts: registry, logins: accounts, dataDir: root, tickMs: 20, killGraceMs: 100, maxParallel: 10 });
   dispatchers.push(dispatcher);
@@ -67,7 +67,7 @@ describe("accounts", () => {
 
   it("keep it in every window of the quota: the short one starting anew does not open the long one", () => {
     const { engine, clock } = engineSetup();
-    const accounts = new Accounts(engine, { a: { reserve: 0.2 } });
+    const accounts = limited(engine, { a: { reserve: 0.2 } });
     const at = (minutes: number) => new Date(clock.now().getTime() + minutes * 60_000).toISOString();
     const [short, long, started] = [at(1), at(60), at(0)];
     accounts.note("a", { quotas: [{ window: "5h", used: 0.9, resetAt: short, seenAt: started }, { window: "7d", used: 0.85, resetAt: long, seenAt: started }] });
@@ -99,7 +99,7 @@ describe("accounts", () => {
 });
 
 describe("a plugin that chooses accounts", () => {
-  const choosing = (choose: (request: Parameters<ChooseAccount>[0]) => AccountChoice | null, accounts: Record<string, AccountConfig & Login> = {}) => {
+  const choosing = (choose: (request: Parameters<ChooseAccount>[0]) => AccountChoice | null, accounts: Record<string, Login> = {}) => {
     const s = setup(accounts);
     const requests: Array<Parameters<ChooseAccount>[0]> = [];
     s.registry.register((request) => (requests.push(request), choose(request)));

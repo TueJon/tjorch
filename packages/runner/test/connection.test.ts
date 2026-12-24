@@ -12,7 +12,7 @@ afterEach(() => void vi.useRealTimers());
 async function alone(more: Partial<RunnerOptions> = {}) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   const nothing = async () => {};
-  const launcher = { worktrees: "/worktrees", dock: "", agents: () => [], docks: () => [], users: () => [null], user: () => null, marks: async () => [], tidy: nothing, release: nothing, close: nothing, models: async (agent: string) => [`${agent}-1`] };
+  const launcher = { worktrees: "/worktrees", dock: "", agents: () => [], agent: null, accounts: () => [], docks: () => [], users: () => [null], user: () => null, marks: async () => [], tidy: nothing, release: nothing, close: nothing, models: async (agent: string) => [`${agent}-1`] };
   const logs: string[] = [];
   /** Each connection it has opened: what it said there, why it was closed, and what the server says there. */
   const lines: Array<{ sent: FromRunner[]; closed: string[]; say(frame: object | string): Promise<void>; cut(why: string): void }> = [];

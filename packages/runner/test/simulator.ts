@@ -391,7 +391,7 @@ export class World {
     }
     begun = true;
     engine.onEvent((e) => this.heard(e));
-    const accounts = new Accounts(engine, { fake: { parallel: 2 } });
+    const accounts = new Accounts(engine);
     if (this.seed !== null && r.chance(0.5)) {
       accounts.register(() => {
         if (r.chance(0.3)) return { refuse: "not now", until: new Date(Date.now() + r.int(1, 3600) * SECOND).toISOString() };
@@ -639,6 +639,8 @@ export class World {
     };
     return {
       agents: () => [agentThere("fake", { quotas: true }), agentThere("other", { user: "agent" })],
+      agent: "fake",
+      accounts: () => [{ name: "fake", parallel: 2, reserve: 0, credits: null }],
       docks: () => {
         if (machine.unreadable || this.fails(20)) throw new Error("the list of docks cannot be read");
         return directoryDocks().list();
@@ -651,7 +653,7 @@ export class World {
         if (this.agents.some((agent) => agent.alive && agent.machine === machine && agent.order.account === account)) this.breaks(`the program of an agent is asked about the account ${account} beside a turn on it`);
         return this.answers<AccountReading>(`how much of the account ${account} is used`, machine, (well, resolve, reject) => (well ? resolve({ quotas: [{ window: "5h", used: 0.1, resetAt: null, seenAt: new Date().toISOString() }] }) : reject(new Error("it does not say it"))));
       },
-      creditsKept: () => undefined,
+      creditsKept: () => null,
       close: async () => {},
       user: (agent) => (agent === "other" ? "agent" : null),
       users: () => [null, "agent"],

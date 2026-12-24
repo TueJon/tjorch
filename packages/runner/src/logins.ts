@@ -5,6 +5,13 @@ import type { AgentConfig } from "./adapters/index.js";
 export interface Login {
   /** Environment that makes the agent CLI use this account, e.g. `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. */
   env?: Record<string, string>;
+  /** Turns that may run at the same time. Default: no limit of its own. */
+  parallel?: number;
+  /**
+   * The share of the provider's quota agents leave for the person, from 0 to 1. With 0.2 no turn
+   * starts once 80 % are used, until the quota starts anew.
+   */
+  reserve?: number;
   /** Lets turns go beyond the quota while more prepaid credits than this are left. Default: credits are never spent. */
   credits?: number;
 }
@@ -32,7 +39,7 @@ export function newest(readings: AccountReading[]): { quotas: Quota[]; credits: 
 }
 
 /** The quota of an account is used up, and what its turns go on with is money nobody allowed them to spend. Returns when the quota starts anew. */
-export function overspends({ quotas, credits }: ReturnType<typeof newest>, kept: number | undefined): { until: string } | null {
+export function overspends({ quotas, credits }: ReturnType<typeof newest>, kept: number | null): { until: string } | null {
   if (!credits || !(credits.unlimited || credits.balance === null || credits.balance > 0) || mayPay(credits, kept)) return null;
   const now = new Date().toISOString();
   const until = quotas.filter((quota) => quota.used >= 1).map(quotaUntil).sort().at(-1);

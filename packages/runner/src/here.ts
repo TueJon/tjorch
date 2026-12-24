@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { accountsOf, CommandError, within, type AccountReading, type AgentThere, type Docks, type NamedCommit, type Prepare, type Prepared, type ProbeOrder, type TaskRef, type TerminalOrder, type TurnOrder } from "@tjorch/core";
+import { accountsOf, CommandError, within, type AccountLimits, type AccountReading, type AgentThere, type Docks, type NamedCommit, type Prepare, type Prepared, type ProbeOrder, type TaskRef, type TerminalOrder, type TurnOrder } from "@tjorch/core";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
 import { Agents } from "./agents.js";
 import { commitNamed, lookAt, startDirectory, type Checkouts } from "./checkouts.js";
@@ -20,6 +20,8 @@ export interface HereOptions {
   /** The one the first space begins with. */
   dock: string;
   checkouts: Checkouts;
+  /** The agent of tasks that name none. Default: the first one. */
+  defaultAgent?: string;
   /** The accounts of this machine. */
   logins: Record<string, Login>;
   /** Turn output is written to `<dataDir>/turns/<turnId>.jsonl`. */
@@ -72,6 +74,14 @@ export class Here implements Launcher {
     return this.options.dock;
   }
 
+  get agent() {
+    return this.options.defaultAgent ?? Object.keys(this.options.agents)[0] ?? null;
+  }
+
+  accounts(): AccountLimits[] {
+    return Object.entries(this.options.logins).map(([name, { parallel = null, reserve = 0, credits = null }]) => ({ name, parallel, reserve, credits }));
+  }
+
   docks() {
     return this.options.docks.list();
   }
@@ -101,7 +111,7 @@ export class Here implements Launcher {
   }
 
   creditsKept(account: string) {
-    return this.options.logins[account]?.credits;
+    return this.options.logins[account]?.credits ?? null;
   }
 
   close() {

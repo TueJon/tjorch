@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Accounts, AgentCalls, Automations, BUILD, Checks, Dispatcher, Engine, Inquiries, Pairing, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, VERSION, within, type AccountConfig, type Docks } from "@tjorch/core";
+import { Accounts, AgentCalls, Automations, BUILD, Checks, Dispatcher, Engine, Inquiries, Pairing, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, VERSION, within, type Docks } from "@tjorch/core";
 import { Checkouts, Here, listen, Runner, RunnerRecords, type AgentConfig, type Listener, type Login } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
@@ -34,7 +34,7 @@ export interface ServeOptions {
   /** Turns running at the same time. Default 2. */
   maxParallel?: number;
   /** Limits, reserve and environment per agent account. */
-  accounts?: Record<string, AccountConfig & Login>;
+  accounts?: Record<string, Login>;
   /** Turns, and tokens, a task started by a person or an automation may use together with the tasks created from it. */
   turnBudget?: number | null;
   tokenBudget?: number | null;
@@ -176,7 +176,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const turns = join(options.dataDir, "turns");
   const attachments = join(options.dataDir, "attachments");
   const worktrees = join(options.dataDir, "worktrees");
-  const engine = new Engine(db, { log, defaultAgent: options.defaultAgent, attachmentsDir: attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  const engine = new Engine(db, { log, attachmentsDir: attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   let dock: string;
   try {
     const mended = engine.mend();
@@ -194,13 +194,13 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const allowed = new AllowedHosts(options.publicUrls);
   const authentication = new Authentication(new People(engine, login, log), login, { token, person: engine.operator }, allowed, log);
   const checks = new Checks(engine, { intervalSeconds: options.checkIntervalSeconds });
-  const accounts = new Accounts(engine, options.accounts);
+  const accounts = new Accounts(engine);
   const { agents } = options;
   const records = new RunnerRecords(db);
   const checkouts = new Checkouts(records, worktrees, log);
   let url!: string;
   let desk!: Listener;
-  const here = new Here({ agents, docks, dock, checkouts, logins: options.accounts ?? {}, dataDir: options.dataDir, url: () => url, desk: () => desk.url, binDir: options.binDir, secrets, passEnv: options.passEnv, killGraceMs: options.run?.killGraceMs, log });
+  const here = new Here({ agents, defaultAgent: options.defaultAgent, docks, dock, checkouts, logins: options.accounts ?? {}, dataDir: options.dataDir, url: () => url, desk: () => desk.url, binDir: options.binDir, secrets, passEnv: options.passEnv, killGraceMs: options.run?.killGraceMs, log });
   const calls = new AgentCalls(engine, { full: () => storage.full, log });
   const runners = new Runners(engine, accounts, calls, log);
   checks.register("git:commit", commitCheck(runners));
@@ -243,7 +243,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
     ui,
     authentication,
     allowed,
-    defaultAgent: options.defaultAgent,
     gate,
     backups,
     storage,
