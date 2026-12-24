@@ -171,8 +171,8 @@ ones; at most 50 wait for their acknowledgement. A day of progress is then one r
 gone. The boot that wrote a record is often not the one that sends it: a runner may have been restarted before the
 server heard of it. The server reads it off the list in `hello`; what has a higher number than that list was written
 since, by the boot that is connected. Progress is stored at most every two seconds; accepted, begun, chosen and ended at
-once, and they are on disk before anything follows from them. After 30 days the content of an ended run goes; its name
-stays for ever, some hundred bytes.
+once, and they are on disk before anything follows from them. 30 days after the server has the end of a run its content
+goes; its name stays for ever, some hundred bytes.
 
 **Orders** need no numbers. Within a connection they arrive in order or not at all. With the connection they are void: the
 runner ignores what an old socket still delivers.
@@ -307,7 +307,9 @@ What building it decided:
   ending, because they stay true; not if the ending is wrong in itself, because the agent repeats the whole command.
 - **After 30 seconds without a connection a command fails at once** instead of waiting 30 seconds more, and an ending is kept
   at once. The same when the agent has gone: nobody waits any more.
-- **What could not be written down is not "recorded".** With a full disk the agent hears the error and can say it again.
+- **What could not be written down is not "recorded".** With a full disk the agent hears the error and can say it again. If the
+  server has taken it, the agent hears that, and the runner writes it with whatever it writes next. It is lost only if the
+  runner is killed before that and the server is then brought back from an older copy.
 - **Where a child task may write is looked at here**, before it is created. If the look fails, there is no task: the agent
   can name another directory, and a task without a place could only fail later.
 - **Files cross in pieces of 256 KB**, so that nothing else waits behind one. After a break a file begins again from its start:

@@ -19,8 +19,8 @@ export interface Work {
   task: number;
   /** What is written down of the run. */
   kept(): Kept;
-  /** Writes something down, or throws and leaves everything as it was. */
-  keep(what: Partial<Kept>): void;
+  /** Writes something down, or throws. What is certain, because the server knows it, is then written with whatever comes next; anything else is as it was. */
+  keep(what: Partial<Kept>, certain: boolean): void;
 }
 
 /** An agent that has shown the token of its turn. */
@@ -143,7 +143,7 @@ export class Desk {
       const [saved, ended] = await Promise.allSettled([notes?.trim() ? this.saveNotes(caller, `${caller.run}/${key}/notes`, notes) : { kept: false }, this.take(caller, id, "end", ending, { ending: { call: id, body: ending } })]);
       if (ended.status === "rejected") {
         // The server has said no to what was kept: the agent may choose again.
-        if (caller.kept().ending?.call === id && !unreachable(ended.reason)) this.write(caller, { ending: null });
+        if (caller.kept().ending?.call === id && !unreachable(ended.reason)) this.write(caller, { ending: null }, true);
         throw ended.reason;
       }
       if (saved.status === "rejected") throw saved.reason;
@@ -165,15 +165,15 @@ export class Desk {
       if (!unreachable(err)) throw err;
       return true;
     });
-    const problem = this.write(caller, what);
+    const problem = this.write(caller, what, !kept);
     if (kept && problem) throw new CommandError("unreachable", `the server cannot be reached, and this could not be recorded here: ${problem}. Try again.`);
     return { kept };
   }
 
   /** Returns why something could not be written down. */
-  private write(caller: Caller, what: Partial<Kept>): string | null {
+  private write(caller: Caller, what: Partial<Kept>, certain: boolean): string | null {
     try {
-      caller.keep(what);
+      caller.keep(what, certain);
       return null;
     } catch (err) {
       const why = err instanceof Error ? err.message : String(err);

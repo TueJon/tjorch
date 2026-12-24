@@ -110,6 +110,7 @@ interface Link {
 }
 
 const FLYING = 50;
+/** So long the end of a run stays here after the server has it. The records note as `heardAt` when that was seen. */
 const KEPT_MS = 30 * 24 * 3_600_000;
 /** What keeps a worktree of a finished task may have gone without anybody saying so: a file was committed, a repository can be reached again. */
 const TIDY_MS = 3_600_000;
@@ -257,7 +258,7 @@ export class Runner {
   private compare(link: Link, { have, open, stop, texts }: Welcome): void {
     this.desk.texts = texts;
     this.records.forgetBoots(have);
-    this.records.forgetRuns(Date.now() - KEPT_MS);
+    this.records.forgetRuns(have, Date.now() - KEPT_MS);
     const found = open.map((name) => ({ name, rev: this.records.read("run", name)?.rev ?? null }));
     const again = new Map([...found, ...[...this.living.keys()].map((name) => ({ name, rev: this.records.read("run", name)?.rev ?? null }))].flatMap(({ name, rev }) => (rev !== null && rev <= have ? [[name, rev]] : [])));
     for (const [name] of [...again].sort(([, a], [, b]) => a - b)) link.pending.set(`run ${name}`, { kind: "run", name });
@@ -342,7 +343,7 @@ export class Runner {
     }
     this.write("run", order.run, run);
     const living = this.watch(order.run, run);
-    const token = this.desk.open({ run: order.run, turn: order.turn.id, task: order.task.id, kept: () => living.run, keep: (what) => this.keep(order.run, living, what) });
+    const token = this.desk.open({ run: order.run, turn: order.turn.id, task: order.task.id, kept: () => living.run, keep: (what, certain) => this.keep(order.run, living, what, certain) });
     living.done = this.run(order, living, token);
   }
 
@@ -410,13 +411,13 @@ export class Runner {
     this.write("run", name, living.run);
   }
 
-  /** What an agent hears of: if it cannot be written down, it has not been said. */
-  private keep(name: string, living: Living, what: Partial<Run>): void {
+  /** What an agent hears of. If it cannot be written down it has not been said, unless the server knows it: then the next one says it as well. */
+  private keep(name: string, living: Living, what: Partial<Run>, certain: boolean): void {
     const { run } = living;
     try {
       this.note(name, living, what);
     } catch (err) {
-      living.run = run;
+      if (!certain) living.run = run;
       throw err;
     }
   }

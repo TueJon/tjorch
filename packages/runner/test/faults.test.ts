@@ -608,6 +608,19 @@ describe("a server brought back from a copy", () => {
     world.checkRunners();
   });
 
+  it("hears again what it had answered while the disk of the runner took no writes", async () => {
+    const { task, agent } = await begin();
+    world.save();
+    there.full = true;
+    expect(await told(world.ends(agent, { ...DONE, notes: "n" }))).toEqual({ kept: false });
+    there.full = false;
+    agent.exit({ exit: "ok" });
+    await world.settle();
+    await bringBack();
+    expect(world.engine.getTask(task)).toMatchObject({ state: "done", result: "r", notes: "n" });
+    world.checkRunners();
+  });
+
   it("ends the agents it knows nothing of before anything starts there, and their tasks go to a person", async () => {
     const task = create();
     world.save();
@@ -664,10 +677,12 @@ describe("a server brought back from a copy", () => {
     await tick();
     await done(known.agent);
     await done(working(unknown));
-    vi.setSystemTime(Date.now() + 31 * DAY);
-    world.kill(there);
-    world.startRunner(there);
-    await world.settle();
+    for (const later of [0, 31 * DAY]) {
+      vi.setSystemTime(Date.now() + later);
+      world.kill(there);
+      world.startRunner(there);
+      await world.settle();
+    }
     await bringBack();
     expect(turns(known.task)).toMatchObject([{ exit: "failed", diagnostic: expect.stringContaining("knows nothing of this turn") }]);
     for (const task of [known.task, unknown]) expect(waits(task)).toMatchObject({ kind: "person" });
@@ -780,6 +795,25 @@ describe("a record", () => {
     there.full = false;
     await world.pass(AGAIN);
     expect(state(task)).toBe("done");
+  });
+
+  it("of an end stays until the server has had it for a month, and then its name is left", async () => {
+    const { task, agent } = await begin();
+    const phase = () => there.db.prepare("select body ->> 'phase' phase from runner_records where kind = 'run'").get()!.phase;
+    const month = async () => {
+      vi.setSystemTime(Date.now() + 31 * DAY);
+      await back();
+    };
+    world.cut(there);
+    await done(agent);
+    await month();
+    expect([state(task), phase()]).toEqual(["done", "ended"]);
+    world.cut(there);
+    await back();
+    expect(phase()).toBe("ended");
+    world.cut(there);
+    await month();
+    expect(phase()).toBe("forgotten");
   });
 
   it("never puts an end before the start of its turn, whatever the clock of the machine says", async () => {

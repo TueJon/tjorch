@@ -203,6 +203,11 @@ interface Said {
   /** The notes that may be the latest, and whether some were recorded. */
   notes: Set<string>;
   noted: boolean;
+  /** When it was told so last, in which life of its runner. */
+  at: number;
+  life: Life | null;
+  /** The server was brought back from a copy that is older than that. */
+  older: boolean;
   /** Its turn is over, and everything was there. */
   found: boolean;
 }
@@ -402,7 +407,7 @@ export class World {
 
   /** Puts the copy in the place of the database. The server must be down. */
   bringBack(): void {
-    const { file, books, started, said } = this.copy!;
+    const { at, file, books, started, said } = this.copy!;
     this.note("the server is BROUGHT BACK from the copy");
     const own = `${file}-${++this.copies}`; // the copy can be needed once more
     copyFileSync(file, own);
@@ -410,7 +415,7 @@ export class World {
     this.db.exec("pragma synchronous = off");
     this.books = copyOf(books);
     // The records of the first runner are as old as the copy. The other one still has its own.
-    this.said = new Map([...saidIn(said), ...this.said].filter(([run, { machine }]) => machine !== this.here || said.has(run)).map(([run, it]) => [run, it.machine === this.here ? saidIn(said).get(run)! : { ...it, found: false }]));
+    this.said = new Map([...saidIn(said), ...this.said].filter(([run, { machine }]) => machine !== this.here || said.has(run)).map(([run, it]) => [run, it.machine === this.here ? saidIn(said).get(run)! : { ...it, older: it.older || it.at > at, found: false }]));
     for (const [run, { machine }] of this.started) if (machine === this.here && !started.has(run)) this.forgotten.add(run);
     // Whoever brings a copy back moves away the worktrees it does not know.
     const known = new Map(this.rows("select body ->> 'path' path, body ->> '$.task.key' key from runner_records where kind = 'tree' and body ->> 'state' != 'merged'").map((row) => [row.path, row.key]));
@@ -703,7 +708,7 @@ export class World {
   }
 
   private saidBy({ order, machine }: Agent): Said {
-    const said = this.said.get(order.run) ?? { machine, tried: new Set(), recorded: false, notes: new Set(), noted: false, found: false };
+    const said = this.said.get(order.run) ?? { machine, tried: new Set(), recorded: false, notes: new Set(), noted: false, at: 0, life: null, older: false, found: false };
     this.said.set(order.run, said);
     return said;
   }
@@ -715,7 +720,7 @@ export class World {
     if (notes) said.notes.add(notes);
     const told = await this.asks(agent, `ends with ${inShort(ending)}`, (desk, caller, key) => desk.end(caller, key, { notes, ...ending }));
     if (!told) return;
-    said.recorded = true;
+    Object.assign(said, { recorded: true, at: Date.now(), life: agent.machine.life, older: false });
     if (notes) Object.assign(said, { notes: new Set([notes]), noted: true });
     return told;
   }
@@ -725,7 +730,7 @@ export class World {
     const said = this.saidBy(agent);
     said.notes.add(notes);
     const told = await this.asks(agent, `notes ${notes}`, (desk, caller, key) => desk.checkpoint(caller, key, notes));
-    if (told) Object.assign(said, { notes: new Set([notes]), noted: true });
+    if (told) Object.assign(said, { notes: new Set([notes]), noted: true, at: Date.now(), life: agent.machine.life, older: false });
     return told;
   }
 
@@ -950,14 +955,27 @@ export class World {
   }
 
   /** Whether the turn of a run is over, and what its agent was told is recorded has arrived, or been refused with a reason. */
-  private isThere(run: string, { tried, recorded, notes, noted }: Said): boolean {
-    const [turn] = this.rows("select id, ending, refused from turns where run = ? and ended_at is not null and ifnull(failure ->> '$.kind', '') != 'lost'", run);
+  private isThere(run: string, said: Said): boolean {
+    const { tried, recorded, notes, noted } = said;
+    const [turn] = this.rows("select id, task_id, ending, refused from turns where run = ? and ended_at is not null and ifnull(failure ->> '$.kind', '') != 'lost'", run);
     if (!turn) return false;
+    if (this.onlyInTheServer(run, said)) return true;
     const ending = turn.ending === null ? null : inShort(JSON.parse(turn.ending as string) as Record<string, unknown>);
-    if (ending === null ? recorded && turn.refused === null : !tried.has(ending)) throw new Error(`BROKEN: the agent of turn ${turn.id} has said ${[...tried].join(" or ")}, the server says ${ending ?? "nothing"}`);
+    if (ending === null ? recorded && turn.refused === null : !tried.has(ending)) throw new Error(`BROKEN: the agent of turn ${turn.id} of task ${turn.task_id} has said ${[...tried].join(" or ")}, the server says ${ending ?? "nothing"}`);
     const [last] = this.rows("select payload ->> '$.notes' notes from events where turn_id = ? and kind = 'turn.checkpoint' order by id desc limit 1", turn.id as number);
-    if (noted && !notes.has(last?.notes as string)) throw new Error(`BROKEN: the notes of turn ${turn.id} were ${[...notes].join(" or ")}, the server has ${last?.notes ?? "none"}`);
+    if (noted && !notes.has(last?.notes as string)) throw new Error(`BROKEN: the notes of turn ${turn.id} of task ${turn.task_id} were ${[...notes].join(" or ")}, the server has ${last?.notes ?? "none"}`);
     return true;
+  }
+
+  /**
+   * What an agent has said can be lost in one way: the server had it and was brought back from an older copy, and the runner has
+   * not written it down, because its disk took no writes until it was killed, or has forgotten it, a month after the server had it.
+   */
+  private onlyInTheServer(run: string, { machine, recorded, noted, older, life }: Said): boolean {
+    if (!older) return false;
+    const body = JSON.parse(String(machine.db.prepare("select body from runner_records where kind = 'run' and name = ?").get(run)?.body ?? "{}")) as { phase?: string; ending?: unknown; notes?: unknown };
+    if ((!recorded || body.ending) && (!noted || body.notes)) return false;
+    return body.phase === "forgotten" || life !== machine.life;
   }
 
   /** What has to hold once everything that can start has been looked at. */

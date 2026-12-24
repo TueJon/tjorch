@@ -93,8 +93,12 @@ export class RunnerRecords {
     return this.db.prepare(`select body from runner_records where kind = 'tree' and body ->> 'state' != 'merged' and ${where} order by name`).all(...values).map((row) => JSON.parse(String(row.body)) as Tree);
   }
 
-  /** What ended before a time is reduced to that there was such a run: its name must not be taken for a new one, and what it has worked on is of interest to a server that is brought back. */
-  forgetRuns(before: number): void {
-    this.db.prepare("update runner_records set body = json_object('phase', 'forgotten', 'task', iif(body ->> '$.outcome.unstarted', null, json(body -> 'task')), 'at', body -> 'at') where kind = 'run' and body ->> 'phase' = 'ended' and body ->> 'at' < ?").run(before);
+  /**
+   * The server has everything up to a number. What it has had since before a time is reduced to that there was such a run: its
+   * name must not be taken for a new one, and what it has worked on is of interest to a server that is brought back.
+   */
+  forgetRuns(have: number, before: number): void {
+    this.db.prepare("update runner_records set body = json_set(body, '$.heardAt', ?) where kind = 'run' and rev <= ? and body ->> 'phase' = 'ended' and body ->> 'heardAt' is null").run(Date.now(), have);
+    this.db.prepare("update runner_records set body = json_object('phase', 'forgotten', 'task', iif(body ->> '$.outcome.unstarted', null, json(body -> 'task')), 'at', body -> 'at') where kind = 'run' and body ->> 'phase' = 'ended' and rev <= ? and body ->> 'heardAt' < ?").run(have, before);
   }
 }
