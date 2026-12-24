@@ -156,7 +156,7 @@ it is now. One that cannot be sent holds up those behind it, so the server never
 ones; at most 50 wait for their acknowledgement. A day of progress is then one record, not ten thousand messages, so nothing piles up while the server is
 gone. The boot that wrote a record is often not the one that sends it: a runner may have been restarted before the
 server heard of it. The server reads it off the list in `hello`; what has a higher number than that list was written
-since, by the boot that is connected. Progress is stored at most once a second; accepted, begun, chosen and ended at
+since, by the boot that is connected. Progress is stored at most every two seconds; accepted, begun, chosen and ended at
 once, and they are on disk before anything follows from them. After 30 days the content of an ended run goes; its name
 stays for ever, some hundred bytes.
 
@@ -415,8 +415,15 @@ of this kind.
 - *Versions, keys*: another protocol number, a cloned and a set-back `runner.db`, a used and an expired code, a revoked key.
 
 **Risks.** Step 3 touches the heart. What was one synchronous call becomes a message, so tests that look right after a start
-have to wait. Every state is written twice on a single machine; that is some hundredths of a second per turn, to be measured
-with the load test. And the design rests on the rules for `unknown`: they get the most seeds.
+have to wait. And the design rests on the rules for `unknown`: they get the most seeds.
+
+**What it costs.** Every state is written twice on a single machine. The load test ran in pairs, the server of before step 3
+and the one of today at the same time on the same machine, so that whatever else the machine did met both. Until an agent
+starts, half of all orders took, before and today: 237 and 242 ms on a server with little to do; 218 to 269 and 234 to 293 ms
+in three rounds with 8 agents that print without a pause and 12 clients; the same within what the rounds differ by under the
+full load, where the server's process has no time left. Two things had to be right for that. The use of tokens is written down
+every two seconds, not every second, because it is written twice. And the channel in memory hands over all that is there at
+once: with one message per round of the event loop an order waited behind what all other agents had to say, up to seconds.
 
 **What gets simpler.** `Engine.recover`, `leftoverMarkers`, `notRecovered`, the marker columns of sessions and automation
 runs, `Dispatcher.start` with its cleaning, the tokens in `endWith`, `checkpoint`, `tell`, `createChildTask`, the agent

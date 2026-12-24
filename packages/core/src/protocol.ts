@@ -140,10 +140,8 @@ export function pair<A, B>(): [End<A, B>, End<B, A>] {
   const deliver = () => {
     due = false;
     if (!open) return;
-    for (const end of ends) {
-      const next = end.on && end.inbox.shift();
-      if (next) end.on?.message(JSON.parse(next));
-    }
+    // All that is there, as from a socket: one message a round would keep an order waiting behind what everybody else says.
+    for (const end of ends) for (let n = end.on ? end.inbox.length : 0; n > 0 && open; n--) end.on!.message(JSON.parse(end.inbox.shift()!));
     soon();
   };
   const soon = () => {

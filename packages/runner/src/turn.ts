@@ -89,23 +89,23 @@ export function runTurn(launch: Launch, ctx: RunContext): RunningTurn {
   let known = { progress: "", account: "" }; // what has been told already
   let told = { nativeId: null as string | null, at: -Infinity };
 
-  /** Passes on what the parser has learned. */
-  const tell = () => {
+  /** Passes on what the parser has learned. What it knows of the turn itself goes with the end of one that is over. */
+  const tell = (over = false) => {
     const { nativeId } = parser;
     const facts = { nativeId, usage: parser.usage, contextTokens: parser.contextTokens };
     const said = { quotas: parser.quotas ?? [], credits: parser.credits };
     const now = { progress: JSON.stringify(facts), account: JSON.stringify(said) };
     if (now.account !== known.account && (said.quotas.length || said.credits)) ctx.account(said);
-    if (now.progress !== known.progress) ctx.progress(facts);
+    if (!over && now.progress !== known.progress) ctx.progress(facts);
     known = now;
     told = { nativeId, at: performance.now() };
   };
   /**
    * While the agent works. The tokens change with every message, and everything else waits while they are written to the
-   * disk, so that happens once a second at most.
+   * disk, by the runner and then by the server, so that happens every two seconds at most.
    */
   const report = () => {
-    if (parser.nativeId !== told.nativeId || performance.now() - told.at >= 1000) tell();
+    if (parser.nativeId !== told.nativeId || performance.now() - told.at >= 2000) tell();
   };
 
   const agent = supervise({
@@ -180,7 +180,7 @@ export function runTurn(launch: Launch, ctx: RunContext): RunningTurn {
     clearInterval(watch);
     clearTimeout(leaving);
     attempt(() => parser.refresh?.());
-    tell();
+    tell(true);
     // The turn counts as ended only once its output is on disk, so whoever reads it next sees all of it.
     await recorder.close();
     ctx.hub?.publish(turn, null);
