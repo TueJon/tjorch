@@ -8,10 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { TjorchClient } from "@tjorch/client";
+import { TjorchClient, type EndTurn } from "@tjorch/client";
 import { person } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
+import { endWith } from "../../core/test/helpers.js";
 
 const root = join(import.meta.dirname, "../../..");
 const first = join(root, "examples/first-plugin");
@@ -52,10 +53,10 @@ async function start(options: Partial<ServeOptions> = {}) {
   server = await serve({ dataDir: home, port: 0, person: "jo", holdSeconds: 0, docks: directoryDocks({ first: home }), agents: { a: { command: "true" } }, maxParallel: 0, tickMs: 20, log: () => {}, pluginRetryMs: 20, ...options });
   const { engine, url } = server;
   /** A task whose turn has ended in this way. */
-  const task = (ending: Parameters<typeof engine.endWith>[2], more: object = {}) => {
+  const task = (ending: EndTurn, more: object = {}) => {
     const { id } = engine.createTask({ goal: "g", agent: "a", writes: [], ...more }, jo);
     const claim = engine.claim(id, { adapter: "generic", account: "a", cwd: home })!;
-    engine.endWith(claim.turn.id, claim.token, ending);
+    endWith(engine, claim.turn.id, ending);
     engine.endTurn(claim.turn.id, { exit: "ok" });
     return id;
   };

@@ -464,12 +464,18 @@ export interface OutputResponse {
 /**
  * What a running agent may do, on its own task unless it says otherwise: POST /turn/end { ending }, /turn/checkpoint { notes },
  * /turn/tell { task, text }, a message to another task of the same tree or space, answered like one of a person,
- * /turn/tasks { task }, /turn/references { reference }, /turn/attachments (NewAttachment) and
- * /turn/attachments/fetch { id }, which answers with the file as base64 in `data`.
+ * /turn/tasks { task }, /turn/references { reference }, /turn/attachments (NewAttachment) and GET /turn/attachments/:id.
+ * The runner on the agent's machine answers, at `$TJORCH_RUNNER`; the server does not know these routes.
  */
 export interface TurnAuth {
   turn: number;
   token: string;
+}
+
+/** POST /turn/end, /turn/checkpoint. `kept`: the server could not be reached. It gets this as soon as it can, and may still refuse an ending. */
+export interface TurnSaid {
+  ok: true;
+  kept: boolean;
 }
 
 /**

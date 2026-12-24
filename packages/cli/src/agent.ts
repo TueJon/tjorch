@@ -2,7 +2,9 @@ import { execFileSync } from "node:child_process";
 import { createWriteStream, readFileSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import type { EndTurn, Evidence, NewTask } from "@tjorch/client";
-import { belongs, client, inTurn, needId, needText, openFile, out, parseTime, readArgs, readOptions, UsageError } from "./context.js";
+import { belongs, needId, needText, openFile, out, ownTurn, parseTime, readArgs, readOptions, UsageError } from "./context.js";
+
+const KEPT = "recorded here; the server gets it as soon as it can be reached.";
 
 export const TURN_HELP = `Inside a turn. End it with exactly one of these; the first one counts. All but \`done\` also need
 --notes "<what is done, what is left>", unless you saved a checkpoint in this turn:
@@ -80,9 +82,8 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
     },
   );
   belongs(values, "arg", command === "ask" ? "premise" : "check");
-  const scope = inTurn();
-  if (!scope) throw new UsageError("`tjorch turn …` only works inside a turn started by tjorch");
-  const turn = client().turn(scope);
+  const turn = ownTurn();
+  if (!turn) throw new UsageError("`tjorch turn …` only works inside a turn started by tjorch");
   if (command === "attach") {
     const { attachment } = await turn.attach(await openFile(needText(positionals[0], "a file")));
     out(`attached as ${attachment.id}: ${attachment.name}`);
@@ -107,8 +108,8 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
   }
   const text = needText(positionals[0], "a text argument");
   if (command === "checkpoint") {
-    await turn.checkpoint(text);
-    out("checkpoint saved. The turn goes on.");
+    const { kept } = await turn.checkpoint(text);
+    out(`${kept ? KEPT : "checkpoint saved."} The turn goes on.`);
     return 0;
   }
   let ending: EndTurn;
@@ -150,8 +151,8 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
       process.stderr.write(`tjorch: unknown command "turn ${command}"\n${TURN_HELP}`);
       return 2;
   }
-  await turn.end({ ...(values.notes ? { notes: values.notes } : {}), ...ending });
-  out(`recorded: ${command}. End your turn now.`);
+  const { kept } = await turn.end({ ...(values.notes ? { notes: values.notes } : {}), ...ending });
+  out(`${kept ? KEPT : `recorded: ${command}.`} End your turn now.`);
   return 0;
 }
 
@@ -180,7 +181,7 @@ function readEvidence(file: string | undefined, range: string | undefined): Part
 
 /** `tjorch task new` inside a turn creates a child of the turn's task. */
 export async function childTask(goal: string | undefined, input: Pick<Partial<NewTask>, "agent" | "model" | "title" | "urgent" | "space" | "docks" | "writes">): Promise<number> {
-  const { task } = await client().turn(inTurn()!).createTask({ goal: needText(goal, "a goal"), ...input });
+  const { task } = await ownTurn()!.createTask({ goal: needText(goal, "a goal"), ...input });
   out(`task ${task.id} created as a child of task ${task.parentId}: ${task.title}`);
   return 0;
 }

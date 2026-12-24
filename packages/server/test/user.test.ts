@@ -30,17 +30,17 @@ exec nsenter -t ${namespace} -U ${AS_AGENT.join(" ")} env -i HOME=/tmp USER=agen
 const AGENT = `#!${process.execPath}
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-const { TJORCH_URL, TJORCH_TURN, TJORCH_TOKEN, HOME, USER, SECRETS, SSH_AUTH_SOCK } = process.env;
+const { TJORCH_RUNNER, TJORCH_TURN, TJORCH_TOKEN, HOME, USER, SECRETS, SSH_AUTH_SOCK } = process.env;
 if (process.argv.includes("--resume")) { /* one text, or a terminal shows the number in colour */ console.log("at the terminal as " + process.getuid()); setInterval(() => {}, 1000); }
 else {
   const brief = readFileSync(0, "utf8");
   console.log(JSON.stringify({ type: "system", session_id: "s" }));
-  const post = async (path, body) => (await fetch(TJORCH_URL + "/api/v1/turn/" + path, { method: "POST", headers: { "idempotency-key": path + TJORCH_TURN, authorization: "Turn " + TJORCH_TURN + "." + TJORCH_TOKEN }, body: JSON.stringify(body) })).json();
+  const post = async (path, body) => (await fetch(TJORCH_RUNNER + "/api/v1/turn/" + path, { method: "POST", headers: { "idempotency-key": path + TJORCH_TURN, authorization: "Turn " + TJORCH_TURN + "." + TJORCH_TOKEN }, body: JSON.stringify(body) })).json();
   const read = SECRETS.split(":").map((file) => { try { return readFileSync(file, "utf8").length; } catch (err) { return err.code; } });
   spawn("setsid", ["sleep", "300"], { stdio: "ignore" }).unref();
   const result = { uid: process.getuid(), HOME, USER, sock: SSH_AUTH_SOCK ?? null, read, cwd: process.cwd(), args: process.argv.length };
   const [, id] = /tjorch turn fetch (\\d+)/.exec(brief) ?? [];
-  if (id) result.file = await (await fetch(TJORCH_URL + "/api/v1/turn/attachments/" + id, { headers: { authorization: "Turn " + TJORCH_TURN + "." + TJORCH_TOKEN } })).text();
+  if (id) result.file = await (await fetch(TJORCH_RUNNER + "/api/v1/turn/attachments/" + id, { headers: { authorization: "Turn " + TJORCH_TURN + "." + TJORCH_TOKEN } })).text();
   result.child = (await post("tasks", { task: { goal: "read it for me", agent: "own" } })).error;
   try { writeFileSync("made.txt", "by the agent"); result.wrote = true; } catch (err) { result.wrote = err.code; }
   await post("end", { ending: { kind: "stuck", notes: "n", reason: JSON.stringify(result) } });

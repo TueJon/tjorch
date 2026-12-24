@@ -35,7 +35,7 @@ that every test named here exists.
 | 9 | Killed from outside is not the same as stopped or timed out | **Yes** `runner › tells a kill from outside from a stop and a timeout` |
 | 10 | Silence alone does not stop a turn | **Differently**: see 74, which replaced this |
 | 11 | No secrets of the operator in the agent's environment | **Yes**, by a list of what may pass `robust › get only the environment they are meant to get`. Agents with a `user` of their own cannot read the operator token either `user › cannot read the token, the database or the configuration` |
-| 12 | A turn's token works only while the turn runs, and only for its own task | **Yes** `lifecycle › only from the running turn with its token` `api › lets a turn token work on its own task and do nothing else` |
+| 12 | A turn's token works only while the turn runs, and only for its own task | **Yes** `lifecycle › accepts an ending only for the running turn` `desk › answers whoever shows the token of a turn that runs, and only what an agent may ask` |
 | 74 | Silence warns after 15 minutes and ends the turn after 30 | **Yes** `runner › ends a turn that prints nothing for too long, and says so before`; the time a machine sleeps does not count `runner › does not count the time in which the machine slept` |
 | 75 | A stop that comes after the agent has finished does not fail the turn | **Differently**: whoever asked for the stop gets it, and what the agent had chosen is kept and named `lifecycle › even if the agent exits cleanly first` |
 | 76 | An adapter can end a turn at once on a line that means there is no hope | **No**: an adapter reports such a line as the cause when the CLI ends, which the CLIs do by themselves `adapters › reads a rejected rate limit` |
@@ -72,7 +72,7 @@ that every test named here exists.
 | 92 | Opening a turn and consuming its messages succeed or fail together | **Yes** `waits › are delivered again when the turn that got them did not end cleanly` |
 | 93 | A message never starts a turn while a question is open | **Yes** `decisions › are never answered by a plain message or a resume` |
 | 94 | A message to a task that does not exist is reported | **Yes**: it is refused at once, nothing is held |
-| 95 | A turn's token ends with the turn, whichever way it ends | **Yes** `lifecycle › only from the running turn with its token` |
+| 95 | A turn's token ends with the turn, whichever way it ends | **Yes** `desk › answers whoever shows the token of a turn that runs, and only what an agent may ask` |
 | 96 | A session that cannot be resumed is tried once more with an empty context | **No**: the failure goes to a person, who can restart the task in one step `accounts › begins again with an empty context and the notes` |
 | 97 | A session never continues under another agent, account or model | **Yes**, except on accounts that share their sessions, if the configuration says so `accounts › only on the account and with the model it began with` `several-accounts › if they share them` `sessions › with another adapter` |
 | 98 | Changing the provider after a failure starts one turn, not two | **Yes**, where a plugin does it: `assign` and `restart` lead to one turn; see 41 `plugins › can give a task whose turn failed to another agent` |
@@ -118,14 +118,14 @@ that every test named here exists.
 
 | # | Requirement | Answer |
 |---|---|---|
-| 45 | No wait in the past, beside an open question, or on a task that cannot run | **Yes** `waits › refuses a wait in the past`; a task has one wait at a time, so the rest cannot occur |
+| 45 | No wait in the past, beside an open question, or on a task that cannot run | **Yes** `desk › names no time that has passed`; a task has one wait at a time, so the rest cannot occur |
 | 46 | No wait for children that do not exist or are finished | **Yes** `waits › without a target` |
 | 47 | No wait in a circle | **Yes** `waits › refuses a wait that would close a circle` |
 | 48 | A task with unfinished children is not finished without a reason | **Yes** `lifecycle › is done only with a reason why they go on`. A person who closes or rejects one says once what becomes of all of them `lifecycle › is closed with one answer` `lifecycle › is rejected with the same answer` |
 | 49 | An automatic end applies only to the wait that was looked at | **Yes** `between › applies a check result only to the waits the poll was started for` |
 | 54 | Being blocked by another task is a wait, not a question | **Yes**, by the instructions every agent gets `sessions › gives a fresh agent goal, notes and instructions`. The core does not judge prose |
 | 55 | Everything that waits has an owner and an end | **Yes** `waits › every wait has one` |
-| 127 | A wait outside the limits is refused with the reason, never changed | **Yes** `waits › refuses a wait in the past` |
+| 127 | A wait outside the limits is refused with the reason, never changed | **Yes** `desk › names no time that has passed` `waits › refuses a wait without a target, with two, or for something that cannot come` |
 | 128 | A wait never ends early | **Yes** `waits › when the time has come, not before` |
 | 129 | A condition that came true wins over a deadline that passed | **Differently**: whichever is seen first. After a deadline the agent is told to look itself, with the last evidence `waits › never "succeeded"` |
 | 130 | One failing check does not stop the others | **Yes** `checks › stores a failing poll as evidence` `checks › gives up on a poll that never answers` |
@@ -161,7 +161,7 @@ that every test named here exists.
 | 122 | An agent cannot answer its own question | **Yes** `decisions › not another one and not a program` `api › lets a turn token work on its own task and do nothing else` |
 | 123 | A question can name the condition under which it is valid | **Yes**: checked when the answer takes effect; a check that fails is not a broken condition `decisions › sends nothing: the question comes back as changed` `decisions › that cannot be checked is tried again` |
 | 124 | A question's age counts from when it was asked | **Yes**: the time it was asked is stored with it and never changes |
-| 125 | A refusal tells the agent what to do instead; a plugin can refuse a question | **Yes** for the first `lifecycle › are required before a turn may end in anything but done`. **No** for the second: what may be done without asking is a text the agent gets, in the instructions or in the scope of its automation |
+| 125 | A refusal tells the agent what to do instead; a plugin can refuse a question | **Yes** for the first `desk › needs notes for whoever continues, except when the task is done`. **No** for the second: what may be done without asking is a text the agent gets, in the instructions or in the scope of its automation |
 | 126 | A failing policy never blocks a question | **No**: there are no policies. Every question goes to a person |
 
 ## Messages and requests
@@ -183,7 +183,7 @@ that every test named here exists.
 | # | Requirement | Answer |
 |---|---|---|
 | 72 | Nothing is classified by its prose | **Yes**: states, kinds and causes are data `api › reports what is configured` |
-| 140 | Repeating an ending changes nothing | **Yes** `lifecycle › keeps the first ending` |
+| 140 | Repeating an ending changes nothing | **Yes** `desk › is the first one: repeating it is fine, changing it is refused` `lifecycle › keeps the first ending` |
 | 141 | Finishing by force stores the reason with it | **Yes** `lifecycle › tells who did it and why` |
 | 142 | Goal and model do not change under a running turn | **Yes**: a goal never changes, news come as messages; another agent or model begins with the next turn `accounts › the task keeps its model with its agent` |
 | 143 | A task created by an agent is a child of its own task, and works for the same person | **Yes** `lifecycle › makes a child of the calling turn's task` `people › decides whom a task works for` |

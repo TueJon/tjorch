@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
 import { Accounts, Dispatcher, Engine, openDb, type AccountConfig } from "@tjorch/core";
 import { Checkouts, Inquiries, type AgentConfig } from "../src/index.js";
-import { jo, setup as engineSetup } from "../../core/test/helpers.js";
+import { endWith, jo, setup as engineSetup } from "../../core/test/helpers.js";
 import { dispatcherOf } from "./helpers.js";
 
 /**
@@ -122,7 +122,7 @@ function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent 
   const create = (engine = first.engine) => createTask(engine, { goal: "the goal", agent: "x", space: spaceAt(engine, join(root, "ws")), writes: [] }, jo);
   /** Lets the running turn of a task end, stuck, and a person send it on. */
   const again = async ({ task, turn, token }: TurnSeen, engine = first.engine) => {
-    engine.endWith(turn, token, { kind: "stuck", reason: "look", notes: "half of it" });
+    endWith(engine, turn, { kind: "stuck", reason: "look", notes: "half of it" });
     writeFileSync(join(root, `go-${task}`), "");
     await until(() => engine.getTask(task).state === "waiting", "the end of the turn");
     return () => engine.resume(task, jo);
@@ -166,7 +166,7 @@ describe.each(["codex", "claude"] as const)("two accounts of %s", (adapter) => {
     const task = create();
     await dispatcher.start();
     const first = await started(1);
-    engine.checkpoint(first.turn, first.token, "half of it is done");
+    engine.checkpoint(first.turn, "half of it is done");
     set("one", { used: 100 });
     const second = await started(2);
     expect(second).toMatchObject({ home: "two", resume: false });
@@ -240,7 +240,7 @@ describe.each(["codex", "claude"] as const)("an account of %s whose login was re
     await new Promise((r) => setTimeout(r, 200));
     expect(turns()).toHaveLength(4); // one on each
     const trial = turns().find((t, i) => i > 1 && t.home === "two")!;
-    engine.endWith(trial.turn, trial.token, { kind: "done", result: "Done." });
+    endWith(engine, trial.turn, { kind: "done", result: "Done." });
     for (const { id } of tasks) writeFileSync(join(root, `go-${id}`), "");
     await started(5);
     expect(turns()[4]!.home).toBe("two");

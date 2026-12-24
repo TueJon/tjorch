@@ -45,6 +45,7 @@ import {
   type TaskQuery,
   type TaskResponse,
   type TurnAuth,
+  type TurnSaid,
   type UsageResponse,
 } from "./api.js";
 import type {
@@ -80,7 +81,7 @@ const PAUSE_MS = [250, 10_000] as const;
 
 /** A request the server refused, with its explanation. */
 export class TjorchError extends Error {
-  constructor(message: string, readonly status: number, readonly code: ErrorCode | "unreachable" | "error") {
+  constructor(message: string, readonly status: number, readonly code: ErrorCode | "error") {
     super(message);
     this.name = "TjorchError";
   }
@@ -261,8 +262,8 @@ export class TjorchClient {
     const headers = { authorization: `Turn ${turn}.${token}` };
     const post = <T>(path: string, body: unknown, o?: WriteOptions) => this.write<T>("POST", `/turn/${path}`, body, o, headers);
     return {
-      end: (ending: EndTurn, o?: WriteOptions) => post<{ ok: true }>("end", { ending }, o),
-      checkpoint: (notes: string, o?: WriteOptions) => post<{ ok: true }>("checkpoint", { notes }, o),
+      end: (ending: EndTurn, o?: WriteOptions) => post<TurnSaid>("end", { ending }, o),
+      checkpoint: (notes: string, o?: WriteOptions) => post<TurnSaid>("checkpoint", { notes }, o),
       tell: (task: number, text: string, o?: WriteOptions) => post<SentMessageResponse>("tell", { task, text }, o),
       createTask: (task: ChildTask, o?: WriteOptions) => post<TaskResponse>("tasks", { task }, o),
       link: (reference: ReferenceInput, o?: WriteOptions) => post<ReferenceResponse>("references", { reference }, o),

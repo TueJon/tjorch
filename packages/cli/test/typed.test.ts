@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { person } from "@tjorch/core";
 import { serve, type Running } from "@tjorch/server";
 import { directoryDocks } from "../../core/test/docks.js";
+import { deskFor } from "../../runner/test/helpers.js";
 
 const bin = resolve(dirname(fileURLToPath(import.meta.url)), "../bin/tjorch");
 let server: Running;
@@ -78,8 +79,9 @@ describe("what is typed", () => {
     expect(await tjorch("automation", "new", "g", "--schedule", "0 8 * * *", "--catch-up", "none")).toContain("--catch-up needs a whole number");
     const task = server.engine.createTask({ goal: "g", agent: "a", writes: [] }, person("jo"));
     expect(await tjorch("task", "stop", "1", "2")).toContain('do not know what to do with "2"');
-    const { turn, token } = server.engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
-    const inTurn = (...args: string[]) => promisify(execFile)(bin, ["turn", ...args], { env: { ...process.env, TJORCH_URL: server.url, TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token } }).then((r) => r.stdout, (err: { stderr: string }) => err.stderr);
+    const { turn } = server.engine.claim(task.id, { adapter: "generic", account: "a", cwd: home })!;
+    const { env, close } = await deskFor(server.engine, turn.id);
+    const inTurn = (...args: string[]) => promisify(execFile)(bin, ["turn", ...args], { env: { ...process.env, ...env } }).then((r) => r.stdout, (err: { stderr: string }) => err.stderr);
     const ask = (...args: string[]) => inTurn("ask", "Merge?", "--background", "Why now.", "--notes", "n", "--recommend", "Yes: it lands", "--option", "No: it waits", ...args);
     expect(await ask("--arg", "branch=main")).toContain("--arg belongs to --premise");
     expect(await ask("--premise", "git:commit", "--arg", "ref=a", "--arg", "ref=b")).toContain('"ref" is given twice');
@@ -88,6 +90,7 @@ describe("what is typed", () => {
     expect(await inTurn("ask", "Merge?", "--notes", "n")).toContain('expected --background "<what this is about and why it comes now>"');
     expect(await ask("--check", "git:commit")).toContain("`turn ask` takes no --check");
     expect(server.engine.getTurn(turn.id).ending).toBeNull();
+    await close();
   });
 
   it("is never dropped in silence by the commands of one word either, and a wrong value is named", async () => {

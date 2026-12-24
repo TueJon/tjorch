@@ -801,6 +801,14 @@ export const MIGRATIONS: string[] = [
     primary key (task_id, checkout, runner_id)
   ) without rowid;
   `,
+
+  // Agents answer to their runner: it knows their tokens, and has seen their notes before it passes an ending on.
+  `
+    alter table turns drop column token_hash;
+    alter table turns drop column notes_saved;
+    -- What the agent chose while the server could not be reached, and why it cannot have it: {ending, why}.
+    alter table turns add column refused text;
+  `,
 ];
 
 /** Why this version cannot work with a database, null if it can. */

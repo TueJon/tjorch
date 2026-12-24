@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Automations, Engine, openDb, person, renderBrief, service, type EndTurn, type NewSpace, type TurnOutcome } from "@tjorch/core";
 import { createTask, lookedAt, move, directoryDocks } from "./docks.js";
-import { jo, kim } from "./helpers.js";
+import { endWith, jo, kim } from "./helpers.js";
 
 const operator = person("ann");
 
@@ -46,8 +46,8 @@ describe("a space", () => {
     const why = 'tasks in the space "team" cannot reach the dock "home"; they reach team, lab, shop';
     expect(() => create({ space: "team", docks: ["home"] })).toThrow(why);
     const c = claim(create({ space: "team" }).id);
-    expect(() => engine.createChildTask(c.turn.id, c.token, { goal: "g", docks: ["home"] })).toThrow(why);
-    expect(engine.createChildTask(c.turn.id, c.token, { goal: "g", docks: ["shop"] })).toMatchObject({ space: "team", docks: ["lab", "shop"] });
+    expect(() => engine.createChildTask(c.turn.id, { goal: "g", docks: ["home"] })).toThrow(why);
+    expect(engine.createChildTask(c.turn.id, { goal: "g", docks: ["shop"] })).toMatchObject({ space: "team", docks: ["lab", "shop"] });
     expect(renderBrief(engine.briefs.of(c.turn.id))).toContain("shop"); // the agent reads what it may ask for
   });
 
@@ -55,8 +55,8 @@ describe("a space", () => {
     const { engine, create, claim, team } = setup();
     team();
     const c = claim(create({ space: "team" }).id);
-    expect(engine.createChildTask(c.turn.id, c.token, { goal: "g" }).space).toBe("team");
-    expect(() => engine.createChildTask(c.turn.id, c.token, { goal: "g", space: engine.spaces.own("jo").id })).toThrow(/a child task stays in the space of its parent, "team"; only a person moves it/);
+    expect(engine.createChildTask(c.turn.id, { goal: "g" }).space).toBe("team");
+    expect(() => engine.createChildTask(c.turn.id, { goal: "g", space: engine.spaces.own("jo").id })).toThrow(/a child task stays in the space of its parent, "team"; only a person moves it/);
   });
 
   it("does not exist for anybody but its members", () => {
@@ -80,7 +80,7 @@ describe("a space", () => {
     expect(() => move(engine, task.id, { space: "team" }, service("bot"))).toThrow(/only a person can move a task/);
     const c = claim(task.id);
     expect(() => move(engine, task.id, { space: "team" }, jo)).toThrow(/running|turn/);
-    engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "r", until: "2099-01-01T00:00:00Z", notes: "n" });
+    endWith(engine, c.turn.id, { kind: "wait", reason: "r", until: "2099-01-01T00:00:00Z", notes: "n" });
     engine.endTurn(c.turn.id, { exit: "ok" });
     expect(move(engine, task.id, { space: "team", docks: ["shop"] }, jo)).toMatchObject({ space: "team", dock: "team", docks: ["lab", "shop"], writes: [{ directory: engine.docks.find("team")!.directory }] });
     engine.resume(task.id, jo);
@@ -92,12 +92,12 @@ describe("a space", () => {
     team();
     const parent = create({ space: "team" });
     const first = claim(parent.id);
-    const [moved, stays, stuck] = ["Secret plan", "Open plan", "Secret bill"].map((title) => engine.createChildTask(first.turn.id, first.token, { goal: title, title }));
+    const [moved, stays, stuck] = ["Secret plan", "Open plan", "Secret bill"].map((title) => engine.createChildTask(first.turn.id, { goal: title, title }));
     // Between two turns a person takes two of them away.
     for (const { id } of [moved!, stuck!]) move(engine, id, { space: engine.spaces.own("jo").id }, jo);
     const refusal = () => {
       try {
-        engine.endWith(first.turn.id, first.token, { kind: "done", result: "r", notes: "n" });
+        endWith(engine, first.turn.id, { kind: "done", result: "r", notes: "n" });
       } catch (err) {
         return (err as Error).message;
       }
@@ -106,10 +106,10 @@ describe("a space", () => {
     expect(refusal()).toContain(`(${moved!.id} in another space, ${stays!.id} "Open plan", ${stuck!.id} in another space)`);
     const run = (id: number, ending: EndTurn, result: TurnOutcome = { exit: "ok" }) => {
       const c = claim(id);
-      engine.endWith(c.turn.id, c.token, { notes: "n", ...ending } as EndTurn);
+      endWith(engine, c.turn.id, { notes: "n", ...ending } as EndTurn);
       engine.endTurn(c.turn.id, result);
     };
-    engine.endWith(first.turn.id, first.token, { kind: "wait", reason: "the three", forChildren: true, notes: "n" });
+    endWith(engine, first.turn.id, { kind: "wait", reason: "the three", forChildren: true, notes: "n" });
     engine.endTurn(first.turn.id, { exit: "ok" });
     run(moved!.id, { kind: "done", result: "The secret result" });
     run(stays!.id, { kind: "done", result: "The open result" });
@@ -119,14 +119,14 @@ describe("a space", () => {
     const second = claim(parent.id);
     expect(renderBrief(engine.briefs.of(second.turn.id))).toContain(`- task ${stuck!.id} needs a person\n`);
     // A message there tells nothing of what goes on there either.
-    expect(engine.whenRead(engine.tell(second.turn.id, second.token, stuck!.id, "hello"))).toBe("the task is in another space; its agent reads it when it runs next");
-    engine.endWith(second.turn.id, second.token, { kind: "wait", reason: "the last one", forChildren: true, notes: "n" });
+    expect(engine.whenRead(engine.tell(second.turn.id, stuck!.id, "hello"))).toBe("the task is in another space; its agent reads it when it runs next");
+    endWith(engine, second.turn.id, { kind: "wait", reason: "the last one", forChildren: true, notes: "n" });
     engine.endTurn(second.turn.id, { exit: "ok" });
     engine.close(stuck!.id, "the secret reason", jo, "keep");
     engine.tick();
     const last = claim(parent.id);
     expect(renderBrief(engine.briefs.of(last.turn.id))).toContain(`- task ${stuck!.id} was closed without a result\n`);
-    engine.endWith(last.turn.id, last.token, { kind: "wait", reason: "a day", until: "2099-01-01T00:00:00Z", notes: "n" });
+    endWith(engine, last.turn.id, { kind: "wait", reason: "a day", until: "2099-01-01T00:00:00Z", notes: "n" });
     const heard = [first, second, last].map((c) => renderBrief(engine.briefs.of(c.turn.id))).join("\n") + JSON.stringify([engine.events({ taskId: parent.id, limit: 1000 }).filter((e) => e.kind !== "task.created"), engine.all("select * from waits where task_id = ?", parent.id)]);
     expect(heard).not.toMatch(/secret/i);
   });
@@ -137,11 +137,11 @@ describe("a space", () => {
     const [waiter, moved, other] = [create({ space: "team" }), create({ space: "team", title: "Secret plan" }), create({ space: "team", title: "Open plan" })];
     for (const target of [moved, other]) {
       const c = claim(waiter.id);
-      engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "that one", forTask: target.id, notes: "n" });
+      endWith(engine, c.turn.id, { kind: "wait", reason: "that one", forTask: target.id, notes: "n" });
       engine.endTurn(c.turn.id, { exit: "ok" });
       if (target === moved) move(engine, moved.id, { space: engine.spaces.own("jo").id }, jo);
       const t = claim(target.id);
-      engine.endWith(t.turn.id, t.token, { kind: "done", result: `Result of ${target.title}` });
+      endWith(engine, t.turn.id, { kind: "done", result: `Result of ${target.title}` });
       engine.endTurn(t.turn.id, { exit: "ok" });
       engine.tick();
     }
@@ -160,7 +160,7 @@ describe("a space", () => {
     const ask = () => {
       const task = createTask(engine, { goal: "g", writes: [], space: "team", automationId: a.id }, jo);
       const c = claim(task.id);
-      engine.endWith(c.turn.id, c.token, { kind: "ask", decision: { title: "Pay?", background: "Why now." }, notes: "n" });
+      endWith(engine, c.turn.id, { kind: "ask", decision: { title: "Pay?", background: "Why now." }, notes: "n" });
       engine.endTurn(c.turn.id, { exit: "ok" });
       return { task, decision: engine.activeDecision(task.id)! };
     };

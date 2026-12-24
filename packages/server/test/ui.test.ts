@@ -8,6 +8,7 @@ import { person } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
 import { browse, chromium, type Browser } from "./browser.js";
+import { endWith } from "../../core/test/helpers.js";
 
 const jo = person("jo");
 let server: Running;
@@ -43,8 +44,8 @@ const field = (key: string) => `document.querySelector('[data-key="${key}"]')`;
 
 function ask(title: string) {
   const task = server.engine.createTask({ goal: "Look after it", title: "A task", writes: [] }, jo);
-  const { turn, token } = server.engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" })!;
-  server.engine.endWith(turn.id, token, { kind: "ask", notes: "n", decision: { title, background: "Why now.", details: "All about it", options: [{ label: "Yes", effect: "It goes", recommended: true }, { label: "No", effect: "It stays" }], evidence: { reasoning: "because", files: [{ path: "a.ts", added: 1, removed: 0, diff: "+x" }] } } });
+  const { turn } = server.engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" })!;
+  endWith(server.engine, turn.id, { kind: "ask", notes: "n", decision: { title, background: "Why now.", details: "All about it", options: [{ label: "Yes", effect: "It goes", recommended: true }, { label: "No", effect: "It stays" }], evidence: { reasoning: "because", files: [{ path: "a.ts", added: 1, removed: 0, diff: "+x" }] } } });
   server.engine.endTurn(turn.id, { exit: "ok" });
   return task;
 }

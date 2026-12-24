@@ -3,11 +3,11 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { pipeline } from "node:stream";
 import { API_PREFIX, type AccountResponse, type Actor, type Attachment, type Automation, type Body, type HealthResponse, type InstructionsResponse, type OutputResponse, type PluginsResponse, type SearchHit, type Space, type StatusResponse, type StopResponse, type TaskCommand, type TaskDetail, type TaskEvent, type TaskResponse, type TaskState } from "@tjorch/client";
 import { accountsOf, CommandError, MAX_EVENT, pageLimit, passes, protocol, renderBrief, usageReport, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type Looked, type PageRequest, type Runners, type ToLookAt } from "@tjorch/core";
-import { checkAgent, opensTerminal, turnOutputFile, type AgentConfig, type Agents, type OutputHub } from "@tjorch/runner";
+import { checkAgent, fileHeaders, opensTerminal, send, turnOutputFile, type AgentConfig, type Agents, type OutputHub } from "@tjorch/runner";
 import type { Backups } from "./backups.js";
 import type { Gate } from "./gate.js";
 import type { AllowedHosts } from "./hosts.js";
-import { Router, send, type Request } from "./http.js";
+import { Router, type Request } from "./http.js";
 import { sameSecret, type Authentication } from "./identity.js";
 import { loginRoutes } from "./login.js";
 import type { PluginHttp } from "./plugin-http.js";
@@ -75,8 +75,6 @@ async function listOutput(output: OutputReader, after: number, running: boolean)
 const STATES = ["queued", "running", "waiting", "done", "closed"] as const satisfies TaskState[];
 const KINDS = ["task", "decision", "automation"] as const satisfies Array<SearchHit["kind"]>;
 
-/** Pictures a browser can show without running anything in them. Everything else is a download. */
-const INLINE = /^image\/(png|jpeg|gif|webp)$/;
 
 /**
  * The HTTP API, version 1. Its routes are described in `@tjorch/client`. People and services may use
@@ -275,13 +273,7 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/tasks/:id/attachments", (r) => ({ attachment: attachments.add(id(r), r.file!, r.by) }));
   const sendFile = (res: ServerResponse, attachment: Attachment): void => {
     if (!attachments.exists(attachment)) throw new CommandError("not_found", `the file of attachment ${attachment.id} is gone`);
-    res.writeHead(200, {
-      "content-type": INLINE.test(attachment.mediaType) ? attachment.mediaType : "application/octet-stream",
-      "content-disposition": `${INLINE.test(attachment.mediaType) ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(attachment.name)}`,
-      "content-length": attachment.size,
-      "content-security-policy": "sandbox",
-      "x-content-type-options": "nosniff",
-    });
+    res.writeHead(200, fileHeaders(attachment));
     pipeline(createReadStream(attachments.path(attachment)), res, () => {}); // a reader who leaves, or an error, ends both
   };
   route("GET", "/attachments/:id", (r) => sendFile(r.res, attachments.get(id(r))));
@@ -474,40 +466,6 @@ export function createApi(options: ApiOptions): Server {
     if (engine.getTurn(turn.id).endedAt !== null) (over = true), stream.wake();
     return undefined;
   });
-
-  // ---- what a running agent may do, on its own task except for `tell`
-  // The router has checked the turn before it read the body; the commands check it again, because it may have ended since.
-  const turn = <P extends string>(path: P, run: (r: Request<Body<`POST /turn/${P}`>>) => unknown, more: { look?: (r: Request<Body<`POST /turn/${P}`>>) => ToLookAt } = {}) => route("POST", `/turn/${path}`, run, { agent: true, ...more });
-  const own = ({ turn: { id, token } }: Request) => {
-    const { taskId } = engine.authorizeTurn(id, token);
-    return { taskId, by: { kind: "agent" as const, id: String(taskId) } };
-  };
-  turn("end", ({ turn: { id, token }, body }) => (engine.endWith(id, token, body.ending), { ok: true }));
-  turn("checkpoint", ({ turn: { id, token }, body }) => (engine.checkpoint(id, token, body.notes), { ok: true }));
-  turn("tell", ({ turn: { id, token }, body }) => {
-    const message = engine.tell(id, token, body.task, body.text);
-    return { message, effect: engine.whenRead(message) };
-  });
-  turn("tasks", (r) => {
-    const { agent, model } = r.body.task;
-    const parent = engine.getTask(own(r).taskId).agent;
-    if (agent || model) checkAgent(options.agents, agent ?? parent, model);
-    // Or an agent that is kept from the server's files would ask one that is not to read them.
-    const { user } = options.agents[parent] ?? {};
-    if (user && options.agents[agent ?? parent]!.user !== user) throw new CommandError("forbidden", `this agent runs as the user "${user}"; its child tasks need an agent that does so too`);
-    return answer(engine.createChildTask(r.turn.id, r.turn.token, r.body.task, r.looked).id);
-  }, {
-    // Without writes of its own it writes where its parent does, and there somebody has looked.
-    look: (r) => engine.directoriesOf({ space: engine.getTask(own(r).taskId).space, ...r.body.task, writes: r.body.task.writes ?? [] }, own(r).by),
-  });
-  turn("references", (r) => ({ reference: references.link(own(r).taskId, r.body.reference, own(r).by) }));
-  turn("attachments", (r) => ({ attachment: attachments.add(own(r).taskId, r.file!, own(r).by) }));
-  // For an agent that runs as another user and cannot read the server's files.
-  router.add("GET", "/turn/attachments/:id", (r) => {
-    const attachment = attachments.get(id(r));
-    if (attachment.taskId !== own(r).taskId) throw new CommandError("forbidden", `attachment ${attachment.id} belongs to another task`);
-    return sendFile(r.res, attachment);
-  }, { agent: true });
 
   const server = createServer((req, res) => {
     // A page on another site can make its own name point here; the Host it sends gives it away.

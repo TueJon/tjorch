@@ -1,7 +1,7 @@
 import { createTask, move } from "./docks.js";
 import { describe, expect, it } from "vitest";
 import { Checks, person, renderBrief } from "@tjorch/core";
-import { jo, setup } from "./helpers.js";
+import { endWith, jo, setup } from "./helpers.js";
 
 function harness() {
   const s = setup();
@@ -20,8 +20,8 @@ describe("checks", () => {
     const { engine, checks, create, claim, later } = harness();
     checks.register("ci:run", { spaces: "*", poll: async () => ({ done: false }) });
     const c = claim(create().id);
-    expect(() => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "r", check: { name: "ci:other" }, until: later(60_000) })).toThrow(/no plugin provides a check named "ci:other"/);
-    engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "r", check: { name: "ci:run" }, until: later(60_000) });
+    expect(() => endWith(engine, c.turn.id, { notes: "n", kind: "wait", reason: "r", check: { name: "ci:other" }, until: later(60_000) })).toThrow(/no plugin provides a check named "ci:other"/);
+    endWith(engine, c.turn.id, { notes: "n", kind: "wait", reason: "r", check: { name: "ci:run" }, until: later(60_000) });
     expect(() => checks.register("ci:run", { spaces: "*", poll: async () => ({ done: true }) })).toThrow(/already provided/);
     expect(checks.names()).toEqual(["ci:run"]);
   });
@@ -164,7 +164,7 @@ describe("checks", () => {
     expect(polls).toBe(2); // nobody is left who may ask
     expect(engine.getTask(tasks[1]).state).toBe("waiting");
     const c = engine.claim(create("late", { writes: [] }).id, { adapter: "fake", account: "acc", cwd: "/" })!;
-    expect(() => engine.endWith(c.turn.id, c.token, { notes: "n", ...wait({ pr: 2 }) })).toThrow(/may not ask the check "ci:run" about this; whoever runs the server can allow it/);
+    expect(() => endWith(engine, c.turn.id, { notes: "n", ...wait({ pr: 2 }) })).toThrow(/may not ask the check "ci:run" about this; whoever runs the server can allow it/);
   });
 
   it("gives an answer to no task that was moved to another space while it was looked up", async () => {
@@ -197,7 +197,7 @@ describe("checks", () => {
     });
     const wrong = /^the check "ci:run" does not take this: it needs pr, the number of a pull request$/;
     const c = claim(create().id);
-    const ends = (args: object) => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "r", check: { name: "ci:run", args: { ...args } }, until: later(60_000) });
+    const ends = (args: object) => endWith(engine, c.turn.id, { notes: "n", kind: "wait", reason: "r", check: { name: "ci:run", args: { ...args } }, until: later(60_000) });
     expect(() => ends({ pr: "twelve" })).toThrow(wrong);
     ends({ pr: 12 });
     const { id } = create("asks", { writes: [] });

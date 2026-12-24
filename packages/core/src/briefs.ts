@@ -17,6 +17,8 @@ export interface BriefData {
   files: Array<{ id: number; messageId: number | null; name: string; path: string }>;
   /** True when the previous turn's ending was set aside because a message had arrived unseen. */
   superseded: boolean;
+  /** What the previous turn chose while the server could not be reached, and why it could not have it. */
+  refused: ReturnType<Engine["refusedEnding"]>;
   /** What an automation's task may do without asking. */
   scope: string | null;
   space: Space;
@@ -52,6 +54,7 @@ export class Briefs {
       awaited: awaited.map((t) => ({ id: t.id, state: t.state, here: t.space === task.space ? t : null })),
       messages,
       superseded: previous !== null && this.engine.one("select superseded from turns where id = ?", previous.id)!.superseded === 1,
+      refused: previous !== null && turn.reminder ? this.engine.refusedEnding(previous.id) : null,
       scope: this.scopeOf(task),
       ...this.surroundings(this.engine.spaces.get(task.space), task.docks),
     };
@@ -63,7 +66,7 @@ export class Briefs {
 
   /** What an agent would be told that starts now with an empty context, on a task or on a new one of a space. */
   preview(of: { task: number } | { space: string }): BriefData {
-    const nothing = { previous: null, waits: [], awaited: [], messages: [], files: [], superseded: false, scope: null };
+    const nothing = { previous: null, waits: [], awaited: [], messages: [], files: [], superseded: false, refused: null, scope: null };
     if ("space" in of) {
       const space = this.engine.spaces.get(of.space);
       const docks = this.engine.spaces.reach(space, undefined);

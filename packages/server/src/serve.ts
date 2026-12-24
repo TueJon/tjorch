@@ -5,8 +5,8 @@ import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, Automations, Checks, Dispatcher, Engine, Runners, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
-import { Agents, Checkouts, Here, Inquiries, OutputHub, Runner, RunnerRecords, gitCommitCheck, type AgentConfig } from "@tjorch/runner";
+import { Accounts, AgentCalls, Automations, Checks, Dispatcher, Engine, Runners, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
+import { Agents, checkAgent, Checkouts, Here, Inquiries, listen, OutputHub, Runner, RunnerRecords, gitCommitCheck, type AgentConfig, type Listener } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
@@ -206,8 +206,10 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const records = new RunnerRecords(db);
   const checkouts = new Checkouts(records, worktrees, log);
   let url!: string;
-  const here = new Here({ agents, docks, checkouts, accountEnv: (account) => accounts.env(account), dataDir: options.dataDir, url: () => url, binDir: options.binDir, secrets, passEnv: options.passEnv, hub, killGraceMs: options.run?.killGraceMs, log });
-  const runners = new Runners(engine, accounts, log);
+  let desk!: Listener;
+  const here = new Here({ agents, docks, checkouts, accountEnv: (account) => accounts.env(account), dataDir: options.dataDir, url: () => url, desk: () => desk.url, binDir: options.binDir, secrets, passEnv: options.passEnv, hub, killGraceMs: options.run?.killGraceMs, log });
+  const calls = new AgentCalls(engine, { checkAgent: (agent, model) => checkAgent(agents, agent, model), userOf: (agent) => agents[agent]?.user ?? null, full: () => storage.full, log });
+  const runners = new Runners(engine, accounts, calls, log);
   const runner = new Runner({
     id: engine.firstRunner(),
     records,
@@ -323,6 +325,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   // So far there was time to wait for another program that writes. From now on everything would stand still meanwhile, and whatever is refused is tried again.
   db.exec("pragma busy_timeout = 250");
   if (!authentication.kind) log(`nobody but the operator can log in: config.toml names "${login}" as the login, and no plugin of that name provides one`);
+  desk = await listen(runner.desk);
   await Promise.all([runner.start(), dispatcher.start()]);
   terminals.ready();
 
@@ -340,6 +343,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
       storage.close();
       await Promise.all([backups.close(), push.close()]);
       await Promise.all([dispatcher.stop(), runner.stop(), inquiries.close()]);
+      await desk.close();
       await terminals.closeAll();
       // Probes are ended like agents; checks and plugins get a moment to finish. A hanging one must not keep the server from stopping.
       await within(Promise.all([automations.stop(), checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));

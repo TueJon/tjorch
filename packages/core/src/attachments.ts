@@ -6,7 +6,7 @@ import type { Engine } from "./engine.js";
 import { rowToAttachment } from "./rows.js";
 import { CommandError, type Actor, type Attachment } from "./types.js";
 
-const MAX_BYTES = 25_000_000;
+export const MAX_BYTES = 25_000_000;
 /** How long a file waits for the task it was sent for. */
 const WAITS_HOURS = 24;
 /** Files that are arriving. */

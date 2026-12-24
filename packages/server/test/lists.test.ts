@@ -7,6 +7,7 @@ import { TjorchClient, type EndTurn, type NewTask, type Page, type PageQuery } f
 import { forgetFiles, person, renderBrief, service } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
+import { endWith } from "../../core/test/helpers.js";
 
 const jo = person("jo");
 let server: Running | undefined;
@@ -26,7 +27,7 @@ async function start() {
   /** One clean turn. */
   const turn = (id: number, ending: EndTurn) => {
     const c = engine.claim(id, { adapter: "generic", account: "a", cwd: home })!;
-    engine.endWith(c.turn.id, c.token, { notes: "n", ...ending });
+    endWith(engine, c.turn.id, { notes: "n", ...ending });
     engine.endTurn(c.turn.id, { exit: "ok" });
   };
   const done = (id: number, result = "ok") => turn(id, { kind: "done", result });
@@ -312,7 +313,7 @@ describe("evidence", () => {
   it("that no client could show is refused", async () => {
     const { engine, home, create } = await start();
     const c = engine.claim(create("t").id, { adapter: "generic", account: "a", cwd: home })!;
-    const ask = (evidence: object) => () => engine.endWith(c.turn.id, c.token, { kind: "ask", notes: "n", decision: { title: "q?", background: "Why now.", evidence } });
+    const ask = (evidence: object) => () => endWith(engine, c.turn.id, { kind: "ask", notes: "n", decision: { title: "q?", background: "Why now.", evidence } });
     expect(ask({ checks: [{ name: "Tests", state: "green" }] })).toThrow(/state of a check/);
     expect(ask({ comparison: { title: "t", columns: ["a", "b"], rows: [["1"]] } })).toThrow(/one cell per column/);
     expect(ask({ files: "src" })).toThrow(/must be a list/);

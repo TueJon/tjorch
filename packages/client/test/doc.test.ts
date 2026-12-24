@@ -21,6 +21,9 @@ What the fields mean, and what every route returns, stands in
 [packages/client/src/requests.ts](../packages/client/src/requests.ts) and
 [packages/client/src/api.ts](../packages/client/src/api.ts). Every write needs an \`Idempotency-Key\` header.
 
+What stands below \`/turn\` is for the agent of a running turn. The runner answers it, at the address the agent finds in
+\`TJORCH_RUNNER\`; the server does not.
+
 ${Object.entries(BODIES).map(([route, schema]) => `### ${route}\n\n\`\`\`\n${lines(schema)}\n\`\`\`\n`).join("\n")}`;
   await expect(text).toMatchFileSnapshot("../../../docs/api.md");
 });

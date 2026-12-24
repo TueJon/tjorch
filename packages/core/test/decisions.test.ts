@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createTask, directoryDocks, spaceAt } from "./docks.js";
 import { Automations, Checks, Engine, openDb, renderBrief, type EndTurn } from "@tjorch/core";
-import { ci, jo, kim, setup } from "./helpers.js";
+import { ci, endWith, jo, kim, setup } from "./helpers.js";
 
 const ask = (question = "Merge now?", extra: object = {}): EndTurn => ({
   kind: "ask",
@@ -54,13 +54,12 @@ describe("questions", () => {
   it("need exactly one recommended option among two or more, a risk with a text, and a check that exists as premise", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    const set = (decision: object) => () => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "ask", decision } as EndTurn);
+    const set = (decision: object) => () => endWith(engine, c.turn.id, { notes: "n", kind: "ask", decision } as EndTurn);
     expect(set({ title: "q?", background: "Why now.", options: [{ label: "a", effect: "It happens." }, { label: "b", effect: "It happens." }] })).toThrow(/exactly one option as recommended/);
     expect(set({ title: "q?", background: "Why now.", options: [{ label: "a", effect: "It happens.", recommended: true }, { label: "b", effect: "It happens.", recommended: true }] })).toThrow(/exactly one/);
     expect(set({ title: "q?", background: "Why now.", options: [{ label: "a", effect: "It happens.", recommended: true }] })).toThrow(/at least two/);
     expect(set({ title: "q?", background: "Why now.", options: [{ label: "Yes", effect: "It happens.", recommended: true }, { label: "yes", effect: "It happens." }] })).toThrow(/must differ/);
     expect(set({ title: "q?", background: "Why now.", premise: { name: "nobody:has-this" } })).toThrow(/no plugin provides a check/);
-    expect(set({ title: "q?", background: "Why now.", until: "2020-01-01T00:00:00Z" })).toThrow(/in the past/);
     expect(set({ title: " ", background: "Why now." })).toThrow(/needs a title/);
     set({ title: "Is free text fine?", background: "Why now." })();
   });
@@ -233,8 +232,8 @@ describe("the hold of an answer", () => {
     const engine = new Engine(openDb(":memory:"), { docks: directoryDocks(), holdSeconds: 0, now: () => new Date(t) });
     engine.checkProblem = () => null;
     const task = createTask(engine, { goal: "g", agent: "a", space: spaceAt(engine, tmpdir()), writes: [] }, jo);
-    const { turn, token } = engine.claim(task.id, { adapter: "fake", account: "acc", cwd: "/" })!;
-    engine.endWith(turn.id, token, { ...ask("Merge?", { premise: { name: "test:head" } }), notes: "n" } as EndTurn);
+    const { turn } = engine.claim(task.id, { adapter: "fake", account: "acc", cwd: "/" })!;
+    endWith(engine, turn.id, { ...ask("Merge?", { premise: { name: "test:head" } }), notes: "n" } as EndTurn);
     engine.endTurn(turn.id, { exit: "ok" });
     const give = (revision: number) => engine.decisions.answer([{ decision: 1, revision, option: "1" }], jo);
     give(1);

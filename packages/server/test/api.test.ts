@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { Agent, request } from "node:http";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { person } from "@tjorch/core";
 import { API_PREFIX, BODIES, FILE, TjorchClient, TjorchError, type Entry, type TaskEvent } from "@tjorch/client";
 import { directoryDocks } from "../../core/test/docks.js";
+import { deskFor } from "../../runner/test/helpers.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
 
 const jo = person("jo");
@@ -160,8 +161,7 @@ describe("API v1", () => {
         }
       }
     }
-    const { turn, token } = server.engine.claim((await create()).id, { adapter: "generic", account: "slow", cwd: "/" })!;
-    const agent = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token });
+    const { agent, close } = await deskFor(server.engine, server.engine.claim((await create()).id, { adapter: "generic", account: "slow", cwd: "/" })!.turn.id);
     const ask = (more: object) => ({ kind: "ask", notes: "n", decision: { title: "Now?", background: "b", ...more } });
     for (const [ending, said] of [
       [null, "ending must be a JSON object"],
@@ -172,6 +172,7 @@ describe("API v1", () => {
       [ask({ options: [{ label: 1, effect: "e" }] }), "ending.decision.options[0].label must be a text"],
       [ask({ evidence: { checks: [{ name: "a", state: "fine" }] } }), 'ending.decision.evidence.checks[0].state must be "ok"'],
     ] as const) await expect(agent.end(ending as never)).rejects.toMatchObject({ status: 400, message: expect.stringContaining(said) });
+    await close();
     for (const query of ["/tasks?state=finished", "/tasks?limit=many", "/tasks?parent=x", "/tasks?needs=me", "/search?q=x&kind=dog", "/decisions?state=done", "/references?finished=yes"]) expect([query, (await raw("GET", query)).status]).toEqual([query, 400]);
     expect(server.engine.getTask(task.id).state).toBe("queued");
   });
@@ -314,22 +315,20 @@ describe("API v1", () => {
   });
 
   it("lets a turn token work on its own task and do nothing else", async () => {
-    const { api, raw, server, create, directory, go } = await start({ agents: { slow: { command: "sleep", args: ["30"] }, other: { command: "true" } }, maxParallel: 0 });
+    const env = join(mkdtempSync(join(tmpdir(), "tjorch-api-env-")), "env");
+    const script = `echo "$TJORCH_RUNNER $TJORCH_TURN $TJORCH_TOKEN" > ${env}; while [ ! -e go ]; do sleep 0.02; done`;
+    const { api, raw, server, create, go } = await start({ agents: { slow: { command: "sh", args: ["-c", script] }, other: { command: "true" } }, maxParallel: 1 });
     const task = await create();
-    const { turn, token } = server.engine.claim(task.id, { adapter: "generic", account: "slow", cwd: directory })!;
-    const agent = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token });
-    // The real token opens no other route, neither as a login nor in the body.
+    await until(() => existsSync(env) && readFileSync(env, "utf8").endsWith("\n"), "the agent");
+    const [runner, turn, token] = readFileSync(env, "utf8").trim().split(" ") as [string, string, string];
+    const agent = new TjorchClient({ url: runner }).turn({ turn: Number(turn), token });
+    // The real token opens nothing at the server, whose address others can reach.
     for (const [method, path] of [["GET", "/tasks"], ["GET", "/decisions"], ["POST", "/decisions/answers"], ["POST", `/tasks/${task.id}/stop`], ["POST", "/automations"]] as const) {
-      expect((await raw(method, path, { token, headers: { "idempotency-key": path }, body: method === "POST" ? {} : undefined })).status).toBe(401);
+      for (const authorization of [`Bearer ${token}`, `Turn ${turn}.${token}`]) {
+        expect([path, (await raw(method, path, { headers: { authorization, "idempotency-key": path }, body: method === "POST" ? {} : undefined })).status]).toEqual([path, 401]);
+      }
     }
-    expect((await raw("POST", "/turn/checkpoint", { body: { notes: "h" } })).status).toBe(401);
-    expect((await raw("POST", "/turn/checkpoint", { headers: { authorization: `Turn ${turn.id}.${token}` }, body: { notes: "h" } })).status).toBe(400); // without a request key
-    // Whoever has no turn is told so before the file they announce is read.
-    const early = await new Promise((resolve) => {
-      const req = request(`${server.url}${API_PREFIX}/turn/attachments`, { method: "POST", headers: { authorization: `Turn ${turn.id}.guess`, "content-length": 30_000_000 } }, (res) => (resolve(res.statusCode), req.destroy()));
-      req.on("error", () => {}).write("{");
-    });
-    expect(early).toBe(403);
+    expect((await raw("POST", "/turn/checkpoint", { headers: { "idempotency-key": "k" }, body: { notes: "h" } })).status).toBe(404);
     await agent.checkpoint("half done");
     const { reference } = await agent.link({ kind: "pull_request", id: "acme/web#12", url: "https://example.com/12", state: "open" });
     expect(reference).toMatchObject({ id: "acme/web#12", state: "open" });
@@ -339,16 +338,16 @@ describe("API v1", () => {
     const child = await agent.createTask({ goal: "part" });
     expect(child.task).toMatchObject({ parentId: task.id, automationId: null });
     await expect(agent.createTask({ goal: "part", agent: "nope" })).rejects.toThrow(/no agent named "nope"/);
-    const wrong = new TjorchClient({ url: server.url }).turn({ turn: turn.id, token: "guess" });
-    for (const attempt of [wrong.checkpoint("x"), wrong.end({ kind: "done", result: "x" }), wrong.createTask({ goal: "x" }), wrong.link({ kind: "k", id: "i" }), wrong.attach({ name: "a", data: new Blob(["x"]) })]) await expect(attempt).rejects.toMatchObject({ status: 403 });
+    const wrong = new TjorchClient({ url: runner }).turn({ turn: Number(turn), token: "guess" });
+    for (const attempt of [wrong.checkpoint("x"), wrong.end({ kind: "done", result: "x" }), wrong.createTask({ goal: "x" }), wrong.link({ kind: "k", id: "i" }), wrong.attach({ name: "a", data: new Blob(["x"]) })]) await expect(attempt).rejects.toMatchObject({ status: 401 });
     const other = await api.createTask({ goal: "elsewhere", writes: [] });
     expect(await agent.tell(other.task.id, "the interface is there")).toMatchObject({ message: { from: { kind: "agent", id: String(task.id) } }, effect: "the agent reads it in the next turn" });
     await expect(api.taskCommand(task.id, { command: "close" })).rejects.toMatchObject({ code: "unfinished_children", status: 409 });
     await expect(agent.end({ kind: "done", result: "ok" })).rejects.toThrow(/a task created from this one is not finished/);
     await agent.end({ kind: "done", result: "ok", childrenGoOn: "it is not needed for this" });
-    server.engine.endTurn(turn.id, { exit: "ok" });
-    await expect(agent.checkpoint("too late")).rejects.toMatchObject({ status: 409 });
-    void api, go();
+    go();
+    await until(() => server.engine.getTask(task.id).state === "done", "the end of the turn");
+    await expect(agent.checkpoint("too late")).rejects.toMatchObject({ status: 401 });
   });
 
   it("shows a pending take-over on the task, so a client that reconnects knows of it", async () => {

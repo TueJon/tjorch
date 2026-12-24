@@ -2,11 +2,17 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTask, directoryDocks, spaceAt } from "./docks.js";
-import { Engine, openDb, person, service, type ClaimedTurn, type EndTurn, type EngineOptions, type NewTask, type TurnOutcome } from "@tjorch/core";
+import { Engine, openDb, person, service, type ClaimedTurn, type EndTurn, type Ending, type EngineOptions, type NewTask, type TurnOutcome } from "@tjorch/core";
 
 export const jo = person("jo");
 export const kim = person("kim");
 export const ci = service("ci");
+
+/** An agent that ends its turn: the notes for whoever continues, then the ending, as its runner passes them on. */
+export function endWith(engine: Engine, turnId: number, { notes, ...ending }: EndTurn): void {
+  if (notes !== undefined) engine.checkpoint(turnId, notes);
+  engine.endWith(turnId, ending as Ending);
+}
 
 /** An engine on an in-memory database with a clock that moves one second per reading. */
 export function setup(options: EngineOptions = {}) {
@@ -31,7 +37,7 @@ export function setup(options: EngineOptions = {}) {
   /** Runs one whole turn that ends cleanly with `ending`. */
   const turn = (taskId: number, ending: EndTurn | null, outcome: TurnOutcome = { exit: "ok" }) => {
     const claimed = claim(taskId);
-    if (ending) engine.endWith(claimed.turn.id, claimed.token, { notes: "notes", ...ending });
+    if (ending) endWith(engine, claimed.turn.id, { notes: "notes", ...ending });
     engine.endTurn(claimed.turn.id, outcome);
     return claimed;
   };

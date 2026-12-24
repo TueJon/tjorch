@@ -22,6 +22,12 @@ export function serverUrl(): string {
 /** Inside a turn the CLI acts as the agent: it may save checkpoints, create child tasks and end its turn, nothing else. */
 export const inTurn = () => (process.env.TJORCH_TURN && process.env.TJORCH_TOKEN ? { turn: Number(process.env.TJORCH_TURN), token: process.env.TJORCH_TOKEN } : null);
 
+/** What an agent may do in its turn, or null outside of one. The runner on its machine answers, whether the server can be reached or not. */
+export function ownTurn() {
+  const turn = inTurn();
+  return turn && new TjorchClient({ url: process.env.TJORCH_RUNNER ?? "" }).turn(turn);
+}
+
 /** The API client. An agent's CLI never sends the operator token: inside a turn only the turn token counts. */
 export function client(): TjorchClient {
   const tokenFile = join(dataDir(), "operator-token");

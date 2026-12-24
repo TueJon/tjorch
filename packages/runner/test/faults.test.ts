@@ -2,6 +2,7 @@
 import { copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EndTurn } from "@tjorch/client";
 import { openDb, type NewTask } from "@tjorch/core";
 import { DAY, HOUR, PEOPLE, SECOND, stopTheClock, World, type Agent, type Machine } from "./simulator.js";
 
@@ -41,9 +42,19 @@ const begin = async (input: Partial<NewTask> = {}) => {
   await tick();
   return { task, agent: working(task) };
 };
-const choose = (agent: Agent) => world.engine.endWith(agent.turnId, agent.token, { kind: "done", result: "r" });
-const done = async (agent: Agent) => {
-  choose(agent);
+const DONE: EndTurn = { kind: "done", result: "r" };
+/** Says so to the runner. Whether an answer has come, is another matter. */
+const choose = async (agent: Agent, ending = DONE) => {
+  void world.ends(agent, ending);
+  await world.settle();
+};
+/** What an agent is told at once. */
+const told = async <T>(answer: Promise<T>): Promise<T | "nothing yet"> => {
+  await world.settle();
+  return Promise.race([answer, "nothing yet" as const]);
+};
+const done = async (agent: Agent, ending = DONE) => {
+  await choose(agent, ending);
   agent.exit({ exit: "ok" });
   await world.settle();
 };
@@ -270,6 +281,95 @@ describe("a line that breaks", () => {
   });
 });
 
+describe("what an agent says", () => {
+  const AWAY = 40 * SECOND;
+  /** Ends its turn while the server is away. */
+  const offline = async (agent: Agent, ending: EndTurn) => {
+    world.cut(there);
+    await world.pass(AWAY);
+    expect(await told(world.ends(agent, ending))).toEqual({ kept: true });
+    agent.exit({ exit: "ok" });
+    await world.settle();
+  };
+
+  it("and gets no answer to creates one child task, whether the runner sends it again or the agent says it again", async () => {
+    const { task, agent } = await begin();
+    const children = () => world.engine.listTasks({ parentId: task });
+    const calls: string[] = [];
+    const fate = (what: "breaks before" | "waits") => void (there.life!.wire!.fate = ({ type }) => (type === "call" && calls.push(type), type === "answer" ? what : "arrives"));
+    fate("breaks before");
+    const first = world.makes(agent, "part 1");
+    await world.pass(AGAIN);
+    expect([children().length, await told(first)]).toEqual([1, children()[0]!.id]);
+    fate("waits");
+    const second = world.makes(agent, "part 2");
+    await world.pass(AWAY);
+    expect([children().length, await told(second)]).toEqual([2, undefined]);
+    goOn();
+    expect(await told(world.makes(agent, "part 2"))).toBe(children().find(({ goal }) => goal === "part 2")!.id);
+    expect(children()).toHaveLength(2);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("about the end of its turn without a server counts when there is one", async () => {
+    const { task, agent } = await begin();
+    await offline(agent, { ...DONE, notes: "n" });
+    expect(state(task)).toBe("running");
+    await back();
+    expect([state(task), world.engine.getTask(task)]).toEqual(["done", expect.objectContaining({ result: "r", notes: "n" })]);
+  });
+
+  it("about the end of its turn may be refused afterwards: it chooses once more, knowing why, and then a person does", async () => {
+    const { task, agent } = await begin();
+    const wrong: EndTurn = { kind: "wait", reason: "the parts", forChildren: true, notes: "n" };
+    const why = "this task has no unfinished child tasks to wait for";
+    await offline(agent, wrong);
+    await back();
+    await tick();
+    const again = working(task);
+    expect([startedOf(task), again.order.brief]).toEqual([2, expect.stringContaining(`Your previous turn chose "wait" while the server could not be reached. It was refused afterwards: ${why}`)]);
+    expect(world.engine.getTask(task).notes).toBe("n");
+    await offline(again, wrong);
+    await back();
+    await tick();
+    expect(waits(task)).toMatchObject({ kind: "person", reason: expect.stringContaining(why) });
+    expect(events("turn.ending_refused")).toMatchObject([{ ending: "wait", why }, { ending: "wait", why }]);
+  });
+
+  it("to be waiting for is due at once if the time has passed on the way", async () => {
+    const { task, agent } = await begin();
+    await offline(agent, { kind: "wait", reason: "the window", until: new Date(Date.now() + 5 * MINUTE).toISOString(), notes: "n" });
+    await world.pass(HOUR);
+    await back();
+    await tick();
+    expect([startedOf(task), state(task)]).toEqual([2, "running"]);
+  });
+
+  it("to be done is set aside by what a person has written meanwhile", async () => {
+    const { task, agent } = await begin();
+    await offline(agent, DONE);
+    world.engine.message(task, "one more thing", PEOPLE.jo);
+    await back();
+    await tick();
+    expect([startedOf(task), state(task)]).toEqual([2, "running"]);
+  });
+
+  it("about its notes counts in the order in which it was said, also if the older ones arrive after a break", async () => {
+    const { task, agent } = await begin();
+    world.cut(there);
+    await world.pass(AWAY);
+    expect(await told(world.saves(agent, "older"))).toEqual({ kept: true });
+    there.cut = false;
+    await world.pass(AGAIN);
+    expect(world.engine.getTask(task).notes).toBe("older");
+    world.cut(there);
+    const newer = world.saves(agent, "newer");
+    await world.pass(SECOND);
+    await back();
+    expect([await told(newer), world.engine.getTask(task).notes]).toEqual([{ kept: false }, "newer"]);
+  });
+});
+
 describe("a stop that comes after the end", () => {
   const late = async (command: (task: number) => unknown) => {
     const { task, agent } = await begin();
@@ -356,7 +456,7 @@ describe("a server that was killed", () => {
 
   it("tries an end until its database takes it", async () => {
     const { task, agent } = await begin();
-    choose(agent);
+    await choose(agent);
     world.here.full = true;
     agent.exit({ exit: "ok" });
     await world.pass(MINUTE);
@@ -423,10 +523,8 @@ describe("a worktree", () => {
   it("with something in it that is nowhere else stays, says so, and goes within the hour once that has changed", async () => {
     const { task, agent } = await inOne();
     const [tree] = there.trees.values();
-    agent.exit({ exit: "ok" });
-    choose(agent);
     tree!.dirty = true;
-    await world.settle();
+    await done(agent);
     expect(world.engine.worktrees.left()).toEqual([{ task: { id: task, title: "x" }, path: `/worktrees/there/task-${task}-1`, branch: `tjorch/task-${task}-1`, uncommitted: 1, why: "1 file is not committed" }]);
     tree!.dirty = false;
     await world.pass(HOUR);
@@ -496,6 +594,17 @@ describe("a server brought back from a copy", () => {
     await world.settle();
     await bringBack();
     expect(turns(task)).toMatchObject([{ exit: "failed", diagnostic: "no more" }]);
+    world.checkRunners();
+  });
+
+  it("hears again what an agent had said last, although it had taken it before", async () => {
+    const { task, agent } = await begin();
+    world.save();
+    expect(await told(world.saves(agent, "older"))).toEqual({ kept: false });
+    await done(agent, { ...DONE, notes: "newer" });
+    expect(state(task)).toBe("done");
+    await bringBack();
+    expect(world.engine.getTask(task)).toMatchObject({ state: "done", result: "r", notes: "newer" });
     world.checkRunners();
   });
 

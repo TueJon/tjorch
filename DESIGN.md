@@ -43,7 +43,8 @@ verified, so nothing done by a program can look like the work of a person.
 ## How a turn ends
 
 The agent runs the `tjorch` CLI. Its environment carries a token that is valid for this turn only and lets it
-end its turn, save notes, create child tasks, and add references and attachments to its own task.
+end its turn, save notes, create child tasks, and add references and attachments to its own task. The runner makes the
+token and answers at an address of its own, on its machine only; the API for people does not know it.
 
 | Ending | Meaning | The task then |
 |---|---|---|
@@ -93,6 +94,11 @@ agent; a name it has written down it never starts again. It keeps the latest sta
 its machine under a running number, and sends what the server has not acknowledged. The end of a turn is on its disk before it is
 sent. After every connect both compare what is open, and only then does anything new start. No timer of the server ends
 a turn: it is over when the runner says so, or when a person declares it lost.
+
+What an agent wants done goes through the runner as well, under an id: over a new connection it is sent again, and done
+once. If the server does not answer for 30 seconds, how the turn ends and its notes are written down at the runner and count
+later; everything else fails, and can be repeated without being done twice. If the server then refuses such an ending, the task gets
+one more turn whose brief says what was chosen and why it cannot be.
 
 Each process has the name of its run in its environment, with the id of its runner. A turn is over only when no process
 carries its name any more, whatever became of the parents. A runner that starts first ends what the last one left. If
