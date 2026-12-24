@@ -30,6 +30,10 @@ jobs:
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm test
+      - name: The image for a server is built and set up
+        env:
+          TJORCH_DOCKER: 1
+        run: pnpm vitest run packages/cli/test/image.test.ts
 
   # What somebody does who has just cloned this: no cache, nothing in the home directory, the pnpm of their choice.
   install:
@@ -53,5 +57,5 @@ jobs:
           npx --yes pnpm@${{ matrix.pnpm }} build
           packages/cli/bin/tjorch --help
       - name: The terminal has its native part
-        working-directory: packages/server
+        working-directory: packages/runner
         run: node -e 'require("node-pty").spawn("echo", ["it runs"], {}).onData((text) => console.log(text))' | grep "it runs"

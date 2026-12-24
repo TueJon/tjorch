@@ -11,7 +11,7 @@ import { Outputs } from "./output.js";
 import { runProbe } from "./probe.js";
 import { endMarked, markersOf, type Ended } from "./process.js";
 import type { Launcher, Start, Tell } from "./runner.js";
-import { runTerminal } from "./terminal.js";
+import { loadPty, runTerminal } from "./terminal.js";
 import { runTurn } from "./turn.js";
 import { asUser, checkUser } from "./user.js";
 
@@ -208,7 +208,8 @@ export class Here implements Launcher {
   /** It comes from the same adapter and the same dock as a turn, so a person works under the same rules as the agent. */
   async terminal(order: TerminalOrder, marker: string) {
     const { logins, url, killGraceMs, terminals } = this.options;
-    if (terminals === false) throw new Error("no session may be opened in a terminal on this machine (`terminals` in its config.toml)");
+    const pty = terminals === false ? null : await loadPty();
+    if (!pty) throw new Error("no session can be opened in a terminal on this machine: `terminals` in its config.toml says so, or node-pty is missing there");
     const config = this.configOf(order.agent, order.account);
     const args = adapterOf(config)?.terminal?.(config, { nativeId: order.resume, model: order.model });
     if (!args) throw new Error(`the session of task ${order.task.id} cannot be opened in a terminal`);
@@ -217,7 +218,7 @@ export class Here implements Launcher {
     const user = config.user ?? null;
     // A person at the terminal is not a turn: there is no turn token.
     const env = agentEnvironment(this.environment(user), config.env, envOf(logins, order.account), argv.env, { TJORCH_URL: url(), TJORCH_TASK: String(order.task.id) });
-    return (tell: Tell) => runTerminal({ ...argv, env, user, marker, killGraceMs }, (left) => tell.progress({ left }));
+    return (tell: Tell) => runTerminal(pty, { ...argv, env, user, marker, killGraceMs }, (left) => tell.progress({ left }));
   }
 
   output(turn: number, after: number, at: number, ends?: Promise<unknown>) {

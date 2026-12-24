@@ -1,5 +1,7 @@
 # Running a server
 
+[Setting it up](setup.md) comes first; this is about what comes afterwards.
+
 ## As a service
 
 ```sh
@@ -21,18 +23,22 @@ For a **service of the system** take that file as an example: copy `~/.config/sy
 
 ## In a container
 
-[contrib/compose.yaml](../contrib/compose.yaml) is an example for Docker Compose on Linux. It builds an image from the
-directory you have cloned and starts the server in it, with **1 GB of memory at most**:
+[contrib/compose.yaml](../contrib/compose.yaml) is an example for Docker Compose on Linux. It builds an image of the server from
+the directory you have cloned and starts it with **1 GB of memory at most**. There is no git in it, no Python and no agent: those are on
+the machines you let in, as in [layout 2](setup.md#layout-2-the-server-on-a-host-the-agents-on-your-laptop).
 
 ```sh
 cd contrib
-docker compose up -d --build
-docker compose exec tjorch tjorch open      # prints the link to the web UI
-docker compose logs -f
+docker compose up -d --build --wait                                           # returns when the server answers
+docker compose exec tjorch tjorch setup --url https://tjorch.example.com      # the address people and machines come to
+docker compose restart && docker compose up -d --wait                         # it reads its settings at the start
+docker compose exec tjorch tjorch runner invite                               # the command for the machine with the agents
+docker compose exec tjorch tjorch person invite node                          # you are called `node` there; a link to set your password
 ```
 
-Every `tjorch` command of this document works like that, with `docker compose exec tjorch` in front of it. The server
-listens on `127.0.0.1` of the machine, as it does without a container, so a proxy finds it in the same place.
+Every `tjorch` command of this document works like that, with `docker compose exec tjorch` in front of it, and
+`docker compose logs -f` shows what the server says. It listens on `127.0.0.1` of the machine, as it does without a container, so
+a proxy finds it in the same place.
 
 Everything there is to keep is in the volume `tjorch_home`. This is how to change the settings:
 
@@ -44,22 +50,26 @@ docker compose restart
 
 - **Another limit** goes into a file `.env` beside `compose.yaml`: `TJORCH_MEMORY=2g`. `docker compose up -d` applies
   it. An empty value means 1 GB again; there is no way to forget the limit. Node.js takes its own share from it.
-- **Agents run in the same container.** Their programs have to be in the image: add them to `compose.yaml`, for example
-  `RUN npm install --global @anthropic-ai/claude-code`, and log in with `docker compose exec tjorch claude`. The limit
-  is for them as well, and 1 GB is little for an agent that builds something. The repositories have to be in the volume,
-  or in another one you add.
-- **Update**: a turn that is running is cut off and goes on afterwards, as with `tjorch stop`.
+- **Update**: what agents do on their machines goes on meanwhile. Those machines need the same version afterwards.
   ```sh
   git pull && docker compose build
   docker compose run --rm tjorch tjorch check      # the new version looks at your settings, plugins and database
   docker compose up -d
   ```
 - **Stop** it with `docker compose stop`. After `tjorch stop` it starts again, as it does after the machine has.
+- **Agents beside the server** are not what this image is for: whoever starts them needs their programs, their logins and your
+  repositories. Install tjorch on the machine itself for that, as in [layout 3](setup.md#layout-3-everything-on-a-host).
 
 ## Behind a proxy
 
-A proxy in front of the server has to speak HTTP/2 to the browsers: each open tab of the web UI keeps a stream of events, and over
-HTTP/1.1 a browser opens only six connections to a host, so the seventh tab would hang.
+The server speaks HTTP on `127.0.0.1`. What makes it reachable from elsewhere, and has the certificate, is a proxy or a tunnel in
+front of it. `tjorch setup --url <address>` tells the server that it is reached there. The proxy has to
+
+- pass on the `Host` header; the server answers only to names it knows,
+- speak HTTP/2 to the browsers: each open tab of the web UI keeps a stream of events, and over HTTP/1.1 a browser opens only six
+  connections to a host, so the seventh tab would hang,
+- let WebSockets through, for the machines with agents (`/api/v1/runner`) and for terminals. Both sides say something every 20
+  seconds, so a limit for silent connections of a minute does no harm.
 
 ## Is it working?
 
@@ -305,8 +315,8 @@ longer.
 large outputs while others search and twelve attachments of 25 MB arrive. What needs memory is agents and what they
 build.
 
-[The container](#in-a-container) has a limit of 1 GB, the service file one of 85 % of the machine. Both are for the
-server and all agents together. What is used, and the tightest limit there is, stand in `/health` and in the metrics;
+[The container](#in-a-container) has a limit of 1 GB, the service file one of 85 % of the machine, which is for the server and all
+agents beside it together. What is used, and the tightest limit there is, stand in `/health` and in the metrics;
 `limitMb` is null where nothing limits it. What the kernel keeps of files does not count, because it gives that back.
 
 - **Above 80 percent for five minutes** the operators are [told](#what-tells-you-before-something-is-full), with the

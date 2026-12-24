@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, describe, it, vi } from "vitest";
 import { TjorchClient } from "@tjorch/client";
 import { person } from "@tjorch/core";
+import { openRunnerHome, runAlone } from "@tjorch/runner";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running } from "../src/index.js";
 import { browse, chromium, type Browser } from "./browser.js";
@@ -125,6 +126,48 @@ describe.skipIf(!chromium && !process.env.CI)("the web UI", () => {
     expect(await text()).toContain("The machine workshop is not connected\nLast heard of 2 h ago. What you do here counts at once; the task goes on when the machine is back.");
     await go("#/new", "select");
     expect(await text()).toContain("Field on workshop");
+  }, 60_000);
+
+  it("shows the command that lets the first machine in, as long as there is none, and goes on by itself then", async () => {
+    await server.close();
+    server = await serve({ dataDir: mkdtempSync(join(tmpdir(), "tjorch-ui-alone-")), port: 0, person: "jo", login: "password", runner: false, agents: {}, log: () => {} });
+    const api = new TjorchClient({ url: server.url, token: server.operatorToken });
+    // Whoever cannot invite a machine reads who can.
+    await page.open((await api.invite("kim")).link);
+    await there("form input[type=password]");
+    for (const nth of [0, 1]) {
+      await page.run(`document.querySelectorAll('input[type=password]')[${nth}].focus()`);
+      await page.type("a long password of kim");
+    }
+    await page.key("Enter");
+    await sees("An operator of this server lets a machine with agents in");
+    expect(server.engine.all("select 1 from runner_invites")).toEqual([]);
+
+    await page.open("about:blank"); // or the browser would only follow the link within the page
+    await page.open(`${server.url}/#token=${server.operatorToken}`);
+    await sees("Let the first machine in");
+    const command = () => page.run<string>("document.querySelector('.box code').textContent");
+    const first = await command();
+    expect(first).toMatch(new RegExp(`^tjorch runner pair ${server.url} [\\w-]{20,}$`));
+    await refreshed();
+    expect(await command()).toBe(first);
+    await page.run("[...document.querySelectorAll('button')].find((b) => b.textContent === 'New code').click()");
+    await vi.waitFor(async () => expect(await command()).not.toBe(first), { timeout: 5000 });
+
+    // Typed at the machine it is for, that has this server go on.
+    const [address, code] = (await command()).split(" ").slice(3) as [string, string];
+    const dataDir = mkdtempSync(join(tmpdir(), "tjorch-ui-machine-"));
+    const { identity, close } = openRunnerHome(dataDir, { agents: {} });
+    const { runner } = await api.pairRunner(code, { id: identity.id, key: identity.ask().public, name: null, host: "far.local", rev: 0, boots: [] });
+    identity.letIn({ server: address, id: runner!.id, code });
+    close();
+    const machine = await runAlone({ dataDir, docks: directoryDocks({ first: home }), agents: { a: { command: "true" } }, log: () => {} });
+    try {
+      await sees("No tasks yet.");
+      expect(await page.run<string>("document.getElementById('app').innerText")).not.toContain("machine");
+    } finally {
+      await machine.close();
+    }
   }, 60_000);
 
   it("lets a command line in by the code it shows, and ends it", async () => {

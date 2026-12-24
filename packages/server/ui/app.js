@@ -120,13 +120,16 @@ async function tasksView() {
     ["Finished lately", finished],
   ].filter(([, list]) => list.length);
   const me = h("div", { class: "actions" }, h("span", { class: "meta" }, `You are ${you.id}`), you.operator && h("a", { class: "button", href: "#/storage" }, "Storage"), kind === "password" && h("a", { class: "button", href: "#/password" }, "Change password"), kind !== "request" && h("a", { class: "button", href: "#/logins" }, "Logins"), h("button", { onclick: () => signOut(false) }, "Sign out"), h("button", { onclick: () => signOut(true) }, "Sign out everywhere"));
+  const missing = !runners.length && (await firstMachine(you));
+  if (runners.length) pairing = null;
   if (!groups.length && !pause && !blocked) {
-    return h("div", null, warnings.map(warningBar), accounts.map((a) => accountBar(a, runners)), h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
+    return h("div", null, warnings.map(warningBar), accounts.map((a) => accountBar(a, runners)), missing || h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
   }
   return h(
     "div",
     null,
     blocked && h("div", { class: "needs-box" }, h("strong", null, "No turn starts"), h("div", { class: "text" }, blocked)),
+    missing,
     warnings.map(warningBar),
     pauseBar(pause),
     accounts.map((a) => accountBar(a, runners)),
@@ -137,6 +140,20 @@ async function tasksView() {
     ]),
     me,
   );
+}
+
+/** The code for the first machine, or why there is none. It is kept, since this page is drawn anew every few seconds. */
+let pairing = null;
+const invite = () => (pairing = api("POST", "/runners/invite", {}).catch((err) => ({ error: err.message })));
+
+/** What is to be done as long as there is nobody who could work. */
+async function firstMachine(you) {
+  if (!you.operator) return h("div", { class: "panel box" }, h("strong", null, "No agents work for you so far"), h("div", { class: "text" }, "An operator of this server lets a machine with agents in, or makes you a member of a space."));
+  const { address, code, until, error } = await (pairing ?? invite());
+  return h("div", { class: "panel box" }, h("h1", null, "Let the first machine in"),
+    h("p", null, "This server has no agents of its own. Install tjorch on the machine they are to work on, and type there:"),
+    error ? h("div", { class: "error" }, error) : [h("code", { class: "text" }, `tjorch runner pair ${address} ${code}`), h("p", { class: "meta" }, `The code is good once, until ${new Date(until).toLocaleTimeString()}. Whoever has it can let a machine in. With --service behind it, the agents are there whenever that machine is on.`)],
+    h("div", { class: "actions" }, h("button", { onclick: async () => (await invite(), render()) }, "New code")));
 }
 
 /** Everything can be paused; while it is, that has to be the first thing one sees. */

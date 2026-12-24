@@ -19,7 +19,7 @@ const runs = () => read("pid") !== "" && read("code") === "";
 function start({ command, env }) {
   for (const file of ["pid", "code"]) rmSync(at(file), { force: true });
   const all = '"$@" >> "$0/log" 2>&1 & echo $! > "$0/pid"; wait $!; echo $? > "$0/code"';
-  spawn("/bin/sh", ["-c", all, __dirname, ...command], { detached: true, stdio: "ignore", env: { HOME: process.env.HOME, USER: process.env.USER, ...env } }).unref();
+  spawn("/bin/sh", ["-c", all, __dirname, ...command], { detached: true, stdio: "ignore", env: { HOME: process.env.HOME, USER: process.env.USER, ...(existsSync(at("preload.mjs")) && { NODE_OPTIONS: "--import=" + at("preload.mjs") }), ...env } }).unref();
   until(() => read("pid"));
 }
 function end() {
@@ -62,11 +62,11 @@ appendFileSync(at("asked"), [name, ...args].join(" ") + "\\n");
 })[name](args);
 `;
 
-/** A manager of services for a home directory, with nothing in it. `bin` goes to the front of the PATH. */
-export function managerIn(home: string): { bin: string; asked: () => string[]; log: () => string; linger: () => void } {
+/** A manager of services for a home directory, with nothing in it. `bin` goes to the front of the PATH; `preload` is a module each service loads first. */
+export function managerIn(home: string): { bin: string; asked: () => string[]; log: () => string; linger: () => void; preload: (module: string) => void } {
   const bin = join(home, "manager");
   mkdirSync(bin);
   for (const name of ["systemctl", "launchctl", "journalctl", "loginctl"]) writeFileSync(join(bin, name), SCRIPT, { mode: 0o755 });
   const read = (file: string) => readFileSync(join(bin, file), "utf8");
-  return { bin, asked: () => read("asked").trim().split("\n"), log: () => read("log"), linger: () => writeFileSync(join(bin, "linger"), "yes") };
+  return { bin, asked: () => read("asked").trim().split("\n"), log: () => read("log"), linger: () => writeFileSync(join(bin, "linger"), "yes"), preload: (module) => writeFileSync(join(bin, "preload.mjs"), module) };
 }

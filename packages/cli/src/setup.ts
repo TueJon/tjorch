@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { doorOf, serverOf } from "@tjorch/runner";
 import { checkSetup } from "@tjorch/server";
-import { dataDir, newConfig, readConfigFile, withAddress, type Config } from "./config.js";
+import { dataDir, newConfig, readConfigFile, readConfigText, withAddress, type Config } from "./config.js";
 import { agreed, readOptions, UsageError } from "./context.js";
 import { isRunning, serverIn } from "./health.js";
 import { AGENTS_MACHINE, HERE, problemOf, reporting, reportOn, type Report } from "./report.js";
@@ -37,18 +37,19 @@ async function setUp(report: Report, { url, agents, "agents-user": user, service
   const before = existsSync(file) ? readFileSync(file, "utf8") : null;
   const text = before === null ? await decided(report, { agents, address, user, json }) : adapted(report, readConfigFile(file), { file, before, agents, address, user });
   if (text === null) return;
+
+  const config = readConfigText(text);
+  report.layout = config.runner ? "single" : "server";
+  const { problems, notes } = await checkSetup({ dataDir: dir, ...config });
+  report.problems.push(...problems.map(problemOf));
+  report.notes.push(...notes);
+  // What would not start is not written either, so another decision can still be typed.
+  if (problems.some(({ stops }) => stops)) return;
   if (text !== before) {
     mkdirSync(dir, { recursive: true });
     writeFileSync(file, text);
     report.done.push(before === null ? `wrote ${file}` : `added ${address} to publicUrls in ${file}`);
   }
-
-  const config = readConfigFile(file);
-  report.layout = config.runner ? "single" : "server";
-  const { problems, notes } = await checkSetup({ dataDir: dir, ...config });
-  report.problems.push(...problems.map(problemOf));
-  report.notes.push(...notes);
-  if (problems.some(({ stops }) => stops)) return;
 
   const unread = text !== before && isRunning(dir);
   const current = !service || (await installService(dir, report));

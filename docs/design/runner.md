@@ -530,7 +530,7 @@ lines, without what is only moved.
 | 6 | Terminals, probes with their markers, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go (built) | 17 | 800 | 650 | 500 |
 | 7 | WebSocket, pairing, keys, several connections, `tjorch runner`, settings of server and machine told apart; the runner checks each order against its settings; declaring lost, which the engine can do since step 3, for people (built) | 14 | 1,150 | 100 | 850 |
 | 8 | What people see: offline, away, late; the runner of a space; web interface and CLI (built) | 10 | 600 | 50 | 400 |
-| 9 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, the image, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs | 15 | 1,000 | 50 | 600 |
+| 9 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, the image, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs (built) | 15 | 1,000 | 50 | 600 |
 | 10 | Changing the layout (section 11): export, import, moving a space to another runner | 8 | 450 | 0 | 450 |
 | 11 | Storage, memory and numbers (sections 15 and 16); it needs none of the others and can come first (built) | 11 | 800 | 100 | 500 |
 | 12 | The other guides, SECURITY.md, the tests on a Mac | 8 | 250 | 50 | 50 |
@@ -578,7 +578,7 @@ of this kind.
   gets in other pieces, cuts in the middle of a frame, and holds a connection open without delivering.
 - *Layouts* (steps 9 and 10): each of the changes in section 11 there and back, with tasks that wait, that have questions,
   and that hold work nobody pushed; a kill between export and import. Setup in a container without a terminal, only by
-  `--json`.
+  `--json` (`image.test.ts`; it builds the image, so it runs only where `TJORCH_DOCKER=1` is set, as in CI).
 - *Versions, keys*: another protocol number, a cloned and a set-back `runner.db`, a used and an expired code, a revoked key.
 
 **Risks.** Step 3 touches the heart. What was one synchronous call becomes a message, so tests that look right after a start
@@ -727,8 +727,11 @@ Worktrees, sessions and output are where they were.
 [y/N]"*. It writes `config.toml`, names what is wrong, and prints what comes next. With `--service` it also installs the
 service, starts it and waits until `/health` is ready. Without `--service` it starts nothing: a server that nobody restarts
 would be gone with the terminal or the next boot, and nobody would know why, so `tjorch serve` stands in `next` instead.
-Without agents on it, the host needs neither Python nor a login of an agent CLI. In a container it is the same command, run
-once with `--json` in the image (section 15). TLS is the work of the proxy in front, as today.
+Without agents on it, the host needs neither Python nor a login of an agent CLI. In a container it is the same command, typed
+in the container that runs, with `--json` where nobody sits there (section 15). TLS is the work of the proxy in front, as today.
+
+Nothing is written before it is known that the server would start with it. Otherwise a `--agents here` without any agent would
+leave a file behind that refuses the other answer.
 
 **A `config.toml` that is there belongs to its owner.** `setup` adds an address to `publicUrls`, because that is one line,
 and comments and everything else stay as they are. Whatever would change more is refused, with the setting that says
@@ -740,7 +743,9 @@ data directory there has tasks of its own, it refuses and names `tjorch server e
 
 **The server shows the finished command**, at the end of `tjorch setup`, in the web interface as long as it has no runner,
 and with `tjorch runner invite`: address and code are in it, a button makes a new code, and beside it stands until when it
-is good. When the runner has connected, the page goes on by itself.
+is good. When the runner has connected, the page goes on by itself. The page asks for a code when the
+operator first sees it, and keeps that one until the button is pressed. It draws itself every few seconds, and a code each time would
+be hundreds that all let a machine in.
 
 **Without questions.** Each question has a flag. Without a terminal nothing is ever asked: what is missing is refused and
 named.
@@ -792,9 +797,11 @@ to be ended. Pairing does not do that by itself, because an agent of the same OS
 machine, instead of writing at the same path there. `--runner` says that the directories are on another one. `tjorch space new` does
 not take the machine it is typed on: that would pass over the default the operator has set, without a word.
 
-**One page, `docs/setup.md`**, for people and for agents. It is written with the step that builds the commands, and a test
-runs its commands as they stand. It has this table, then for each layout the commands and what they print, then changing the
-layout, then what may go wrong by the texts of `problems`:
+**One page, `docs/setup.md`**, for people and for agents. A test types its commands as they stand, in that order, on machines
+that begin empty, and compares what they print with the page. Two texts, one in the code and one in the guide, cannot drift apart
+like that, and `-u` writes a changed one into the page. A second test looks for the quoted problems in the code. The page
+has this table, then for each layout the commands and what they print, then changing the layout, then what may go wrong by the texts
+of `problems`:
 
 | If | then | Commands |
 |---|---|---|
@@ -892,16 +899,19 @@ runner is away. Each of them needs to know that the first machine has stopped, a
 In layout 2 the server starts no program for a task. Its load is SQLite and streams, and a small host with other services
 beside it is enough.
 
-**The image** of step 9 has Node.js, the server, the CLI and the web interface. It has no git, no Python, no `node-pty`
-and no agent CLI, because `packages/runner` is not in it; `runner = false` is set there, and `--agents here` is refused
-with the reason. Data is in one volume.
+**The image** (`contrib/Dockerfile`) has Node.js, the server, the CLI and the web interface. It has no git, no Python, no
+`node-pty`, no compiler and no agent CLI. `packages/runner` is in it, because the server loads it for the connection to the
+others; it starts nothing there: `runner = false` stands in the configuration a new volume begins with, and `--agents here` is
+refused because of that line. Data is in one volume.
 
-**What there is now** is `contrib/compose.yaml`, an example that holds the limit and everything around it; step 9 only
-changes what is in the image.
+`node-pty` is optional everywhere, not only there. It is the one part that has to be compiled, and only sessions in a terminal
+need it. Where it is missing the machine says so with everything else it can do, so nobody is offered one, and `tjorch check`
+says what helps.
 
-- It builds the checkout it lies in. Mounting the checkout into a plain Node.js image would be smaller, but the server
-  loads `node-pty`, which is compiled against the C library of the machine that built it, and would not start in another
-  one.
+`contrib/compose.yaml` is an example that holds the limit and everything around it.
+
+- It builds the checkout it lies in, in two stages. What is built in the first never gets into the second but for the finished
+  packages and what they need.
 - It uses the network of the host. The server listens on `127.0.0.1`, and like this that is the machine's: the settings
   are those of a server without a container, `tjorch open` prints the right link, and a proxy finds it. A port of its
   own would need another address to listen on and another name to be reached by, and Docker opens published ports past

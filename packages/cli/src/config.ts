@@ -166,7 +166,7 @@ export function withAddress(text: string, url: string): string | null {
 /** Whether this is a server whose agents all work on other machines. */
 export function agentsElsewhere(dir = dataDir()): boolean {
   const file = join(dir, "config.toml");
-  return existsSync(file) && parsed(file).runner === false;
+  return existsSync(file) && parsed(readFileSync(file, "utf8")).runner === false;
 }
 
 /** The same on a machine whose server is somewhere else. */
@@ -178,7 +178,7 @@ export function loadMachineConfig(dir = dataDir()): MachineConfig {
 /** That one without writing anything: what holds there now, or would with the default. */
 export function machineConfig(dir = dataDir()): MachineConfig {
   const file = join(dir, "config.toml");
-  return readMachineConfig(existsSync(file) ? parsed(file) : parse(DEFAULT_MACHINE_CONFIG));
+  return readMachineConfig(existsSync(file) ? parsed(readFileSync(file, "utf8")) : parse(DEFAULT_MACHINE_CONFIG));
 }
 
 function writeOnce(dir: string, text: string): void {
@@ -187,11 +187,12 @@ function writeOnce(dir: string, text: string): void {
 }
 
 /** Reads and checks the configuration of a server that is there. */
-export const readConfigFile = (file: string): Config => readConfig(parsed(file));
+export const readConfigText = (text: string): Config => readConfig(parsed(text));
+export const readConfigFile = (file: string): Config => readConfigText(readFileSync(file, "utf8"));
 
-function parsed(file: string): Record<string, unknown> {
+function parsed(text: string): Record<string, unknown> {
   try {
-    return parse(readFileSync(file, "utf8"));
+    return parse(text);
   } catch (err) {
     throw new UsageError(`config.toml cannot be read: ${(err as Error).message.trim()}`);
   }

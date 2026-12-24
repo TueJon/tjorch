@@ -14,6 +14,7 @@ import { listen, type Listener } from "./listener.js";
 import type { Login } from "./logins.js";
 import { RunnerRecords } from "./records.js";
 import { Runner, type RunnerOptions } from "./runner.js";
+import { loadPty } from "./terminal.js";
 import { checkUser } from "./user.js";
 
 /** What `config.toml` says about a machine that has agents. */
@@ -73,7 +74,7 @@ export async function openMachine(options: MachineOptions): Promise<Machine> {
   const dock = options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: records.dock ?? options.before, create: () => own.ensure(join(dataDir, "dock")) }));
   const checkouts = new Checkouts(records, join(dataDir, "worktrees"), log);
   let desk: Listener | undefined;
-  const launcher = new Here({ agents, defaultAgent, docks, dock, checkouts, logins: accounts, dataDir, url, desk: () => desk!.url, binDir, secrets, passEnv, directories, terminals, probes, killGraceMs, log });
+  const launcher = new Here({ agents, defaultAgent, docks, dock, checkouts, logins: accounts, dataDir, url, desk: () => desk!.url, binDir, secrets, passEnv, directories, terminals: terminals !== false && (await loadPty()) !== null, probes, killGraceMs, log });
   const awake = new Awake();
   const runner = new Runner({ id, records, dial, sign, connection, launcher, places: maxParallel, busy: (busy) => awake.look(busy), log });
   return {
@@ -106,7 +107,7 @@ export interface SetupProblem {
  * docks and programs are there, and what the agents say of their logins. Changes nothing. `notes` are no problems, but
  * good to know before a start; `docks` are those a server could use.
  */
-export async function checkMachine({ agents, accounts = {}, defaultAgent, passEnv, dock, directories = [], before }: MachineSettings & { before?: string }): Promise<{ problems: SetupProblem[]; notes: string[]; docks: string[] }> {
+export async function checkMachine({ agents, accounts = {}, defaultAgent, passEnv, dock, directories = [], terminals, before }: MachineSettings & { before?: string }): Promise<{ problems: SetupProblem[]; notes: string[]; docks: string[] }> {
   const problems: SetupProblem[] = [];
   const notes: string[] = [];
   const docks = agentdock();
@@ -115,6 +116,8 @@ export async function checkMachine({ agents, accounts = {}, defaultAgent, passEn
   await stops("the first dock", () => firstDock(docks, { named: dock, before, create: async () => "" }));
 
   for (const directory of directories) if (!existsSync(directory)) problems.push({ about: "directories", problem: `there is no "${directory}"`, stops: false });
+
+  if (terminals !== false && !(await loadPty())) notes.push("no session can be opened in a terminal here: node-pty is not installed, or could not be compiled, which takes make and a C++ compiler");
 
   // Another user has a PATH of their own, and only they can be asked what is on it.
   const absent = Object.entries(agents).filter(([, { command, user }]) => !user && !(command.includes("/") ? existsSync(command) : onPath(command)));

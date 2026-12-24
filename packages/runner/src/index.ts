@@ -16,7 +16,6 @@ export { Outputs, Recorder, type Page } from "./output.js";
 export { RunnerRecords } from "./records.js";
 export { askToStop, RUNNER_LOCK, statusOf, type RunAt, type RunnerStatus } from "./state.js";
 export { connectTo, LONGEST_FRAME, overSocket, type Pulse } from "./socket.js";
-export { runTerminal, type TerminalProgram } from "./terminal.js";
 export type { Screen } from "./screens.js";
 export { Checkouts, canonicalDirectory, commitNamed, lookAt, startDirectory } from "./checkouts.js";
 export { accountsProblem, type Login } from "./logins.js";

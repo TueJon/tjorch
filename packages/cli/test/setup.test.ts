@@ -1,62 +1,17 @@
 // Setting a machine up, as it is typed there: `tjorch setup`, `tjorch runner pair`, and the service either of them makes.
-import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Report } from "../src/report.js";
-import { managerIn } from "./manager.js";
+import { describe, expect, it } from "vitest";
+import { account, agents, ends } from "./account.js";
 
-const bin = join(import.meta.dirname, "../bin/tjorch");
-const ends: Array<() => Promise<unknown>> = [];
-afterEach(async () => void (await Promise.all(ends.splice(0).map((end) => end()))));
-
-/** A program that answers what an agent CLI is asked, as one that is logged in or not. */
-const AGENT = (loggedIn: boolean) => `#!/bin/sh
-case "$1" in
-  --version) echo "9.9.9 (fake)" ;;
-  *) echo '{"loggedIn": ${loggedIn}}'; exit ${loggedIn ? 0 : 1} ;;
-esac
-`;
-
-/** Somebody's account on a machine: its home directory, and what is typed there. */
-function account({ system = "linux", path = [] }: { system?: string; path?: string[] } = {}) {
-  const home = mkdtempSync(join(tmpdir(), "tjorch-setup-"));
-  const dir = join(home, ".tjorch");
-  const manager = managerIn(home);
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USER: "jo", PATH: [...path, manager.bin, process.env.PATH].join(":"), NO_COLOR: "1" };
-  for (const name of ["XDG_CONFIG_HOME", "TJORCH_HOME", "TJORCH_URL", "TJORCH_TASK", "TJORCH_TURN", "TJORCH_TOKEN"]) delete env[name];
-  if (system !== process.platform) {
-    writeFileSync(join(manager.bin, "system.mjs"), `Object.defineProperty(process, "platform", { value: "${system}" });\n`);
-    env.NODE_OPTIONS = `--import=${join(manager.bin, "system.mjs")}`;
-  }
-  const tjorch = (...args: string[]) => new Promise<{ code: number; text: string }>((resolve) => void execFile(bin, args, { env, cwd: home }, (err, stdout, stderr) => resolve({ code: err ? Number(err.code) : 0, text: stdout + stderr })).stdin!.end());
-  const report = async (...args: string[]) => {
-    const { code, text } = await tjorch(...args, "--json");
-    return { code, ...(JSON.parse(text) as Report) };
-  };
-  const config = () => readFileSync(join(dir, "config.toml"), "utf8");
-  const configure = (text: string) => (mkdirSync(dir, { recursive: true }), writeFileSync(join(dir, "config.toml"), text));
-  const change = (from: string, to: string) => configure(config().replace(from, to));
-  /** Starts the server by hand and waits until it answers. */
-  const serve = async () => {
-    const child: ChildProcess = spawn(bin, ["serve"], { env, stdio: "ignore" });
-    const gone = new Promise((resolve) => child.once("exit", resolve));
-    const stop = () => (child.kill("SIGTERM"), gone);
-    ends.push(stop);
-    await vi.waitFor(() => expect(existsSync(join(dir, "url"))).toBe(true), 20_000);
-    return stop;
-  };
-  ends.push(() => tjorch("service", "remove"));
-  return { home, dir, env, manager, tjorch, report, config, configure, change, serve, url: () => readFileSync(join(dir, "url"), "utf8").trim() };
-}
-
-/** A directory with fake agent CLIs, to be put on a PATH. */
-function agents(loggedIn = true): string {
-  const dir = mkdtempSync(join(tmpdir(), "tjorch-setup-agents-"));
-  for (const name of ["claude", "codex"]) writeFileSync(join(dir, name), AGENT(loggedIn), { mode: 0o755 });
+/** A PATH on which nothing is but these programs. */
+function withOnly(...programs: string[]): string {
+  const dir = mkdtempSync(join(tmpdir(), "tjorch-setup-few-"));
+  for (const program of programs) symlinkSync(execFileSync("/bin/sh", ["-c", `command -v ${program}`], { encoding: "utf8" }).trim(), join(dir, program));
   return dir;
 }
 
@@ -126,6 +81,14 @@ describe("tjorch setup", () => {
     expect(await report("setup", "--url", "https://two.example.com")).toMatchObject({ code: 0 });
     expect(config()).toBe('# nothing but this\npublicUrls = ["https://two.example.com"]\n[agents]\n');
   }, 30_000);
+
+  it("writes no configuration with which nothing would start, so the other decision can still be typed", async () => {
+    const { env, home, manager, report } = account();
+    env.PATH = `${manager.bin}:${withOnly("node", "git")}`;
+    expect(await report("setup", "--agents", "here")).toMatchObject({ code: 1, ok: false, layout: "single", done: [], problems: [{ about: "agentdock", text: expect.stringContaining("needs Python 3.9 or newer"), stops: true }, {}, {}] });
+    expect(readdirSync(home)).toEqual(["manager"]);
+    expect(await report("setup", "--agents", "elsewhere")).toMatchObject({ code: 0, ok: true, layout: "server", problems: [] });
+  });
 
   it("refuses what cannot be meant, and changes nothing", async () => {
     const { home, report, tjorch, configure, env } = account();
@@ -218,10 +181,7 @@ describe("the service of a server", () => {
     expect(await report("setup", "--service")).toMatchObject({ code: 1, problems: [{ text: expect.stringContaining("is the service of another data directory") }] });
     expect(readFileSync(unit, "utf8")).toContain("/elsewhere");
 
-    const few = join(home, "few");
-    mkdirSync(few);
-    for (const program of ["node", "python3", "git"]) symlinkSync(execFileSync("/bin/sh", ["-c", `command -v ${program}`], { encoding: "utf8" }).trim(), join(few, program));
-    Object.assign(env, { PATH: few, XDG_CONFIG_HOME: join(home, "config") });
+    Object.assign(env, { PATH: withOnly("node", "python3", "git"), XDG_CONFIG_HOME: join(home, "config") });
     expect(await report("setup", "--service")).toMatchObject({ code: 1, problems: [{ text: expect.stringContaining("there is no `systemctl` here, so nothing can be made a service") }] });
   }, 60_000);
 
