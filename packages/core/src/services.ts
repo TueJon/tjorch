@@ -7,28 +7,10 @@ import type { Credits, Failure, Quota, TurnExit } from "./types.js";
  * `packages/runner`, which implements this.
  */
 export interface Services {
-  /** An agent by its name; null if nobody has configured it. */
-  agent(name: string): AgentThere | null;
   /** The command line that opens the session of a task for a person. */
   terminal(task: Prepare, session: { id: number; nativeId: string; model: string | null; account: string }): Promise<Argv>;
   /** Ends all processes with these markers. */
   end(markers: string[]): Promise<Ended>;
-}
-
-/** An agent as it is configured there. */
-export interface AgentThere {
-  name: string;
-  /** Who knows its command line; null for a name nobody knows, which is `named`. */
-  adapter: string | null;
-  named: string | undefined;
-  /** The accounts it can run on, and whether these keep their sessions in one place. */
-  accounts: string[];
-  sharedSessions: boolean;
-  model: string | null;
-  /** The OS user it runs as, if that is not the runner's. */
-  user: string | null;
-  /** Whether a person can open its sessions. */
-  opensTerminal: boolean;
 }
 
 /** What a provider says about an account. */

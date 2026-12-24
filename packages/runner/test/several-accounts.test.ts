@@ -109,9 +109,9 @@ function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent 
   const agents: Record<string, AgentConfig> = { x: { adapter, command: program, accounts: ["one", "two"], silenceWarnMinutes: 0.004, ...agent } };
   /** A server; a second one is the first after a restart. */
   const server = () => {
-    const engine = new Engine(openDb(join(root, "tjorch.db")), { docks: directoryDocks(), holdSeconds: 0, defaultAgent: "x", now: () => new Date(Date.now() + clock.ahead) });
+    const engine = new Engine(openDb(join(root, "tjorch.db")), { holdSeconds: 0, defaultAgent: "x", now: () => new Date(Date.now() + clock.ahead) });
     const registry = new Accounts(engine, config);
-    const dispatcher = dispatcherOf(engine, { agents, accounts: registry, dataDir: root, tickMs: 20, killGraceMs: 200, maxParallel: 10 });
+    const dispatcher = dispatcherOf(engine, { agents, docks: directoryDocks(), accounts: registry, dataDir: root, tickMs: 20, killGraceMs: 200, maxParallel: 10 });
     closing.push(() => dispatcher.stop());
     return { engine, registry, dispatcher };
   };

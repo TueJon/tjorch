@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createTask, directoryDocks, spaceAt } from "./docks.js";
+import { createTask, spaceAt } from "./docks.js";
 import { Automations, Checks, Engine, openDb, renderBrief, type EndTurn } from "@tjorch/core";
 import { ci, endWith, jo, kim, setup } from "./helpers.js";
 
@@ -229,7 +229,7 @@ describe("the hold of an answer", () => {
 
   it("keeps what a check said about the premise of one answer from the next one, also within one millisecond", () => {
     let t = Date.parse("2026-01-01T00:00:00Z");
-    const engine = new Engine(openDb(":memory:"), { docks: directoryDocks(), holdSeconds: 0, now: () => new Date(t) });
+    const engine = new Engine(openDb(":memory:"), { holdSeconds: 0, now: () => new Date(t) });
     engine.checkProblem = () => null;
     const task = createTask(engine, { goal: "g", agent: "a", space: spaceAt(engine, tmpdir()), writes: [] }, jo);
     const { turn } = engine.claim(task.id, { adapter: "fake", account: "acc", cwd: "/" })!;

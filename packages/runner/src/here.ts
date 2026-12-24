@@ -12,6 +12,8 @@ import { checkUser } from "./user.js";
 export interface HereOptions {
   agents: Record<string, AgentConfig>;
   docks: Docks;
+  /** The one the first space begins with. */
+  dock: string;
   checkouts: Checkouts;
   /** The environment that makes an agent CLI use an account. */
   accountEnv: (account: string) => Record<string, string>;
@@ -46,10 +48,19 @@ export class Here implements Services, Probes, Launcher {
     return this.options.checkouts.root;
   }
 
-  agent(name: string): AgentThere | null {
-    const config = this.options.agents[name];
-    if (!config) return null;
-    return { name, adapter: adapterOf(config)?.id ?? null, named: config.adapter, accounts: accountsOf(name, config), sharedSessions: !!config.sharedSessions, model: config.model ?? null, user: config.user ?? null, opensTerminal: opensTerminal(config) };
+  get dock() {
+    return this.options.dock;
+  }
+
+  docks() {
+    return this.options.docks.list();
+  }
+
+  agents(): AgentThere[] {
+    return Object.entries(this.options.agents).map(([name, config]) => {
+      const adapter = adapterOf(config);
+      return { name, adapter: adapter?.id ?? null, named: config.adapter, accounts: accountsOf(name, config), sharedSessions: !!config.sharedSessions, model: config.model ?? null, models: !!adapter?.models, user: config.user ?? null, opensTerminal: opensTerminal(config) };
+    });
   }
 
   async look(directories: string[]) {

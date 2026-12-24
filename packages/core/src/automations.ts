@@ -155,7 +155,7 @@ export class Automations {
       agent: this.engine.agentFor(space, input).agent,
       space: space.id,
       docks: input.docks ?? [],
-      writes: storeWrites(readWrites(input.writes, this.engine.spaces.directoryOf(space.dock)), space.worktree, looked),
+      writes: storeWrites(readWrites(input.writes, this.engine.spaces.directoryOf(space)), space.worktree, looked),
       probe: input.probe ?? null,
       purpose: text(input.purpose),
       scope: text(input.scope),
@@ -457,7 +457,7 @@ export class Automations {
     await untilStored("the start of a probe could not be stored", () => void this.engine.run("update automation_runs set marker = ? where id = ?", marker, runId));
     const probe = start({
       command: command!, args, marker, killGraceMs: PROBE_GRACE_MS,
-      cwd: this.engine.docks.find(this.engine.spaces.get(a.space).dock)?.directory ?? null,
+      cwd: this.engine.machines.dock(this.engine.runnerOf(a.space), this.engine.spaces.get(a.space).dock)?.directory ?? null,
       env: event ? { TJORCH_EVENT: JSON.stringify(event.payload) } : {},
       onLine: (line, stream) => {
         if ((printed += line.length + 1) <= MAX_PRINTED) said[stream].push(line);

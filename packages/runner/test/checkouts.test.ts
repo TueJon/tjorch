@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createTask, move, directoryDocks, spaceAt } from "../../core/test/docks.js";
+import { createTask, move, spaceAt, beginAt } from "../../core/test/docks.js";
 import { jo } from "../../core/test/helpers.js";
 import { Engine, openDb, type Task } from "@tjorch/core";
 import { Checkouts, commitNamed, RunnerRecords, startDirectory } from "../src/index.js";
@@ -21,8 +21,8 @@ function repository() {
   commit(repo, "file.txt", "main work");
   const install = (data = "data") => {
     mkdirSync(join(root, data), { recursive: true });
-    const engine = new Engine(openDb(join(root, data, "t.db")), { docks: directoryDocks(), defaultAgent: "a", holdSeconds: 0 });
-    engine.spaces.begin(root);
+    const engine = new Engine(openDb(join(root, data, "t.db")), { defaultAgent: "a", holdSeconds: 0 });
+    beginAt(engine, root);
     const records = new RunnerRecords(engine.db);
     const checkouts = new Checkouts(records, join(root, data, "worktrees"));
     const create = (extra: object = {}) => createTask(engine, { goal: "g", agent: "a", space: spaceAt(engine, repo), writes: [{ directory: ".", worktree: true }], ...extra }, jo);

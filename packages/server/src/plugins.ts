@@ -5,20 +5,19 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CommandError, passes, person, service, TJORCH, untilStored, within, type Accounts, type Automations, type Checks, type Engine } from "@tjorch/core";
 import { PLUGIN_API_VERSION, type Actor, type FoundPlugin, type LoginProvider, type PersonCommands, type PluginApi, type PluginPart, type PluginState, type ReferenceGroup, type Task, type TaskEvent, type TjorchPlugin } from "@tjorch/plugin-api";
-import { checkAgent, type AgentConfig } from "@tjorch/runner";
 import type { Authentication } from "./identity.js";
 import type { PluginHttp } from "./plugin-http.js";
 import { copyFolder, digestOf, MANIFEST, missing, NAME, readManifest, removeFolder } from "./manifest.js";
 
 /** The task commands a plugin gets, all done in the name of `by`. */
-const commands = (engine: Engine, agents: Record<string, AgentConfig>, by: Actor): PersonCommands => {
+const commands = (engine: Engine, by: Actor): PersonCommands => {
   // Whoever acts for a person sees what that person sees.
   const task = (id: number) => (engine.spaces.require(by, "tasks", id), id);
   const decision = (id: number) => (engine.spaces.require(by, "decisions", id), id);
   /** Takes a change back that gives a task to an agent nobody configured. */
   const known = (change: () => Task) => engine.tx(() => {
     const changed = change();
-    checkAgent(agents, changed.agent, changed.model);
+    engine.checkAgent(changed);
     return changed;
   });
   return {
@@ -63,8 +62,6 @@ export interface PluginsOptions {
   http: PluginHttp;
   /** The first of `publicUrls`. */
   publicUrl: string | null;
-  /** The configured agents. */
-  agents: Record<string, AgentConfig>;
   /** Named in config.toml: package names, or paths relative to the data directory. */
   specifiers: string[];
   dataDir: string;
@@ -387,8 +384,8 @@ export class Plugins {
         webhook: (path, answer) => (may("http"), void undo.push(this.options.http.webhook(name, path, its(answer)))),
       },
       accounts: { register: (choose) => (may("accounts"), void undo.push(this.options.accounts.register(its(choose)))) },
-      tasks: guarded(commands(engine, this.options.agents, self)),
-      as: (id) => ours(guarded(commands(engine, this.options.agents, person(id)))),
+      tasks: guarded(commands(engine, self)),
+      as: (id) => ours(guarded(commands(engine, person(id)))),
       identity: { register: (authenticate) => asLogin(() => authentication.register(its(authenticate))) },
       login: { register: (login) => asLogin(() => authentication.setProvider(asIts(login))) },
     });

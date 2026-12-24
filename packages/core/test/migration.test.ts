@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { MIGRATIONS } from "../src/db.js";
 import { Automations, Engine, openDb } from "@tjorch/core";
-import { directoryDocks } from "./docks.js";
+import { beginAt } from "./docks.js";
 import { jo } from "./helpers.js";
 
 /** Writes a row; what is not given is null or the default of the column. */
@@ -44,8 +44,8 @@ it("a database of the first version goes through every migration with all that i
   old.close();
 
   const db = openDb(path);
-  const engine = new Engine(db, { operator: "jo", docks: directoryDocks({ first: dir }) });
-  engine.spaces.begin(dir);
+  const engine = new Engine(db, { operator: "jo" });
+  beginAt(engine, dir);
   expect(engine.getTask(1)).toMatchObject({ space: "jo", dock: dir, docks: [], state: "waiting" });
   expect(engine.getTask(2)).toMatchObject({ space: "jo", dock: "shop", docks: ["lab"], result: "Repaired" });
   expect(new Automations(engine).get(1)).toMatchObject({ space: "jo", trigger: "schedule", schedule: "0 3 * * *", docks: ["lab"], removedAt: null });
@@ -92,9 +92,9 @@ it("values of the first version that cannot be read do not keep the server from 
   for (const id of [1, 2, 3]) insert(old, "waits", id === 2 ? { task_id: 2, kind: "decision", reason: "Now?", until: "2099-01-01T00:00:00.000Z", decision_id: 1, created_at: at } : { task_id: id, kind: "time", reason: "later", until: "2099-01-01T00:00:00.000Z", created_at: at });
   old.close();
 
-  const engine = new Engine(openDb(path), { operator: "jo", docks: directoryDocks({ first: dir }) });
+  const engine = new Engine(openDb(path), { operator: "jo" });
   expect(engine.mend()).toBe(5);
-  engine.spaces.begin(dir);
+  beginAt(engine, dir);
   expect(engine.listTasks().map((t) => t.id).sort()).toEqual([1, 2, 3]);
   expect(engine.activeWait(1)).toMatchObject({ kind: "person", reason: expect.stringContaining("tasks.docks was {one") });
   expect(engine.activeWait(3)).toMatchObject({ kind: "person", reason: expect.stringContaining("tasks.writes was [3") });

@@ -13,6 +13,7 @@ export { Decisions } from "./decisions.js";
 export { Instructions } from "./instructions.js";
 export { Spaces } from "./spaces.js";
 export type { DockRequest, Docks } from "./docks.js";
+export { Machines, type Machine } from "./machines.js";
 export { Engine, type ClaimedTurn, type EngineOptions, type Queued, type TurnOutcome } from "./engine.js";
 export type { BriefData } from "./briefs.js";
 export { protocol, renderBrief, describeTurn } from "./brief.js";

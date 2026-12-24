@@ -26,7 +26,7 @@ afterEach(async () => {
 
 function setup(options: Partial<Together> = {}, docks: Partial<Docks> = {}) {
   const root = mkdtempSync(join(tmpdir(), "tjorch-dispatch-"));
-  const engine = new Engine(openDb(join(root, "tjorch.db")), { docks: directoryDocks(docks), defaultAgent: "a", holdSeconds: 0 });
+  const engine = new Engine(openDb(join(root, "tjorch.db")), { defaultAgent: "a", holdSeconds: 0 });
   const ws = (name: string) => (mkdirSync(join(root, name), { recursive: true }), join(root, name));
   // The agent appends its task id to a shared file when it starts, waits for its go file, then ends through the API-less shortcut: exit 0.
   const script = join(root, "agent.sh");
@@ -34,7 +34,7 @@ function setup(options: Partial<Together> = {}, docks: Partial<Docks> = {}) {
   chmodSync(script, 0o755);
   const agents: Record<string, AgentConfig> = { a: { command: script }, b: { command: script, accounts: ["shared"] }, c: { command: script, accounts: ["shared"] } };
   const make = (extra: Partial<Together> = {}) => {
-    const d = dispatcherOf(engine, { agents, accounts: new Accounts(engine), dataDir: root, tickMs: 20, killGraceMs: 100, maxParallel: 10, ...options, ...extra });
+    const d = dispatcherOf(engine, { agents, docks: directoryDocks(docks), accounts: new Accounts(engine), dataDir: root, tickMs: 20, killGraceMs: 100, maxParallel: 10, ...options, ...extra });
     dispatchers.push(d);
     return d;
   };

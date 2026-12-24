@@ -1,9 +1,11 @@
 /** What goes wrong between a server and a runner, one case at a time. `random.test.ts` lets it happen in any order. */
-import { copyFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EndTurn } from "@tjorch/client";
 import { openDb, type NewTask } from "@tjorch/core";
+import { directoryDocks } from "../../core/test/docks.js";
 import { DAY, HEAD, HOUR, PEOPLE, SECOND, stopTheClock, World, type Agent, type Machine } from "./simulator.js";
 
 const MINUTE = 60 * SECOND;
@@ -751,6 +753,55 @@ describe("a runner declared lost", () => {
     world.runners.declareLost(there.id, PEOPLE.jo);
     expect(turns(task)).toMatchObject([{ exit: "interrupted", failure: "lost" }]);
     expect(waits(task)).toMatchObject({ kind: "person" });
+  });
+});
+
+describe("what a runner says of its machine", () => {
+  const dock = () => mkdtempSync(join(tmpdir(), "tjorch-dock-"));
+  const known = (id: string) => [there, world.here].map((machine) => world.engine.machines.dock(machine.id, id) !== null);
+
+  it("is right again within a minute after a dock has come or gone, and at once where somebody asks", async () => {
+    const id = dock();
+    directoryDocks({ first: id });
+    await tick();
+    expect(known(id)).toEqual([false, false]);
+    const looked = world.runners.look({ runner: there.id, directories: [], machine: true });
+    await world.settle();
+    await looked;
+    expect(known(id)).toEqual([true, false]);
+    await world.pass(MINUTE);
+    expect(known(id)).toEqual([true, true]);
+    rmSync(id, { recursive: true });
+    await world.pass(MINUTE);
+    expect(known(id)).toEqual([false, false]);
+  });
+
+  it("holds while it is away, so that tasks can be made for it", async () => {
+    world.cut(there);
+    world.crash();
+    await world.start();
+    const task = create();
+    expect(world.engine.machines.agent(there.id, "other")).toMatchObject({ user: "agent" });
+    await back();
+    await tick();
+    expect(state(task)).toBe("running");
+  });
+
+  it("is asked for where the server has lost it", async () => {
+    world.crash();
+    world.db.exec("update runners set machine = null");
+    await world.start();
+    await back();
+    expect(known(world.root)).toEqual([true, true]);
+  });
+
+  it("does not lose the docks because their list cannot be read for a while", async () => {
+    there.unreadable = true;
+    const looked = world.runners.look({ runner: there.id, directories: [], machine: true });
+    await world.settle();
+    await looked;
+    await world.pass(MINUTE);
+    expect(known(world.root)).toEqual([true, true]);
   });
 });
 

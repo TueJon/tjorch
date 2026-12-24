@@ -72,8 +72,9 @@ export interface StatusResponse {
   startedAt: string;
   /** Turns running right now. */
   activeTurns: number;
-  agents: Array<{ name: string; adapter: string; model: string | null; accounts: string[]; takeOver: boolean }>;
-  accounts: AccountState[];
+  /** The agents that are configured, with the runner each is on. */
+  agents: Array<{ runner: string; name: string; adapter: string; model: string | null; accounts: string[]; takeOver: boolean }>;
+  accounts: Array<{ runner: string } & AccountState>;
   /** Set while nothing is allowed to start. */
   pause: Pause | null;
   /** Why no turn starts although nobody has paused anything: the disk is nearly full, or the server is about to stop. */
@@ -101,18 +102,18 @@ export type UsageResponse = UsageReport;
 /** GET /quotas */
 export interface QuotasResponse {
   /** `next` is the account a new task would get now; null if none can start, or if a plugin chooses. */
-  agents: Array<{ name: string; accounts: string[]; next: string | null }>;
-  accounts: AccountQuotas[];
+  agents: Array<{ runner: string; name: string; accounts: string[]; next: string | null }>;
+  accounts: Array<{ runner: string } & AccountQuotas>;
   /** A plugin chooses the accounts. What it leaves open is chosen by what is said here. */
   chosenByPlugin: boolean;
 }
 
 /**
- * POST /accounts/release { account }: lets turns start on it again, because somebody has logged in or paid, or because there
+ * POST /accounts/release { account, runner? }: lets turns start on it again, because somebody has logged in or paid, or because there
  * is more quota than the provider last said → { account }
  */
 export interface AccountResponse {
-  account: AccountState;
+  account: { runner: string } & AccountState;
 }
 
 /** GET /login, open to everybody */
@@ -350,9 +351,9 @@ export interface InstructionsSaved {
   instructions: InstructionsText;
 }
 
-/** GET /docks: the docks your spaces reach; for the operator all of this machine */
+/** GET /docks: the docks your spaces reach, each with the runner it is on; for the operator all there are */
 export interface DocksResponse {
-  docks: DockInfo[];
+  docks: Array<{ runner: string } & DockInfo>;
 }
 
 /** POST /tasks/:id/attachments, POST /attachments. GET /attachments/:id, and for a running agent GET /turn/attachments/:id, is the file itself. */

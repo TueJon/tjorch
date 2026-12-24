@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TjorchClient, type Attachment } from "@tjorch/client";
 import { Engine, openDb, person } from "@tjorch/core";
-import { directoryDocks } from "../../core/test/docks.js";
+import { directoryDocks, beginAt } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
 import { Storage } from "../src/storage.js";
 
@@ -97,8 +97,8 @@ describe("what may be stored", () => {
   /** Without a server. `look(gb)` is a minute later, when the copies take so many GB, and returns what is said then. */
   function storage({ maxGb = 20 } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "tjorch-storage-"));
-    const engine = new Engine(openDb(join(dir, "tjorch.db")), { docks: directoryDocks({ first: dir }), attachmentsDir: join(dir, "attachments") });
-    engine.spaces.begin(dir);
+    const engine = new Engine(openDb(join(dir, "tjorch.db")), { attachmentsDir: join(dir, "attachments") });
+    beginAt(engine, dir);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-03-01T12:00:00Z") });
     let taken = 0;
     const open = () => new Storage({ engine, dataDir: dir, maxGb, copies: () => taken * 1e9, log: () => {} });

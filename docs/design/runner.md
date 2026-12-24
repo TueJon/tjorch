@@ -321,6 +321,17 @@ What building step 6 decided:
 - **A plugin adds no agents and gives no environment to an account, and docks bring no plugins.** What runs on a machine is
   written in the settings of that machine and nowhere else; otherwise a plugin of the server would decide which programs run
   there. A plugin still chooses the account of a turn, by its name.
+- **What is on a machine is one record, `machine`:** the agents with their adapter, model and accounts, the docks, the first dock,
+  the places. The server keeps the last one of each runner and answers from it, so that tasks can be written while the machine is
+  away; what it cannot know of a machine that was never connected it says in words. The runner looks every minute and sends the
+  record again when something changed; a request that names an agent or a dock asks for it at once (`ask machine`) and takes the
+  last known one when no answer comes. A dock that has gone within that minute is found when the turn starts, which fails with
+  that reason. A list of docks that cannot be read is no empty list: the last one holds.
+- **The first space is made when the first runner has said which dock is the first**, not when the server starts.
+- **An agent is checked against the machine of the space it is for.** A task that moves to a space on another machine keeps its
+  agent; if there is none of that name, its next turn does not start, says so, and a person gives it another.
+- **The limits of accounts (turns side by side, the reserve) stay in the settings of the server during this step.** They go into
+  the record of the machine in step 7, when the settings are split.
 
 ## 5. Security
 

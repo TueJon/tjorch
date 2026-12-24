@@ -809,6 +809,11 @@ export const MIGRATIONS: string[] = [
     -- What the agent chose while the server could not be reached, and why it cannot have it: {ending, why}.
     alter table turns add column refused text;
   `,
+
+  // Agents and docks are what a runner says there is on its machine; it says so again when it starts.
+  `
+    update runners set machine = null;
+  `,
 ];
 
 /** Why this version cannot work with a database, null if it can. */

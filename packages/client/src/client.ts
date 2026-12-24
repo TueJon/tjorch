@@ -143,7 +143,8 @@ export class TjorchClient {
   quotas = () => this.get<QuotasResponse>("/quotas");
 
   /** Lifts what holds an account: it works again, or there is more quota. */
-  releaseAccount = (account: string, o?: WriteOptions) => this.post<AccountResponse>("/accounts/release", { account }, o);
+  /** On the machine of `runner`; the first one if none is named. */
+  releaseAccount = (account: string, runner?: string, o?: WriteOptions) => this.post<AccountResponse>("/accounts/release", { account, runner }, o);
 
   /** How people log in here, and who you are. */
   login = () => this.get<LoginResponse>("/login");

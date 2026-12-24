@@ -21,9 +21,9 @@ describe("whatever happens, in whatever order", () => {
     try {
       await world.start();
       world.startRunner(world.there);
-      world.crons.forEach((schedule, i) => {
-        for (let made = false; !made; ) made = !!world.tryTo("new automation", () => world.automations.create({ schedule, timezone: "Europe/Vienna", goal: "look", agent: "fake", writes: i ? [] : [{ directory: world.dirs[3]! }] }, PEOPLE.jo));
-      });
+      for (const [i, schedule] of world.crons.entries()) {
+        while (!world.tryTo("new automation", () => world.automations.create({ schedule, timezone: "Europe/Vienna", goal: "look", agent: "fake", writes: i ? [] : [{ directory: world.dirs[3]! }] }, PEOPLE.jo))) await world.pass(60_000); // the docks may not have been readable; the runner looks again
+      }
       for (let i = 0; i < STEPS; i++) {
         await world.step();
         world.check();

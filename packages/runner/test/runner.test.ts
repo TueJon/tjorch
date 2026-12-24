@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
+import { createTask, spaceAt } from "../../core/test/docks.js";
 import { Engine, openDb, renderBrief, type Entry } from "@tjorch/core";
 import { OutputHub, adapterOf, agentEnvironment, endMarked, type AgentConfig, type Progress, type RunContext, type RunningTurn } from "../src/index.js";
 import { markersOf } from "../src/process.js";
@@ -12,7 +12,7 @@ import { markOf, readEntries, runClaimed } from "./helpers.js";
 
 function setup(options: Partial<RunContext> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-runner-"));
-  const engine = new Engine(openDb(":memory:"), { docks: directoryDocks() });
+  const engine = new Engine(openDb(":memory:"));
   const task = createTask(engine, { goal: "say hello", space: spaceAt(engine, dir), agent: "sh" }, jo);
   const hub = new OutputHub();
   const logs: string[] = [];

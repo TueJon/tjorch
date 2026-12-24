@@ -40,6 +40,8 @@ const STOPPED: Stop = { exit: "stopped", why: "stopped on request" };
 export class Runners {
   private readonly links = new Map<string, Link>();
   private readonly listeners: Array<() => void> = [];
+  /** Who waits until a runner has said what it had to say. */
+  private awaited: Array<{ runner: string; resolve: () => void }> = [];
   private asked = 0;
 
   constructor(private readonly engine: Engine, private readonly accounts: Accounts, private readonly calls: AgentCalls, private readonly log: (message: string) => void = () => {}) {
@@ -80,8 +82,15 @@ export class Runners {
     });
   }
 
+  /** Resolves once a runner has said all that had happened before it connected. */
+  heard(runner: string): Promise<void> {
+    if (this.links.get(runner)?.synced) return Promise.resolve();
+    return new Promise((resolve) => this.awaited.push({ runner, resolve }));
+  }
+
   /** Which checkouts directories are in. */
-  async look({ runner, directories }: ToLookAt): Promise<Looked> {
+  async look({ runner, directories, machine }: ToLookAt): Promise<Looked> {
+    if (machine) await this.ask(runner, "machine", null);
     return new Map(directories.length > 0 ? await this.ask(runner, "look", directories) : []);
   }
 
@@ -164,7 +173,7 @@ export class Runners {
     if (have > 0 && (hello.rev < have || writer(hello, have) !== row.boot)) return refuse("behind", "the runner does not have all records that are known of it here; it was brought back from a copy, or there are two of it");
     engine.run("update runners set seen_at = ? where id = ?", engine.stamp(), runner);
     const link: Link = { end, hello, places: null, synced: false, refused: false, strays: new Set(), questions: new Map() };
-    if (row.machine !== null) link.places = (JSON.parse(row.machine as string) as { places: number }).places;
+    link.places = engine.machines.of(runner)?.places ?? null;
     this.links.set(runner, link);
     other?.end.close(); // the runner has given it up
     const turns = engine.all("select run, stop_at from turns where runner_id = ? and ended_at is null order by id", runner);
@@ -175,6 +184,8 @@ export class Runners {
       open: turns.map((turn) => turn.run as string),
       stop: turns.filter((turn) => turn.stop_at !== null).map((turn): StopOrder => ({ ...STOPPED, type: "stop", run: turn.run as string })),
     });
+    // Its description was unreadable here and is gone; the runner has no reason of its own to repeat it.
+    if (have > 0 && link.places === null) this.ask(runner, "machine", null).catch(() => {});
     return link;
   }
 
@@ -187,6 +198,9 @@ export class Runners {
       this.stopOverspent(link);
       for (const task of link.hello.tasks) if (!this.isOpen(task)) this.release(link.hello.runner, task);
       link.synced = true;
+      const heard = this.awaited.filter(({ runner }) => runner === link.hello.runner);
+      this.awaited = this.awaited.filter((other) => !heard.includes(other));
+      for (const { resolve } of heard) resolve();
     } else this.take(link, message);
     if (!was && isReady(link)) for (const listener of this.listeners) listener();
   }
@@ -224,7 +238,10 @@ export class Runners {
     const { engine } = this;
     const { runner } = link.hello;
     if (record.kind === "machine") {
-      engine.run("update runners set machine = ? where id = ?", JSON.stringify({ places: record.places, worktrees: record.worktrees }), runner);
+      const { kind: _, ...machine } = record;
+      engine.machines.says(runner, machine);
+      // The first space is made when there is a dock for it. A dock that has gone since must not keep the rest from being known.
+      if (runner === engine.firstRunner() && engine.machines.dock(runner, machine.dock)) engine.spaces.begin(machine.dock);
       return () => {
         link.places = record.places;
         link.refused = false;

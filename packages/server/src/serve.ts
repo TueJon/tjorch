@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Accounts, AgentCalls, Automations, Checks, Dispatcher, Engine, Runners, commitCheck, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
-import { Agents, checkAgent, Checkouts, Here, Inquiries, listen, OutputHub, Runner, RunnerRecords, type AgentConfig, type Listener } from "@tjorch/runner";
+import { Agents, Checkouts, Here, Inquiries, listen, OutputHub, Runner, RunnerRecords, type AgentConfig, type Listener } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
@@ -182,13 +182,14 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const turns = join(options.dataDir, "turns");
   const attachments = join(options.dataDir, "attachments");
   const worktrees = join(options.dataDir, "worktrees");
-  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  const engine = new Engine(db, { defaultAgent: options.defaultAgent, attachmentsDir: attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  let dock: string;
   try {
     const mended = engine.mend();
     if (mended) log(`${mended} stored values could not be read and are empty now; the events \`record.mended\` have them`);
     await countOn(engine, { turns, attachments, tasks: worktrees });
     engine.attachments.begin();
-    engine.spaces.begin(options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: engine.spaces.firstDock(), create: () => ownDocks!.ensure(join(options.dataDir, "dock")) })));
+    dock = options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: engine.spaces.firstDock(), create: () => ownDocks!.ensure(join(options.dataDir, "dock")) }));
   } catch (err) {
     db.close();
     unlock();
@@ -206,8 +207,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const checkouts = new Checkouts(records, worktrees, log);
   let url!: string;
   let desk!: Listener;
-  const here = new Here({ agents, docks, checkouts, accountEnv: (account) => accounts.env(account), dataDir: options.dataDir, url: () => url, desk: () => desk.url, binDir: options.binDir, secrets, passEnv: options.passEnv, hub, killGraceMs: options.run?.killGraceMs, log });
-  const calls = new AgentCalls(engine, { checkAgent: (agent, model) => checkAgent(agents, agent, model), userOf: (agent) => agents[agent]?.user ?? null, full: () => storage.full, log });
+  const here = new Here({ agents, docks, dock, checkouts, accountEnv: (account) => accounts.env(account), dataDir: options.dataDir, url: () => url, desk: () => desk.url, binDir: options.binDir, secrets, passEnv: options.passEnv, hub, killGraceMs: options.run?.killGraceMs, log });
+  const calls = new AgentCalls(engine, { full: () => storage.full, log });
   const runners = new Runners(engine, accounts, calls, log);
   checks.register("git:commit", commitCheck(runners));
   const runner = new Runner({
@@ -224,7 +225,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   });
   const automations = new Automations(engine, { probes: here });
   const pluginHttp = new PluginHttp({ engine, authentication, allowed, log, answerTimeoutMs: options.pluginAnswerMs });
-  const plugins = new Plugins({ engine, checks, automations, accounts, authentication, http: pluginHttp, publicUrl: allowed.public, agents, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
+  const plugins = new Plugins({ engine, checks, automations, accounts, authentication, http: pluginHttp, publicUrl: allowed.public, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
   const push = new Push({ engine, keyFile: join(options.dataDir, PUSH_KEY), address: allowed.secure, log, post: options.sendPush });
   let dispatcher!: Dispatcher;
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
@@ -233,7 +234,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const storage = new Storage({ engine, dataDir: options.dataDir, maxGb: options.maxStorageGb ?? 0, copies: () => backups.bytes(), log });
   const memory = new Memory(engine, options.dataDir, log);
   const environment = { passEnv: options.passEnv, binDirs: [options.binDir, docks.binDir].filter((dir) => dir !== undefined) };
-  const running = (account: string) => dispatcher.running(account);
+  const running = (account: string) => dispatcher.running(engine.firstRunner(), account);
   const inquiries = new Inquiries({ agents, accounts, running, environment, log });
 
   const api: Server = createApi({
@@ -253,7 +254,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
     dataDir: options.dataDir,
     authentication,
     allowed,
-    agents,
     known: new Agents({ agents, accounts, running, environment }),
     defaultAgent: options.defaultAgent,
     gate,
@@ -320,13 +320,17 @@ export async function serve(options: ServeOptions): Promise<Running> {
     });
   };
   for (const event of mistakes) process.on(event, uncaught);
+  desk = await listen(runner.desk);
+  const heard = runners.heard(engine.firstRunner());
+  const started = runner.start();
+  // Without a machine there is no space yet, and a plugin could not create a task. Later it need not wait until what an earlier start has left behind is ended.
+  if (!engine.machines.of(engine.firstRunner())) await heard;
   await plugins.start();
   memory.begin();
   // So far there was time to wait for another program that writes. From now on everything would stand still meanwhile, and whatever is refused is tried again.
   db.exec("pragma busy_timeout = 250");
   if (!authentication.kind) log(`nobody but the operator can log in: config.toml names "${login}" as the login, and no plugin of that name provides one`);
-  desk = await listen(runner.desk);
-  await Promise.all([runner.start(), dispatcher.start()]);
+  await Promise.all([started, heard, dispatcher.start()]);
   terminals.ready();
 
   return {

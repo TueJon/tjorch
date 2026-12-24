@@ -9,10 +9,6 @@ import { References } from "./references.js";
 import { CommandError, type Actor, type Attachment, type TaskResponse } from "./types.js";
 
 export interface CallOptions {
-  /** Refuses an agent that is not configured, and a model for one that cannot be told which to use. */
-  checkAgent(agent: string, model: string | null): void;
-  /** The OS user an agent runs as, if that is not the runner's. */
-  userOf(agent: string): string | null;
   /** Why no new files are taken, or null. */
   full(): string | null;
   log(message: string): void;
@@ -99,13 +95,14 @@ export class AgentCalls {
   }
 
   private create(runner: string, turnId: number, parentId: number, { task: input, looked }: Calls["task"]["body"]): TaskResponse {
-    const { engine, options } = this;
+    const { engine } = this;
+    const { machines } = engine;
     const parent = engine.getTask(parentId);
     const agent = input.agent ?? parent.agent;
-    if (input.agent || input.model) options.checkAgent(agent, input.model ?? null);
+    if (input.agent || input.model) machines.checkAgent(runner, agent, input.model);
     // Or an agent that is kept from the files of the runner would ask one that is not to read them.
-    const user = options.userOf(parent.agent);
-    if (user && options.userOf(agent) !== user) throw new CommandError("forbidden", `this agent runs as the user "${user}"; its child tasks need an agent that does so too`);
+    const user = machines.agent(runner, parent.agent)?.user;
+    if (user && machines.agent(runner, agent)?.user !== user) throw new CommandError("forbidden", `this agent runs as the user "${user}"; its child tasks need an agent that does so too`);
     // The parent may have been taken to a space of another machine meanwhile.
     const there = engine.directoriesOf({ space: parent.space, writes: [] }, agentOf(parentId)).runner;
     const { id } = engine.createChildTask(turnId, input, there === runner ? new Map(looked) : undefined);

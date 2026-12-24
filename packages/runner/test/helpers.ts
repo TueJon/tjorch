@@ -4,10 +4,10 @@ import { TjorchClient } from "@tjorch/client";
 import { AgentCalls, Dispatcher, pair, Runners, type Answered, type Call, type CallOptions, type ClaimedTurn, type DispatcherOptions, type Engine, type Entry, type FromRunner, type Prepare, type RunRecord, type Task, type ToRunner } from "@tjorch/core";
 import { Checkouts, Desk, Here, listen, Runner, RunnerRecords, runTurn, turnOutputFile, type HereOptions, type Launch, type Launcher, type RunContext, type Work } from "../src/index.js";
 
-export type Together = Omit<DispatcherOptions, "services" | "runners"> & { maxParallel?: number; runners?: Runners } & Omit<HereOptions, "docks" | "checkouts" | "accountEnv" | "url" | "desk">;
+export type Together = Omit<DispatcherOptions, "services" | "runners"> & { maxParallel?: number; runners?: Runners } & Omit<HereOptions, "dock" | "checkouts" | "accountEnv" | "url" | "desk">;
 
-/** What agents ask of a server that has room for files, and nothing to say about agents and models. */
-export const callsOf = (engine: Engine, options: Partial<CallOptions> = {}): AgentCalls => new AgentCalls(engine, { checkAgent: () => {}, userOf: () => null, full: () => null, log: () => {}, ...options });
+/** What agents ask of a server that has room for files. */
+export const callsOf = (engine: Engine, options: Partial<CallOptions> = {}): AgentCalls => new AgentCalls(engine, { full: () => null, log: () => {}, ...options });
 
 /**
  * The desk of a runner opened to the agent of a turn that a test holds itself, with the commands of a real server behind
@@ -50,7 +50,7 @@ export const runnerOf = (engine: Engine, { runners, launcher, records, places = 
 export function dispatcherOf(engine: Engine, options: Together): Dispatcher & { runner: Runner; connect(): Promise<void> } {
   const { accounts, log, maxParallel, runners = new Runners(engine, accounts, callsOf(engine), log) } = options;
   const records = new RunnerRecords(engine.db);
-  const here = new Here({ ...options, docks: engine.docks, checkouts: new Checkouts(records, join(options.dataDir, "worktrees"), log), accountEnv: (account) => options.accounts.env(account), url: () => "http://127.0.0.1:0", desk: () => "" });
+  const here = new Here({ ...options, dock: "", checkouts: new Checkouts(records, join(options.dataDir, "worktrees"), log), accountEnv: (account) => options.accounts.env(account), url: () => "http://127.0.0.1:0", desk: () => "" });
   const runner = runnerOf(engine, { runners, launcher: here, records, places: maxParallel, log });
   const dispatcher = new Dispatcher(engine, { ...options, runners, services: here });
   const start = dispatcher.start.bind(dispatcher);

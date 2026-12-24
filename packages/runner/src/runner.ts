@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type Ask, type Credits, type End, type Ended, type FromRunner, type NamedCommit, type Place, type Prepare, type Prepared, type Questions, type Quota, type RunnerRecord, type RunRecord, type RunOutcome, type RunPhase, type StartOrder, type Stop, type TaskRef, type ToRunner, type Usage, type Welcome } from "@tjorch/core";
+import { isDeepStrictEqual } from "node:util";
+import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type AgentThere, type Ask, type Credits, type DockInfo, type End, type Ended, type FromRunner, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type Questions, type Quota, type RunnerRecord, type RunRecord, type RunOutcome, type RunPhase, type StartOrder, type Stop, type TaskRef, type ToRunner, type Usage, type Welcome } from "@tjorch/core";
 import { Desk } from "./desk.js";
 import type { RunnerRecords, Tree } from "./records.js";
 
@@ -26,6 +27,10 @@ export interface RunningTurn {
 export interface Launcher {
   /** The directory of all worktrees. */
   readonly worktrees: string;
+  agents(): AgentThere[];
+  docks(): DockInfo[];
+  /** The dock the first space begins with. */
+  readonly dock: string;
   look(directories: string[]): Promise<Questions["look"]["answer"]>;
   prepare(task: Prepare): Promise<Prepared>;
   commit(named: NamedCommit): Promise<string>;
@@ -83,11 +88,7 @@ interface Account {
   credits: Credits | null;
 }
 
-interface Machine {
-  at: number;
-  places: number;
-  worktrees: string;
-}
+type Machine = { at: number } & Omit<MachineRecord, "kind">;
 
 /** A run that has not ended. */
 interface Living {
@@ -115,6 +116,8 @@ const FLYING = 50;
 const KEPT_MS = 30 * 24 * 3_600_000;
 /** What keeps a worktree of a finished task may have gone without anybody saying so: a file was committed, a repository can be reached again. */
 const TIDY_MS = 3_600_000;
+/** How often it looks whether the machine has changed. */
+const LOOK_MS = 60_000;
 /** What an agent was stopped by when nobody decided about its turn. */
 const restarted = (planned: boolean, unstarted: boolean): Outcome => ({
   exit: "interrupted",
@@ -145,6 +148,7 @@ export class Runner {
   private wake = () => {};
   private idle: Array<() => void> = [];
   private tidying: NodeJS.Timeout | undefined;
+  private looking: NodeJS.Timeout | undefined;
 
   constructor(private readonly options: RunnerOptions) {
     this.records = options.records;
@@ -166,6 +170,7 @@ export class Runner {
     this.tidying = setInterval(() => this.tidy(), TIDY_MS).unref();
     // Each start says so anew: the server may only hear now that an earlier one has refused an order, and waits for this.
     await insist("what this machine has room for is not written down", () => this.sayMachine(), log);
+    this.looking = setInterval(() => this.lookAround(), LOOK_MS).unref();
     void this.stayConnected();
   }
 
@@ -173,10 +178,11 @@ export class Runner {
   async stop(limitMs = 30_000): Promise<void> {
     this.stopping = true;
     clearInterval(this.tidying);
+    clearInterval(this.looking);
     const { diagnostic: why, exit, failure } = restarted(true, false);
     for (const name of this.living.keys()) this.end(name, { exit, why: why!, failure });
     // An order that crosses this is refused, and the refusal arrives too: none is lost with the connection.
-    const full = insist("that this machine takes nothing more is not written down", () => this.closed || this.sayMachine(0), this.options.log);
+    const full = insist("that this machine takes nothing more is not written down", () => this.closed || this.sayMachine(), this.options.log);
     const quiet = Promise.all([full, ...[...this.living.values()].map((living) => living.done)]).then(() => this.delivered());
     let limit: NodeJS.Timeout;
     await Promise.race([quiet, new Promise((r) => (limit = setTimeout(r, limitMs)))]);
@@ -299,8 +305,31 @@ export class Runner {
     this.records.write(kind, name, body);
   }
 
-  private sayMachine(places = this.options.places): void {
-    this.write("machine", "", { at: Date.now(), places, worktrees: this.options.launcher.worktrees });
+  private sayMachine(): void {
+    this.write("machine", "", { at: Date.now(), ...this.machine() });
+  }
+
+  private machine(): Omit<Machine, "at"> {
+    const { launcher, places } = this.options;
+    return { places: this.stopping ? 0 : places, worktrees: launcher.worktrees, agents: launcher.agents(), docks: this.docks(), dock: launcher.dock };
+  }
+
+  /** A list that cannot be read takes away nothing that is known. */
+  private docks(): Machine["docks"] {
+    try {
+      return this.options.launcher.docks();
+    } catch (err) {
+      this.options.log?.(`the list of docks cannot be read, so the last one holds: ${text(err)}`);
+      return this.records.read<Machine>("machine", "")?.body.docks ?? [];
+    }
+  }
+
+  /** Docks come and go without a word to the runner. */
+  private lookAround(): void {
+    this.tryTo("what there is on this machine now", () => {
+      const { at, ...said } = this.records.read<Machine>("machine", "")!.body;
+      if (!isDeepStrictEqual(said, this.machine())) this.sayMachine();
+    });
   }
 
   /* What is asked, and the worktrees */
@@ -315,7 +344,7 @@ export class Runner {
     }
   }
 
-  private answerTo(ask: Ask): Promise<Questions[Ask["name"]]["answer"]> {
+  private async answerTo(ask: Ask): Promise<Questions[Ask["name"]]["answer"]> {
     const { launcher } = this.options;
     switch (ask.name) {
       case "look":
@@ -324,6 +353,9 @@ export class Runner {
         return launcher.prepare(ask.body);
       case "commit":
         return launcher.commit(ask.body);
+      case "machine":
+        this.sayMachine();
+        return null;
     }
   }
 
@@ -563,6 +595,6 @@ const ago = <T extends { seenAt: string }>({ seenAt, ...rest }: T) => ({ ...rest
 const RECORD: Record<RunnerRecord["kind"], (name: string, body: Run & Account & Machine & Tree) => RunnerRecord> = {
   run: (run, { task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, notes = null, ending = null, outcome = null }) => ({ kind: "run", run, task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, notes, ending, outcome }),
   account: (account, { quotas, credits }) => ({ kind: "account", account, quotas: quotas.map(ago), credits: credits && ago(credits) }),
-  machine: (_, { places, worktrees }) => ({ kind: "machine", places, worktrees }),
+  machine: (_, { places, worktrees, agents, docks, dock }) => ({ kind: "machine", places, worktrees, agents, docks, dock }),
   tree: (_, { task, checkout, path, branch, base, outdated, state, over, uncommitted, why }) => ({ kind: "tree", task, checkout, path, branch, base, outdated, state, over, uncommitted, why }),
 };

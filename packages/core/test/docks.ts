@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { canonicalDirectory, checkoutAt } from "../../runner/src/checkouts.js";
-import { person, service, type Actor, type Docks, type Engine, type NewSpace, type NewTask, type Space, type Task } from "@tjorch/core";
+import { person, service, type Actor, type AgentThere, type DockInfo, type Docks, type Engine, type NewTask, type Task } from "@tjorch/core";
 
 export const lookedAt = (directories: string[]) => new Map(directories.map((directory) => [directory, checkoutAt(directory)]));
 /** Creates a task as the API does, which asks about its directories first. */
@@ -9,17 +9,39 @@ export const createTask = (engine: Engine, input: NewTask & { automationId?: num
 /** Moves a task as the API does. */
 export const move = (engine: Engine, id: number, to: { space: string; docks?: string[] }, by: Actor): Task => engine.move(id, to, by, lookedAt(engine.docksOfMove(engine.getTask(id), engine.spaces.get(to.space)).directories));
 
-/** Directories in the place of docks: each one is a dock, known by its path. */
-export const directoryDocks = <T extends Partial<Docks> & { first?: string }>(other: T = {} as T): Docks & T => ({
-  list: () => [],
-  find: (id: string) => (existsSync(id) ? { id, title: basename(id), directory: canonicalDirectory(id), attachable: true } : undefined),
-  open: async (dock: string) => ({ directory: canonicalDirectory(dock) }),
-  command: async (cwd: string, { command, args }: { command: string; args: string[] }) => ({ command, args, cwd, env: {} }),
-  ...other,
-});
+/** The directories a test has named as docks: each one is a dock, known by its path. */
+const named = new Set<string>();
+const dockAt = (id: string): DockInfo => ({ id, title: basename(id), directory: canonicalDirectory(id), attachable: true });
+
+/** Directories in the place of docks. */
+export const directoryDocks = <T extends Partial<Docks> & { first?: string }>(other: T = {} as T): Docks & T => {
+  if (other.first) named.add(other.first);
+  return {
+    list: () => [...named].filter((id) => existsSync(id)).map(dockAt),
+    open: async (dock: string) => ({ directory: canonicalDirectory(dock) }),
+    command: async (cwd: string, { command, args }: { command: string; args: string[] }) => ({ command, args, cwd, env: {} }),
+    ...other,
+  };
+};
+
+export const agentThere = (name: string, more: Partial<AgentThere> = {}): AgentThere => ({ name, adapter: "generic", named: undefined, accounts: [name], sharedSessions: false, model: null, models: true, user: null, opensTerminal: false, ...more });
+const AGENTS = ["fake", "a", "b", "c", "x", "codex", "other", "sh", "weird"].map((name) => agentThere(name));
+
+/** Says what is on a machine, as its runner does: these directories are docks there, next to the ones it has named already. */
+export function dockedAt(engine: Engine, directories: string[], { runner = engine.firstRunner(), docks = directoryDocks() }: { runner?: string; docks?: Docks } = {}): void {
+  for (const directory of directories) named.add(directory);
+  engine.machines.says(runner, { places: 4, worktrees: "/worktrees", agents: AGENTS, dock: "", ...engine.machines.of(runner), docks: docks.list() });
+}
+
+/** The first space begins with the dock in this directory. */
+export function beginAt(engine: Engine, directory: string): void {
+  dockedAt(engine, [directory]);
+  engine.spaces.begin(directory);
+}
 
 /** The space of jo and kim whose tasks start in a directory. */
-export function spaceAt(engine: { operator: string; spaces: { list(by: Actor): Space[]; create(space: NewSpace, by: Actor): Space } }, directory: string): string {
+export function spaceAt(engine: Engine, directory: string): string {
   const known = engine.spaces.list(service("test")).find((s) => s.owner === null && s.dock === directory);
+  if (!known) dockedAt(engine, [directory]);
   return (known ?? engine.spaces.create({ title: "ws", dock: directory, members: ["jo", "kim"] }, person(engine.operator))).id;
 }

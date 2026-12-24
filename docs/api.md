@@ -17,6 +17,7 @@ What stands below `/turn` is for the agent of a running turn. The runner answers
 ```
 {
   account: name
+  runner?: name
 }
 ```
 

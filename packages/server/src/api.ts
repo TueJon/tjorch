@@ -1,9 +1,9 @@
 import { createReadStream } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { pipeline } from "node:stream";
-import { API_PREFIX, type AccountResponse, type Actor, type Attachment, type Automation, type Body, type HealthResponse, type InstructionsResponse, type OutputResponse, type PluginsResponse, type SearchHit, type Space, type StatusResponse, type StopResponse, type TaskCommand, type TaskDetail, type TaskEvent, type TaskResponse, type TaskState } from "@tjorch/client";
-import { accountsOf, CommandError, MAX_EVENT, pageLimit, passes, protocol, renderBrief, usageReport, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type Looked, type PageRequest, type Runners, type ToLookAt } from "@tjorch/core";
-import { checkAgent, fileHeaders, opensTerminal, send, turnOutputFile, type AgentConfig, type Agents, type OutputHub } from "@tjorch/runner";
+import { API_PREFIX, type AccountResponse, type Actor, type Attachment, type Automation, type Body, type DocksResponse, type HealthResponse, type InstructionsResponse, type OutputResponse, type PluginsResponse, type QuotasResponse, type SearchHit, type Space, type StatusResponse, type StopResponse, type TaskCommand, type TaskDetail, type TaskEvent, type TaskResponse, type TaskState } from "@tjorch/client";
+import { CommandError, MAX_EVENT, pageLimit, passes, protocol, renderBrief, usageReport, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type Looked, type Machine, type PageRequest, type Runners, type ToLookAt } from "@tjorch/core";
+import { fileHeaders, send, turnOutputFile, type Agents, type OutputHub } from "@tjorch/runner";
 import type { Backups } from "./backups.js";
 import type { Gate } from "./gate.js";
 import type { AllowedHosts } from "./hosts.js";
@@ -35,7 +35,6 @@ export interface ApiOptions {
   dataDir: string;
   authentication: Authentication;
   allowed: AllowedHosts;
-  agents: Record<string, AgentConfig>;
   /** What is known about them. */
   known: Agents;
   defaultAgent?: string;
@@ -145,9 +144,11 @@ export function createApi(options: ApiOptions): Server {
     return engine.getTask(session.taskId);
   };
   // ---- the server
-  const running = (account: string) => options.dispatcher().running(account);
-  /** The configured agents and those of plugins, each with the accounts it runs on. */
-  const agentAccounts = () => Object.entries(options.agents).map(([name, config]) => ({ name, accounts: accountsOf(name, config) }));
+  const { machines } = engine;
+  const running = (runner: string) => (account: string) => options.dispatcher().running(runner, account);
+  /** What each machine adds to a list, with the runner it is from. */
+  const perRunner = <T extends object>(of: (machine: Machine, runner: string) => T[]) => machines.all().flatMap(({ runner, machine }) => of(machine, runner).map((entry) => ({ runner, ...entry })));
+  const accountStates = ({ agents }: Machine, runner: string) => options.accounts.on(runner).list(running(runner), agents.flatMap((a) => a.accounts));
   route("GET", "/status", ({ by, identity }): StatusResponse => ({
     you: by,
     version: options.version,
@@ -158,9 +159,9 @@ export function createApi(options: ApiOptions): Server {
     pause: engine.getPause(),
     blocked: options.gate.reason,
     warnings: identity?.operator ? [...options.storage.warnings, ...options.memory.warnings] : [],
-    agents: Object.entries(options.agents).map(([name, config]) => ({ name, adapter: config.adapter ?? "generic", model: config.model ?? null, accounts: accountsOf(name, config), takeOver: opensTerminal(config) })),
-    accounts: options.accounts.list(running, agentAccounts().flatMap((a) => a.accounts)),
-    defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0] ?? null,
+    agents: perRunner(({ agents }) => agents.map(({ name, adapter, named, model, accounts, opensTerminal }) => ({ name, adapter: adapter ?? named ?? "generic", model, accounts, takeOver: opensTerminal }))),
+    accounts: perRunner(accountStates),
+    defaultAgent: options.defaultAgent ?? machines.of(engine.firstRunner())?.agents[0]?.name ?? null,
     lastBackup: options.backups.latest,
     agentdock: options.agentdock,
     texts: engine.texts,
@@ -168,10 +169,13 @@ export function createApi(options: ApiOptions): Server {
     plugins: options.plugins.names,
   }));
   route("GET", "/usage", (r) => usageReport(engine, { from: text(r, "from"), to: text(r, "to"), by: text(r, "by")?.split(","), spaces: seen(r), limit: number(r, "limit") }));
-  route("GET", "/quotas", () => options.accounts.quotas(agentAccounts(), running));
-  route("POST", "/accounts/release", ({ body: { account }, by }): AccountResponse => {
-    engine.holds.release(account, by);
-    return { account: options.accounts.list(running).find((a) => a.name === account)! };
+  route("GET", "/quotas", (): QuotasResponse => {
+    const quotas = ({ agents }: Machine, runner: string) => options.accounts.on(runner).quotas(agents, running(runner));
+    return { agents: perRunner((machine, runner) => quotas(machine, runner).agents), accounts: perRunner((machine, runner) => quotas(machine, runner).accounts), chosenByPlugin: options.accounts.chosenByPlugin };
+  });
+  route("POST", "/accounts/release", ({ body: { account, runner = engine.firstRunner() }, by }): AccountResponse => {
+    engine.holds.release(account, by, runner);
+    return { account: { runner, ...options.accounts.on(runner).list(running(runner)).find((a) => a.name === account)! } };
   });
   loginRoutes(route, options);
   pushRoutes(route, options.push);
@@ -196,15 +200,19 @@ export function createApi(options: ApiOptions): Server {
   route("GET", "/search", (r) => lists.search({ text: text(r, "q") ?? "", kind: oneOf(r, "kind", KINDS), person: person(r), spaces: seen(r), finished: flag(r, "finished") }, paging(r)));
 
   // ---- spaces and docks
-  const checkSpaceAgent = (space: Space) => (space.agent !== null && checkAgent(options.agents, space.agent, space.model), { space });
+  const checkSpaceAgent = (space: Space) => (space.agent !== null && engine.checkAgent({ space: space.id, agent: space.agent, model: space.model }), { space });
+  /** A dock is mostly made just before it is named. */
+  const machineOf = (runner: string): ToLookAt => ({ runner, directories: [], machine: true });
   route("GET", "/spaces", ({ by }) => ({ spaces: spaces.list(by) }));
-  route("POST", "/spaces", ({ body, by }) => checkSpaceAgent(spaces.create(body, by)));
+  route("POST", "/spaces", ({ body, by }) => checkSpaceAgent(spaces.create(body, by)), { look: () => machineOf(engine.firstRunner()) });
   route("GET", "/spaces/:name", (r) => ({ space: spaces.seenBy(r.by, r.params.name!) }));
-  route("POST", "/spaces/:name/update", (r) => checkSpaceAgent(spaces.update(r.params.name!, r.body, r.by)));
+  route("POST", "/spaces/:name/update", (r) => checkSpaceAgent(spaces.update(r.params.name!, r.body, r.by)), { look: (r) => machineOf(engine.runnerOf(spaces.seenBy(r.by, r.params.name!).id)) });
   /** The operator, who gives docks to spaces, sees all of them. */
-  route("GET", "/docks", ({ by }) => {
-    const reached = by.kind !== "person" || by.id === engine.operator ? null : spaces.list(by).flatMap((s) => [s.dock, ...s.docks.map((d) => d.id)]);
-    return { docks: engine.docks.list().filter((d) => reached === null || reached.includes(d.id)) };
+  route("GET", "/docks", async ({ by }): Promise<DocksResponse> => {
+    await Promise.all(machines.all().map(({ runner }) => look(machineOf(runner))));
+    const all = by.kind !== "person" || by.id === engine.operator;
+    const reached = (runner: string) => spaces.list(by).flatMap((s) => (engine.runnerOf(s.id) === runner ? [s.dock, ...s.docks.map((d) => d.id)] : []));
+    return { docks: perRunner(({ docks }, runner) => docks.filter((d) => all || reached(runner).includes(d.id))) };
   });
 
   // ---- instructions
@@ -218,7 +226,7 @@ export function createApi(options: ApiOptions): Server {
     const task = number(r, "task");
     if (task !== undefined) spaces.require(r.by, "tasks", task);
     const space = task !== undefined ? engine.getTask(task).space : engine.spaceFor(text(r, "space"), r.by).id;
-    const user = task === undefined ? null : (options.agents[engine.getTask(task).agent]?.user ?? null);
+    const user = task === undefined ? null : (machines.agent(engine.runnerOf(space), engine.getTask(task).agent)?.user ?? null);
     const sized = <T extends { text: string }>(part: T) => ({ ...part, bytes: Buffer.byteLength(part.text) });
     return {
       space,
@@ -256,7 +264,7 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/tasks", ({ body: { attachments: files = [], ...wanted }, by, looked }) => {
     const task = engine.createTask(wanted, by, looked);
     attachments.give(files, task.id, by);
-    checkAgent(options.agents, task.agent, task.model); // which one it is follows from the space; a refusal takes the task back
+    engine.checkAgent(task); // which one it is follows from the space; a refusal takes the task back
     return answer(task.id);
   }, { look: (r) => engine.directoriesOf(r.body, r.by) });
   route("GET", "/tasks/:id", (r) => detail(r.by, id(r)));
@@ -290,7 +298,7 @@ export function createApi(options: ApiOptions): Server {
   command("urgent", (r) => engine.setUrgent(id(r), r.body.urgent, r.by));
   command("assign", (r) => {
     const task = engine.assign(id(r), r.body, r.by);
-    checkAgent(options.agents, task.agent, task.model); // a refusal takes it back
+    engine.checkAgent(task); // a refusal takes it back
   });
   route("GET", "/locks", (r) => ({ locks: engine.locks({ spaces: seen(r) }) }));
   route("GET", "/worktrees", (r) => ({ worktrees: engine.worktrees.left(seen(r)) }));
@@ -359,7 +367,7 @@ export function createApi(options: ApiOptions): Server {
     // It runs as the user of the agent. Without one of its own that is the server's, who can read the operator token. In another space the same words can mean another program.
     const same = JSON.stringify(automation.probe) === JSON.stringify(before?.probe) && automation.space === before?.space && automation.agent === before.agent;
     if (automation.probe && !same && !identity?.operator) throw new CommandError("forbidden", "only an operator can say which probe runs, for which agent and in which space: it is a program that can run as the user of the server");
-    checkAgent(options.agents, automation.agent);
+    engine.checkAgent({ space: automation.space, agent: automation.agent });
     const plugin = automation.event?.split(":")[0];
     if (plugin !== undefined && !options.plugins.names.includes(plugin)) throw new CommandError("invalid_input", `there is no plugin "${plugin}" here that could send the event "${automation.event}"; there are: ${options.plugins.names.join(", ") || "none"}`);
     return automation;

@@ -4,10 +4,11 @@ import type { AccountState, Argv } from "@tjorch/plugin-api";
 import { spentBudgets, type Spent } from "./budgets.js";
 import type { Engine, Queued } from "./engine.js";
 import { Locks } from "./locks.js";
+import type { Machine } from "./machines.js";
 import { passes } from "./mend.js";
-import type { Prepare, Prepared } from "./protocol.js";
+import type { AgentThere, Prepare, Prepared } from "./protocol.js";
 import type { Ready, Runners } from "./runners.js";
-import type { AgentThere, Services } from "./services.js";
+import type { Services } from "./services.js";
 import type { Task } from "./types.js";
 import { insist, untilStored, within } from "./patience.js";
 import { lockedPlaces, PerCheckout, unlooked } from "./writes.js";
@@ -42,6 +43,8 @@ interface Slot {
 interface Round {
   /** The runners that take orders, and how many turns still find a place there. */
   free: Map<string, number>;
+  /** What is known of their machines. */
+  machines: Map<string, Machine | null>;
   spent: Map<number, Spent>;
   locks: Locks;
   accounts: Map<string, KnownAccounts>;
@@ -78,7 +81,6 @@ export class Dispatcher {
       // New work does not wait for the next tick, nor does what waited for a place.
       if (["task.created", "task.woken", "task.reopened", "turn.ended"].includes(event.kind)) this.tickSoon();
     });
-    options.runners.onReady(() => (this.lookAhead(), this.tickSoon()));
   }
 
   /** Looks again without waiting for the next tick. If that takes long, half of the time stays for everything else, however much happens at once. */
@@ -107,6 +109,8 @@ export class Dispatcher {
     if (left.length) void this.keepCleaning(left);
     if (this.stopping) return;
     this.timer = setInterval(() => this.tick(), this.options.tickMs ?? 1000);
+    this.options.runners.onReady(() => (this.lookAhead(), this.tickSoon()));
+    this.lookAhead();
     this.tick();
   }
 
@@ -161,7 +165,7 @@ export class Dispatcher {
     const queued = new Set(queue.map((task) => task.id));
     for (const id of this.accounts.keys()) if (!queued.has(id)) this.accounts.delete(id);
     if (!queue.length) return;
-    const round: Round = { free, spent: spentBudgets(engine, "queued"), locks: new Locks(engine), accounts: new Map(), choices: new Map(), states: new Map(), promised: new PerCheckout(), blocked: new Map() };
+    const round: Round = { free, machines: new Map([...free.keys()].map((runner) => [runner, engine.machines.of(runner)])), spent: spentBudgets(engine, "queued"), locks: new Locks(engine), accounts: new Map(), choices: new Map(), states: new Map(), promised: new PerCheckout(), blocked: new Map() };
     for (const task of queue) {
       // One that is full or away holds up nobody who works elsewhere.
       if ((free.get(task.runner) ?? 0) <= 0) continue;
@@ -178,7 +182,7 @@ export class Dispatcher {
   /** Starts a queued task, or says why it does not start. One that cannot goes to a person and leaves the queue; it never blocks the tasks behind it. */
   private consider(task: Queued, round: Round): void {
     const { engine } = this;
-    const agent = this.options.services.agent(task.agent);
+    const agent = round.machines.get(task.runner)?.agents.find(({ name }) => name === task.agent);
     if (!agent?.adapter) return engine.failStart(task.id, agent ? `agent "${task.agent}" names an unknown adapter "${agent.named}"` : `no agent named "${task.agent}" is configured`);
     const waits = (reason: string) => void (task.blocked !== reason && round.blocked.set(task.id, reason));
     // Whatever keeps the task from starting is found out before it takes a place or a checkout from others.
@@ -245,9 +249,9 @@ export class Dispatcher {
     return this.count();
   }
 
-  /** Turns on an account of the first runner. */
-  running(account: string): number {
-    return this.count({ runner: this.engine.firstRunner(), account });
+  /** Turns on an account of a runner. */
+  running(runner: string, account: string): number {
+    return this.count({ runner, account });
   }
 
   /** Turns that are open or being prepared, on an account of a runner, on all of it or everywhere. */
@@ -391,7 +395,7 @@ export class Dispatcher {
   async terminal(taskId: number): Promise<Argv & { user: string | null }> {
     const task = this.engine.getTask(taskId);
     const session = this.engine.currentSession(taskId);
-    const agent = this.options.services.agent(task.agent);
+    const agent = this.agentOf(task);
     if (!session?.nativeId || !agent) throw new Error(`the session of task ${taskId} cannot be opened in a terminal`);
     // The person may work where another task holds the lock: they see what they are doing.
     return { ...(await this.options.services.terminal(this.placeOf(task), { ...session, nativeId: session.nativeId })), user: agent.user };
@@ -399,7 +403,11 @@ export class Dispatcher {
 
   /** Whether the agent of a task has a CLI session a person could open. */
   canTakeOver(task: Task): boolean {
-    return !!this.options.services.agent(task.agent)?.opensTerminal;
+    return !!this.agentOf(task)?.opensTerminal;
+  }
+
+  private agentOf({ space, agent }: Task): AgentThere | null {
+    return this.engine.machines.agent(this.engine.runnerOf(space), agent);
   }
 
   /** Starts nothing any more. Resolves when what was being prepared has either become a turn or gone back to the queue, or after `limitMs`. */

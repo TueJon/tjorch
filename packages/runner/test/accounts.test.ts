@@ -26,12 +26,12 @@ afterEach(async () => {
 /** Agents that write down on which account they were started and then run until `go` exists. */
 function setup(accounts: Record<string, AccountConfig> = {}, agents: Record<string, Partial<AgentConfig>> = {}) {
   const root = mkdtempSync(join(tmpdir(), "tjorch-accounts-"));
-  const engine = new Engine(openDb(join(root, "tjorch.db")), { docks: directoryDocks(), holdSeconds: 0 });
+  const engine = new Engine(openDb(join(root, "tjorch.db")), { holdSeconds: 0 });
   const script = join(root, "agent.sh");
   writeFileSync(script, `#!/bin/sh\necho "$TJORCH_TASK on $ACCOUNT" >> ${root}/order\nwhile [ ! -e ${root}/go-$TJORCH_TASK ] && [ ! -e ${root}/go ]; do sleep 0.02; done\n`, { mode: 0o755 });
   const registry = new Accounts(engine, accounts);
   const configured = Object.fromEntries(Object.entries({ a: {}, ...agents }).map(([name, config]) => [name, { command: script, ...config }]));
-  const dispatcher = dispatcherOf(engine, { agents: configured, accounts: registry, dataDir: root, tickMs: 20, killGraceMs: 100, maxParallel: 10 });
+  const dispatcher = dispatcherOf(engine, { agents: configured, docks: directoryDocks(), accounts: registry, dataDir: root, tickMs: 20, killGraceMs: 100, maxParallel: 10 });
   dispatchers.push(dispatcher);
   mkdirSync(join(root, "ws"));
   const create = (agent = "a") => createTask(engine, { goal: "g", agent, space: spaceAt(engine, join(root, "ws")), writes: [] }, jo);

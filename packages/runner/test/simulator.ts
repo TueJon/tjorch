@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { vi } from "vitest";
-import { directoryDocks } from "../../core/test/docks.js";
+import { beginAt, dockedAt, directoryDocks, agentThere } from "../../core/test/docks.js";
 import { Accounts, Automations, Checks, commitCheck, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, Runners, service, untilStored, userOf, type AccountReading, type Actor, type Answer, type Checkout, type End, type EndTurn, type EngineOptions, type RunRecord, type StartOrder, type Stop, type TaskEvent, type TreeRecord } from "@tjorch/core";
 import { Checkouts, Here, lookAt, Runner, RunnerRecords, type Launcher, type Outcome, type Progress, type RunningTurn } from "../src/index.js";
 import type { Caller, Desk } from "../src/desk.js";
@@ -155,6 +155,8 @@ export interface Machine {
   full: boolean;
   /** What runs there cannot be listed. */
   hidden: boolean;
+  /** Nor can its docks. */
+  unreadable: boolean;
   /** The worktrees on its disk, whose they are, and whether something in them is nowhere else. */
   trees: Map<string, { key: string; dirty: boolean }>;
 }
@@ -227,8 +229,8 @@ export class World {
   readonly log: string[] = [];
   /** The first is part of the server. */
   readonly machines: Machine[] = [
-    { name: "here", id: "", db: this.db, places: 3, life: null, cut: false, full: false, hidden: false, trees: new Map() },
-    { name: "there", id: "there", db: openDb(":memory:"), places: 2, life: null, cut: false, full: false, hidden: false, trees: new Map() },
+    { name: "here", id: "", db: this.db, places: 3, life: null, cut: false, full: false, hidden: false, unreadable: false, trees: new Map() },
+    { name: "there", id: "there", db: openDb(":memory:"), places: 2, life: null, cut: false, full: false, hidden: false, unreadable: false, trees: new Map() },
   ];
   engine!: MortalEngine;
   runners!: Runners;
@@ -342,12 +344,13 @@ export class World {
     this.monthPassed = false;
     let begun = false; // a server that cannot even begin does not start
     const docks = directoryDocks();
-    const engine = (this.engine = new MortalEngine(this.db, { docks, operator: "ann", holdSeconds: 8, waitHours: 12, personWaitHours: 72 }, () => begun && (here.full || this.fails())));
-    engine.spaces.begin(this.root);
+    const engine = (this.engine = new MortalEngine(this.db, { operator: "ann", holdSeconds: 8, waitHours: 12, personWaitHours: 72 }, () => begun && (here.full || this.fails())));
     here.db = this.db;
     here.id = engine.firstRunner();
     if (!engine.one("select 1 from runners where id = ?", this.there.id)) {
       engine.run("insert into runners (id, name) values (?, 'there')", this.there.id);
+      beginAt(engine, this.root);
+      dockedAt(engine, [], { runner: this.there.id });
       const { id } = engine.spaces.create({ title: "There", dock: this.root, members: ["jo", "kim"] }, PEOPLE.ann);
       engine.run("update spaces set runner_id = ? where id = ?", this.there.id, id);
     }
@@ -374,7 +377,7 @@ export class World {
     });
     this.automations = new Automations(engine);
     const services = new Here({
-      agents: { fake: { command: "fake" }, other: { command: "other" } }, docks, checkouts: new Checkouts(new RunnerRecords(engine.db), join(this.root, "worktrees")), accountEnv: () => ({}), dataDir: this.root, url: () => "http://x", desk: () => "http://x",
+      agents: { fake: { command: "fake" }, other: { command: "other" } }, docks, dock: this.root, checkouts: new Checkouts(new RunnerRecords(engine.db), join(this.root, "worktrees")), accountEnv: () => ({}), dataDir: this.root, url: () => "http://x", desk: () => "http://x",
       endProcesses: async () => ({ killed: 0, left: [] }),
     });
     const log = (m: string) => engine.dead || this.note(`  server: ${m}`);
@@ -466,7 +469,9 @@ export class World {
     if (!life) return;
     this.note(`the runner ${machine.name} is KILLED`);
     life.dead = true;
-    Object.assign(life.runner, { closed: true, stopping: true });
+    const { tidying, looking } = Object.assign(life.runner, { closed: true, stopping: true }) as unknown as Record<"tidying" | "looking", NodeJS.Timeout | undefined>;
+    clearInterval(tidying);
+    clearInterval(looking);
     machine.life = null;
     life.wire?.die(0);
     this.open = this.open.filter(({ of }) => of !== machine);
@@ -587,6 +592,12 @@ export class World {
     const { r } = this;
     const living = (is: (agent: Agent) => boolean) => this.agents.filter((agent) => agent.alive && agent.machine === machine && is(agent));
     return {
+      agents: () => [agentThere("fake"), agentThere("other", { user: "agent" })],
+      docks: () => {
+        if (machine.unreadable || this.fails(20)) throw new Error("the list of docks cannot be read");
+        return directoryDocks().list();
+      },
+      dock: this.root,
       user: (agent) => (agent === "other" ? "agent" : null),
       users: () => [null, "agent"],
       marks: async (user) => {

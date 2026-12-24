@@ -1,4 +1,4 @@
-import { createTask, move } from "./docks.js";
+import { dockedAt, createTask, move } from "./docks.js";
 import { describe, expect, it } from "vitest";
 import { Checks, person, renderBrief } from "@tjorch/core";
 import { endWith, jo, setup } from "./helpers.js";
@@ -141,6 +141,7 @@ describe("checks", () => {
     const { engine, checks, create, turn, later, time, ws } = harness();
     let [allowed, polls, done] = [["ws", "other"], 0, false];
     checks.register("ci:run", { spaces: ({ pr }) => (pr === 1 ? allowed : []), poll: async () => (polls++, { done, evidence: "secret" }) });
+    dockedAt(engine, [ws("other")]);
     const other = engine.spaces.create({ id: "other", title: "Other", dock: ws("other"), members: ["jo"] }, person(engine.operator)).id;
     const wait = (args: object) => ({ kind: "wait" as const, reason: "r", check: { name: "ci:run", args: { ...args } }, until: later(3_600_000) });
     const tasks = [create("here"), createTask(engine, { goal: "there", agent: "fake", space: other, writes: [] }, jo)].map((t) => t.id) as [number, number];
@@ -172,6 +173,7 @@ describe("checks", () => {
     let away = true;
     const asked: string[] = [];
     checks.register("git:commit", { spaces: "*", pollOn: async (runner) => (asked.push(runner), runner === "far" && away ? null : { done: runner === "far", evidence: runner }) });
+    dockedAt(engine, [ws("other")]);
     const other = engine.spaces.create({ id: "other", title: "Other", dock: ws("other"), members: ["jo"] }, person(engine.operator)).id;
     engine.run("insert into runners (id, name) values ('far', 'far')");
     const tasks = [create("a", { writes: [] }), create("b", { writes: [] }), createTask(engine, { goal: "there", agent: "fake", space: other, writes: [] }, jo)].map((t) => t.id) as [number, number, number];
@@ -194,6 +196,7 @@ describe("checks", () => {
     let answer = (_: { done: boolean }) => {};
     checks.register("ci:run", { spaces: ["ws"], poll: () => new Promise((resolve) => (answer = resolve)) });
     const task = park("a", {});
+    dockedAt(engine, [ws("other")]);
     engine.spaces.create({ id: "other", title: "Other", dock: ws("other"), members: ["jo"] }, person(engine.operator));
     checks.poll();
     move(engine, task.id, { space: "other" }, jo);

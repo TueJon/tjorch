@@ -1,4 +1,4 @@
-export { acpAdapter, adapterOf, checkAgent, opensTerminal, claudeAdapter, codexAdapter, genericAdapter, opencodeAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
+export { acpAdapter, adapterOf, opensTerminal, claudeAdapter, codexAdapter, genericAdapter, opencodeAdapter, type AgentAdapter, type AgentConfig, type EntryBody, type Headless, type OutputParser } from "./adapters/index.js";
 export { Here, starter, type HereOptions } from "./here.js";
 export { Desk, type Work } from "./desk.js";
 export { listen, type Listener } from "./listener.js";

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { starter } from "../../runner/src/here.js";
-import { directoryDocks, spaceAt } from "./docks.js";
+import { dockedAt, spaceAt } from "./docks.js";
 import { Automations, cronMatches, Engine, fieldsOf, isDue, lastDue, nextDue, openDb, parseCron, parseReports, renderBrief, type EndTurn, type Probes, type TaskEvent } from "@tjorch/core";
 import { endWith, jo, kim } from "./helpers.js";
 
@@ -78,7 +78,7 @@ const probes: Probes = { as: async () => ({ user: null, start: starter({}) }) };
 function setup() {
   let now = new Date("2026-03-02T07:59:05");
   const dir = mkdtempSync(join(tmpdir(), "tjorch-auto-"));
-  const engine = new Engine(openDb(":memory:"), { docks: directoryDocks(), holdSeconds: 0, now: () => now });
+  const engine = new Engine(openDb(":memory:"), { holdSeconds: 0, now: () => now });
   const automations = new Automations(engine, { now: () => now, probeTimeoutSeconds: 5, tasksPerRun: 3, probes });
   automations.runDue(); // the server has been running
   const events: TaskEvent[] = [];
@@ -545,6 +545,7 @@ describe("automation runs", () => {
     const broken = automations.create({ ...daily, schedule: "* * * * *", space: spaceAt(engine, gone) }, jo);
     automations.create({ ...daily, schedule: "* * * * *" }, jo);
     rmSync(gone, { recursive: true });
+    dockedAt(engine, []); // its runner has looked again
     await after(1);
     expect(engine.listTasks().map((t) => t.automationId)).toEqual([2]);
     expect(automations.runs(jo, broken.id, { limit: 1 }).items).toMatchObject([{ outcome: "error", output: expect.stringContaining("the task could not be created") }]);

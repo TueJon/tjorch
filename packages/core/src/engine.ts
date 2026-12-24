@@ -8,11 +8,11 @@ import { Briefs } from "./briefs.js";
 import { outOfBudget, refillBudget, refillStoppedBudget, spentBudget, type Spent } from "./budgets.js";
 import { Decisions, normalizeQuestion } from "./decisions.js";
 import { alreadyEnded, checkEnding, isoTime } from "./endings.js";
-import { noDocks, type Docks } from "./docks.js";
 import { Holds } from "./holds.js";
 import { Instructions } from "./instructions.js";
 import { inSpaces, Lists } from "./lists.js";
 import { IS_GIT, Locks } from "./locks.js";
+import { Machines } from "./machines.js";
 import { passes, mend } from "./mend.js";
 import { finished, NEEDS_PERSON, Records, type OpenCheck } from "./records.js";
 import { References } from "./references.js";
@@ -23,12 +23,10 @@ import { blank } from "./store.js";
 import { lockedPlaces, PerCheckout, readWrites, storeWrites, unlooked, type Looked, type Place, type StoredWrite, type ToLookAt } from "./writes.js";
 import { Worktrees } from "./worktrees.js";
 import { checkText, cut, TEXT_LIMITS } from "./texts.js";
-import { CommandError, type Actor, type Attachment, type CheckEvidence, type CheckRef, type DockInfo, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type PersonCause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write, type WriteInput } from "./types.js";
+import { CommandError, type Actor, type CheckEvidence, type CheckRef, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type PersonCause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write, type WriteInput } from "./types.js";
 
 export interface EngineOptions {
-  /** The docks of this machine. */
-  docks?: Docks;
-  /** What tasks run with when neither they nor their space name an agent. */
+  /** What tasks run with when neither they nor their space name an agent. Default: the first agent of the machine. */
   defaultAgent?: string;
   /** The person for whom services and automations work when nobody else is named. Default "operator". */
   operator?: string;
@@ -116,7 +114,7 @@ const RETRY_MINUTES = [1, 5, 15];
  * transaction, each leaving an event. Nothing outside this class and `decisions` writes task state.
  */
 export class Engine extends Records {
-  readonly docks: Docks;
+  readonly machines: Machines;
   readonly spaces: Spaces;
   readonly instructions: Instructions;
   readonly decisions: Decisions;
@@ -140,8 +138,8 @@ export class Engine extends Records {
   constructor(db: DatabaseSync, private readonly options: EngineOptions = {}) {
     super(db, options.now);
     this.operator = options.operator ?? "operator";
-    this.docks = options.docks ?? noDocks;
-    this.spaces = new Spaces(this, this.docks);
+    this.machines = new Machines(this);
+    this.spaces = new Spaces(this);
     this.instructions = new Instructions(this);
     this.holdSeconds = options.holdSeconds ?? 8;
     this.texts = { ...TEXT_LIMITS, ...options.texts };
@@ -168,8 +166,8 @@ export class Engine extends Records {
 
   /** The directories a new task or automation names, and whom to ask about them before it is stored. */
   directoriesOf(input: Pick<NewTask, "space" | "parentId" | "writes">, by: Actor): ToLookAt {
-    const { id, dock } = this.spaceFor(input.space ?? (input.parentId === undefined ? undefined : this.getTask(input.parentId).space), by);
-    return { runner: this.runnerOf(id), directories: unlooked(readWrites(input.writes, this.spaces.directoryOf(dock))) };
+    const space = this.spaceFor(input.space ?? (input.parentId === undefined ? undefined : this.getTask(input.parentId).space), by);
+    return { runner: this.runnerOf(space.id), directories: unlooked(readWrites(input.writes, this.spaces.directoryOf(space))) };
   }
 
   /**
@@ -185,7 +183,7 @@ export class Engine extends Records {
       if (by.kind === "agent" && space.id !== parent?.space) throw new CommandError("forbidden", `a child task stays in the space of its parent, "${parent?.space}"; only a person moves it`);
       const { agent, model } = this.agentFor(space, input);
       const docks = this.spaces.reach(space, input.docks);
-      const writes = storeWrites(readWrites(input.writes, this.spaces.directoryOf(space.dock)), space.worktree, looked);
+      const writes = storeWrites(readWrites(input.writes, this.spaces.directoryOf(space)), space.worktree, looked);
       const at = this.stamp();
       const title = this.titleFor(input, by);
       const person = this.spaces.member(space, input.person?.trim() || this.personFor(space, parent?.person, by));
@@ -219,9 +217,14 @@ export class Engine extends Records {
     return named === undefined ? this.spaces.own(by.kind === "person" ? by.id : this.operator) : this.spaces.seenBy(by, named);
   }
 
+  /** Refuses what names an agent there is not on the machine of its space, or a model for one that cannot be told which to use. */
+  checkAgent({ space, agent, model }: { space: string; agent: string; model?: string | null }): void {
+    this.machines.checkAgent(this.runnerOf(space), agent, model);
+  }
+
   /** What a new record in a space runs with. The model of a space belongs to its agent. */
   agentFor(space: Space, given: { agent?: string; model?: string | null }): { agent: string; model: string | null } {
-    const agent = given.agent?.trim() || space.agent || this.options.defaultAgent;
+    const agent = given.agent?.trim() || space.agent || this.options.defaultAgent || this.machines.of(this.runnerOf(space.id))?.agents[0]?.name;
     if (!agent) throw new CommandError("invalid_input", "agent must not be empty");
     return { agent, model: given.model?.trim() || (given.model === undefined && agent === space.agent ? space.model : null) };
   }
@@ -257,7 +260,7 @@ export class Engine extends Records {
 
   /** The directories of the dock a task is in and of the one it would come to. */
   docksOfMove(task: Task, to: Space): ToLookAt {
-    return { runner: this.runnerOf(to.id), directories: [this.docks.find(task.dock)?.directory ?? "/", this.spaces.directoryOf(to.dock)] };
+    return { runner: this.runnerOf(to.id), directories: [this.machines.dock(this.runnerOf(task.space), task.dock)?.directory ?? "/", this.spaces.directoryOf(to)] };
   }
 
   /**

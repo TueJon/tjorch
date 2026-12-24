@@ -1,6 +1,6 @@
 import type { TurnOutcome } from "./engine.js";
 import type { Stop } from "./services.js";
-import type { Attachment, ChildTask, Checkout, CommandError, Credits, Ending, Quota, Reference, ReferenceInput, SentMessageResponse, TaskResponse, TextLimits, Usage, Write } from "./types.js";
+import type { Attachment, ChildTask, Checkout, CommandError, Credits, DockInfo, Ending, Quota, Reference, ReferenceInput, SentMessageResponse, TaskResponse, TextLimits, Usage, Write } from "./types.js";
 import type { Place } from "./writes.js";
 
 /**
@@ -83,12 +83,37 @@ export interface AccountRecord {
   credits: Aged<Credits> | null;
 }
 
-/** Written anew when something that made the runner refuse has passed: the server then tries again. */
+/** An agent as it is configured on the machine of a runner. */
+export interface AgentThere {
+  name: string;
+  /** Who knows its command line; null for a name nobody knows, which is `named`. */
+  adapter: string | null;
+  named: string | undefined;
+  /** The accounts it can run on, and whether these keep their sessions in one place. */
+  accounts: string[];
+  sharedSessions: boolean;
+  model: string | null;
+  /** Whether it can be told which model to use. */
+  models: boolean;
+  /** The OS user it runs as, if that is not the runner's. */
+  user: string | null;
+  /** Whether a person can open its sessions. */
+  opensTerminal: boolean;
+}
+
+/**
+ * What there is on the machine. Written with every start, when some of it has changed, when the server asks, and when something
+ * that made the runner refuse has passed: the server then tries again.
+ */
 export interface MachineRecord {
   kind: "machine";
   places: number;
   /** The directory of all worktrees. */
   worktrees: string;
+  agents: AgentThere[];
+  docks: DockInfo[];
+  /** The dock the first space begins with. */
+  dock: string;
 }
 
 /** A worktree of a task. */
@@ -131,6 +156,8 @@ export interface Questions {
   prepare: { body: Prepare; answer: Prepared };
   /** Which commit a name stands for in a repository. */
   commit: { body: NamedCommit; answer: string };
+  /** Has the runner look at its machine and write down what it is like now. The record is on its way before the answer. */
+  machine: { body: null; answer: null };
 }
 
 export interface NamedCommit {

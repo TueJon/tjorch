@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Automations, Engine, openDb, person, renderBrief, service, type EndTurn, type NewSpace, type TurnOutcome } from "@tjorch/core";
-import { createTask, lookedAt, move, directoryDocks } from "./docks.js";
+import { createTask, lookedAt, move, directoryDocks, dockedAt } from "./docks.js";
 import { endWith, jo, kim } from "./helpers.js";
 
 const operator = person("ann");
@@ -13,8 +13,9 @@ const operator = person("ann");
 function setup() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "tjorch-spaces-")));
   const known = ["home", "team", "lab", "shop", "shut"].map((id) => (mkdirSync(join(root, id)), { id, title: id, directory: join(root, id), attachable: id !== "shut" }));
-  const docks = directoryDocks({ list: () => known, find: (id) => known.find((d) => d.id === id) });
-  const engine = new Engine(openDb(":memory:"), { docks, operator: "ann", defaultAgent: "a", holdSeconds: 0 });
+  const docks = directoryDocks({ list: () => known });
+  const engine = new Engine(openDb(":memory:"), { operator: "ann", defaultAgent: "a", holdSeconds: 0 });
+  dockedAt(engine, [], { docks });
   engine.spaces.begin("home");
   const team = (extra: Partial<NewSpace> = {}) => engine.spaces.create({ id: "team", title: "Team", dock: "team", docks: [{ id: "lab", attach: "always" }, { id: "shop", attach: "on_request" }], members: ["jo", "kim"], ...extra }, operator);
   const create = (extra: object = {}, by = jo) => createTask(engine, { goal: "g", writes: [], ...extra }, by);
@@ -76,13 +77,13 @@ describe("a space", () => {
     const { engine, create, claim, team } = setup();
     team();
     const task = create({ writes: undefined });
-    expect(task.writes).toMatchObject([{ directory: engine.docks.find("home")!.directory }]);
+    expect(task.writes).toMatchObject([{ directory: engine.machines.dock(engine.firstRunner(), "home")!.directory }]);
     expect(() => move(engine, task.id, { space: "team" }, service("bot"))).toThrow(/only a person can move a task/);
     const c = claim(task.id);
     expect(() => move(engine, task.id, { space: "team" }, jo)).toThrow(/running|turn/);
     endWith(engine, c.turn.id, { kind: "wait", reason: "r", until: "2099-01-01T00:00:00Z", notes: "n" });
     engine.endTurn(c.turn.id, { exit: "ok" });
-    expect(move(engine, task.id, { space: "team", docks: ["shop"] }, jo)).toMatchObject({ space: "team", dock: "team", docks: ["lab", "shop"], writes: [{ directory: engine.docks.find("team")!.directory }] });
+    expect(move(engine, task.id, { space: "team", docks: ["shop"] }, jo)).toMatchObject({ space: "team", dock: "team", docks: ["lab", "shop"], writes: [{ directory: engine.machines.dock(engine.firstRunner(), "team")!.directory }] });
     engine.resume(task.id, jo);
     expect(claim(task.id).turn.mode).toBe("fresh");
   });
