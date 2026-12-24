@@ -3,8 +3,9 @@ import { TJORCH } from "./actors.js";
 import { CommandError, type Actor, type Task } from "./types.js";
 import type { Engine } from "./engine.js";
 import { untilStored } from "./patience.js";
-import type { End, FromRunner, Hello, Recorded, RunnerRecord, RunRecord, StartOrder, StopOrder, ToRunner } from "./protocol.js";
+import type { Answered, Ask, End, FromRunner, Hello, Questions, Recorded, RunnerRecord, RunRecord, StartOrder, StopOrder, TaskRef, ToRunner } from "./protocol.js";
 import type { Stop } from "./services.js";
+import type { Looked, ToLookAt } from "./writes.js";
 
 /** A runner that can take orders. */
 export interface Ready {
@@ -25,6 +26,8 @@ interface Link {
   refused: boolean;
   /** What runs there although no turn here is open for it. Nothing starts beside it. */
   strays: Set<string>;
+  /** What it has been asked and has not answered. */
+  questions: Map<number, { answered(answer: unknown): void; failed(err: Error): void }>;
 }
 
 const STOPPED: Stop = { exit: "stopped", why: "stopped on request" };
@@ -36,9 +39,11 @@ const STOPPED: Stop = { exit: "stopped", why: "stopped on request" };
 export class Runners {
   private readonly links = new Map<string, Link>();
   private readonly listeners: Array<() => void> = [];
+  private asked = 0;
 
   constructor(private readonly engine: Engine, private readonly accounts: Accounts, private readonly log: (message: string) => void = () => {}) {
     engine.onEvent((event) => {
+      if (event.kind === "task.done" || event.kind === "task.closed") for (const runner of engine.worktrees.runnersWith(event.taskId!)) this.release(runner, engine.refOf(event.taskId!));
       if (event.kind !== "turn.stop_requested" || event.turnId === null) return;
       const { runner_id, run } = engine.one("select runner_id, run from turns where id = ?", event.turnId)!;
       this.stop(runner_id as string, run as string, STOPPED);
@@ -58,6 +63,30 @@ export class Runners {
   /** Sends an order that was stored in this moment. It is sent only once: if it is lost, the runner says so when the two compare. */
   start(runner: string, order: StartOrder): void {
     this.links.get(runner)?.end.send(order);
+  }
+
+  /**
+   * Asks a runner something, and waits for its answer. That ends with the connection, and never comes from another one: who
+   * asks again gets an answer that holds. How long the work behind it may take, the runner decides.
+   */
+  ask<Name extends keyof Questions>(runner: string, name: Name, body: Questions[Name]["body"]): Promise<Questions[Name]["answer"]> {
+    return new Promise((resolve, reject) => {
+      const link = this.links.get(runner);
+      if (!link) return reject(new CommandError("busy", "the runner is not connected"));
+      const id = ++this.asked;
+      link.questions.set(id, { answered: resolve as (answer: unknown) => void, failed: reject });
+      link.end.send({ type: "ask", id, name, body } as Ask);
+    });
+  }
+
+  /** Which checkouts directories are in. */
+  async look({ runner, directories }: ToLookAt): Promise<Looked> {
+    return new Map(directories.length > 0 ? await this.ask(runner, "look", directories) : []);
+  }
+
+  /** The worktrees of a finished task are to go. If this is lost, it is said again: the runner has not confirmed it. */
+  private release(runner: string, task: TaskRef): void {
+    this.links.get(runner)?.end.send({ type: "release", task });
   }
 
   /** Has a run ended. What does not reach the runner now, it hears when it connects. */
@@ -103,7 +132,10 @@ export class Runners {
       },
       closed: () => {
         open = false;
-        if (link && this.links.get(link.hello.runner) === link) this.links.delete(link.hello.runner);
+        if (!link) return;
+        if (this.links.get(link.hello.runner) === link) this.links.delete(link.hello.runner);
+        for (const { failed } of link.questions.values()) failed(new CommandError("busy", "the connection to the runner was lost"));
+        link.questions.clear();
       },
     });
   }
@@ -124,7 +156,7 @@ export class Runners {
     const have = row.rev as number;
     if (have > 0 && (hello.rev < have || writer(hello, have) !== row.boot)) return refuse("behind", "the runner does not have all records that are known of it here; it was brought back from a copy, or there are two of it");
     engine.run("update runners set seen_at = ? where id = ?", engine.stamp(), runner);
-    const link: Link = { end, hello, places: null, synced: false, refused: false, strays: new Set() };
+    const link: Link = { end, hello, places: null, synced: false, refused: false, strays: new Set(), questions: new Map() };
     if (row.machine !== null) link.places = (JSON.parse(row.machine as string) as { places: number }).places;
     this.links.set(runner, link);
     other?.end.close(); // the runner has given it up
@@ -138,14 +170,23 @@ export class Runners {
     return link;
   }
 
-  private hear(link: Link, message: Recorded | { type: "current" }): void {
+  private hear(link: Link, message: Recorded | { type: "current" } | Answered): void {
+    if (message.type === "answer") return this.answered(link, message);
     const was = isReady(link);
     if (message.type === "current") {
       // What it was to be told while there was no connection.
       this.stopOverspent(link);
+      for (const task of this.engine.worktrees.untold(link.hello.runner)) this.release(link.hello.runner, task);
       link.synced = true;
     } else this.take(link, message);
     if (!was && isReady(link)) for (const listener of this.listeners) listener();
+  }
+
+  private answered({ questions }: Link, { id, ok, error }: Answered): void {
+    const question = questions.get(id);
+    questions.delete(id);
+    if (error) question?.failed(error.code ? new CommandError(error.code, error.message) : new Error(error.message));
+    else question?.answered(ok);
   }
 
   /** Stores a record, that it is stored, and what follows from it, or nothing of that. */
@@ -174,7 +215,7 @@ export class Runners {
     const { engine } = this;
     const { runner } = link.hello;
     if (record.kind === "machine") {
-      engine.run("update runners set machine = ? where id = ?", JSON.stringify({ places: record.places }), runner);
+      engine.run("update runners set machine = ? where id = ?", JSON.stringify({ places: record.places, worktrees: record.worktrees }), runner);
       return () => {
         link.places = record.places;
         link.refused = false;
@@ -184,6 +225,13 @@ export class Runners {
       const seen = <T extends { seenAgoMs: number }>({ seenAgoMs, ...rest }: T) => ({ ...rest, seenAt: new Date(engine.now().getTime() - seenAgoMs).toISOString() });
       this.accounts.on(runner).note(record.account, { quotas: record.quotas.map(seen), credits: record.credits ? seen(record.credits) : undefined });
       return () => this.stopOverspent(link, record.account);
+    }
+    if (record.kind === "tree") {
+      const task = engine.one("select id, finished_at from tasks where id = ? and key = ?", record.task.id, record.task.key);
+      if (task) engine.worktrees.note(runner, record.task.id, record);
+      // It was made while the task was being closed, or this server was brought back from a copy that does not know the task.
+      const orphan = !record.over && (!task || task.finished_at !== null);
+      return () => void (orphan && this.release(runner, record.task));
     }
     const turn = engine.one("select id, boot, ended_at from turns where run = ? and runner_id = ?", record.run, runner);
     if (!turn || turn.ended_at !== null) return this.stray(link, record, turn ? (turn.id as number) : null);

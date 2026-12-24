@@ -2,8 +2,8 @@ import { createReadStream } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { pipeline } from "node:stream";
 import { API_PREFIX, type AccountResponse, type Actor, type Attachment, type Automation, type Body, type HealthResponse, type InstructionsResponse, type OutputResponse, type PluginsResponse, type SearchHit, type Space, type StatusResponse, type StopResponse, type TaskCommand, type TaskDetail, type TaskEvent, type TaskResponse, type TaskState } from "@tjorch/client";
-import { accountsOf, CommandError, MAX_EVENT, pageLimit, protocol, renderBrief, usageReport, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type PageRequest } from "@tjorch/core";
-import { checkAgent, opensTerminal, turnOutputFile, type AgentConfig, type Agents, type Checkouts, type OutputHub } from "@tjorch/runner";
+import { accountsOf, CommandError, MAX_EVENT, pageLimit, passes, protocol, renderBrief, usageReport, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type Looked, type PageRequest, type Runners, type ToLookAt } from "@tjorch/core";
+import { checkAgent, opensTerminal, turnOutputFile, type AgentConfig, type Agents, type OutputHub } from "@tjorch/runner";
 import type { Backups } from "./backups.js";
 import type { Gate } from "./gate.js";
 import type { AllowedHosts } from "./hosts.js";
@@ -25,7 +25,7 @@ export interface ApiOptions {
   automations: Automations;
   checks: Checks;
   accounts: Accounts;
-  checkouts: Checkouts;
+  runners: Runners;
   dispatcher: () => Dispatcher;
   /** Ends the terminal of a session, if one runs. */
   terminals: { end(sessionId: number): Promise<void> };
@@ -86,7 +86,9 @@ export function createApi(options: ApiOptions): Server {
   const { engine, automations } = options;
   const { decisions, references, attachments, lists, spaces } = engine;
   const startedAt = new Date().toISOString();
-  const router = new Router(engine, options.authentication, options.allowed, () => options.storage.full);
+  /** What cannot be asked now is looked at as soon as it can be, before the task starts. */
+  const look = (what: ToLookAt): Promise<Looked> => options.runners.look(what).catch((err) => (passes(err) ? new Map() : Promise.reject(err)));
+  const router = new Router(engine, options.authentication, options.allowed, () => options.storage.full, look);
 
   const id = (r: Request) => Number(r.params.id);
   /** Adds a route. Whatever its path names by a number has to be in a space the caller sees; one place looks, so that no route can forget it. */
@@ -126,7 +128,7 @@ export function createApi(options: ApiOptions): Server {
   const answer = (taskId: number): TaskResponse => ({ task: engine.getTask(taskId), wait: engine.activeWait(taskId), decision: engine.activeDecision(taskId) });
   const detail = (by: Actor, taskId: number): TaskDetail => ({
     ...answer(taskId),
-    checkouts: options.checkouts.of(engine.getTask(taskId)),
+    checkouts: engine.worktrees.of(engine.getTask(taskId)),
     locks: engine.locks({ task: taskId }),
     references: references.of(taskId),
     attachments: attachments.of(taskId),
@@ -223,7 +225,7 @@ export function createApi(options: ApiOptions): Server {
     return {
       space,
       parts: { protocol: sized({ text: protocol(engine.texts) }), installation: sized(engine.instructions.get(null)), space: sized(engine.instructions.get(space)) },
-      brief: sized({ text: renderBrief(engine.briefs.preview(task !== undefined ? { task } : { space }), task === undefined ? undefined : options.checkouts.of(engine.getTask(task)), { user }) }),
+      brief: sized({ text: renderBrief(engine.briefs.preview(task !== undefined ? { task } : { space }), task === undefined ? undefined : engine.worktrees.of(engine.getTask(task)), { user }) }),
     };
   });
   route("GET", "/instructions/:name/versions", (r) => engine.instructions.versions(partOf(r, text(r, "space")), paging(r)));
@@ -286,7 +288,7 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/tasks/:id/references", (r) => ({ reference: references.link(id(r), r.body, r.by) }));
   route("DELETE", "/tasks/:id/references", (r) => (references.unlink(id(r), r.body.kind, r.body.id, r.by), answer(id(r))));
   /** A command on a task, which answers with the task as it is then. */
-  const command = <C extends TaskCommand["command"]>(name: C, run: (r: Request<Body<`POST /tasks/:id/${C}`>>) => unknown, look?: (r: Request<Body<`POST /tasks/:id/${C}`>>) => string[]) => route("POST", `/tasks/:id/${name}`, (r) => (run(r), answer(id(r))), { look });
+  const command = <C extends TaskCommand["command"]>(name: C, run: (r: Request<Body<`POST /tasks/:id/${C}`>>) => unknown, look?: (r: Request<Body<`POST /tasks/:id/${C}`>>) => ToLookAt) => route("POST", `/tasks/:id/${name}`, (r) => (run(r), answer(id(r))), { look });
   command("resume", (r) => engine.resume(id(r), r.by));
   command("stop", (r) => engine.stop(id(r), r.by));
   command("restart", (r) => engine.restart(id(r), r.by));
@@ -299,7 +301,7 @@ export function createApi(options: ApiOptions): Server {
     checkAgent(options.agents, task.agent, task.model); // a refusal takes it back
   });
   route("GET", "/locks", (r) => ({ locks: engine.locks({ spaces: seen(r) }) }));
-  route("GET", "/worktrees", async (r) => ({ worktrees: await options.dispatcher().leftWorktrees(seen(r)) }));
+  route("GET", "/worktrees", (r) => ({ worktrees: engine.worktrees.left(seen(r)) }));
   route("GET", "/references", (r) => references.groups({ kind: text(r, "kind"), state: text(r, "state"), finished: flag(r, "finished"), spaces: seen(r) }, paging(r)));
   route("POST", "/references", ({ body, by }) => ({ reference: references.update(body, by) }));
 
@@ -475,7 +477,7 @@ export function createApi(options: ApiOptions): Server {
 
   // ---- what a running agent may do, on its own task except for `tell`
   // The router has checked the turn before it read the body; the commands check it again, because it may have ended since.
-  const turn = <P extends string>(path: P, run: (r: Request<Body<`POST /turn/${P}`>>) => unknown, more: { look?: (r: Request<Body<`POST /turn/${P}`>>) => string[] } = {}) => route("POST", `/turn/${path}`, run, { agent: true, ...more });
+  const turn = <P extends string>(path: P, run: (r: Request<Body<`POST /turn/${P}`>>) => unknown, more: { look?: (r: Request<Body<`POST /turn/${P}`>>) => ToLookAt } = {}) => route("POST", `/turn/${path}`, run, { agent: true, ...more });
   const own = ({ turn: { id, token } }: Request) => {
     const { taskId } = engine.authorizeTurn(id, token);
     return { taskId, by: { kind: "agent" as const, id: String(taskId) } };
@@ -494,7 +496,10 @@ export function createApi(options: ApiOptions): Server {
     const { user } = options.agents[parent] ?? {};
     if (user && options.agents[agent ?? parent]!.user !== user) throw new CommandError("forbidden", `this agent runs as the user "${user}"; its child tasks need an agent that does so too`);
     return answer(engine.createChildTask(r.turn.id, r.turn.token, r.body.task, r.looked).id);
-  }, { look: (r) => (r.body.task.writes ? engine.directoriesOf({ space: engine.getTask(own(r).taskId).space, ...r.body.task }, own(r).by) : []) });
+  }, {
+    // Without writes of its own it writes where its parent does, and there somebody has looked.
+    look: (r) => engine.directoriesOf({ space: engine.getTask(own(r).taskId).space, ...r.body.task, writes: r.body.task.writes ?? [] }, own(r).by),
+  });
   turn("references", (r) => ({ reference: references.link(own(r).taskId, r.body.reference, own(r).by) }));
   turn("attachments", (r) => ({ attachment: attachments.add(own(r).taskId, r.file!, own(r).by) }));
   // For an agent that runs as another user and cannot read the server's files.

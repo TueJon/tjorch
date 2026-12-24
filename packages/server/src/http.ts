@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { API_PREFIX, BODIES, FILE, type Actor, type Body, type ErrorCode, type Identity, type Schema } from "@tjorch/client";
-import { CommandError, type Engine, type Incoming, type Looked } from "@tjorch/core";
-import { lookAt } from "@tjorch/runner";
+import { CommandError, type Engine, type Incoming, type Looked, type ToLookAt } from "@tjorch/core";
 import type { AllowedHosts } from "./hosts.js";
 import type { Authentication } from "./identity.js";
 import { wantsStream } from "./stream.js";
@@ -48,7 +47,7 @@ interface Route {
    */
   external?: boolean;
   /** The directories a write names. They are looked at before it begins, because its transaction waits for nothing. */
-  look?: (request: Request<never>) => string[];
+  look?: (request: Request<never>) => ToLookAt;
   /** For somebody who is not logged in, too: logging in itself. Everything else holds as for any other route. */
   anybody?: boolean;
   /**
@@ -71,11 +70,11 @@ export const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthori
 export class Router {
   private readonly routes: Route[] = [];
 
-  /** `full` says why no new files are taken, or null. */
-  constructor(private readonly engine: Engine, private readonly authentication: Authentication, private readonly allowed: AllowedHosts, private readonly full: () => string | null) {}
+  /** `full` says why no new files are taken, or null; `look` asks the machine the directories are on. */
+  constructor(private readonly engine: Engine, private readonly authentication: Authentication, private readonly allowed: AllowedHosts, private readonly full: () => string | null, private readonly look: (what: ToLookAt) => Promise<Looked>) {}
 
   /** `:id` stands for a number, `:name` for a word or the id of a space. The first route that matches is taken. */
-  add<M extends string, P extends string>(method: M, path: P, handler: (request: Request<Body<`${M} ${P}`>>) => unknown, options: Omit<Route, "method" | "pattern" | "keys" | "handler" | "body" | "look"> & { look?: (request: Request<Body<`${M} ${P}`>>) => string[] } = {}): void {
+  add<M extends string, P extends string>(method: M, path: P, handler: (request: Request<Body<`${M} ${P}`>>) => unknown, options: Omit<Route, "method" | "pattern" | "keys" | "handler" | "body" | "look"> & { look?: (request: Request<Body<`${M} ${P}`>>) => ToLookAt } = {}): void {
     const keys: string[] = [];
     const pattern = new RegExp(`^${API_PREFIX}${path.replace(/:(\w+)/g, (_, key: string) => (keys.push(key), key === "name" ? "([a-z0-9_-]+)" : "(\\d+)"))}$`);
     const body = (BODIES as Record<string, Schema>)[`${method} ${path}`] ?? null;
@@ -128,7 +127,7 @@ export class Router {
         res,
       };
       if (login && wantsStream(req)) res.once("close", this.authentication.people.hold(login, () => res.destroy()));
-      if (route.look && !this.engine.receipt(request.by, request.key, request.fingerprint)) (request.looked = await lookAt(route.look(request as Request<never>))), stillThere();
+      if (route.look && !this.engine.receipt(request.by, request.key, request.fingerprint)) (request.looked = await this.look(route.look(request as Request<never>))), stillThere();
       // A write and its receipt are one transaction: a repeat returns the first answer and changes nothing.
       const result = write && !route.external && !route.webhook ? this.engine.once(request.by, request.key, request.fingerprint, () => route.handler(request as Request<never>)) : await route.handler(request as Request<never>);
       if (result !== undefined) send(res, 200, result);

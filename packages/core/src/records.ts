@@ -1,4 +1,5 @@
 import { inSpaces } from "./lists.js";
+import type { TaskRef } from "./protocol.js";
 import { rowToDecision, rowToEvent, rowToMessage, rowToSession, rowToTask, rowToTurn, rowToWait, type Row } from "./rows.js";
 import { Store } from "./store.js";
 import { CommandError, type CheckRef, type Decision, type Message, type Session, type Task, type TaskEvent, type TaskState, type Turn, type Wait, type WaitGroup } from "./types.js";
@@ -82,6 +83,11 @@ export class Records extends Store {
   /** The runner spaces get that name none: the one that was there first. */
   firstRunner(): string {
     return this.one("select id from runners order by rowid limit 1")!.id as string;
+  }
+
+  refOf(taskId: number): TaskRef {
+    const { id, key } = this.row("tasks", taskId);
+    return { id: id as number, key: key as string };
   }
 
   /** Where the turns of a space run. */

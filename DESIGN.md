@@ -29,7 +29,7 @@ TJorch runs coding agents on tasks. One server process, one SQLite file, any age
 | Automation | what starts it, goal, probe, purpose, scope; its runs and findings |
 | Instructions | the text of the installation or of a space, every version |
 | Reference, attachment | what a task is about outside of TJorch; files it was given |
-| Worktree | whose it is: task, checkout, path, branch, the commit it began from, who made it, whether it is there |
+| Worktree | what the runner says of each: task, checkout, path, branch, the commit it began from, whether it is there and what keeps it |
 | Event | increasing id, task, turn, actor, kind, payload: the audit log and the feed of clients and plugins |
 | Person, login, invitation | who may use the server, and the browsers they are logged in with |
 | Plugin | which version an operator allowed, and the digest of its files |
@@ -251,21 +251,23 @@ branch or from a named base. Before it is made, `origin` is fetched, for 20 seco
 fails, the task starts from what is there and its brief says so. A space can make worktrees the default for its
 tasks, and `--in-place` is the exception then.
 
-- **Whose a worktree is** stands in the database and is never guessed from a name. It begins on a new branch,
-  `tjorch/task-<id>` or, if there is one already, `tjorch/task-<id>-2`: an old branch of that name may be the work of
-  an installation before this one. Beside each branch it makes, TJorch writes its mark into the configuration of the
-  repository (`branch.<name>.tjorch`), and it deletes no branch without it. An agent that runs as another OS user than
-  the one before cannot go on in it; the task goes to a person, who reads how.
+- **Whose a worktree is** stands in the records of the runner that made it and is never guessed from a name. It begins
+  on a new branch, `tjorch/task-<id>` or, if there is one already, `tjorch/task-<id>-2`: an old branch of that name
+  may be the work of an installation before this one. Beside each branch it makes, TJorch writes its mark into the
+  configuration of the repository (`branch.<name>.tjorch`), and it deletes no branch without it. An agent that runs as
+  another OS user than the one before cannot go on in it; the task goes to a person, who reads how.
 - **What is checked out there is the agent's business.** It may make a branch of its own or stand on none in the
   middle of a rebase; the worktree stays the task's, and a task that is reopened goes on where it was.
 - **The agent starts in it**, at the place its dock has in the repository, with everything the dock gives it.
 - **When the task ends** the worktree goes, and a branch TJorch made for it once all of it is in the default branch.
-  Commits on no branch get one first. A branch that was squashed is not recognised by git and stays.
+  Commits on no branch get one first. A branch that was squashed is not recognised by git and stays. The runner does
+  that by itself once it knows that the task is over, but never while an agent may still work there.
 - **Nothing goes that is nowhere else.** A worktree stays with files that are not committed, with commits in a
   submodule that are at no remote, and with files git ignores, such as a report or a key somebody typed.
   Of those only what tools make again (`node_modules`, `dist`, caches; the list is in
   [docs/operation.md](docs/operation.md)), links, and copies of what is in the shared checkout go with it: otherwise
-  every worktree would stay for ever. `tjorch worktrees` says of each one what keeps it.
+  every worktree would stay for ever. `tjorch worktrees` says of each one what kept it when the runner last looked, which it
+  does once an hour.
 
 ## What starts, and when
 

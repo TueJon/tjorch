@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import { actorText } from "./actors.js";
-import { databaseFails } from "./mend.js";
+import { passes } from "./mend.js";
 import type { Row } from "./rows.js";
 import { CommandError, type Actor, type TaskEvent } from "./types.js";
 
@@ -104,7 +104,7 @@ export class Store {
       try {
         part();
       } catch (err) {
-        if (databaseFails(err)) throw err;
+        if (passes(err)) throw err;
         this.db.exec("rollback to apart");
         this.pending.length = events;
         failed(err);

@@ -38,7 +38,7 @@ there.
 | Counting running turns, today in the memory of the dispatcher | server, from open turns in the database | the runner's `maxParallel` |
 | Reading `writes` when a task or an automation is created, or a task moves (`normalizeWrites`, `isCheckout`) | runner; the server stores the answer | the directory as given; back: the checkout, and whether it is git |
 | `PerCheckout.isPlain` looks at the disk for each lock | server, from the stored answer | nothing |
-| Worktrees: git commands and the table `worktrees` (`checkouts.ts`) | runner, table included | prepare and release; back: path, branch, what keeps it |
+| Worktrees: git commands, and what is written down of each (`checkouts.ts`) | runner: they are records like its runs. The server has a copy, for people and for the brief | prepare and release; back: path, branch, what keeps it |
 | Docks: `list`, `find`, `open`, `command` | runner | id, title, path, whether it can be attached |
 | The first dock (`first-dock.ts`) | runner | its id; the first space is made when the first runner is there |
 | Agents and accounts in `config.toml`, their programs and environment | runner | names, adapter, model, name of the OS user, limits; never `env` or arguments |
@@ -63,13 +63,24 @@ there.
 **Where writes are read.** A write is stored as it was given, with `git: null` until a runner has looked; then it names the
 checkout, and says whether that is git. When a person or a program creates a task through the API and the runner is
 connected, the server asks it first, so a wrong directory is refused at once, as today. If the runner is offline, or a
-plugin creates the task inside of `once`, which cannot wait, the task is stored, and looked at before it can start. For a
-child task the runner looks before it passes the call on.
+plugin creates the task inside of `once`, which cannot wait, the task is stored, and looked at before it can start: at the
+latest then, and otherwise as soon as the runner is there, because a checkout the task keeps while it waits must be known as
+one. A task is not moved to another space before both docks could be looked at. For a child task the runner looks before it
+passes the call on.
 
 **A start in three steps.** *Prepare*: the runner opens the docks and makes the worktree, and says where the agent will
 stand. *Claim*: the server begins the turn in one transaction if nothing has changed, as today, and only in the connection
-in which it was prepared. *Start*: the server renders the brief with the paths it was told, and sends the order. Only the
-third step has an effect that cannot be repeated.
+in which it was prepared: what follows an answer follows it at once, and a connection that ends takes its questions along.
+*Start*: the server renders the brief with the paths it was told, and sends the order. Only the third step has an effect that
+cannot be repeated.
+
+**When a task is over** the server says `release`, and the runner writes that down with each worktree of the task before it
+removes any. From then on it needs nobody: it looks when the last agent of the task has ended, once an hour, and at its
+start, and removes what nothing keeps. It alone knows whether an agent may still be there, also one whose turn was given up
+long ago. A `release` that was lost is said again after the next connect, for every worktree the server knows without that
+mark. It also says it of a worktree whose task it does not know, as after a restored copy. Making and removing the worktrees
+of one task never happen at the same time, and an order comes after its answer in the same connection, so none is removed
+under an agent that begins.
 
 ## 2. The protocol
 
@@ -110,13 +121,13 @@ type ToRunner =
   | { type: "start"; run: string; purpose: "terminal" | "probe"; /* … */ }
   | Stop                                                         // { type: "stop"; run; why; failure? }
   | { type: "release"; task: TaskRef }                           // the task is over: take its worktrees back
-  | { type: "ask"; id: string; name: "look" | "prepare" | "models" | "agents" | "commit" | "output"; body: unknown }
+  | { type: "ask"; id: number; name: "look" | "prepare" | "models" | "agents" | "commit" | "output"; body: unknown }
   | Answer
   | { type: "open"; run: string } | { type: "close"; run: string }   // the screen of a terminal
   | { type: "more"; run: string; bytes: number }                 // room for so much more of it
   | { type: "input"; run: string; data: string } | { type: "resize"; run: string; cols: number; rows: number };
 
-type Answer = { type: "answer"; id: string; ok?: unknown; error?: { code: string; message: string } };
+type Answer = { type: "answer"; id: number | string; ok?: unknown; error?: { code: string; message: string } };
 type Chunk = { type: "chunk"; run: string; data: string };
 
 /** Everything about one process the server ordered. A turn, a terminal and a probe are the same kind of thing. */
@@ -134,9 +145,10 @@ interface Run {
 }
 ```
 
-`Tree` is one worktree (task, checkout, path, branch, what keeps it). `Account` is what was last said about one: its quotas
-and credits, each with its own age; that a login was refused is told by the end of the turn it was refused to. `Machine` is
-the rest: places, agents, docks, disk. A runner that is being stopped has no places.
+`Tree` is one worktree: task, checkout, path, branch, the commit it began from, how far it is, whether its task is over, and
+what keeps it then. `Account` is what was last said about one: its quotas and credits, each with its own age; that a login
+was refused is told by the end of the turn it was refused to. `Machine` is the rest: places, agents, docks, disk, the
+directory of the worktrees. A runner that is being stopped has no places.
 
 `ageMs` is the age of what the record tells: for a run that has ended, of its end. The runner stores its own times and turns
 them into ages when it sends.
@@ -163,10 +175,11 @@ stays for ever, some hundred bytes.
 **Orders** need no numbers. Within a connection they arrive in order or not at all. With the connection they are void: the
 runner ignores what an old socket still delivers.
 
-**Requests** (`ask`, `call`) have an id and a time limit, and whoever asked goes on without an answer. All of `ask` can be
-repeated without harm. `resume` and `output` name a session and a run; the runner takes only those it has recorded itself,
-and makes no path and no argument from anything else. A `call` is done once for its id: the server keeps the receipt, as it
-does for `Idempotency-Key` today.
+**Requests** (`ask`, `call`) have an id. An `ask` ends with its answer or with the connection; how long the work behind it
+may take is known where it is done, so the runner has the limits, and the ping finds a machine that is gone. A `call` has 30
+seconds, and whoever asked goes on without an answer. All of `ask` can be repeated without harm. `resume` and `output` name
+a session and a run; the runner takes only those it has recorded itself, and makes no path and no argument from anything
+else. A `call` is done once for its id: the server keeps the receipt, as it does for `Idempotency-Key` today.
 
 **Large things go in pages.** The output of a turn is read with `ask`: entries after a number, 256 KB at most, and if there
 are none yet the runner waits up to 20 seconds for some. Whoever reads slowly asks later, so nothing piles up anywhere.
@@ -204,8 +217,8 @@ The rules that always hold, and what holds them:
 **After every connect**, always in this order: the runner sends its records and then `current`. The server looks at each
 turn that is open in its database. If the runner knows it, the record has said how it stands. If not, the runner ends
 whatever carries the name, stores `unknown` under it, and says so. Runs that are alive and not open at the server are
-stopped. What finished tasks have left is released. Only when all of this is through, and those runs have ended, does
-anything new start on that runner.
+stopped. It says of each finished task that it is over, unless the runner has confirmed that. Only when all of this is
+through, and those runs have ended, does anything new start on that runner.
 
 **After every start of the runner** nothing begins on its machine before it could look at what is running there, for every
 user of its agents. If the processes cannot be listed, it tries again after 250 ms, then ever later up to 10 seconds, and
@@ -252,8 +265,9 @@ or when a person says so.
 two breaks and one kill beside each other fault, in less than a minute. It shows that the rules hold, and that without each
 single one of ten of them something breaks, with the shortest way to it. The simulator grew out of it (section 8). That one
 runs the real code of both sides, and adds what the model leaves out: refused starts, processes that do not die or cannot be
-listed, several runners, a lost and a cloned disk, copies of any age. Worktrees and calls other than an ending come with
-their steps.
+listed, several runners, a lost and a cloned disk, copies of any age, and worktrees with something in them that is nowhere
+else; at its end none is left that nothing keeps, and both sides say the same of each. Calls other than an ending come with
+their step.
 
 ## 4. What an agent's command does without the server
 
@@ -371,7 +385,7 @@ lines, without what is only moved.
 | 1 | Writes stored as given and looked at apart; locks without a look at the disk (built) | 9 | 350 | 200 | 250 |
 | 2 | `packages/runner`: move what starts programs there (about 2,300 lines), no change in what it does; a test refuses `child_process` and `node-pty` in `core`, except where the database is copied. The PTY stays in the server until step 6, which makes it a run like any other (built) | 25 | 100 | 50 | 50 |
 | 3 | Turns through records: the runner's tables, names, `key` of tasks, boots, the channel in memory that passes JSON, comparing after a connect, refused starts, places per runner; `locks` in the order. The simulator, grown out of the model, comes with it (built) | 12 | 1,050 | 500 | 750 |
-| 4 | Worktrees through the runner: prepare, release | 6 | 350 | 150 | 250 |
+| 4 | Worktrees through the runner: prepare, release (built) | 6 | 350 | 150 | 250 |
 | 5 | The agents' listener, kept ends, ids of calls, tokens out of the server | 9 | 450 | 200 | 400 |
 | 6 | Terminals, probes with their markers, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go | 17 | 800 | 650 | 500 |
 | 7 | WebSocket, pairing, keys, several connections, `tjorch runner`, settings of server and machine told apart; the runner checks each order against its settings; declaring lost, which the engine can do since step 3, for people | 14 | 1,150 | 100 | 850 |
@@ -393,7 +407,7 @@ there is no runner, and the other way round.
 
 **One database on a single machine.** The runner's tables are written through a handle it is given. The built-in one gets
 that of `tjorch.db`, a runner by itself opens its own `runner.db`; the code, the messages and the comparing are the same. So
-one copy covers both, they are never restored apart, and the table `worktrees` stays where it is. **An installation of
+one copy covers both, and they are never restored apart. **An installation of
 today** is layout 1. From there it changes its layout like any other (section 11). Nothing is taken over from other programs
 of this kind.
 

@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
-import { insist, PerCheckout, userOf, type AccountReading, type Credits, type End, type Ended, type FromRunner, type Place, type Quota, type RunnerRecord, type RunOutcome, type RunPhase, type StartOrder, type Stop, type TaskRef, type ToRunner, type Usage, type Welcome } from "@tjorch/core";
-import { RunnerRecords } from "./records.js";
+import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type Ask, type Credits, type End, type Ended, type FromRunner, type Place, type Prepare, type Prepared, type Questions, type Quota, type RunnerRecord, type RunOutcome, type RunPhase, type StartOrder, type Stop, type TaskRef, type ToRunner, type Usage, type Welcome } from "@tjorch/core";
+import type { RunnerRecords, Tree } from "./records.js";
 
 /** What is known of a run while its agent works. */
 export interface Progress {
@@ -22,8 +21,16 @@ export interface RunningTurn {
   interrupt(stop: Stop): void;
 }
 
-/** Who starts and ends agents for a runner. */
+/** Who starts and ends agents for a runner, and makes and removes the worktrees they work in. */
 export interface Launcher {
+  /** The directory of all worktrees. */
+  readonly worktrees: string;
+  look(directories: string[]): Promise<Questions["look"]["answer"]>;
+  prepare(task: Prepare): Promise<Prepared>;
+  /** A task is over. `busy` says of the key of a task whether an agent may still be in its worktrees; they stay as long. */
+  release(task: TaskRef, busy: (key: string) => boolean): Promise<void>;
+  /** Removes what the task with this key, or every one, has left that is over. */
+  tidy(busy: (key: string) => boolean, key?: string): Promise<void>;
   /** Makes everything ready for an agent, and returns what starts it. Refuses, with the reason, what cannot be started. */
   ready(order: StartOrder, mark: string): Promise<(tell: { progress(what: Progress): void; account(said: AccountReading): void }) => RunningTurn>;
   /** The OS user an agent runs as; null for the runner's own. */
@@ -37,7 +44,7 @@ export interface Launcher {
 
 export interface RunnerOptions {
   id: string;
-  db: DatabaseSync;
+  records: RunnerRecords;
   /** Opens a connection to the server. */
   dial(): Promise<End<FromRunner, ToRunner>>;
   launcher: Launcher;
@@ -74,6 +81,7 @@ interface Account {
 interface Machine {
   at: number;
   places: number;
+  worktrees: string;
 }
 
 /** A run that has not ended. */
@@ -99,6 +107,8 @@ interface Link {
 
 const FLYING = 50;
 const KEPT_MS = 30 * 24 * 3_600_000;
+/** What keeps a worktree of a finished task may have gone without anybody saying so: a file was committed, a repository can be reached again. */
+const TIDY_MS = 3_600_000;
 /** What an agent was stopped by when nobody decided about its turn. */
 const restarted = (planned: boolean, unstarted: boolean): Outcome => ({
   exit: "interrupted",
@@ -126,9 +136,16 @@ export class Runner {
   /** Ends the wait for the next connection. */
   private wake = () => {};
   private idle: Array<() => void> = [];
+  private tidying: NodeJS.Timeout | undefined;
 
   constructor(private readonly options: RunnerOptions) {
-    this.records = new RunnerRecords(options.db);
+    this.records = options.records;
+    this.records.onWrite = ({ kind, name }) => {
+      if (!this.link?.welcomed) return;
+      this.link.pending.delete(`${kind} ${name}`);
+      this.link.pending.set(`${kind} ${name}`, { kind, name });
+      this.send(this.link);
+    };
   }
 
   /** Ends what an earlier start has left behind, and connects. */
@@ -136,6 +153,8 @@ export class Runner {
     const { log } = this.options;
     await insist("the start of the runner is not written down", () => this.records.begin(this.boot), log);
     await this.endLeftovers();
+    this.tidy();
+    this.tidying = setInterval(() => this.tidy(), TIDY_MS).unref();
     // Each start says so anew: the server may only hear now that an earlier one has refused an order, and waits for this.
     await insist("what this machine has room for is not written down", () => this.sayMachine(), log);
     void this.stayConnected();
@@ -144,6 +163,7 @@ export class Runner {
   /** Ends all agents and says so, as far as that works within the limit. What is left then, or cannot be said without a connection, the next start ends and says. */
   async stop(limitMs = 30_000): Promise<void> {
     this.stopping = true;
+    clearInterval(this.tidying);
     const { diagnostic: why, exit, failure } = restarted(true, false);
     for (const name of this.living.keys()) this.end(name, { exit, why: why!, failure });
     // An order that crosses this is refused, and the refusal arrives too: none is lost with the connection.
@@ -214,6 +234,8 @@ export class Runner {
     if (message.type === "welcome") return this.compare(link, message);
     if (message.type === "start") return this.accept(message);
     if (message.type === "stop") return this.end(message.run, message);
+    if (message.type === "ask") return void this.answer(link, message);
+    if (message.type === "release") return this.free(message.task);
     if (message.type === "ack") {
       for (const [key, rev] of link.flying) if (rev === message.rev) link.flying.delete(key);
       return this.send(link);
@@ -246,7 +268,7 @@ export class Runner {
     for (const [key, { kind, name }] of link.pending) {
       // One after the other for each run, and never a number before a lower one: the server keeps only the highest.
       if (link.flying.size >= FLYING || link.flying.has(key)) break;
-      const { rev, body } = this.records.read<Run & Account & Machine>(kind, name)!;
+      const { rev, body } = this.records.read<Run & Account & Machine & Tree>(kind, name)!;
       link.pending.delete(key);
       link.flying.set(key, rev);
       link.first.delete(key);
@@ -261,14 +283,35 @@ export class Runner {
 
   private write(kind: RunnerRecord["kind"], name: string, body: Run | Account | Machine): void {
     this.records.write(kind, name, body);
-    if (!this.link?.welcomed) return;
-    this.link.pending.delete(`${kind} ${name}`);
-    this.link.pending.set(`${kind} ${name}`, { kind, name });
-    this.send(this.link);
   }
 
   private sayMachine(places = this.options.places): void {
-    this.write("machine", "", { at: Date.now(), places });
+    this.write("machine", "", { at: Date.now(), places, worktrees: this.options.launcher.worktrees });
+  }
+
+  /* What is asked, and the worktrees */
+
+  /** Whoever asked waits in this connection only. */
+  private async answer(link: Link, { id, ...ask }: Ask): Promise<void> {
+    const { launcher } = this.options;
+    try {
+      const ok = ask.name === "look" ? await launcher.look(ask.body) : await launcher.prepare(ask.body);
+      link.end.send({ type: "answer", id, ok });
+    } catch (err) {
+      link.end.send({ type: "answer", id, error: { code: passes(err) ? "busy" : err instanceof CommandError ? err.code : null, message: text(err) } });
+    }
+  }
+
+  /** Whether an agent may be at work for the task with a key. One nothing is known of may be at work for any. */
+  private readonly busy = (key: string): boolean => this.unseen.size > 0 || [...this.living.values()].some(({ run }) => !run.task || run.task.key === key);
+
+  private free(task: TaskRef): void {
+    this.options.launcher.release(task, this.busy).catch((err) => this.options.log?.(`the worktrees of task ${task.id} stay for now: ${text(err)}`));
+  }
+
+  private tidy(key?: string): void {
+    if (this.stopping) return; // the next start does it
+    this.options.launcher.tidy(this.busy, key).catch((err) => this.options.log?.(`worktrees of finished tasks stay for now: ${text(err)}`));
   }
 
   /* The runs */
@@ -339,7 +382,6 @@ export class Runner {
     try {
       this.note(order.run, living, { phase: "begun" });
     } catch (err) {
-      this.refused = true;
       return notNow(`it could not be written down: ${text(err)}`);
     }
     const running = start({
@@ -370,6 +412,9 @@ export class Runner {
     const run: Run = { ...living.run, nativeId, usage, contextTokens, phase: outcome ? "ended" : "unknown", at: Date.now(), silentSince: null, left: null, outcome: outcome && (rest as RunOutcome) };
     await insist("the end of a turn is not written down", () => this.closed || this.write("run", name, run), this.options.log);
     this.living.delete(name);
+    // Only now: said before it, the server would hear of the refusal last and wait for room for ever.
+    this.refused ||= outcome?.refused?.lasting === false;
+    this.tidy(run.task?.key);
     await this.sayRoom();
   }
 
@@ -477,8 +522,9 @@ const notNow = (why: string): Outcome => ({ exit: "interrupted", unstarted: true
 const ago = <T extends { seenAt: string }>({ seenAt, ...rest }: T) => ({ ...rest, seenAgoMs: Math.max(0, Date.now() - Date.parse(seenAt)) });
 
 /** What is stored, as it is sent. */
-const RECORD: Record<RunnerRecord["kind"], (name: string, body: Run & Account & Machine) => RunnerRecord> = {
+const RECORD: Record<RunnerRecord["kind"], (name: string, body: Run & Account & Machine & Tree) => RunnerRecord> = {
   run: (run, { task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, outcome = null }) => ({ kind: "run", run, task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, outcome }),
   account: (account, { quotas, credits }) => ({ kind: "account", account, quotas: quotas.map(ago), credits: credits && ago(credits) }),
-  machine: (_, { places }) => ({ kind: "machine", places }),
+  machine: (_, { places, worktrees }) => ({ kind: "machine", places, worktrees }),
+  tree: (_, { task, checkout, path, branch, base, outdated, state, over, uncommitted, why }) => ({ kind: "tree", task, checkout, path, branch, base, outdated, state, over, uncommitted, why }),
 };

@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, readdirSync, rmSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { createInterface } from "node:readline";
 import { Accounts, Dispatcher, Engine, openDb, pair, person, Runners, type Docks, type End, type FromRunner, type ToRunner } from "@tjorch/core";
-import { Checkouts, Here, Runner } from "../dist/index.js";
+import { Checkouts, Here, Runner, RunnerRecords } from "../dist/index.js";
 
 const role = process.argv[2] as "server" | "runner" | "both";
 const root = process.cwd();
@@ -32,8 +32,9 @@ const end = <Sent, Got>(socket: Socket): End<Sent, Got> => ({
 function open(file: string) {
   const engine = new Engine(openDb(file), { docks, holdSeconds: 0, turnBudget: null });
   const accounts = new Accounts(engine, { fake: { parallel: 10 } });
-  const here = new Here(engine, { agents, docks, checkouts: new Checkouts(engine, `${root}/worktrees`), accountEnv: () => ({}), dataDir: `${root}/${role}`, url: () => "", passEnv: ["ROOT"], killGraceMs: 200, log });
-  return { engine, accounts, here };
+  const records = new RunnerRecords(engine.db);
+  const here = new Here({ agents, docks, checkouts: new Checkouts(records, `${root}/worktrees`, log), accountEnv: () => ({}), dataDir: `${root}/${role}`, url: () => "", passEnv: ["ROOT"], killGraceMs: 200, log });
+  return { engine, accounts, here, records };
 }
 
 /** The agents have no server to call: they ask with a file, and wait until it is gone. And a person starts again what fails. */
@@ -76,7 +77,7 @@ if (role !== "runner") {
   stops.push(() => dispatcher.stop());
 }
 if (role !== "server") {
-  const runner = new Runner({ id: role === "both" ? own.engine.firstRunner() : process.env.RUNNER!, db: own.engine.db, dial, launcher: own.here, places: 4, log });
+  const runner = new Runner({ id: role === "both" ? own.engine.firstRunner() : process.env.RUNNER!, records: own.records, dial, launcher: own.here, places: 4, log });
   void runner.start();
   stops.push(() => runner.stop());
 }

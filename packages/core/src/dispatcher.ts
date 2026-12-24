@@ -4,11 +4,11 @@ import type { AccountState, Argv } from "@tjorch/plugin-api";
 import { spentBudgets, type Spent } from "./budgets.js";
 import type { Engine, Queued } from "./engine.js";
 import { Locks } from "./locks.js";
-import { databaseFails } from "./mend.js";
-import { finished } from "./records.js";
+import { passes } from "./mend.js";
+import type { Prepare, Prepared } from "./protocol.js";
 import type { Ready, Runners } from "./runners.js";
 import type { AgentThere, Services } from "./services.js";
-import type { LeftWorktree, Task } from "./types.js";
+import type { Task } from "./types.js";
 import { insist, untilStored, within } from "./patience.js";
 import { lockedPlaces, PerCheckout, unlooked } from "./writes.js";
 
@@ -61,7 +61,6 @@ interface Round {
  */
 export class Dispatcher {
   private slots = new Map<number, Slot>();
-  private releasing = new Set<number>();
   /** Tasks whose directories are being looked at. */
   private looking = new Set<number>();
   /** What the plugin that chooses accounts said about a queued task; without `choice` while it is being asked. */
@@ -76,11 +75,10 @@ export class Dispatcher {
   constructor(private readonly engine: Engine, private readonly options: DispatcherOptions) {
     engine.onEvent((event) => {
       if (event.taskId === null) return;
-      if (event.kind === "task.done" || event.kind === "task.closed") void this.release(event.taskId);
       // New work does not wait for the next tick, nor does what waited for a place.
       if (["task.created", "task.woken", "task.reopened", "turn.ended"].includes(event.kind)) this.tickSoon();
     });
-    options.runners.onReady(() => this.tickSoon());
+    options.runners.onReady(() => (this.lookAhead(), this.tickSoon()));
   }
 
   /** Looks again without waiting for the next tick. If that takes long, half of the time stays for everything else, however much happens at once. */
@@ -107,8 +105,6 @@ export class Dispatcher {
       this.options.log?.(`recovery failed: ${err instanceof Error ? err.message : err}`);
     }
     if (left.length) void this.keepCleaning(left);
-    // From before that was written down. A checkout somebody keeps must not be taken for a plain directory.
-    for (const { id } of this.engine.all("select t.id from tasks t where finished_at is null and exists (select 1 from json_each(iif(json_valid(t.writes), t.writes, '[]')) w where w.value ->> '$.git' is null)")) await this.look(id as number).catch(() => {}); // said when it is to start
     if (this.stopping) return;
     this.timer = setInterval(() => this.tick(), this.options.tickMs ?? 1000);
     this.tick();
@@ -169,7 +165,7 @@ export class Dispatcher {
     for (const task of queue) {
       // One that is full or away holds up nobody who works elsewhere.
       if ((free.get(task.runner) ?? 0) <= 0) continue;
-      if (this.slots.has(task.id) || this.releasing.has(task.id) || this.looking.has(task.id)) continue;
+      if (this.slots.has(task.id) || this.looking.has(task.id)) continue;
       try {
         this.consider(task, round);
       } catch (err) {
@@ -189,11 +185,7 @@ export class Dispatcher {
     const spent = round.spent.get(task.id);
     if (spent) return engine.stopForBudget(task.id, spent);
     if (task.unlooked.length) {
-      this.looking.add(task.id);
-      return void this.look(task.id)
-        .catch((err: unknown) => untilStored(`why task ${task.id} does not start could not be stored`, () => databaseFails(err) || engine.failStart(task.id, err instanceof Error ? err.message : String(err)), this.options.log))
-        .catch((err: unknown) => this.failed(`the directories of task ${task.id}`, err))
-        .finally(() => (this.looking.delete(task.id), this.tickSoon()));
+      return this.look(task.id, (err) => untilStored(`why task ${task.id} does not start could not be stored`, () => passes(err) || engine.failStart(task.id, err instanceof Error ? err.message : String(err)), this.options.log));
     }
     // Whoever is in a checkout already is who the others wait for.
     const [promise] = round.locks.isIn(task.id) ? [] : task.places.flatMap((place) => round.promised.near(place)).filter(({ runner }) => runner === task.runner);
@@ -218,9 +210,25 @@ export class Dispatcher {
   }
 
   /** Finds out which checkouts a task writes in, where whoever created it could not wait for that. */
-  private async look(taskId: number): Promise<void> {
-    const looked = await this.options.services.look(unlooked(this.engine.getTask(taskId).writes));
-    if (!this.stopping) this.engine.setWrites(taskId, looked);
+  private look(taskId: number, failed: (err: unknown) => unknown): void {
+    this.looking.add(taskId);
+    const look = async () => {
+      const { space, writes } = this.engine.getTask(taskId);
+      const looked = await this.options.runners.look({ runner: this.engine.runnerOf(space), directories: unlooked(writes) });
+      if (!this.stopping) this.engine.setWrites(taskId, looked);
+    };
+    void look()
+      .catch(failed)
+      .catch((err: unknown) => this.failed(`the directories of task ${taskId}`, err))
+      .finally(() => (this.looking.delete(taskId), this.tickSoon()));
+  }
+
+  /** A checkout that a task keeps while it waits must not be taken for a plain directory: nobody would start in the repositories within it. */
+  private lookAhead(): void {
+    const ready = this.options.runners.ready();
+    for (const { id, runner_id } of this.engine.all("select t.id, s.runner_id from tasks t join spaces s on s.id = t.space_id where finished_at is null and exists (select 1 from json_each(iif(json_valid(t.writes), t.writes, '[]')) w where w.value ->> '$.git' is null)")) {
+      if (ready.has(runner_id as string) && !this.looking.has(id as number)) this.look(id as number, () => {}); // said when it is to start
+    }
   }
 
   /** Logs what never should have happened, and mends records if they are to blame, so that it does not happen with every tick. */
@@ -308,19 +316,20 @@ export class Dispatcher {
     );
   }
 
-  /** Where the agent of a task starts, with all it needs there. */
-  private prepare(task: Task, agent: AgentThere): Promise<string> {
-    this.engine.spaces.check(task);
-    return this.options.services.prepare(task, agent);
+  /** What a runner has to know of a task to make its place ready. */
+  private placeOf(task: Task): Prepare {
+    const { engine } = this;
+    engine.spaces.check(task);
+    return { task: engine.refOf(task.id), parent: task.parentId === null ? null : engine.refOf(task.parentId), writes: task.writes, agent: task.agent, dock: task.dock, docks: task.docks };
   }
 
   private async begin(task: Task, runner: string, account: ChosenAccount, agent: AgentThere): Promise<void> {
     try {
-      const cwd = await this.prepare(task, agent);
-      if (!this.order(task, runner, account, agent, cwd)) await this.notNow(task);
+      const place = await this.options.runners.ask(runner, "prepare", this.placeOf(task));
+      if (!this.order(task, runner, account, agent, place)) await this.notNow(task);
     } catch (err) {
       try {
-        await this.notNow(task, databaseFails(err) ? null : err instanceof Error ? err.message : String(err));
+        await this.notNow(task, passes(err) ? null : err instanceof Error ? err.message : String(err));
       } catch (inner) {
         this.options.log?.(`task ${task.id} could not be parked: ${inner instanceof Error ? inner.message : inner}`); // it is still queued; the next tick tries again
         this.slots.delete(task.id);
@@ -330,11 +339,12 @@ export class Dispatcher {
 
   /**
    * The turn begins, and its runner is told to start the agent. All that was known when the start began has to hold in
-   * this moment: nothing waits between the look and the order. False if something does not any more.
+   * this moment: nothing waits between the look and the order. So the connection is still the one in which the runner has
+   * said that the place is ready: its answer is what brought us here. False if something does not hold any more.
    */
-  private order(task: Task, runner: string, { account, env }: ChosenAccount, agent: AgentThere, cwd: string): boolean {
+  private order(task: Task, runner: string, { account, env }: ChosenAccount, agent: AgentThere, { cwd, checkouts }: Prepared): boolean {
     const { engine } = this;
-    const { services, runners, accounts, binDir } = this.options;
+    const { runners, accounts, binDir } = this.options;
     const there: Ready | undefined = runners.ready().get(runner);
     if (!there || !this.mayStart() || accounts.on(runner).refusal(account, this.count({ runner, account }) - 1) !== null) return false;
     const model = task.model ?? agent.model;
@@ -342,7 +352,7 @@ export class Dispatcher {
     // Without its brief there is no turn.
     const begun = engine.tx(() => {
       const claim = engine.claim(task.id, { revision: task.revision, adapter: agent.adapter!, account, sharedWith, model, cwd, boot: there.boot });
-      return claim && { ...claim, brief: renderBrief(engine.briefs.of(claim.turn.id), services.checkouts(task), { binDir, user: agent.user }) };
+      return claim && { ...claim, brief: renderBrief(engine.briefs.of(claim.turn.id), checkouts, { binDir, user: agent.user }) };
     });
     if (!begun) return false;
     this.slots.delete(task.id); // it is counted as an open one now
@@ -375,37 +385,6 @@ export class Dispatcher {
       else this.engine.leaveCheckouts(task.id);
     }, this.options.log);
     this.slots.delete(task.id);
-    if (finished(this.engine.getTask(task.id))) void this.release(task.id);
-  }
-
-  /** Takes the worktrees of a finished task back. */
-  private async release(taskId: number): Promise<void> {
-    if (this.releasing.has(taskId)) return;
-    this.releasing.add(taskId);
-    try {
-      await this.options.services.release(taskId);
-    } catch (err) {
-      this.options.log?.(`the worktrees of task ${taskId} stay: ${err instanceof Error ? err.message.trim() : err}`);
-    } finally {
-      this.releasing.delete(taskId);
-    }
-  }
-
-  /** The worktrees finished tasks have left behind, because there is something in them that is nowhere else. */
-  async leftWorktrees(spaces?: string[]): Promise<LeftWorktree[]> {
-    const left: LeftWorktree[] = [];
-    for (const { id, title, space_id } of this.engine.all("select id, title, space_id from tasks where finished_at is not null and id in (select task_id from worktrees where state != 'gone') order by id")) {
-      if (this.releasing.has(id as number) || (spaces && !spaces.includes(space_id as string))) continue;
-      for (const worktree of await this.options.services.worktrees(id as number)) left.push({ task: { id: id as number, title: title as string }, ...worktree });
-    }
-    return left;
-  }
-
-  /** Removes what has become superfluous since the tasks ended: worktrees somebody has cleaned up, and branches that were merged later. Called now and then. */
-  async tidy(): Promise<void> {
-    const stay = new Set((await this.leftWorktrees()).filter((w) => w.why !== null).map((w) => w.task.id));
-    for (const { id } of this.engine.all("select id from tasks where finished_at is not null and id in (select task_id from worktrees where state != 'gone')")) if (!stay.has(id as number)) await this.release(id as number);
-    await this.options.services.forgetMerged();
   }
 
   /** The command line that opens a task's session in a terminal. */
@@ -414,9 +393,8 @@ export class Dispatcher {
     const session = this.engine.currentSession(taskId);
     const agent = this.options.services.agent(task.agent);
     if (!session?.nativeId || !agent) throw new Error(`the session of task ${taskId} cannot be opened in a terminal`);
-    this.engine.spaces.check(task);
     // The person may work where another task holds the lock: they see what they are doing.
-    return { ...(await this.options.services.terminal(task, agent, { ...session, nativeId: session.nativeId })), user: agent.user };
+    return { ...(await this.options.services.terminal(this.placeOf(task), { ...session, nativeId: session.nativeId })), user: agent.user };
   }
 
   /** Whether the agent of a task has a CLI session a person could open. */

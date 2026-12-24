@@ -47,6 +47,9 @@ const done = async (agent: Agent) => {
   agent.exit({ exit: "ok" });
   await world.settle();
 };
+/** What becomes of the order that is sent next. */
+const order = (fate: "waits" | "breaks after") => void (there.life!.wire!.fate = ({ type }) => (type === "start" ? fate : "arrives"));
+const goOn = () => Object.assign(there.life!.wire!, { fate: () => "arrives", held: false });
 const back = async () => {
   there.cut = false;
   await world.pass(AGAIN);
@@ -60,7 +63,7 @@ const startedOf = (task: number) => [...world.started.values()].filter((s) => s.
 describe("an order", () => {
   it("that was lost with the connection has started nobody, and the task is queued again", async () => {
     const task = create();
-    there.life!.wire!.held = true;
+    order("waits");
     await tick();
     expect(state(task)).toBe("running");
     there.life!.wire!.break();
@@ -74,7 +77,7 @@ describe("an order", () => {
 
   it("nobody can say anything about, because the runner has been started anew, goes to a person", async () => {
     const task = create();
-    there.life!.wire!.held = true;
+    order("waits");
     await tick();
     world.kill(there);
     world.startRunner(there);
@@ -127,11 +130,11 @@ describe("an order", () => {
 
   it("that a runner gets while it is being stopped is refused for now, not lost, and it gets no other", async () => {
     const { agent } = await begin();
-    there.life!.wire!.held = true;
+    order("waits");
     const crossing = create();
     await tick();
     const stopped = there.life!.runner.stop();
-    there.life!.wire!.held = false;
+    goOn();
     await world.settle();
     const later = create();
     await tick();
@@ -149,12 +152,12 @@ describe("an order", () => {
   });
 
   it("that crosses the stop of a runner with nothing to do is not lost with its connection", async () => {
-    there.life!.wire!.held = true;
+    order("waits");
     const task = create();
     await tick();
     const stopped = there.life!.runner.stop();
     await world.settle();
-    there.life!.wire!.held = false;
+    goOn();
     await world.settle();
     await stopped;
     expect(turns(task)).toMatchObject([{ exit: "interrupted", unstarted: 1, diagnostic: expect.stringContaining("is being stopped") }]);
@@ -171,6 +174,27 @@ describe("an order", () => {
     await done(agent);
     await tick();
     expect(startedOf(task)).toBe(1);
+  });
+
+  it("that two agents could not begin with, because the disk was full, does not keep the runner from getting others", async () => {
+    world.atOnce = false;
+    const tasks = [create(), create()];
+    await tick();
+    world.open.splice(0).forEach(({ answer }) => answer(true)); // the docks
+    await world.settle();
+    there.full = true;
+    for (const { answer } of world.open.splice(0)) {
+      answer(true);
+      await world.pass(300); // so that their ends are not written down in the same moment
+    }
+    there.full = false;
+    world.atOnce = true;
+    await world.pass(AGAIN);
+    await tick();
+    for (const task of tasks) {
+      expect(turns(task)).toMatchObject([{ exit: "interrupted", unstarted: 1, diagnostic: expect.stringContaining("could not be written down") }, { exit: null }]);
+      expect(startedOf(task)).toBe(1);
+    }
   });
 
   it("that cannot be carried out at all goes to a person, with the reason", async () => {
@@ -290,7 +314,7 @@ describe("a runner that was killed", () => {
     world.startRunner(there);
     await world.pass(AGAIN);
     const task = create();
-    there.life!.wire!.fate = () => "breaks after";
+    order("breaks after");
     await tick();
     world.kill(there);
     there.hidden = false;
@@ -340,6 +364,99 @@ describe("a server that was killed", () => {
     world.here.full = false;
     await world.pass(AGAIN);
     expect(state(task)).toBe("done");
+  });
+});
+
+describe("a worktree", () => {
+  const inOne = () => begin({ writes: [{ directory: world.repository, worktree: true }] });
+
+  it("that could not be asked for, because the connection broke, is asked for again, and the task keeps its place in the queue", async () => {
+    there.life!.wire!.fate = ({ type }) => (type === "ask" ? "breaks before" : "arrives");
+    const task = create({ writes: [{ directory: world.repository, worktree: true }] });
+    await tick();
+    expect(state(task)).toBe("queued");
+    expect(turns(task)).toEqual([]);
+    await world.pass(AGAIN);
+    await tick();
+    expect(startedOf(task)).toBe(1);
+    expect(world.engine.worktrees.of(world.engine.getTask(task))).toMatchObject([{ checkout: world.repository, path: `/worktrees/there/task-${task}-1` }]);
+  });
+
+  it("goes with its task, also when the runner could not be told", async () => {
+    const { task, agent } = await inOne();
+    there.life!.wire!.fate = ({ type }) => (type === "release" ? "breaks before" : "arrives");
+    await done(agent);
+    expect(state(task)).toBe("done");
+    expect(there.trees.size).toBe(1);
+    await world.pass(AGAIN);
+    expect(there.trees.size).toBe(0);
+    world.checkRunners();
+  });
+
+  it("goes with its task, also when the runner could not write that down at once", async () => {
+    const { agent } = await inOne();
+    there.life!.wire!.fate = ({ type }) => ((there.full ||= type === "release"), "arrives");
+    await done(agent);
+    await world.pass(MINUTE);
+    expect(there.trees.size).toBe(1);
+    there.life!.wire!.fate = () => "arrives";
+    there.full = false;
+    await world.pass(AGAIN);
+    expect(there.trees.size).toBe(0);
+    world.checkRunners();
+  });
+
+  it("stays while an agent works in it whose turn was given up, although the task is over", async () => {
+    const { task, agent } = await inOne();
+    world.cut(there);
+    await world.pass(MINUTE);
+    world.runners.declareLost(there.id, PEOPLE.ann);
+    world.engine.close(task, null, PEOPLE.jo);
+    await back();
+    expect([agent.alive, there.trees.size]).toEqual([true, 1]);
+    agent.exit({ exit: "ok" });
+    await world.settle();
+    expect(there.trees.size).toBe(0);
+    world.checkRunners();
+  });
+
+  it("with something in it that is nowhere else stays, says so, and goes within the hour once that has changed", async () => {
+    const { task, agent } = await inOne();
+    const [tree] = there.trees.values();
+    agent.exit({ exit: "ok" });
+    choose(agent);
+    tree!.dirty = true;
+    await world.settle();
+    expect(world.engine.worktrees.left()).toEqual([{ task: { id: task, title: "x" }, path: `/worktrees/there/task-${task}-1`, branch: `tjorch/task-${task}-1`, uncommitted: 1, why: "1 file is not committed" }]);
+    tree!.dirty = false;
+    await world.pass(HOUR);
+    expect(world.engine.worktrees.left()).toEqual([]);
+    world.checkRunners();
+  });
+
+  it("of a task that the server, brought back from a copy, does not know goes as well", async () => {
+    world.save();
+    const { agent } = await inOne();
+    world.crash();
+    world.bringBack();
+    await world.start();
+    await world.pass(AGAIN);
+    agent.exit({ exit: "ok" });
+    await world.settle();
+    expect(there.trees.size).toBe(0);
+    world.checkRunners();
+  });
+
+  it("is known to be needed as soon as the runner is there, before the task can start", async () => {
+    world.kill(there);
+    await world.pass(MINUTE);
+    const task = create({ writes: [{ directory: join(world.repository, ".git/.."), worktree: true }] });
+    world.engine.pause("not now", PEOPLE.jo);
+    const writes = () => world.engine.getTask(task).writes;
+    expect(writes()).toMatchObject([{ git: null }]);
+    world.startRunner(there);
+    await world.pass(AGAIN);
+    expect(writes()).toMatchObject([{ directory: world.repository, git: true }]);
   });
 });
 

@@ -1,6 +1,6 @@
 import type { TurnOutcome } from "./engine.js";
 import type { Stop } from "./services.js";
-import type { Credits, Quota, Usage } from "./types.js";
+import type { Checkout, CommandError, Credits, Quota, Usage, Write } from "./types.js";
 import type { Place } from "./writes.js";
 
 /**
@@ -77,9 +77,33 @@ export interface AccountRecord {
 export interface MachineRecord {
   kind: "machine";
   places: number;
+  /** The directory of all worktrees. */
+  worktrees: string;
 }
 
-export type RunnerRecord = RunRecord | AccountRecord | MachineRecord;
+/** A worktree of a task. */
+export interface TreeRecord {
+  kind: "tree";
+  task: TaskRef;
+  checkout: string;
+  /** Within the directory of all worktrees. */
+  path: string;
+  /** Where the task goes on: the branch that was checked out last. */
+  branch: string;
+  /** The commit it began from; null for one from before that was written down. */
+  base: string | null;
+  /** Why the repository could not be brought up to date when it was made. */
+  outdated: string | null;
+  /** `making` until git is through with it: what a crash leaves then holds nobody's work. `merged` when its branch has gone as well. */
+  state: "making" | "there" | "gone" | "merged";
+  /** The task is over: it goes as soon as nothing keeps it. */
+  over: boolean;
+  /** How many files are not committed, and what keeps it, in words: as of the last try to remove it. */
+  uncommitted: number;
+  why: string | null;
+}
+
+export type RunnerRecord = RunRecord | TreeRecord | AccountRecord | MachineRecord;
 
 export interface Recorded {
   type: "record";
@@ -89,7 +113,42 @@ export interface Recorded {
   record: RunnerRecord;
 }
 
-export type FromRunner = Hello | Recorded | { type: "current" };
+/** What the server asks because it cannot go on without the answer. It is asked in one connection, and answered in it or never. */
+export interface Questions {
+  /** Which checkouts directories are in. */
+  look: { body: string[]; answer: Array<[directory: string, place: Place]> };
+  /** Opens the docks of a task and makes its worktrees. Repeatable: asked before every turn. */
+  prepare: { body: Prepare; answer: Prepared };
+}
+
+export interface Prepare {
+  task: TaskRef;
+  /** The task it was created from, on whose work it goes on. */
+  parent: TaskRef | null;
+  writes: Write[];
+  agent: string;
+  dock: string;
+  docks: string[];
+}
+
+export interface Prepared {
+  /** Where the agent will stand. */
+  cwd: string;
+  /** Where the task writes. */
+  checkouts: Checkout[];
+}
+
+export type Ask = { [Name in keyof Questions]: { type: "ask"; id: number; name: Name; body: Questions[Name]["body"] } }[keyof Questions];
+
+export interface Answered {
+  type: "answer";
+  id: number;
+  ok?: unknown;
+  /** The code is that of a refused command. `busy` passes; any other reason is the same at the next try. */
+  error?: { code: CommandError["code"] | null; message: string };
+}
+
+export type FromRunner = Hello | Recorded | { type: "current" } | Answered;
 
 export interface StartOrder {
   type: "start";
@@ -115,7 +174,13 @@ export interface StartOrder {
 
 export type StopOrder = { type: "stop"; run: string } & Stop;
 
-export type ToRunner = Welcome | Refused | { type: "ack"; rev: number } | StartOrder | StopOrder;
+/** A task is over: its worktrees are to go. */
+export interface Release {
+  type: "release";
+  task: TaskRef;
+}
+
+export type ToRunner = Welcome | Refused | { type: "ack"; rev: number } | StartOrder | StopOrder | Release | Ask;
 
 /** One end of a connection. */
 export interface End<Sent, Got> {

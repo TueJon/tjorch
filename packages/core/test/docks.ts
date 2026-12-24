@@ -5,9 +5,9 @@ import { person, service, type Actor, type Docks, type Engine, type NewSpace, ty
 
 export const lookedAt = (directories: string[]) => new Map(directories.map((directory) => [directory, checkoutAt(directory)]));
 /** Creates a task as the API does, which asks about its directories first. */
-export const createTask = (engine: Engine, input: NewTask & { automationId?: number }, by: Actor): Task => engine.createTask(input, by, lookedAt(engine.directoriesOf(input, by)));
+export const createTask = (engine: Engine, input: NewTask & { automationId?: number }, by: Actor): Task => engine.createTask(input, by, lookedAt(engine.directoriesOf(input, by).directories));
 /** Moves a task as the API does. */
-export const move = (engine: Engine, id: number, to: { space: string; docks?: string[] }, by: Actor): Task => engine.move(id, to, by, lookedAt(engine.docksOfMove(engine.getTask(id), engine.spaces.get(to.space))));
+export const move = (engine: Engine, id: number, to: { space: string; docks?: string[] }, by: Actor): Task => engine.move(id, to, by, lookedAt(engine.docksOfMove(engine.getTask(id), engine.spaces.get(to.space)).directories));
 
 /** Directories in the place of docks: each one is a dock, known by its path. */
 export const directoryDocks = <T extends Partial<Docks> & { first?: string }>(other: T = {} as T): Docks & T => ({

@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Accounts, Automations, Checks, Dispatcher, Engine, Runners, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
-import { Agents, Checkouts, Here, Inquiries, OutputHub, Runner, gitCommitCheck, type AgentConfig } from "@tjorch/runner";
+import { Agents, Checkouts, Here, Inquiries, OutputHub, Runner, RunnerRecords, gitCommitCheck, type AgentConfig } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
@@ -203,13 +203,14 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const accounts = new Accounts(engine, options.accounts);
   const agents = { ...options.agents }; // plugins may add some
   const hub = new OutputHub();
-  const checkouts = new Checkouts(engine, worktrees);
+  const records = new RunnerRecords(db);
+  const checkouts = new Checkouts(records, worktrees, log);
   let url!: string;
-  const here = new Here(engine, { agents, docks, checkouts, accountEnv: (account) => accounts.env(account), dataDir: options.dataDir, url: () => url, binDir: options.binDir, secrets, passEnv: options.passEnv, hub, killGraceMs: options.run?.killGraceMs, log });
+  const here = new Here({ agents, docks, checkouts, accountEnv: (account) => accounts.env(account), dataDir: options.dataDir, url: () => url, binDir: options.binDir, secrets, passEnv: options.passEnv, hub, killGraceMs: options.run?.killGraceMs, log });
   const runners = new Runners(engine, accounts, log);
   const runner = new Runner({
     id: engine.firstRunner(),
-    db,
+    records,
     dial: async () => {
       const [there, end] = pair<FromRunner, ToRunner>();
       runners.accept(end);
@@ -238,7 +239,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     automations,
     checks,
     accounts,
-    checkouts,
+    runners,
     hub,
     dispatcher: () => dispatcher,
     terminals,
@@ -297,7 +298,6 @@ export async function serve(options: ServeOptions): Promise<Running> {
         engine.prune();
         forgetting = Boolean(options.keepEventsDays);
         const failed = (err: Error) => log(`not everything that is over could be removed: ${err.message}`);
-        dispatcher.tidy().catch(failed);
         if (options.keepFilesDays) forgetFiles(engine, turns, options.keepFilesDays).catch(failed);
       }
       if (forgetting) forgetting = engine.forgetEvents(options.keepEventsDays!);

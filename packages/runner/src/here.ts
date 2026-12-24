@@ -1,6 +1,5 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { accountsOf, within, type AgentThere, type Docks, type Ended, type Engine, type Probes, type Services, type StartOrder, type Task } from "@tjorch/core";
+import { accountsOf, within, type AgentThere, type Docks, type Ended, type Prepare, type Prepared, type Probes, type Services, type StartOrder, type TaskRef } from "@tjorch/core";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
 import { lookAt, startDirectory, type Checkouts } from "./checkouts.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
@@ -39,7 +38,11 @@ export interface HereOptions {
 export class Here implements Services, Probes, Launcher {
   private readonly checked = new Map<string, Promise<{ home: string }>>();
 
-  constructor(private readonly engine: Engine, private readonly options: HereOptions) {}
+  constructor(private readonly options: HereOptions) {}
+
+  get worktrees() {
+    return this.options.checkouts.root;
+  }
 
   agent(name: string): AgentThere | null {
     const config = this.options.agents[name];
@@ -47,19 +50,24 @@ export class Here implements Services, Probes, Launcher {
     return { name, adapter: adapterOf(config)?.id ?? null, named: config.adapter, accounts: accountsOf(name, config), sharedSessions: !!config.sharedSessions, model: config.model ?? null, user: config.user ?? null, opensTerminal: opensTerminal(config) };
   }
 
-  look(directories: string[]) {
-    return this.answer(lookAt(directories), "looking at its directories");
+  async look(directories: string[]) {
+    return [...(await this.answer(lookAt(directories), "looking at its directories"))];
   }
 
-  async prepare(task: Task, { user }: AgentThere): Promise<string> {
+  async prepare({ agent, dock, docks, ...task }: Prepare): Promise<Prepared> {
+    const user = this.user(agent);
     await this.homeOf(user);
-    const { directory } = await this.answer(this.options.docks.open(task.dock, task.docks), "agentdock (open)");
-    await this.answer(this.options.checkouts.prepare(task, user), "git");
-    return startDirectory(directory, this.checkouts(task));
+    const { directory } = await this.answer(this.options.docks.open(dock, docks), "agentdock (open)");
+    const checkouts = await this.answer(this.options.checkouts.prepare(task, user), "git");
+    return { cwd: startDirectory(directory, checkouts), checkouts };
   }
 
-  checkouts(task: Pick<Task, "id" | "writes">) {
-    return this.options.checkouts.of(task);
+  release(task: TaskRef, busy: (key: string) => boolean) {
+    return this.options.checkouts.release(task, busy);
+  }
+
+  tidy(busy: (key: string) => boolean, key?: string) {
+    return this.options.checkouts.tidy(busy, key);
   }
 
   async ready(order: StartOrder, marker: string): ReturnType<Launcher["ready"]> {
@@ -91,14 +99,14 @@ export class Here implements Services, Probes, Launcher {
   }
 
   /** It comes from the same adapter and the same dock as a turn, so a person works under the same rules as the agent. */
-  async terminal(task: Task, agent: AgentThere, session: { id: number; nativeId: string; model: string | null; account: string }) {
-    const config = this.options.agents[agent.name]!;
-    const args = adapterOf(config)?.terminal?.(config, session);
-    if (!args) throw new Error(`the session of task ${task.id} cannot be opened in a terminal`);
-    const cwd = await this.prepare(task, agent);
+  async terminal(task: Prepare, session: { id: number; nativeId: string; model: string | null; account: string }) {
+    const config = this.options.agents[task.agent];
+    const args = config && adapterOf(config)?.terminal?.(config, session);
+    if (!args) throw new Error(`the session of task ${task.task.id} cannot be opened in a terminal`);
+    const { cwd } = await this.prepare(task);
     const argv = await this.command(task, cwd, { command: config.command, args, mode: "terminal", sessionId: session.id });
     // A person at the terminal is not a turn: there is no turn token.
-    return { ...argv, env: agentEnvironment(this.environment(agent.user), config.env, this.options.accountEnv(session.account), argv.env, { TJORCH_URL: this.options.url(), TJORCH_TASK: String(task.id) }) };
+    return { ...argv, env: agentEnvironment(this.environment(config.user ?? null), config.env, this.options.accountEnv(session.account), argv.env, { TJORCH_URL: this.options.url(), TJORCH_TASK: String(task.task.id) }) };
   }
 
   async as(agent: string) {
@@ -107,22 +115,6 @@ export class Here implements Services, Probes, Launcher {
     const user = config.user ?? null;
     await this.homeOf(user);
     return { user, start: starter(this.environment(user)) };
-  }
-
-  async release(taskId: number): Promise<void> {
-    const repositories = this.engine.all("select checkout from worktrees where task_id = ?", taskId);
-    await this.answer(this.options.checkouts.release({ id: taskId }), "git");
-    for (const { checkout } of repositories) await this.answer(this.options.checkouts.forgetMerged(checkout as string), "git");
-  }
-
-  worktrees(taskId: number) {
-    return this.answer(this.options.checkouts.worktrees({ id: taskId }), "git");
-  }
-
-  async forgetMerged(): Promise<void> {
-    for (const { checkout } of this.engine.all("select distinct checkout from worktrees where state = 'gone'")) {
-      if (existsSync(checkout as string)) await this.answer(this.options.checkouts.forgetMerged(checkout as string), "git").catch((err: Error) => this.options.log?.(`merged branches of ${checkout} stay: ${err.message.trim()}`));
-    }
   }
 
   end(markers: string[]): Promise<Ended> {
@@ -141,7 +133,7 @@ export class Here implements Services, Probes, Launcher {
     return (await checked).home;
   }
 
-  private command({ dock, docks }: Pick<Task, "dock" | "docks">, cwd: string, start: Omit<Parameters<Docks["command"]>[1], "dock" | "docks">) {
+  private command({ dock, docks }: Pick<Prepare, "dock" | "docks">, cwd: string, start: Omit<Parameters<Docks["command"]>[1], "dock" | "docks">) {
     return this.answer(this.options.docks.command(cwd, { ...start, dock, docks }), "agentdock (command)");
   }
 

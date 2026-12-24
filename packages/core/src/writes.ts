@@ -10,6 +10,12 @@ export interface Place {
 /** What the machine with the repositories has said about directories: the checkout each is in, or itself outside of git. */
 export type Looked = ReadonlyMap<string, Place>;
 
+/** Directories nobody has looked at yet, and the runner that can. */
+export interface ToLookAt {
+  runner: string;
+  directories: string[];
+}
+
 /** As it is stored. Before anybody has looked, `worktree: null` stands for "if there is git", which is then decided. */
 export type StoredWrite = Omit<Write, "worktree"> & { worktree: boolean | null };
 

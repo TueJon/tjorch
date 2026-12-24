@@ -1,6 +1,6 @@
 import type { Argv } from "@tjorch/plugin-api";
-import type { Checkout, Credits, Failure, Quota, Task, TurnExit } from "./types.js";
-import type { Looked } from "./writes.js";
+import type { Prepare } from "./protocol.js";
+import type { Credits, Failure, Quota, TurnExit } from "./types.js";
 
 /**
  * What the core asks of the machine with the agents. It starts no program itself and reads no repository: all of that is in
@@ -9,20 +9,8 @@ import type { Looked } from "./writes.js";
 export interface Services {
   /** An agent by its name; null if nobody has configured it. */
   agent(name: string): AgentThere | null;
-  /** Which checkouts directories are in. */
-  look(directories: string[]): Promise<Looked>;
-  /** Opens the docks of a task and makes its worktrees. Says where its agent starts, and refuses, with the reason, what is not to be started. */
-  prepare(task: Task, agent: AgentThere): Promise<string>;
-  /** Where a task writes. Creates nothing. */
-  checkouts(task: Pick<Task, "id" | "writes">): Checkout[];
   /** The command line that opens the session of a task for a person. */
-  terminal(task: Task, agent: AgentThere, session: { id: number; nativeId: string; model: string | null; account: string }): Promise<Argv>;
-  /** Takes the worktrees of a finished task back, as far as nothing in them is nowhere else. */
-  release(taskId: number): Promise<void>;
-  /** The worktrees of a task, with what would be lost with them. */
-  worktrees(taskId: number): Promise<Array<{ path: string; branch: string; uncommitted: number; why: string | null }>>;
-  /** Removes the branches of finished tasks that have been merged since. */
-  forgetMerged(): Promise<void>;
+  terminal(task: Prepare, session: { id: number; nativeId: string; model: string | null; account: string }): Promise<Argv>;
   /** Ends all processes with these markers. */
   end(markers: string[]): Promise<Ended>;
 }

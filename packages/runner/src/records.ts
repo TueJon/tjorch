@@ -1,16 +1,27 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { RunnerRecord } from "@tjorch/core";
+import type { RunnerRecord, TreeRecord } from "@tjorch/core";
 
 type Kind = RunnerRecord["kind"];
+
+/** A worktree as it is written down. */
+export type Tree = Omit<TreeRecord, "kind"> & {
+  /** Written beside the branches made for it, in the configuration of the repository, where another installation sees it. */
+  mark: string;
+  /** The user whose git made it, if that is not the server's. */
+  user: string | null;
+};
 
 /** So many of the starts of a runner before the last record the server has are kept: a copy the server is brought back to may be that old. */
 const BOOTS = 200;
 
 /**
- * What a runner writes down: the latest state of every run, of each account and of its machine. A change takes the
+ * What a runner writes down: the latest state of every run and worktree, of each account and of its machine. A change takes the
  * next number, and the one before it is gone. So the server never needs more than what is above its number.
  */
 export class RunnerRecords {
+  /** Called with what has been written. */
+  onWrite: (record: { kind: Kind; name: string; rev: number }) => void = () => {};
+
   constructor(private readonly db: DatabaseSync) {}
 
   /** The number of the latest record. */
@@ -37,12 +48,11 @@ export class RunnerRecords {
     return row ? { rev: Number(row.rev), body: JSON.parse(String(row.body)) as T } : null;
   }
 
-  /** Returns its number. */
-  write(kind: Kind, name: string, body: object): number {
+  write(kind: Kind, name: string, body: object): void {
     const row = this.db
       .prepare("insert into runner_records (kind, name, rev, body) values (?, ?, (select coalesce(max(rev), 0) + 1 from runner_records), ?) on conflict (kind, name) do update set rev = excluded.rev, body = excluded.body returning rev")
       .get(kind, name, JSON.stringify(body));
-    return Number(row!.rev);
+    this.onWrite({ kind, name, rev: Number(row!.rev) });
   }
 
   above(rev: number): Array<{ kind: Kind; name: string; rev: number }> {
@@ -52,6 +62,30 @@ export class RunnerRecords {
   /** The runs that had not ended when they were written down last. */
   open<T>(): Array<{ name: string; body: T }> {
     return this.db.prepare("select name, body from runner_records where kind = 'run' and body ->> 'phase' in ('accepted', 'begun') order by rev").all().map((row) => ({ name: String(row.name), body: JSON.parse(String(row.body)) as T }));
+  }
+
+  writeTree(tree: Tree): void {
+    this.write("tree", `${tree.task.key}/${tree.checkout}`, { ...tree, at: Date.now() });
+  }
+
+  /** The worktrees of a task. One whose branch has gone where it belongs is history; it is a record only because no number may vanish. */
+  trees(key: string): Tree[] {
+    return this.treesWhere("name > ? and name < ?", `${key}/`, `${key}0`);
+  }
+
+  /** Those of all tasks that go by one number. */
+  treesOfNumber(id: number): Tree[] {
+    return this.treesWhere("body ->> '$.task.id' = ?", id);
+  }
+
+  /** Those of a task that is over, or of all that are. */
+  treesOver(key?: string): Tree[] {
+    const over = "body ->> 'over' = 1";
+    return key === undefined ? this.treesWhere(over) : this.treesWhere(`name > ? and name < ? and ${over}`, `${key}/`, `${key}0`);
+  }
+
+  private treesWhere(where: string, ...values: Array<string | number>): Tree[] {
+    return this.db.prepare(`select body from runner_records where kind = 'tree' and body ->> 'state' != 'merged' and ${where} order by name`).all(...values).map((row) => JSON.parse(String(row.body)) as Tree);
   }
 
   /** What ended before a time is reduced to that there was such a run: its name must not be taken for a new one, and what it has worked on is of interest to a server that is brought back. */
