@@ -25,6 +25,8 @@ OOMPolicy=continue
 # For the server and all agents together. Above the first they get slower, above the second something is killed.
 MemoryHigh=70%
 MemoryMax=85%
+# Lets the server say so afterwards if that something was the server itself. It lies in the directory you have cloned.
+ExecStopPost=-%h/tjorch/contrib/ended-for-memory
 
 [Install]
 WantedBy=default.target

@@ -216,7 +216,7 @@ that every test named here exists.
 | 65 | The database enforces its references | **Yes** `lifecycle › enforces foreign keys` |
 | 66 | Nothing slow in a timer or per event | **Yes** `volume › a tick, the start of a turn` |
 | 73 | The status says which build is running | **Differently**: the version and the time of the start `api › reports what is configured`. A commit is what a package does not know |
-| 153 | Tidying up never removes a task that is still needed | **Yes**: no task is ever removed, only request keys and, if configured, old events `lists › events only when told to` |
+| 153 | Tidying up never removes a task that is still needed | **Yes**: no task is ever removed, only request keys and, if configured, old events `lists › what happened with a task some time after its end` |
 | 154 | A pause has an owner and a reason, and others cannot lift it by accident | **Yes** `accounts › with a reason and an owner` |
 | 155 | New turns can be stopped when the API does not answer | **Differently**: stop the server. Its turns go on with the next start `sessions › do not count a planned stop of the server` |
 | 156 | A malformed setting never makes the server guess | **Yes**, and stricter: it stops the start, with the name of the setting `config › stops the start when a setting is misspelt` |

@@ -15,10 +15,12 @@ import { firstDock } from "./first-dock.js";
 import { Gate } from "./gate.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
+import { Memory } from "./memory.js";
 import { People } from "./people.js";
 import { PluginHttp } from "./plugin-http.js";
 import { PLUGIN_DATA, Plugins } from "./plugins.js";
 import { Push, type PushOptions } from "./push/push.js";
+import { Storage } from "./storage.js";
 import { serveTerminals, Terminals } from "./terminal.js";
 import { createUi } from "./ui.js";
 
@@ -45,7 +47,7 @@ export interface ServeOptions {
   dock?: string;
   /** Limits of the texts people read about a task, where they differ from the defaults. */
   texts?: Partial<TextLimits>;
-  /** Events older than this are deleted. Default: none are. */
+  /** The events of a task go this long after its end, those of no task when they are as old. Null, the default: never. */
   keepEventsDays?: number | null;
   /** The output of the turns and the attachments go this long after the end of their task. Null, the default: never. */
   keepFilesDays?: number | null;
@@ -66,7 +68,11 @@ export interface ServeOptions {
   publicUrls?: string[];
   /** Below this much free space on the disk of the data directory no turn starts. Default 0: nobody looks. */
   minFreeGb?: number;
-  /** How many daily copies of the database are kept in `<dataDir>/backups`. Default 0: none are made. */
+  /** The database, attachments and copies together. At 80 percent there is a warning, at 95 no new files are taken. Default 0: no limit. */
+  maxStorageGb?: number;
+  /** Opens `GET /metrics` for monitoring that presents it. Without it there is no such address. */
+  metricsToken?: string;
+  /** How many daily copies of the database are kept in `<dataDir>/backups`, beside one of each of the four weeks before. Default 0: none are made. */
   keepBackups?: number;
   tickMs?: number;
   run?: { killGraceMs?: number };
@@ -125,16 +131,15 @@ export function operatorToken(dataDir: string): string {
  * Agents of another user pass through the directory to their worktrees, and see nothing on the way.
  */
 function protect(dataDir: string, otherUsers: boolean): string[] {
-  mkdirSync(join(dataDir, "turns"), { recursive: true });
+  const directories = ["turns", "attachments", PLUGIN_DATA].map((name) => join(dataDir, name));
+  for (const directory of directories) mkdirSync(directory, { recursive: true });
   chmodSync(dataDir, otherUsers ? 0o711 : 0o700);
-  chmodSync(join(dataDir, "turns"), 0o700);
-  mkdirSync(join(dataDir, PLUGIN_DATA), { recursive: true });
-  chmodSync(join(dataDir, PLUGIN_DATA), 0o700);
+  for (const directory of directories) chmodSync(directory, 0o700);
   const files = ["operator-token", PUSH_KEY, "config.toml", "tjorch.db", "server.lock"].map((name) => join(dataDir, name));
   // SQLite creates what is missing by the umask, and gives the files beside a database its mode. So both databases are there, and closed to others, before they are opened.
   for (const database of files.slice(-2)) closeSync(openSync(database, "a", 0o600));
   for (const file of files) if (existsSync(file)) chmodSync(file, 0o600);
-  return [...files, join(dataDir, "turns"), join(dataDir, "backups"), join(dataDir, PLUGIN_DATA)];
+  return [...files, ...directories, join(dataDir, "backups")];
 }
 
 /**
@@ -166,7 +171,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const log = options.log ?? ((message: string) => process.stderr.write(message + "\n"));
   const secrets = protect(options.dataDir, Object.values(options.agents).some((agent) => agent.user));
   const unlock = lockDataDir(options.dataDir);
-  const backups = new Backups({ dataDir: options.dataDir, keep: options.keepBackups ?? 0, minFreeGb: options.minFreeGb ?? 0, log });
+  const backups = new Backups({ dataDir: options.dataDir, keep: options.keepBackups ?? 0, minFreeGb: options.minFreeGb ?? 0, maxBytes: options.maxStorageGb ? (options.maxStorageGb * 1e9) / 4 : Infinity, log });
   let db: DatabaseSync;
   try {
     db = openDb(join(options.dataDir, "tjorch.db"), backups.beforeMigration);
@@ -174,13 +179,15 @@ export async function serve(options: ServeOptions): Promise<Running> {
     unlock();
     throw damagedDatabase(options.dataDir, err);
   }
-  const kept = { turns: join(options.dataDir, "turns"), attachments: join(options.dataDir, "attachments") };
+  const turns = join(options.dataDir, "turns");
+  const attachments = join(options.dataDir, "attachments");
   const worktrees = join(options.dataDir, "worktrees");
-  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: kept.attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
+  const engine = new Engine(db, { docks, defaultAgent: options.defaultAgent ?? Object.keys(options.agents)[0], attachmentsDir: attachments, operator: options.person ?? userInfo().username, holdSeconds: options.holdSeconds, texts: options.texts, waitHours: options.waitHours, personWaitHours: options.personWaitHours, turnBudget: options.turnBudget, tokenBudget: options.tokenBudget, resumeWithinMinutes: options.resumeWithinMinutes, resumeBelowTokens: options.resumeBelowTokens });
   try {
     const mended = engine.mend();
     if (mended) log(`${mended} stored values could not be read and are empty now; the events \`record.mended\` have them`);
-    await countOn(engine, { ...kept, tasks: worktrees });
+    await countOn(engine, { turns, attachments, tasks: worktrees });
+    engine.attachments.begin();
     engine.spaces.begin(options.docks?.first ?? (await firstDock(docks, { named: options.dock, before: engine.spaces.firstDock(), create: () => ownDocks!.ensure(join(options.dataDir, "dock")) })));
   } catch (err) {
     db.close();
@@ -220,6 +227,8 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const terminals = new Terminals({ engine, command: (taskId) => dispatcher.terminal(taskId), killGraceMs: options.run?.killGraceMs, log });
 
   const gate = new Gate({ engine, dataDir: options.dataDir, minFreeGb: options.minFreeGb ?? 0, running: () => dispatcher.activeTurns, log });
+  const storage = new Storage({ engine, dataDir: options.dataDir, maxGb: options.maxStorageGb ?? 0, copies: () => backups.bytes(), log });
+  const memory = new Memory(engine, options.dataDir, log);
   const environment = { passEnv: options.passEnv, binDirs: [options.binDir, docks.binDir].filter((dir) => dir !== undefined) };
   const running = (account: string) => dispatcher.running(account);
   const inquiries = new Inquiries({ agents, accounts, running, environment, log });
@@ -246,6 +255,9 @@ export async function serve(options: ServeOptions): Promise<Running> {
     defaultAgent: options.defaultAgent,
     gate,
     backups,
+    storage,
+    memory,
+    metricsToken: options.metricsToken,
     version: VERSION,
     build: BUILD,
     log,
@@ -262,6 +274,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   writeFileSync(join(options.dataDir, "url"), url + "\n");
 
   let prunedAt = 0;
+  let forgetting = false;
   let sweptAt = 0;
   dispatcher = new Dispatcher(engine, {
     services: here,
@@ -273,16 +286,21 @@ export async function serve(options: ServeOptions): Promise<Running> {
     hold: () => gate.reason,
     onTick: () => {
       gate.look();
+      storage.look();
+      memory.look();
       backups.daily(engine);
       push.tick();
       if (Date.now() - prunedAt > 3_600_000) {
         prunedAt = Date.now();
         push.sweep();
-        engine.prune(options.keepEventsDays ?? null);
+        engine.attachments.sweep();
+        engine.prune();
+        forgetting = Boolean(options.keepEventsDays);
         const failed = (err: Error) => log(`not everything that is over could be removed: ${err.message}`);
         dispatcher.tidy().catch(failed);
-        if (options.keepFilesDays) forgetFiles(engine, kept, options.keepFilesDays).catch(failed);
+        if (options.keepFilesDays) forgetFiles(engine, turns, options.keepFilesDays).catch(failed);
       }
+      if (forgetting) forgetting = engine.forgetEvents(options.keepEventsDays!);
       if (Date.now() - sweptAt > 60_000) (sweptAt = Date.now()), authentication.people.sweep();
       checks.poll();
       automations.runDue();
@@ -301,6 +319,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   };
   for (const event of mistakes) process.on(event, uncaught);
   await plugins.start();
+  memory.begin();
   // So far there was time to wait for another program that writes. From now on everything would stand still meanwhile, and whatever is refused is tried again.
   db.exec("pragma busy_timeout = 250");
   if (!authentication.kind) log(`nobody but the operator can log in: config.toml names "${login}" as the login, and no plugin of that name provides one`);
@@ -318,6 +337,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     stopRequested: gate.stopNow,
     async close() {
       gate.close();
+      storage.close();
       await Promise.all([backups.close(), push.close()]);
       await Promise.all([dispatcher.stop(), runner.stop(), inquiries.close()]);
       await terminals.closeAll();

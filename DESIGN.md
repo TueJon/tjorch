@@ -327,16 +327,25 @@ in a tenth of that. Totals kept beside the turns would be a second truth to keep
 - **Health.** `GET /health` needs no login and says whether the tasks were looked through without an error in the last
   minute, and whether the disk has room for turns and takes what is written. That is what stops when something is wrong,
   while everything else goes on answering. Whether it answers at all is another question, for whoever would restart it: `GET /alive`.
+- **What runs short is told before it is gone**, once when it begins: storage, disk and memory, each at 80 percent. It
+  is a record and an event like everything else, so the web UI, the CLI, push and plugins all have it, and a restart
+  does not tell it again. `GET /metrics` has the numbers for monitoring outside, with a token that opens nothing else.
+- **What is stored has a limit**, for database, attachments and copies together. At 95 percent new files are refused, and
+  nothing else: what an agent has done has to be stored, and rows are small beside files. Nothing is deleted to make room.
 - **A nearly full disk** lets no turn start, and running ones go on: SQLite survives a full disk, the work of an agent
   often does not.
 - **Stop.** `tjorch stop --when-idle` lets no turn start and gives the running ones time. It is kept in memory only,
   unlike a pause: after the stop everything begins as usual.
 - **Copies.** The database is one file, and its schema only changes forward. So it is copied once a day, in a process
-  of its own, and always before the schema changes; if that copy cannot be made, nothing is changed.
-- **What tasks leave behind**, output, attachments and events, is kept unless the configuration says for how long. The
-  records of tasks, questions and results always stay.
-- **Memory** is limited by the operating system: a service file for all, a systemd scope around an agent for one turn. When it
-  runs out, the kernel ends something an agent has started before the server, which looks after all the others.
+  of its own, and always before the schema changes; if that copy cannot be made, nothing is changed. Copies are compressed
+  and read back once. Beside the daily ones there is one for each of four weeks, for what is noticed late.
+- **What tasks leave behind**, output, attachments and events, is kept unless the configuration says for how long, counted
+  from the end of the task. The records of tasks, questions and results always stay.
+- **Memory** is limited by the operating system: a container or a service file for all, a systemd scope around an agent
+  for one turn. When it runs out, the kernel ends something an agent has started before the server, which looks after
+  all the others. If it does end the server, a script that outlives it leaves a note, and the next start says what to
+  change. The server itself needs little, because files never are in memory as a whole: they go through it in pieces, to
+  the disk and from it.
 
 [docs/operation.md](docs/operation.md) has the commands.
 
@@ -461,7 +470,7 @@ packages/
   server/            HTTP API, people and login, terminal, plugins, the small reference UI or another one, serve()
   cli/               the `tjorch` binary
   agentdock/         a pinned copy of agentdock, and how docks are found and agents started in them
-contrib/             a service file for systemd
+contrib/             a service file for systemd, an example for Docker Compose
 examples/
   first-plugin/      the smallest one, with its test
   company-plugin/    one that uses every part of the contract; docs/plugins.md is written along it

@@ -107,7 +107,7 @@ async function getMeta() {
 }
 
 async function tasksView() {
-  const [{ items: tasks, next }, { items: finished }, { pause, blocked, accounts }, { you, kind }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status"), api("GET", "/login")]);
+  const [{ items: tasks, next }, { items: finished }, { pause, blocked, accounts, warnings }, { you, kind }] = await Promise.all([api("GET", "/tasks?limit=200"), api("GET", "/tasks?state=done,closed&limit=30"), api("GET", "/status"), api("GET", "/login")]);
   const groups = [
     ["Needs you", tasks.filter((t) => t.state === "waiting" && t.wait && t.wait.kind in NEEDS)],
     ["Running", tasks.filter((t) => t.state === "running")],
@@ -115,14 +115,15 @@ async function tasksView() {
     ["Waiting", tasks.filter((t) => t.state === "waiting" && !(t.wait && t.wait.kind in NEEDS))],
     ["Finished lately", finished],
   ].filter(([, list]) => list.length);
-  const me = h("div", { class: "actions" }, h("span", { class: "meta" }, `You are ${you.id}`), kind === "password" && h("a", { class: "button", href: "#/password" }, "Change password"), h("button", { onclick: () => signOut(false) }, "Sign out"), h("button", { onclick: () => signOut(true) }, "Sign out everywhere"));
+  const me = h("div", { class: "actions" }, h("span", { class: "meta" }, `You are ${you.id}`), you.operator && h("a", { class: "button", href: "#/storage" }, "Storage"), kind === "password" && h("a", { class: "button", href: "#/password" }, "Change password"), h("button", { onclick: () => signOut(false) }, "Sign out"), h("button", { onclick: () => signOut(true) }, "Sign out everywhere"));
   if (!groups.length && !pause && !blocked) {
-    return h("div", null, accounts.map(accountBar), h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
+    return h("div", null, warnings.map(warningBar), accounts.map(accountBar), h("div", { class: "panel empty" }, "No tasks yet. ", h("a", { href: "#/new" }, "Create the first one"), "."), me);
   }
   return h(
     "div",
     null,
     blocked && h("div", { class: "needs-box" }, h("strong", null, "No turn starts"), h("div", { class: "text" }, blocked)),
+    warnings.map(warningBar),
     pauseBar(pause),
     accounts.map(accountBar),
     next && h("div", { class: "meta" }, "Only the latest 200 unfinished tasks are shown."),
@@ -143,6 +144,10 @@ function pauseBar(pause) {
   return h("div", { class: "needs-box" }, h("strong", null, `Paused by ${pause.by.id}: ${pause.reason}`), h("div", { class: "text" }, "Running turns go on, no new one starts."),
     h("div", { class: "options" }, h("button", { class: "primary", onclick: async () => (await api("POST", "/unpause", { of: pause.by.id }), render()) }, "Let turns start again")));
 }
+
+/** Something about the server gets tight; only operators are told. */
+const warningBar = ({ kind, text, since }) => h("div", { class: "needs-box" }, h("strong", null, { storage: "The storage fills up", disk: "The disk fills up", memory: "The memory runs out", ended: "The server ran out of memory" }[kind]),
+  h("div", { class: "text" }, text), h("div", { class: "options" }, h("span", { class: "meta" }, ago(since)), (kind === "storage" || kind === "disk") && h("a", { class: "button", href: "#/storage" }, "What takes the room")));
 
 /** What holds an account holds every task on it. One that does not work needs a person; a used-up quota starts anew by itself. */
 function accountBar({ name, trouble, heldUntil, quotas }) {
@@ -504,6 +509,38 @@ async function passwordView() {
   });
 }
 
+/** 340 kB, 25 MB, 1.2 GB: with one decimal below ten. */
+function size(bytes) {
+  const units = ["kB", "MB", "GB", "TB"];
+  let value = bytes / 1000;
+  while (Math.abs(value) >= 999.5 && units.length > 1) (value /= 1000, units.shift());
+  return `${units[0] === "kB" || Math.abs(value) >= 9.95 ? Math.round(value) : value.toFixed(1)} ${units[0]}`;
+}
+
+/** What is stored, for whom, and what would make room. Nothing is deleted from here. */
+async function storageView() {
+  const { database, attachments, copies, total, limit, disk, growth, runners, spaces, tasks, room } = await api("GET", "/storage");
+  const table = (rows) => h("table", { class: "stored" }, rows.map(([name, bytes, note]) => h("tr", null, h("td", null, name, note && h("div", { class: "sub" }, note)), h("td", { class: "number" }, bytes === null ? "?" : size(bytes)))));
+  const kinds = ["database", "attachments", "output", "worktrees"];
+  const of = (name, stored) => [name, kinds.reduce((sum, kind) => sum + stored[kind], 0), kinds.filter((kind) => stored[kind]).map((kind) => `${kind} ${size(stored[kind])}`).join(", ")];
+  return h("div", null,
+    h("h1", null, "Storage"),
+    h("div", { class: "meta" }, limit === null ? `${size(total)} are stored, without a limit (maxStorageGb in config.toml)` : `${size(total)} of ${size(limit)} are taken (maxStorageGb in config.toml)`),
+    growth && h("div", { class: "meta" }, `${size(growth.bytes)} since ${growth.since}${growth.limitOn ? `; if it goes on like that, the limit is reached on ${growth.limitOn}` : ""}`),
+    h("div", { class: "panel" }, table([
+      ["Database", database.bytes, `${size(database.free)} of it are free for new rows and do not count`],
+      ["Attachments", attachments],
+      ["Copies of the database", copies],
+      ["Free on the disk", disk.free, `of ${size(disk.bytes)}`],
+    ])),
+    room.length > 0 && [h("h2", null, "What would make room"), h("div", { class: "panel" }, table(room.map(({ setting, days, stored, output }) => [h("code", null, `${setting} = ${days}`), stored + output, output ? `${size(output)} of it output, on the machines of the agents` : "in config.toml"])))],
+    h("h2", null, "On the machines of the agents"),
+    h("div", { class: "panel" }, table(runners.flatMap(({ name, output, worktrees }) => [[`Output (${name})`, output], [`Worktrees (${name})`, worktrees, worktrees === null && "They took too long to measure."]]))),
+    spaces.length > 0 && [h("h2", null, "By space"), h("div", { class: "panel" }, table(spaces.map((stored) => of(stored.space, stored))))],
+    tasks.length > 0 && [h("h2", null, "The largest tasks"), h("div", { class: "panel" }, table(tasks.map((stored) => of(stored.title === null ? `#${stored.id} in the space ${stored.space}, which you do not see` : h("a", { href: `#/task/${stored.id}` }, `#${stored.id} ${stored.title}`), stored))))],
+  );
+}
+
 /** Whoever is not known sees how people log in here. The operator can always paste the token instead. */
 async function loginView() {
   const { kind, title, problem, refused } = await api("GET", "/login");
@@ -601,6 +638,7 @@ async function render({ refresh = false } = {}) {
     else if (route.startsWith("/instructions")) view = refresh ? null : await instructionsView(route.split("/")[2]);
     else if (route === "/password") view = refresh ? null : await passwordView();
     else if (route === "/automations") view = await automationsView();
+    else if (route === "/storage") view = refresh ? null : await storageView();
     else view = await tasksView();
   } catch (err) {
     view = err.unauthorized ? await loginView().catch((e) => h("div", { class: "panel box error" }, e.message)) : h("div", { class: "panel box error" }, err.message);

@@ -2,6 +2,12 @@ import type { Decision, Entry, Lock, Task, Turn, Wait, Write } from "@tjorch/cli
 import { describeActor } from "@tjorch/core";
 import { out } from "./context.js";
 
+/** Rows under each other; numbers to the right. */
+export function table(head: string[], rows: string[][], words: number): void {
+  const widths = head.map((title, i) => Math.max(title.length, ...rows.map((row) => row[i]!.length)));
+  for (const row of [head, ...rows]) out(row.map((cell, i) => (i < words ? cell.padEnd(widths[i]!) : cell.padStart(widths[i]!))).join("  ").trimEnd());
+}
+
 /** A checkout a task keeps for itself, for whoever wonders why nothing starts. */
 export const describeLock = ({ path, since, waiting }: Lock) => `${path} since ${since}, ${waiting.length ? `and task${waiting.length > 1 ? "s" : ""} ${waiting.join(", ")} wait${waiting.length > 1 ? "" : "s"} for it` : "nobody waits for it"}`;
 

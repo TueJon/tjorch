@@ -42,7 +42,10 @@ import type {
   PushSettings,
   PluginState,
   Reference,
+  MemoryUse,
   Session,
+  StorageUse,
+  StoredFor,
   Space,
   TakeBackResult,
   Task,
@@ -52,6 +55,7 @@ import type {
   Turn,
   UsageReport,
   Wait,
+  Warning,
 } from "./types.js";
 
 export const API_VERSION = 1;
@@ -74,6 +78,8 @@ export interface StatusResponse {
   pause: Pause | null;
   /** Why no turn starts although nobody has paused anything: the disk is nearly full, or the server is about to stop. */
   blocked: string | null;
+  /** What about the server gets tight; for operators, empty for everybody else. */
+  warnings: Warning[];
   defaultAgent: string | null;
   /** When the server last made its daily copy of the database. */
   lastBackup: string | null;
@@ -201,6 +207,25 @@ export interface HealthResponse {
   build: string;
   /** Seconds since the tasks were last looked through without an error; null before the first time. */
   tickAgeSeconds: number | null;
+  memory: MemoryUse;
+}
+
+/**
+ * GET /storage, only for operators: what is stored, for whom, and what would make room. Nothing is deleted from here. The parts by
+ * space and task are measured at most every ten minutes, which can take a while: the first answer waits for it.
+ */
+export interface StorageResponse extends StorageUse {
+  /** Since the day `since`, 30 days ago at most; null in the first day. If it goes on like that, the limit is reached `limitOn`; null if it is not, or not within ten years. */
+  growth: { since: string; bytes: number; limitOn: string | null } | null;
+  /** What tasks have left on the machines their agents run on; `here` is the server's own. `worktrees` is null if measuring them took too long. */
+  runners: Array<{ name: string; output: number; worktrees: number | null }>;
+  /** The largest first. */
+  spaces: Array<StoredFor & { space: string }>;
+  /** The twenty largest. `title` is null if you do not see its space. */
+  tasks: Array<StoredFor & { id: number; space: string; title: string | null }>;
+  /** What a setting in config.toml would free: `days` is a proposal, `stored` counts for the limit, `output` is freed on the machines of the agents. */
+  room: Array<{ setting: "keepFilesDays" | "keepEventsDays"; days: number; stored: number; output: number }>;
+  measuredAt: string;
 }
 
 /** POST /stop { minutes }, only for operators: no turn starts any more, and the server stops when the running ones have ended, or after `minutes`. */
@@ -332,7 +357,7 @@ export interface DocksResponse {
   docks: DockInfo[];
 }
 
-/** POST /tasks/:id/attachments, GET /attachments/:id (the file itself) */
+/** POST /tasks/:id/attachments, POST /attachments. GET /attachments/:id, and for a running agent GET /turn/attachments/:id, is the file itself. */
 export interface AttachmentResponse {
   attachment: Attachment;
 }

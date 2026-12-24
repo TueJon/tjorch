@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { createWriteStream, readFileSync } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import type { EndTurn, Evidence, NewTask } from "@tjorch/client";
-import { belongs, client, inTurn, needId, needText, out, parseTime, readArgs, readFile, readOptions, UsageError } from "./context.js";
+import { belongs, client, inTurn, needId, needText, openFile, out, parseTime, readArgs, readOptions, UsageError } from "./context.js";
 
 export const TURN_HELP = `Inside a turn. End it with exactly one of these; the first one counts. All but \`done\` also need
 --notes "<what is done, what is left>", unless you saved a checkpoint in this turn:
@@ -83,14 +84,14 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
   if (!scope) throw new UsageError("`tjorch turn …` only works inside a turn started by tjorch");
   const turn = client().turn(scope);
   if (command === "attach") {
-    const { attachment } = await turn.attach(readFile(needText(positionals[0], "a file")));
+    const { attachment } = await turn.attach(await openFile(needText(positionals[0], "a file")));
     out(`attached as ${attachment.id}: ${attachment.name}`);
     return 0;
   }
   if (command === "fetch") {
-    const { attachment, data } = await turn.fetch(needId(positionals[0], "the number of a file"));
-    const path = positionals[1] ?? attachment.name;
-    writeFileSync(path, Buffer.from(data, "base64"), { flag: "wx" }); // never over something that is there
+    const { name, data } = await turn.fetch(needId(positionals[0], "the number of a file"));
+    const path = positionals[1] ?? name;
+    await pipeline(data, createWriteStream(path, { flags: "wx" })); // never over something that is there
     out(path);
     return 0;
   }

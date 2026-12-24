@@ -3,6 +3,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { PushDevice, PushMessage, PushResponse, PushSettings, PushSubscription, Snooze } from "@tjorch/client";
 import { CommandError, cut, person as asPerson, untilStored, type Engine, type TaskEvent } from "@tjorch/core";
 import { encrypt, keyProblem, ServerKey } from "./crypto.js";
+import { stillSo } from "../level.js";
 import { addressProblem, post as postToTheInternet, type Answer, type Post } from "./post.js";
 
 /** What is older is no news. A push service keeps a message for a sleeping device no longer either. */
@@ -14,6 +15,8 @@ const DEVICES = 20;
 const LANES = 6;
 /** Every message is filled up to this many bytes; with all around it stays below the 4096 a push service has to take. */
 const SIZE = 2048;
+/** What operators are told about the server itself. */
+const WARNINGS = ["server.storage_high", "server.memory_high", "server.memory_exceeded"];
 const DEFAULTS: PushSettings = { waiting: true, finished: true, content: true };
 /** Browsers that take the permission away from a page whose message showed nothing. There a notification cannot be taken back from here. */
 const SHOWS_EVERYTHING = /\.push\.apple\.com$/;
@@ -21,10 +24,11 @@ const SHOWS_EVERYTHING = /\.push\.apple\.com$/;
 interface Note {
   id: number;
   device: number;
-  kind: "question" | "stuck" | "done";
+  kind: "question" | "stuck" | "done" | "warning";
   about: number;
   round: number;
-  task_id: number;
+  /** Null for a warning. */
+  task_id: number | null;
   /** `queued`: to be sent. `sent`: a device shows it. `clearing`: it is to be taken back. `over`: nothing is left to do. */
   state: "queued" | "sent" | "clearing" | "over";
   tries: number;
@@ -171,10 +175,9 @@ export class Push {
   }
 
   private hear({ id, kind, taskId, payload, at, actor }: TaskEvent): void {
-    if (taskId === null) return;
     const { engine } = this;
-    // Whatever has happened to the task: what no longer waits for the person goes from their devices.
-    for (const note of engine.all("select n.*, d.person from push_notes n join push_devices d on d.id = n.device where n.task_id = ? and n.state in ('queued', 'sent') and n.kind <> 'done'", taskId) as unknown as Array<Note & { person: string }>) {
+    // Whatever has happened to the task, or to the server: what no longer waits for the person goes from their devices.
+    for (const note of engine.all("select n.*, d.person from push_notes n join push_devices d on d.id = n.device where n.task_id is ? and n.state in ('queued', 'sent') and n.kind <> 'done'", taskId) as unknown as Array<Note & { person: string }>) {
       if (this.messageOf(note, note.person)) continue;
       engine.run("update push_notes set state = ?, at = ? where id = ?", note.state === "queued" && !note.tries ? "over" : "clearing", at, note.id);
     }
@@ -183,6 +186,8 @@ export class Push {
       if (!this.messageOf(full, to)) return;
       for (const device of this.devices(to)) engine.run("insert into push_notes (device, kind, about, round, task_id, state, at) values (?, ?, ?, ?, ?, 'queued', ?) on conflict do nothing", device.id, note.kind, note.about, note.round, taskId, at);
     };
+    if (WARNINGS.includes(kind)) for (const { id: to } of engine.all("select id from people where operator = 1 union select ?", engine.operator)) tell(to as string, { kind: "warning", about: id, round: 0 });
+    if (taskId === null) return;
     if (kind === "decision.asked" || kind === "decision.revised" || kind === "decision.changed") {
       const { id: about, person } = (payload as { decision: { id: number; person: string } }).decision;
       // One question is told once. Only when an answer came to nothing it waits anew, for somebody who thinks it is settled.
@@ -203,6 +208,11 @@ export class Push {
   private messageOf({ kind, about, task_id }: Pick<Note, "kind" | "about" | "task_id">, person: string): PushMessage | null {
     const { engine } = this;
     const settings = this.settings(person);
+    if (task_id === null) {
+      const said = engine.one("select json_extract(payload, '$.text') text from events where id = ?", about);
+      if (!settings.waiting || !said || !stillSo(engine, about) || !this.isOperator(person)) return null;
+      return { kind: "warning", warning: about, ...(settings.content ? { title: cut(said.text as string, 500) } : {}) };
+    }
     const task = engine.getTask(task_id);
     if (!(kind === "done" ? settings.finished : settings.waiting) || !engine.spaces.sees(asPerson(person), task.space)) return null;
     let title = task.title;
@@ -214,7 +224,7 @@ export class Push {
       // Whoever has stopped a task themself knows that it stands.
       if (task.person !== person || !engine.one("select 1 from waits where id = ? and closed_at is null and cause is not 'stopped'", about)) return null;
     } else if (task.state !== "done") return null;
-    const message: PushMessage = { kind, task: task_id, ...(kind === "question" ? { decision: about } : {}) };
+    const message = { kind, ...named({ kind, about, task_id }) };
     return settings.content ? { ...message, title: cut(title, 200), space: cut(engine.spaces.get(task.space).title, 60) } : message;
   }
 
@@ -239,7 +249,7 @@ export class Push {
       const device = engine.one("select * from push_devices where id = ? and (quiet_until is null or quiet_until <= ?)", id, engine.stamp()) as unknown as Device | undefined;
       const note = device && (engine.one("select * from push_notes where device = ? and state in ('queued', 'clearing') order by id limit 1", id) as unknown as Note | undefined);
       if (!note) return;
-      const message: PushMessage | null = note.state === "queued" ? this.messageOf(note, device.person) : SHOWS_EVERYTHING.test(new URL(device.endpoint).hostname) ? null : { kind: note.kind, task: note.task_id, ...(note.kind === "question" ? { decision: note.about } : {}), gone: true };
+      const message: PushMessage | null = note.state === "queued" ? this.messageOf(note, device.person) : SHOWS_EVERYTHING.test(new URL(device.endpoint).hostname) ? null : { kind: note.kind, ...named(note), gone: true };
       if (!message || Date.parse(note.at) < engine.now().getTime() - DAY) {
         const next = note.state === "queued" && note.tries && !message ? "clearing" : "over";
         engine.run("update push_notes set state = ? where id = ?", next, note.id);
@@ -304,6 +314,10 @@ export class Push {
 
   // ---------------------------------------------------------------- what is stored
 
+  private isOperator(person: string): boolean {
+    return person === this.engine.operator || this.engine.one("select 1 from people where id = ? and operator = 1", person) !== undefined;
+  }
+
   private settings(person: string): PushSettings {
     const row = this.engine.one("select waiting, finished, content from push_settings where person = ?", person);
     return row ? { waiting: row.waiting === 1, finished: row.finished === 1, content: row.content === 1 } : DEFAULTS;
@@ -347,6 +361,8 @@ export class Push {
   }
 }
 
+/** What a message is about, by number. */
+const named = ({ kind, about, task_id }: Pick<Note, "kind" | "about" | "task_id">): Pick<PushMessage, "task" | "decision" | "warning"> => (task_id === null ? { warning: about } : { task: task_id, ...(kind === "question" ? { decision: about } : {}) });
 const shown = ({ id, label, created_at, sent_at, problem }: Device): PushDevice => ({ id, label, createdAt: created_at, sentAt: sent_at, problem });
 const succeeded = (answer: Answer | Error): boolean => !(answer instanceof Error) && answer.status >= 200 && answer.status < 300;
 const said = (answer: Answer | Error): string => (answer instanceof Error ? answer.message : `the push service answered ${answer.status}`);

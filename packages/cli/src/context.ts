@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, openAsBlob, readFileSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
@@ -131,9 +131,9 @@ export function standing({ state, details }: Reference): string {
   return words.length ? ` (${words.join(", ")})` : "";
 }
 
-/** A file as attachments are sent. */
-export function readFile(path: string): NewAttachment {
+/** A file as attachments are sent: it is read while it goes out. */
+export async function openFile(path: string): Promise<NewAttachment> {
   if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new UsageError(existsSync(path) ? `"${path}" is not a file; only files can be attached` : `there is no file "${path}"`);
   const types: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown", ".json": "application/json" };
-  return { name: basename(path), mediaType: types[extname(path).toLowerCase()], data: readFileSync(path).toString("base64") };
+  return { name: basename(path), mediaType: types[extname(path).toLowerCase()], data: await openAsBlob(path) };
 }

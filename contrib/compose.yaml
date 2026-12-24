@@ -1,0 +1,34 @@
+# An example for Docker Compose; docs/operation.md says how to use it. It builds an image from the checkout it lies in.
+# The agents run in the same container, so their CLIs have to be in the image as well, and the limit is for all of them.
+
+name: tjorch
+services:
+  tjorch:
+    build:
+      context: ..
+      dockerfile_inline: |
+        FROM node:24
+        RUN npm install --global pnpm@10
+        WORKDIR /app
+        COPY . .
+        RUN pnpm install --frozen-lockfile && pnpm build && ln -s /app/packages/cli/bin/tjorch /usr/local/bin/tjorch
+    entrypoint: [/app/contrib/ended-for-memory]
+    command: [tjorch, serve]
+    user: node
+    # Database, copies, attachments, config.toml and logins: everything there is to keep.
+    volumes: [home:/home/node]
+    working_dir: /home/node
+    # The server listens on 127.0.0.1 of this machine, as it does without a container, and a proxy finds it there.
+    network_mode: host
+    # Also after a restart of the machine. `docker compose stop` stops it; after `tjorch stop` it comes back.
+    restart: unless-stopped
+    # The server needs up to 45 seconds to end its agents.
+    stop_grace_period: 90s
+    # The limit, without swap. Another one goes into the file .env beside this one: TJORCH_MEMORY=2g
+    mem_limit: ${TJORCH_MEMORY:-1g}
+    memswap_limit: ${TJORCH_MEMORY:-1g}
+    environment:
+      TJORCH_MEMORY: ${TJORCH_MEMORY:-1g}
+
+volumes:
+  home:
