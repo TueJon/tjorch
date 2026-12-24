@@ -500,7 +500,11 @@ export function createApi(options: ApiOptions): Server {
       return void res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" }).end(metrics({ ...options, activeTurns: options.dispatcher().activeTurns, ready: healthOf(options, startedAt).ready }));
     }
     if (req.method === "GET" && !url.pathname.startsWith(`${API_PREFIX}/`) && options.ui(req, res, url.pathname)) return;
-    void router.handle(req, res, url);
+    // Whatever goes wrong there has been answered. If even that fails, it is this one request that is lost.
+    router.handle(req, res, url).catch((err: unknown) => {
+      options.log(`a request could not be answered: ${err instanceof Error ? err.message : err}`);
+      res.destroy();
+    });
   });
   // Above the idle timeout of common reverse proxies, so the proxy never reuses a connection the server just closed.
   server.keepAliveTimeout = 120_000;

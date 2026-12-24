@@ -68,9 +68,15 @@ export const checkoutAt = (directory: string): Place => checkoutOf(canonicalDire
 /** The same of several, as the machine answers it. */
 export const lookAt = async (directories: string[]): Promise<Looked> => new Map(directories.map((directory) => [directory, checkoutAt(directory)]));
 
-/** The commit a name stands for. The repository may belong to the user the agents run as; looking up a name in it runs nothing that lies there. */
+/** The checkout a path is in, whether it exists or not. */
+export const rootOf = (path: string): string => checkoutOf(endOf(path)).path;
+
+/** Git gets no object it lacks from anywhere: the settings of a repository say which program does that. */
+const HERE_ONLY = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
+
+/** The commit a name stands for. The repository may belong to the user the agents run as, and the runner looks into it itself: nothing that lies there may run. */
 export const commitNamed = async ({ directory, ref }: NamedCommit): Promise<string> =>
-  (await outputOf(null, "git", ["-c", "safe.directory=*", "-C", directory, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`])).trim();
+  (await outputOf(null, "git", ["-c", "safe.directory=*", "-C", directory, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], { env: HERE_ONLY })).trim();
 
 /**
  * What tools make again from what is committed. It keeps no worktree. Everything else that git ignores does: a
@@ -85,6 +91,13 @@ const madeAgain = new RegExp(`(^|/)(${MADE_AGAIN.map((name) => name.replaceAll("
 
 /** Prints which of some files or directories in $1 are nowhere else: no link, not empty, and not the same as in the shared checkout, $2. */
 const ONLY_HERE = 'cd "$1" || exit 1; shared=$2; shift 2; for p; do [ -L "${p%/}" ] || [ -z "$(find "$p" ! -type d | head -n 1)" ] || diff -rq -- "$p" "$shared/$p" >/dev/null 2>&1 || printf "%s\\0" "$p"; done';
+
+/** Prints which files in $1 git has been told to overlook (`--assume-unchanged`, `--skip-worktree`) although they are not as it knows them. Those a sparse checkout leaves out do not exist. */
+const OVERLOOKED = `cd "$1" || exit 1; git -c core.quotePath=false ls-files -v | LC_ALL=C sed -n 's/^[a-zS] //p' | while IFS= read -r file; do case $file in '"'*) ;; *) [ -e "$file" ] || [ -L "$file" ] || continue; [ "$(git hash-object -- "$file")" = "$(git rev-parse ":./$file")" ] && continue ;; esac; printf '%s\\n' "$file"; done`;
+const overlooked = async (user: string | null, dir: string): Promise<string[]> => (await outputOf(user, "/bin/sh", ["-c", OVERLOOKED, "sh", dir])).split("\n").filter(Boolean);
+
+/** The settings of a repository may hide new files from its status. */
+const CHANGES = ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"];
 
 const GONE = { state: "gone", outdated: null, uncommitted: 0, why: null } as const;
 
@@ -383,17 +396,23 @@ export class Checkouts {
 
   /**
    * What checkouts have that is at no remote. A worktree is looked at by the user it belongs to, any other checkout by the
-   * one who has worked there. What is gone is left out, and what git does not say is not known.
+   * one who has worked there; undefined if nobody knows any more who that was. What is gone is left out, and what git does
+   * not say, or nobody could look at, is not known.
    */
-  async unpushed(directories: string[], user: string | null): Promise<LeftBehind[]> {
+  async unpushed(directories: string[], user: string | null | undefined): Promise<LeftBehind[]> {
     const found: LeftBehind[] = [];
     for (const directory of directories) {
       const own = this.records.treeAt(relative(this.root, directory));
-      const git = gitOf(own ? own.user : user);
+      const by = own ? own.user : user;
+      if (by === undefined) {
+        if (existsSync(directory)) found.push({ directory, branch: null, uncommitted: null, unpushed: null });
+        continue;
+      }
+      const git = gitOf(by);
       if (!(await isThere(git, directory))) continue;
       const [branch, uncommitted, unpushed] = await Promise.all([
         git(directory, "symbolic-ref", "--quiet", "--short", "HEAD").catch(() => null),
-        git(directory, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames").then((files) => files.split("\0").filter(Boolean).length, () => null),
+        Promise.all([git(directory, "--no-optional-locks", ...CHANGES), overlooked(by, directory)]).then(([files, others]) => files.split("\0").filter(Boolean).length + others.length, () => null),
         git(directory, "rev-list", "--count", "HEAD", "--not", "--remotes").then(Number, () => null),
       ]);
       found.push({ directory, branch, uncommitted, unpushed });
@@ -407,19 +426,22 @@ export class Checkouts {
     const submodules = (await git(path, "submodule", "--quiet", "foreach", "--recursive", "printf '%s\\n' \"$displaypath\"")).split("\n").filter(Boolean);
     const ignored: string[] = [];
     const unpushed: string[] = [];
+    const hidden: string[] = [];
     let uncommitted = 0;
     for (const inner of ["", ...submodules]) {
       const dir = join(path, inner);
-      const files = (await git(dir, "status", "--porcelain", "-z", "--no-renames", "--ignored=matching", "--ignore-submodules=none")).split("\0").filter(Boolean);
+      const files = (await git(dir, ...CHANGES, "--ignored=matching", "--ignore-submodules=none")).split("\0").filter(Boolean);
       if (!inner) uncommitted = files.filter((file) => !file.startsWith("!!")).length;
       const local = files.filter((file) => file.startsWith("!!")).map((file) => file.slice(3)).filter((file) => !madeAgain.test(file));
       // The arguments of a program are limited, and more than this nobody reads.
       if (local.length) ignored.push(...(await outputOf(own.user, "/bin/sh", ["-c", ONLY_HERE, "sh", dir, join(own.checkout, inner), ...local.slice(0, 1000)])).split("\0").filter(Boolean).map((file) => join(inner, file)));
+      hidden.push(...(await overlooked(own.user, dir)).map((file) => join(inner, file)));
       if (inner && (await git(dir, "rev-list", "--max-count=1", "HEAD", "--branches", "--glob=refs/stash", "--not", "--remotes"))) unpushed.push(inner);
     }
     const why = [
       uncommitted && `${uncommitted} file${uncommitted === 1 ? " is" : "s are"} not committed`,
       ignored.length && `git ignores ${listed(ignored)}, so ${ignored.length === 1 ? "it is" : "they are"} nowhere else`,
+      hidden.length && `git has been told to overlook the changes of ${listed(hidden)}`,
       unpushed.length && `commits in the submodule${unpushed.length === 1 ? "" : "s"} ${listed(unpushed)} are at no remote`,
     ].filter(Boolean);
     return { uncommitted, why: why.join(", ") || null };

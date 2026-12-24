@@ -410,10 +410,11 @@ What pairing makes of a machine follows from the id in its tables:
   would be stopped as unknown ones.
 - It is connected at this moment, or it is the runner built into this very server: refused.
 
-**Revoking** (`tjorch runner revoke`) closes the connection and refuses the key. The turns that are open there end as `lost` in the
-same step, and their tasks go to a person. The runner ends its runs as soon as it is told, now or
-when it next asks to be let in, and leaves the worktrees. The server forgets its places, quotas and accounts, and keeps the list of
-its worktrees, because they are still there. The built-in one cannot be revoked: whoever does not want it sets `runner = false`.
+**Revoking** (`tjorch runner revoke`) closes the connection and refuses the key. The turns that are open there end as
+`lost` in the same step, and their tasks go to a person. Whoever waits for an answer from there, or looks at a terminal,
+hears at once that it is away. The runner ends its runs as soon as it is told, now or when it next asks to be let in,
+and leaves the worktrees. The server forgets its places, quotas and accounts, and keeps the list of its worktrees,
+because they are still there. The built-in one cannot be revoked: whoever does not want it sets `runner = false`.
 
 **What a taken-over server can do to the machine, said plainly: nearly everything the agents' OS user can.** It writes the
 briefs, and agents run commands without asking. It can type into a terminal, name a probe, read all kept output and files
@@ -439,6 +440,10 @@ which leaves out nothing; an empty list leaves the docks. The list stops mistake
 no wall: an agent with a shell goes where its user may, and only another OS user, a container or a virtual machine changes that.
 
 **Where the runner does not check, and why.** The `reserve` of an account is kept by the server, which knows it from the
+**Git reads the configuration of the repository it works in**, and an agent can write that. So git runs as the user of the agent
+that works there. The one time it runs as the user of the runner, to find a commit by its name, it may not fetch anything: in a
+partial clone it would, with a program that the configuration names.
+
 machine's record: a person may say that an account works again before its quota starts anew, and the runner could not tell
 that word from one of the server. Limits by space are the server's too. So neither holds against a server that was taken
 over. A session (`resume`) may be any: the runner's records of ended runs are thinned out in time, and are gone with a lost
@@ -459,6 +464,10 @@ works (`tjorch open`), and `login = "password"` with a restart and `tjorch perso
 and probes work over the internet as they do on one machine; only operators set probes, as today.
 
 **What becomes better.** The operator token is not on the agents' machine any more. An agent that runs as the runner's user
+**What a machine that was taken over can do to the others: nothing.** What it says counts for what is on it: its own turns, its own
+accounts and worktrees, and the terminals that were opened there. If it names a task that has moved to another machine since, that
+is kept as an event, and the task goes on where it is now. An answer nobody can read fails one question and nothing else.
+
 can read the runner's key and lie about turns of this machine, but it cannot answer questions or act as a person.
 
 **What leaves the machine and is stored on the server, copies included:** goals, notes, results, questions with their

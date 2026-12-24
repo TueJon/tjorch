@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { Accounts } from "./accounts.js";
 import { TJORCH } from "./actors.js";
 import { BUILD } from "./build.js";
-import { CommandError, type Actor, type Task, type TurnedAway } from "./types.js";
+import { CommandError, failureOf, type Actor, type Task, type TurnedAway } from "./types.js";
 import type { AgentCalls } from "./calls.js";
 import type { Engine } from "./engine.js";
 import { checkHello, fits, fromRunner, QUESTIONS, RECORDS } from "./frames.js";
@@ -163,6 +163,7 @@ export class Runners {
 
   /** Shows a watcher what a terminal has printed, first all that is kept of it. Then this resolves with the size of its screen. One watches a run at a time: whoever comes later takes its place. */
   async watch(runner: string, run: string, watcher: Watcher): Promise<Screen> {
+    if (!this.links.has(runner)) throw this.away(runner);
     const answer = this.ask(runner, "screen", { run });
     const id = this.asked;
     this.watchers.set(id, { ...watcher, runner, run });
@@ -273,8 +274,8 @@ export class Runners {
   turnAway(runner: string): void {
     const link = this.links.get(runner);
     if (!link) return;
-    this.links.delete(runner);
     link.end.send({ type: "refused", why: "revoked", text: REVOKED });
+    this.drop(link);
     link.end.close(REVOKED);
   }
 
@@ -413,7 +414,8 @@ export class Runners {
   private hear(link: Link, message: Exclude<FromRunner, Hello>): void {
     if (message.type === "answer") return this.answered(link, message);
     if (message.type === "chunk") {
-      this.watchers.get(message.id)?.data(message.data);
+      const watcher = this.watchers.get(message.id);
+      if (watcher?.runner === link.hello.runner) watcher.data(message.data);
       return link.end.send({ type: "more", id: message.id, length: message.data.length });
     }
     if (message.type === "call") return this.calls.take(link.hello.runner, message, (answer) => link.end.send(answer));
@@ -439,7 +441,7 @@ export class Runners {
   private answered({ questions }: Link, { id, ok, error }: Answered<number>): void {
     const question = questions.get(id);
     questions.delete(id);
-    if (error) question?.failed(error.code ? new CommandError(error.code, error.message) : new Error(error.message));
+    if (error) question?.failed(failureOf(error));
     else question?.answered(ok);
   }
 
@@ -517,7 +519,8 @@ export class Runners {
   /**
    * A run for which no turn is open here: its turn was declared lost, or this server was brought back from a copy that is
    * older than the run. The task may have gone on without it, so it is ended, and what it came to is kept with the task:
-   * also how its agent chose to end, and its notes.
+   * also how its agent chose to end, and its notes. Once a task has moved from that machine to another one, a word from
+   * there does not stop it any more.
    */
   private stray(link: Link, { run, task: ref, phase, outcome, notes, ending }: RunRecord, turnId: number | null): () => void {
     const { engine } = this;
@@ -528,7 +531,8 @@ export class Runners {
     if (task && (turnId === null || wasLost) && (over ? heard.every(({ ended }) => !ended) : heard.length === 0)) {
       engine.emit(task.id as number, turnId, TJORCH, "turn.stray", { run, ended: over, exit: outcome?.exit ?? null, diagnostic: outcome?.diagnostic ?? null, ending: ending?.body ?? null, notes: notes?.text ?? null });
       const what = over ? `has ended${outcome ? ` (${outcome.exit}${outcome.diagnostic ? `: ${outcome.diagnostic}` : ""})` : ""}` : "is being ended";
-      if (turnId === null && heard.length === 0) engine.setAside(task.id as number, `an agent has worked on it that this server knows nothing of, as after it was brought back from a copy; it ${what}`);
+      const movedOn = engine.one("select 1 from tasks join spaces on spaces.id = tasks.space_id where tasks.id = ?1 and spaces.runner_id is not ?2 and exists (select 1 from turns where task_id = ?1 and runner_id = ?2)", task.id as number, link.hello.runner);
+      if (turnId === null && heard.length === 0 && !movedOn) engine.setAside(task.id as number, `an agent has worked on it that this server knows nothing of, as after it was brought back from a copy; it ${what}`);
     }
     return () => {
       if (over) return void link.strays.delete(run);

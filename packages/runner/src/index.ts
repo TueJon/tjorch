@@ -7,7 +7,7 @@ export { Here, type HereOptions } from "./here.js";
 export { checkMachine, checkRoom, openMachine, type Machine, type MachineOptions, type MachineSettings, type SetupProblem } from "./machine.js";
 export { Desk, type Work } from "./desk.js";
 export { listen, type Listener } from "./listener.js";
-export { asJson, fileHeaders, mediaTypeOf, readBody, send, STATUS } from "./http.js";
+export { asJson, fileHeaders, mediaTypeOf, readBody, send } from "./http.js";
 export { runTurn, type Launch, type RunContext } from "./turn.js";
 export { Runner, type Launcher, type Outcome, type Progress, type RunnerOptions, type Running, type Start, type Tell } from "./runner.js";
 export { endMarked, supervise } from "./process.js";

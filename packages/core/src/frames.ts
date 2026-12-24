@@ -27,6 +27,8 @@ const passedOn = <T>() => record as unknown as Schema<T>;
 const anything: Schema<unknown> = { says: "anything", check: () => null };
 const nothing: Schema<null> = { says: "null", check: (value, at) => (value === null ? null : `${at} must be null`) };
 
+/** The processes of a run are marked with its name, and with the user they run as behind an "@": a name with one in it would choose the user. */
+const run: Schema<string> = { says: "text", check: (value, at) => (typeof value === "string" && /^[\w.-]{1,100}$/.test(value) ? null : `${at} must be up to 100 letters, digits, ".", "_" and "-"`) };
 const task = having({ id: whole, key: name });
 const place = having({ path: words, git: flag });
 const looked = list(both(words, place));
@@ -59,7 +61,7 @@ const agentThere = having({
 export const RECORDS: { [Kind in RunnerRecord["kind"]]: Schema<Extract<RunnerRecord, { kind: Kind }>> } = {
   run: having({
     kind: oneOf("run"),
-    run: name,
+    run,
     task: nullable(task),
     phase: oneOf("accepted", "begun", "ended", "unknown", "forgotten"),
     nativeId: nullable(words),
@@ -151,10 +153,10 @@ export const QUESTIONS: { [Name in keyof Questions]: { body: Schema<Questions[Na
     body: having({ turn: whole, after: whole, at: whole, wait: flag }),
     answer: having({ entries: list(passedOn<Entry>()), at: whole, over: flag }),
   },
-  screen: { body: having({ run: name }), answer: size },
+  screen: { body: having({ run }), answer: size },
 };
 
-const start = { type: oneOf("start"), run: name };
+const start = { type: oneOf("start"), run };
 /** What a runner is to start. */
 export const ORDERS: { [Purpose in StartOrder["purpose"]]: Schema<Extract<StartOrder, { purpose: Purpose }>> } = {
   turn: having({
@@ -179,7 +181,7 @@ export const ORDERS: { [Purpose in StartOrder["purpose"]]: Schema<Extract<StartO
 };
 
 const error = maybe(having({ code: nullable(name as Schema<never>), message: words }));
-const stopOrder = having({ type: oneOf("stop"), run: name, ...stop });
+const stopOrder = having({ type: oneOf("stop"), run, ...stop });
 
 /** The first of them say who is there, and never change: any two versions can tell each other why they do not get on. */
 const CHALLENGE: Schema<Challenge> = having({ type: oneOf("challenge"), protocol: whole, build: words, nonce: words });
@@ -193,22 +195,22 @@ const FROM_RUNNER: Frames<FromRunner> = {
   record: having({ rev: whole, ageMs: number, record: having({ kind: oneOf(...(Object.keys(RECORDS) as Array<keyof typeof RECORDS>)) }) }),
   current: having({}),
   answer: having({ id: whole, ok: maybe(anything), error }),
-  call: having({ id: name, run: name, name: oneOf(...(Object.keys(CALLS) as Array<keyof Calls>)), body: anything }),
+  call: having({ id: name, run, name: oneOf(...(Object.keys(CALLS) as Array<keyof Calls>)), body: anything }),
   chunk: having({ id: whole, data: words }),
 };
 
 const TO_RUNNER: Frames<ToRunner> = {
   challenge: CHALLENGE,
   refused: having({ why: name, text: words }),
-  welcome: having({ have: whole, open: list(name), stop: list(stopOrder), texts: having({ questionTitle: whole, background: whole, effect: whole, taskTitle: whole, resultLine: whole, instructions: whole }) }),
+  welcome: having({ have: whole, open: list(run), stop: list(stopOrder), texts: having({ questionTitle: whole, background: whole, effect: whole, taskTitle: whole, resultLine: whole, instructions: whole }) }),
   ack: having({ rev: whole }),
-  start: having({ run: name, agent: name, purpose: oneOf(...(Object.keys(ORDERS) as Array<StartOrder["purpose"]>)) }),
+  start: having({ run, agent: name, purpose: oneOf(...(Object.keys(ORDERS) as Array<StartOrder["purpose"]>)) }),
   stop: stopOrder,
   release: having({ task }),
   ask: having({ id: whole, name: oneOf(...(Object.keys(QUESTIONS) as Array<Ask["name"]>)), body: anything }),
   answer: having({ id: name, ok: maybe(anything), error }),
-  input: having({ run: name, data: words }),
-  resize: having({ run: name, size }),
+  input: having({ run, data: words }),
+  resize: having({ run, size }),
   more: having({ id: whole, length: whole }),
   close: having({ id: whole }),
 };

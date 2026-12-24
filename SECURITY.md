@@ -49,16 +49,18 @@ lets an agent run a command. A way around one of the points in the first list is
 
 The operator token is not on that machine, unless you put it there. An agent that runs as the user of `tjorch runner` can read
 the key of that machine, end the turns of other agents there and say untrue things about them. It cannot answer questions or act as
-a person. An agent with a `user` of its own cannot do that either, as on one machine.
+a person. An agent with a `user` of its own cannot do that either, as on one machine. What such a machine says counts only for what
+is on it: it cannot write into a terminal of another machine, end a turn there, or stop a task that has moved there.
 
 **Whoever has taken over the server can do nearly everything on the machine that the agents can**, because the server writes
 what they are told. `config.toml` on the machine keeps this from it, and the server cannot change it:
 
 - which programs run as agents, with which arguments, environment and accounts, and as which user;
 - how many at once, and whether they may use up credits you have bought;
-- in which `directories` an agent starts; that stops mistakes, but an agent with a shell goes where its user may;
+- in which `directories` an agent starts, with the repository around them; that stops mistakes, but an agent with a shell goes
+  where its user may;
 - whether there are `terminals` and `probes` at all;
-- that no worktree is removed with something in it that is nowhere else.
+- that no worktree is removed with something in it that is nowhere else, also if git has been told to overlook it.
 
 So put a server that can be reached from the internet behind a login with a second factor, through a plugin, and give the
 agents a user or a machine that owns nothing else. `tjorch runner revoke` ends what a machine that is lost, or that you no

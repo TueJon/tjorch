@@ -1,8 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Attachment, ErrorCode } from "@tjorch/client";
+import type { Attachment } from "@tjorch/client";
 import { CommandError } from "@tjorch/core";
-
-export const STATUS: Record<ErrorCode, number> = { invalid_input: 400, unauthorized: 401, forbidden: 403, not_found: 404, invalid_state: 409, conflict: 409, cursor_ahead: 409, unfinished_children: 409, away: 409, storage_full: 507, busy: 503, unreachable: 503 };
 
 /** Pictures a browser can show without running anything in them. Everything else is a download. */
 const INLINE = /^image\/(png|jpeg|gif|webp)$/;

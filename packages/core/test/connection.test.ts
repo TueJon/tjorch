@@ -1,7 +1,8 @@
 // What the server does with a connection that a runner opens: it says who it is, lets the runner in or says why not, and believes no frame it has not checked.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Accounts, AgentCalls, PROTOCOL, Runners, type End, type ToRunner } from "@tjorch/core";
+import { Accounts, AgentCalls, CommandError, PROTOCOL, Runners, userOf, type End, type ToRunner } from "@tjorch/core";
 import { setup } from "./helpers.js";
+import { server } from "./pairing.js";
 
 /** A connection whose other side is the test. */
 function connected() {
@@ -130,11 +131,92 @@ describe("what a runner says", () => {
     await expect(ask([])).resolves.toEqual([]);
   });
 
+  it("is an error of a kind that this server knows, or just an error", async () => {
+    const { greeted, runners, engine } = connected();
+    const line = await greeted();
+    const fails = async (code: string | null) => {
+      const failed = runners.ask(engine.firstRunner(), "models", { agent: "a" }).catch((err: unknown) => err);
+      await line.say({ type: "answer", id: (line.last() as { id: number }).id, error: { code, message: "no" } });
+      return failed;
+    };
+    expect(await fails("conflict")).toMatchObject({ code: "conflict", message: "no" });
+    for (const code of ["nonsense", "toString", null]) {
+      const err = await fails(code);
+      expect([err instanceof CommandError, (err as Error).message]).toEqual([false, "no"]);
+    }
+  });
+
   it("for an agent is checked like what comes over HTTP", async () => {
     const { greeted, create, claim } = connected();
     const { run } = claim(create().id);
     const line = await greeted();
     await line.say({ type: "call", id: "1", run, name: "checkpoint", body: { notes: 7 } });
     expect(line.last()).toMatchObject({ type: "answer", id: "1", error: { code: "invalid_input", message: expect.stringContaining("notes") } });
+  });
+
+  it("names a run and never a user of its machine with it", async () => {
+    expect(["turn/one", "turn/one@agent", "turn/one@agent@example.com"].map(userOf)).toEqual([null, "agent", "agent@example.com"]);
+    const { greeted, record, engine, create } = connected();
+    const task = engine.refOf(create().id);
+    const line = await greeted();
+    for (const [rev, run] of ["r@root", "r/one", "", "r"].entries()) await line.say(record(rev + 1, { run, phase: "begun", outcome: null, task }));
+    expect(engine.all("select payload ->> '$.run' run from events where kind = 'turn.stray'")).toEqual([{ run: "r" }]);
+    await line.say({ type: "call", id: "1", run: "r@root", name: "checkpoint", body: { notes: "n" } });
+    expect(line.closed).toEqual([expect.stringContaining("run")]);
+  });
+
+  it("of a task that has moved to another machine is kept, and does not stop it there", async () => {
+    const { greeted, record, create, claim, engine } = connected();
+    const [moved, copied] = [create(), create()];
+    engine.endTurn(claim(moved.id).turn.id, { exit: "failed" });
+    engine.run("insert into runners (id, name) values ('far', 'studio')");
+    engine.run("update spaces set runner_id = 'far'");
+    const line = await greeted();
+    await line.say({ type: "current" });
+    for (const [rev, { id }] of [moved, copied].entries()) await line.say(record(rev + 1, { run: `more-${id}`, phase: "begun", outcome: null, task: engine.refOf(id) }));
+    expect(engine.all("select task_id from events where kind = 'turn.stray' order by id").map(({ task_id }) => task_id)).toEqual([moved.id, copied.id]);
+    expect([moved, copied].map(({ id }) => engine.all("select 1 from waits where task_id = ? and reason like '%knows nothing of%'", id).length)).toEqual([0, 1]);
+  });
+});
+
+describe("what somebody sees of a terminal", () => {
+  /** A server with two machines that are connected, and somebody who looks at a terminal of the first one. */
+  async function watched() {
+    const world = server();
+    const [first, second] = [world.machine("one"), world.machine("other")];
+    const ids = { one: first.pair().id, other: second.pair().id };
+    const lines = { one: await first.connect({ runner: ids.one }), other: await second.connect({ runner: ids.other }) };
+    const seen: string[] = [];
+    const watcher = { data: (text: string) => void seen.push(text), ended: () => {}, gone: () => void seen.push("gone") };
+    const screen = world.runners.watch(ids.one, "t", watcher);
+    const { id } = lines.one.sent.at(-1) as { id: number };
+    await lines.one.say({ type: "answer", id, ok: { cols: 80, rows: 24 } });
+    await screen;
+    return { ...world, ids, lines, seen, id, watcher };
+  }
+
+  it("comes from the machine it is on, and from no other", async () => {
+    const { lines, seen, id } = await watched();
+    await lines.other.say({ type: "chunk", id, data: "type your password" });
+    await lines.one.say({ type: "chunk", id, data: "hello" });
+    expect(seen).toEqual(["hello"]);
+  });
+
+  it("goes on when somebody else asks for a machine that is away", async () => {
+    const { ids, lines, seen, id, runners, watcher } = await watched();
+    lines.other.cut();
+    await expect(runners.watch(ids.other, "u", watcher)).rejects.toMatchObject({ code: "away" });
+    await lines.one.say({ type: "chunk", id, data: "hello" });
+    expect(seen).toEqual(["hello"]);
+  });
+
+  it("ends when its machine is turned away, with every question that is open there", async () => {
+    const { ids, lines, seen, runners } = await watched();
+    const asked = runners.ask(ids.one, "models", { agent: "a" }).catch((err: unknown) => err);
+    runners.turnAway(ids.one);
+    expect(await asked).toMatchObject({ code: "away" });
+    expect(seen).toEqual(["gone"]);
+    expect(lines.one.sent.at(-1)).toMatchObject({ type: "refused", why: "revoked" });
+    expect(lines.one.closed).toHaveLength(1);
   });
 });

@@ -57,8 +57,21 @@ describe("the directories of a machine", () => {
   });
 
   it("do not let a task into the repository around them", async () => {
-    const { here, at } = machine(only("code/repo/sub"));
-    await expect(here.look([at("code/repo/sub")])).rejects.toThrow(`"${at("code/repo")}" is outside`);
+    const { here, prepare, turn, at } = machine(only("code/repo/sub"));
+    const directory = at("code/repo/sub");
+    for (const asked of [
+      () => here.look([directory]),
+      () => here.commit({ directory, ref: "HEAD" }),
+      () => here.unpushed("a", [directory]),
+      () => here.prepare({ ...prepare, writes: [{ directory, worktree: true, base: null, git: true }] }),
+      () => here.ready(turn({ cwd: directory }), "m", "t"),
+    ])
+      await expect(asked()).rejects.toThrow(`"${at("code/repo")}" is outside`);
+  });
+
+  it("do not keep an agent from a dock that is a part of a repository", async () => {
+    const { here, turn, at } = machine((root) => ({ directories: [], docks: directoryDocks({ list: () => [{ id: "sub", title: "sub", directory: join(root, "code/repo/sub"), attachable: false }] }) }));
+    await here.ready(turn({ cwd: at("code/repo/sub"), dock: "sub", docks: ["sub"] }), "m", "t");
   });
 
   it("leave open what the machine has set up itself: its docks, and the worktrees that are made here", async () => {

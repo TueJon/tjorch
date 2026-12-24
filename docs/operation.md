@@ -194,10 +194,11 @@ tjorch worktrees    # worktrees of finished tasks that are still there, and what
 
 A checkout is free when its task is finished: `tjorch task close <id>` if nothing comes of it any more.
 
-A worktree of a finished task stays while something would be lost with it: files that are not committed, files that
-git ignores (`.env`, a report in an ignored directory), commits in a submodule that no remote has. Commit it, move it or
-delete it, and the worktree is removed within the hour; `git worktree remove --force <path>` throws all of it away at once.
-The list says what was there at the last look, once an hour.
+A worktree of a finished task stays while something would be lost with it: files that are not committed, files that git
+ignores (`.env`, a report in an ignored directory), changes that git has been told to overlook (`assume-unchanged`,
+`skip-worktree`), commits in a submodule that no remote has. Commit it, move it or delete it, and the worktree is
+removed within the hour; `git worktree remove --force <path>` throws all of it away at once. The list says what was
+there at the last look, once an hour.
 
 These do not keep a worktree, if git ignores them, because tools make them again: `node_modules`, `bower_components`,
 `vendor`, `.venv`, `venv`, `__pycache__`, `*.pyc`, `*.egg-info`, `.tox`, `.nox`, `.gradle`, `.terraform`, `dist`, `build`,
@@ -345,9 +346,10 @@ keepFilesDays = 90     # output and attachments of a task, this long after its e
 keepEventsDays = 365   # its events, the same; plugins and `tjorch events` do not see them any more
 ```
 
-Nothing of an unfinished task is deleted. The tasks themselves, their questions and results stay in the database. Copies
-of it may still have the events: the daily and weekly ones for five weeks, those from before a change of the schema for
-longer.
+Nothing of an unfinished task is deleted. A machine that only has agents keeps the output of its turns by the
+`keepFilesDays` of its own `config.toml`, counted from the end of each turn, because it does not know when a task is
+over. The tasks themselves, their questions and results stay in the database. Copies of it may still have the events:
+the daily and weekly ones for five weeks, those from before a change of the schema for longer.
 
 ## Memory
 

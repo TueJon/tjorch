@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { alreadyEnded, checkEnding, CommandError, deadlineOf, PIECE, type Answered, type Call, type Calls, type Ending, type RunRecord, type TextLimits } from "@tjorch/core";
+import { alreadyEnded, checkEnding, CommandError, deadlineOf, failureOf, PIECE, type Answered, type Call, type Calls, type Ending, type RunRecord, type TextLimits } from "@tjorch/core";
 import type { Launcher } from "./runner.js";
 
 /** So long a call waits for its answer, and so long the server may be away before calls fail at once. */
@@ -112,7 +112,7 @@ export class Desk {
         clearTimeout(limit);
         this.waiting.delete(id);
         if (!error) return resolve(ok);
-        reject(error.code ? new CommandError(error.code, error.message) : new Error(error.message));
+        reject(failureOf(error));
       };
     });
     const fail = () => settle({ error: { code: "unreachable", message: UNREACHABLE } });
