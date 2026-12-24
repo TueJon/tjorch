@@ -10,8 +10,8 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { vi } from "vitest";
 import { directoryDocks } from "../../core/test/docks.js";
-import { Accounts, Automations, Checks, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, Runners, service, userOf, type Actor, type Answer, type End, type EndTurn, type EngineOptions, type RunRecord, type StartOrder, type Stop, type TaskEvent } from "@tjorch/core";
-import { Checkouts, Here, Runner, type Launcher, type Outcome, type RunningTurn } from "../src/index.js";
+import { Accounts, Automations, Checks, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, Runners, service, userOf, type AccountReading, type Actor, type Answer, type End, type EndTurn, type EngineOptions, type RunRecord, type StartOrder, type Stop, type TaskEvent } from "@tjorch/core";
+import { Checkouts, Here, Runner, type Launcher, type Outcome, type Progress, type RunningTurn } from "../src/index.js";
 
 export const PEOPLE = { jo: person("jo"), kim: person("kim"), ann: person("ann") }; // ann is the operator
 export const SECOND = 1000;
@@ -162,7 +162,7 @@ export interface Agent {
   brief: string;
   stop: Stop | null;
   alive: boolean;
-  tell: { progress(what: object): void; account(said: object): void };
+  tell: { progress(what: Progress): void; account(said: AccountReading): void };
   exit(outcome: Outcome): void;
 }
 
@@ -563,8 +563,8 @@ export class World {
       this.tryTo(`agent ${agent.taskId} done`, () => engine.endWith(agent.turnId, agent.token, { kind: "done", result: "r", childrenGoOn: "they can" }));
       return agent.exit({ exit: "ok" });
     }
-    if (r.chance(0.1)) return agent.tell.progress({ silentSince: r.pick([null, engine.stamp()]) });
-    if (r.chance(0.05)) return agent.tell.account({ quotas: [{ window: "5h", used: r.pick([0.2, 0.9, 1]), resetsAt: new Date(Date.now() + HOUR).toISOString() }] });
+    if (r.chance(0.1)) return agent.tell.progress({ silentSince: r.pick([null, Date.now()]) });
+    if (r.chance(0.05)) return agent.tell.account({ quotas: [{ window: "5h", used: r.pick([0.2, 0.9, 1]), resetAt: new Date(Date.now() + HOUR).toISOString(), seenAt: engine.stamp() }] });
     if (r.chance(0.25)) return void this.tryTo(`agent ${agent.taskId} creates a child`, () => engine.createChildTask(agent.turnId, agent.token, { goal: "part", ...(r.chance(0.4) ? { writes: [] } : {}) }));
     const task = () => r.pick(this.ids("select id from tasks"));
     if (r.chance(0.1)) {
