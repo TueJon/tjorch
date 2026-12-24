@@ -147,6 +147,7 @@ describe("a look at a runner by itself from another process", () => {
     expect(askToStop(dir, "another start", by)).toBe(false);
     expect(state.exchange(7)).toBeNull();
     expect(askToStop(dir, startedAt!, by)).toBe(true);
+    expect(statusOf(dir).stopsBy).toBeNull(); // it does not know yet, and may still begin something
     expect(state.exchange(7)).toBe(by.getTime());
     expect(statusOf(dir).stopsBy).toBe(by.toISOString());
     expect(new RunnerState(db).exchange(null)).toBeNull();

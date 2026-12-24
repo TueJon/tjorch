@@ -35,7 +35,8 @@ export const RUNNER_DATABASE: DatabaseKind = {
     since text not null, -- the connection is there, or is not, since then
     why text, -- there is none; null while there is one
     have integer not null default 0, -- the number of the latest record the server is known to have
-    stop_by integer -- somebody wants it stopped by then, in ms
+    stop_by integer, -- somebody wants it stopped by then, in ms
+    stops_by integer -- the runner knows that, and takes nothing more
   );
   `,
   ],

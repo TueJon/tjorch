@@ -24,7 +24,7 @@ export interface RunnerStatus {
   startedAt: string | null;
   /** Null while it does not run. `why` there is no connection is null while there is one. */
   connection: { since: string; why: string | null } | null;
-  /** By when it stops, if somebody has asked it to. */
+  /** By when it stops, if somebody has asked it to and it has taken note. It takes nothing more then. */
   stopsBy: string | null;
   /** What has not ended. If the runner does not run, this was cut off, and its next start says so. */
   runs: RunAt[];
@@ -39,9 +39,10 @@ interface State {
   why: string | null;
   have: number;
   stop_by: number | null;
+  stops_by: number | null;
 }
 
-const readState = (db: DatabaseSync) => db.prepare("select started, since, why, have, stop_by from state").get() as unknown as State | undefined;
+const readState = (db: DatabaseSync) => db.prepare("select started, since, why, have, stop_by, stops_by from state").get() as unknown as State | undefined;
 
 /** What the start of a runner by itself writes down for other processes of its machine, and what one of them asks of it. */
 export class RunnerState {
@@ -51,7 +52,7 @@ export class RunnerState {
 
   /** What the start before was asked is over; what the server has is not. */
   constructor(private readonly db: DatabaseSync) {
-    db.prepare("insert into state (one, started, since, why) values (1, ?1, ?1, ?2) on conflict (one) do update set started = ?1, since = ?1, why = ?2, stop_by = null").run(this.since, this.why);
+    db.prepare("insert into state (one, started, since, why) values (1, ?1, ?1, ?2) on conflict (one) do update set started = ?1, since = ?1, why = ?2, stop_by = null, stops_by = null").run(this.since, this.why);
   }
 
   /** There is a connection now, or none, and why. */
@@ -62,14 +63,17 @@ export class RunnerState {
 
   /**
    * Writes down what has changed; `have` is the number of the latest record the server has, null if that has not said so yet.
-   * Returns by when somebody wants the runner stopped, in ms. If the disk is full, others see for a while what was before.
+   * Returns by when somebody wants the runner stopped, in ms. Whoever asked sees that it is known, so the caller takes
+   * nothing more from then on. If the disk is full, others see for a while what was before.
    */
   exchange(have: number | null): number | null {
     try {
       const now = JSON.stringify([this.since, this.why, have]);
       if (now !== this.now) this.db.prepare("update state set since = ?, why = ?, have = coalesce(?, have)").run(this.since, this.why, have);
       this.now = now;
-      return readState(this.db)!.stop_by;
+      const { stop_by, stops_by } = readState(this.db)!;
+      if (stop_by !== stops_by) this.db.prepare("update state set stops_by = ?").run(stop_by);
+      return stop_by;
     } catch {
       return null;
     }
@@ -90,7 +94,7 @@ export function statusOf(dataDir: string): RunnerStatus {
       running,
       startedAt: state?.started ?? null,
       connection: running && state ? { since: state.since, why: state.why } : null,
-      stopsBy: running && state?.stop_by ? new Date(state.stop_by).toISOString() : null,
+      stopsBy: running && state?.stops_by ? new Date(state.stops_by).toISOString() : null,
       runs: records.open<Run>().map(({ body }) => runAt(body)),
       undelivered: connected ? null : { ended: ended.map(runAt), others: above.length - ended.length },
     };

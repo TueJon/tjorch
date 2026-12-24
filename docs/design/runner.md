@@ -483,7 +483,8 @@ terminals. **Never leaves:** logins, environments, arguments, turn tokens, trans
 - **Local look.** `tjorch runner status` shows what runs, what the server has not got yet, and why there is no connection.
   It reads the database of the runner and needs neither the server nor the runner itself, so it also tells what was cut off
   on a machine whose runner no longer runs. `tjorch runner stop` leaves its wish there, with the start it is meant for:
-  there is no second door to a runner besides its connection to the server.
+  there is no second door to a runner besides its connection to the server. The runner looks for one every second and
+  leaves there that it knows; only then does the command say that this machine takes nothing more.
 - **Updating**, in any order. After the first of the two, the runner is refused as `protocol`. Agents go on, ends are kept,
   nothing new starts, and both sides say which one is older. After the second, everything is delivered. An update of the
   runner interrupts its turns unless `tjorch runner stop --when-idle` is used; one of a server without a built-in runner

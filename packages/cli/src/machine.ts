@@ -3,7 +3,7 @@ import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { TjorchClient, TjorchError } from "@tjorch/client";
 import { BUILD, PROTOCOL } from "@tjorch/core";
-import { askToStop, checkMachine, checkRunnerHome, doorOf, identityAt, isServerHome, openRunnerHome, runAlone, RunnerRecords, statusOf, type RunAt } from "@tjorch/runner";
+import { askToStop, checkMachine, checkRunnerHome, doorOf, identityAt, isServerHome, openRunnerHome, runAlone, RunnerRecords, statusOf, type RunAt, type RunnerStatus } from "@tjorch/runner";
 import { dataDir, loadMachineConfig, machineConfig, type MachineConfig } from "./config.js";
 import { agreed, needCount, out, readOptions, UsageError } from "./context.js";
 import { binDir, untilStopped } from "./foreground.js";
@@ -53,11 +53,19 @@ function status(dir: string, json?: boolean): number {
 const named = ({ purpose, task }: RunAt): string => (task === null ? `a ${purpose}` : `a ${purpose} of task ${task}`);
 
 async function stop(dir: string, minutes: number): Promise<number> {
-  const { running, startedAt, runs } = statusOf(dir);
+  const { running, startedAt } = statusOf(dir);
   if (!running || !startedAt || !askToStop(dir, startedAt, new Date(Date.now() + minutes * 60_000))) throw new UsageError("the runner of this machine does not run");
-  out(runs.length > 0 && minutes > 0 ? `this machine takes nothing more; the runner stops when the ${runs.length} running have ended, in ${minutes} minutes at the latest` : "the runner stops");
   // It is gone when nothing runs, or when somebody has started it again already.
-  for (let now = statusOf(dir); now.running && now.startedAt === startedAt; now = statusOf(dir)) await new Promise((r) => setTimeout(r, 300));
+  const until = async (what: (now: RunnerStatus) => boolean) => {
+    for (let now = statusOf(dir); ; now = statusOf(dir)) {
+      if (!now.running || now.startedAt !== startedAt || what(now)) return now;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  };
+  // Until the runner has taken note, it may still begin something.
+  const { runs } = await until((now) => now.stopsBy !== null);
+  out(runs.length > 0 && minutes > 0 ? `this machine takes nothing more; the runner stops when the ${runs.length} running have ended, in ${minutes} minutes at the latest` : "the runner stops");
+  await until(() => false);
   out("stopped");
   return 0;
 }
