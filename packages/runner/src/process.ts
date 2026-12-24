@@ -183,8 +183,21 @@ async function kill(pid: number, marker: string, signal: NodeJS.Signals): Promis
 
 const LINUX = existsSync("/proc/self/environ");
 
+/** The markers of all processes of a user, null for the server's own. */
+export const markersOf = async (user: string | null): Promise<string[]> => [...new Set((await marked(user)).map(({ marker }) => marker))];
+
 /** All processes of a user, by default the server's own, with a marker in the environment they were started with. */
 async function marked(user: string | null): Promise<Array<{ pid: number; marker: string }>> {
+  // Another user may not be set up yet. Then nothing can be asked as that user, and nothing runs either.
+  return lookedAt(user).catch(async (err) => {
+    if (user !== null && (await hasNoProcesses(user))) return [];
+    throw err;
+  });
+}
+
+const hasNoProcesses = (user: string) => outputOf(null, "ps", ["-U", user, "-o", "pid="]).then(() => false, (err: { code?: unknown }) => err.code === 1);
+
+async function lookedAt(user: string | null): Promise<Array<{ pid: number; marker: string }>> {
   if (user !== null && LINUX) {
     // The last line tells a look that found nothing from one that did not happen.
     const found = await outputOf(user, "/bin/sh", ["-c", `cd /proc && grep -zH "^${MARKER}=" [0-9]*/environ 2>/dev/null | tr "\\0" "\\n"; echo looked`]);

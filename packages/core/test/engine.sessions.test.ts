@@ -255,7 +255,7 @@ describe("urgent", () => {
 });
 
 describe("failures that are not the task's fault", () => {
-  const interrupted = { exit: "interrupted", failure: { kind: "restart", planned: false }, diagnostic: "the server crashed during the turn" } as const;
+  const interrupted = { exit: "interrupted", failure: { kind: "restart", planned: false }, diagnostic: "tjorch crashed during the turn" } as const;
 
   it("resume by themselves once after a server restart, in the same session", () => {
     const { engine, create, claim, clock } = setup();
@@ -266,7 +266,7 @@ describe("failures that are not the task's fault", () => {
     clock.advance(3 * 3_600_000); // long after the 30 minutes: a fresh agent would repeat unknown work
     const second = claim(task.id);
     expect(second.turn.mode).toBe("resume");
-    expect(renderBrief(engine.briefs.of(second.turn.id))).toContain("Your previous turn was interrupted: the server crashed during the turn");
+    expect(renderBrief(engine.briefs.of(second.turn.id))).toContain("Your previous turn was interrupted: tjorch crashed during the turn");
     // The second time in a row is a person's call.
     expect(engine.endTurn(second.turn.id, interrupted).state).toBe("waiting");
     expect(engine.activeWait(task.id)!.kind).toBe("person");
@@ -374,7 +374,7 @@ describe("failures that are not the task's fault", () => {
     const { engine, create, claim } = setup();
     const task = create();
     engine.endTurn(claim(task.id, null).turn.id, interrupted);
-    expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "the turn was interrupted: the server crashed during the turn" });
+    expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "the turn was interrupted: tjorch crashed during the turn" });
   });
 
   it("leave everything else to a person: errors and timeouts", () => {
@@ -386,16 +386,11 @@ describe("failures that are not the task's fault", () => {
     }
   });
 
-  it("recover open turns at startup: interrupted, resumed once, repeatable", () => {
+  it("goes on after a restart if the agent can: with its session at once, without one a person looks at it", () => {
     const { engine, create, claim } = setup();
-    const a = create("a", { directory: "a" });
-    const b = create("b", { directory: "b" });
-    const waiting = create("c", { directory: "c" });
-    claim(a.id);
-    claim(b.id, null);
-    engine.stop(waiting.id, jo);
-    expect(engine.recover()).toBe(2); // only turns still open, not every task
-    expect(engine.recover()).toBe(0);
+    const [a, b] = [create("a", { directory: "a" }), create("b", { directory: "b" })];
+    const turns = [claim(a.id), claim(b.id, null)];
+    for (const { turn } of turns) engine.endTurn(turn.id, { exit: "interrupted", failure: { kind: "restart", planned: false } });
     expect(engine.getTask(a.id).state).toBe("queued");
     expect(engine.getTask(b.id).state).toBe("waiting");
     expect(engine.listTurns(a.id)[0]).toMatchObject({ exit: "interrupted", failure: { kind: "restart", planned: false } });
@@ -481,7 +476,7 @@ describe("take over and hand back", () => {
     again(task.id);
     engine.takeOver(task.id, "now", jo);
     engine.setTerminal(engine.currentSession(task.id)!.id, "marker-1");
-    expect(engine.recover()).toBe(0);
+    engine.recover(["marker-1"]);
     expect(engine.activeWait(task.id)!.kind).toBe("takeover");
     expect(engine.currentSession(task.id)).toMatchObject({ heldBy: "jo", terminal: false });
     expect(engine.handBack(task.id, "after the restart", jo).state).toBe("queued");

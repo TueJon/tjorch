@@ -1,0 +1,843 @@
+/**
+ * A server, two runners and the lines between them in one process, with a clock of the test and agents that do as they
+ * are told. The first runner lives in the process and the database of the server, as on a single machine; the second has
+ * its own. Both can be killed and built anew from what they have written down, a line can break before or after any
+ * message, the server can be brought back from a copy. After each step it is checked whether what tjorch promises holds.
+ */
+import { copyFileSync, mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { vi } from "vitest";
+import { directoryDocks } from "../../core/test/docks.js";
+import { Accounts, Automations, Checks, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, Runners, service, userOf, type Actor, type Answer, type End, type EndTurn, type EngineOptions, type RunRecord, type StartOrder, type Stop, type TaskEvent } from "@tjorch/core";
+import { Checkouts, Here, Runner, type Launcher, type Outcome, type RunningTurn } from "../src/index.js";
+
+export const PEOPLE = { jo: person("jo"), kim: person("kim"), ann: person("ann") }; // ann is the operator
+export const SECOND = 1000;
+export const HOUR = 3600 * SECOND;
+export const DAY = 24 * HOUR;
+
+/** The clock of the test. What is under way without it goes on, but how long it takes here changes nothing. */
+export const stopTheClock = () => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"], now: Date.parse("2026-03-27T12:00:00Z") });
+
+/** A small generator, so that a seed gives the same run again. */
+function random(seed: number) {
+  let a = seed * 0x9e3779b9;
+  const next = () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+  const chance = (p: number) => next() < p;
+  const pick = <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)]!;
+  return { next, chance, pick, int: (from: number, to: number) => from + Math.floor(next() * (to - from + 1)) };
+}
+
+export class Injected extends Error {
+  // What SQLite says when the disk does not answer: no record is to blame.
+  code = "ERR_SQLITE_ERROR";
+  errcode = 10;
+}
+
+/** An engine that can die, as a server does, and whose database sometimes refuses a write. */
+class MortalEngine extends Engine {
+  dead = false;
+  constructor(db: DatabaseSync, options: EngineOptions, private readonly refuses: () => boolean) {
+    super(db, options);
+  }
+  private alive(): void {
+    if (this.dead) throw new Injected("the server is dead");
+  }
+  override run(...args: Parameters<Engine["run"]>) {
+    this.alive();
+    if (this.refuses()) throw new Injected("the database takes no writes");
+    return super.run(...args);
+  }
+  override one(...args: Parameters<Engine["one"]>) {
+    return this.alive(), super.one(...args);
+  }
+  override all(...args: Parameters<Engine["all"]>) {
+    return this.alive(), super.all(...args);
+  }
+  override tx<T>(fn: () => T): T {
+    return this.alive(), super.tx(fn);
+  }
+}
+
+/** The line between a runner (0) and the server (1). It loses nothing and changes no order, but it can break, and whoever is at its ends does not notice at once. */
+class Wire {
+  private readonly ends = [0, 1].map(() => ({ on: null as { message(message: unknown): void; closed(): void } | null, inbox: [] as string[], told: false }));
+  broken = false;
+  /** Nothing gets through for now, and nobody knows. */
+  held = false;
+
+  constructor(public fate: () => "arrives" | "breaks before" | "breaks after" | "waits", private readonly noticed: () => number) {}
+
+  end(own: 0 | 1): End<never, never> {
+    const here = this.ends[own]!;
+    return {
+      send: (message) => void (this.broken || this.ends[1 - own]!.inbox.push(JSON.stringify(message))),
+      close: () => this.break(own),
+      open: (on) => void (here.on = on as typeof here.on),
+    };
+  }
+
+  /** Whoever broke it knows; the other side may take a while. */
+  break(by?: 0 | 1): void {
+    this.broken = true;
+    for (const [i, end] of this.ends.entries()) {
+      end.inbox = [];
+      if (end.told) continue;
+      end.told = true;
+      const wait = i === by ? 0 : this.noticed();
+      const tell = () => end.on?.closed();
+      if (wait) setTimeout(tell, wait);
+      else setImmediate(tell);
+    }
+  }
+
+  /** The process at an end is gone. It hears nothing any more. */
+  die(own: 0 | 1): void {
+    const { on } = this.ends[own]!;
+    this.ends[own]!.on = null;
+    this.ends[own]!.told = true;
+    on?.closed();
+    this.break(own);
+  }
+
+  /** Takes the next message to each end. False if there is none. */
+  deliver(): boolean {
+    let moved = false;
+    for (const end of this.ends) {
+      if (this.broken || this.held || !end.on || end.inbox.length === 0) continue;
+      const fate = this.fate();
+      if (fate === "waits") this.held = true;
+      if (fate === "breaks before") this.break();
+      if (fate === "arrives" || fate === "breaks after") {
+        const message = JSON.parse(end.inbox.shift()!) as { type: string };
+        end.on.message(message);
+        if (fate === "breaks after") this.break();
+      }
+      moved = true;
+    }
+    return moved;
+  }
+}
+
+/** One start of a runner. What a dead one still does reaches nobody. */
+interface Life {
+  dead: boolean;
+  runner: Runner;
+  wire: Wire | null;
+}
+
+/** A computer with agents and a runner. */
+export interface Machine {
+  name: string;
+  id: string;
+  db: DatabaseSync;
+  places: number;
+  life: Life | null;
+  /** No connection can be made. */
+  cut: boolean;
+  /** Its disk takes no writes. */
+  full: boolean;
+  /** What runs there cannot be listed. */
+  hidden: boolean;
+}
+
+/** An agent process. It outlives the runner that has started it. */
+export interface Agent {
+  machine: Machine;
+  life: Life;
+  order: StartOrder;
+  mark: string;
+  taskId: number;
+  /** Its turn in the database of the server that ordered it. */
+  turnId: number;
+  token: string;
+  paths: string[];
+  brief: string;
+  stop: Stop | null;
+  alive: boolean;
+  tell: { progress(what: object): void; account(said: object): void };
+  exit(outcome: Outcome): void;
+}
+
+const inside = (a: string, b: string) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+const never = <T>() => new Promise<T>(() => {});
+
+/** What somebody has noted who only listens to the events. It is as old as the copy the server is brought back from. */
+interface Books {
+  /** The answers that are held. */
+  held: Map<number, Answer>;
+  answered: Map<number, string>;
+  /** When the check of a question's premise last said yes. */
+  premises: Map<string, number>;
+  messages: Map<number, string>;
+}
+const copyOf = (books: Books): Books => ({ held: new Map(books.held), answered: new Map(books.answered), premises: new Map(books.premises), messages: new Map(books.messages) });
+
+export class World {
+  readonly r;
+  db = openDb(":memory:");
+  readonly root = mkdtempSync(join(tmpdir(), "tjorch-random-"));
+  readonly dirs = ["a", "b", "b/inner", "c"].map((name) => (mkdirSync(join(this.root, name), { recursive: true }), join(this.root, name)));
+  readonly log: string[] = [];
+  /** The first is part of the server. */
+  readonly machines: Machine[] = [
+    { name: "here", id: "", db: this.db, places: 3, life: null, cut: false, full: false, hidden: false },
+    { name: "there", id: "there", db: openDb(":memory:"), places: 2, life: null, cut: false, full: false, hidden: false },
+  ];
+  engine!: MortalEngine;
+  runners!: Runners;
+  dispatcher!: Dispatcher;
+  checks!: Checks;
+  automations!: Automations;
+  agents: Agent[] = [];
+  /** Whose agent has been started, and on which machine. */
+  readonly started = new Map<string, { machine: Machine; task: StartOrder["task"] }>();
+  /** What the first runner has started since the copy. It is as old as the server, so nobody knows. */
+  readonly forgotten = new Set<string>();
+  /** What has not been answered yet: agentdock, checks, the plugin that chooses accounts, what an agent needs before it starts. */
+  open: Array<{ what: string; of: Machine; answer: (well: boolean) => void }> = [];
+  copy: { at: number; file: string; books: Books; started: Set<string> } | null = null;
+  books: Books = { held: new Map(), answered: new Map(), premises: new Map(), messages: new Map() };
+  questions = 0;
+  texts = 0;
+  copies = 0;
+  /** The server has been away for a month already. */
+  private monthPassed = false;
+  readonly crons = ["*/20 * * * *", "0 */3 * * *", "30 2 * * *"];
+  trouble: string | null = null;
+  /** What takes a while is done at once, or waits in `open`. */
+  atOnce: boolean;
+
+  /** Without a seed nothing goes wrong by itself. */
+  constructor(readonly seed: number | null, public chaos = seed === null ? 0 : 0.002) {
+    this.r = random(seed ?? 1);
+    this.atOnce = seed === null;
+  }
+
+  get here(): Machine {
+    return this.machines[0]!;
+  }
+  get there(): Machine {
+    return this.machines[1]!;
+  }
+  /** The space whose agents work on the other machine. */
+  get elsewhere(): string {
+    return String(this.rows("select id from spaces where runner_id = ?", this.there.id)[0]!.id);
+  }
+  get down(): boolean {
+    return this.engine.dead;
+  }
+
+  note(text: string): void {
+    this.log.push(`${new Date().toISOString().slice(5, 19)} ${text}`);
+  }
+
+  private breaks(what: string): void {
+    this.trouble ??= what;
+  }
+
+  /** Reads the database of the server, also while there is none. */
+  rows(sql: string, ...args: Array<string | number>): Array<Record<string, unknown>> {
+    return this.db.prepare(sql).all(...args);
+  }
+
+  /** Lets everything happen that is under way, without the clock moving. */
+  async settle(): Promise<void> {
+    for (let quiet = 0, n = 0; quiet < 4; n++) {
+      await new Promise((r) => setImmediate(r));
+      const moved = this.machines.filter(({ life }) => life?.wire?.deliver()).length > 0;
+      // How long the disk takes must not change what a seed does.
+      const reading = process.getActiveResourcesInfo().some((what) => /^FSReq|^ProcessWrap/.test(what));
+      quiet = moved || reading ? 0 : quiet + 1;
+      if (n > 1_000_000) throw new Error("BROKEN: the server and a runner talk without an end");
+    }
+  }
+
+  /** Lets time pass. The first seconds of it are enough for what is under way. */
+  async pass(ms: number): Promise<void> {
+    for (const part of [Math.min(ms, SECOND), Math.min(Math.max(0, ms - SECOND), 14 * SECOND), Math.max(0, ms - 15 * SECOND)]) {
+      if (!part) continue;
+      await vi.advanceTimersByTimeAsync(part);
+      await this.settle();
+    }
+  }
+
+  private answers<T>(what: string, of: Machine, answer: (well: boolean, resolve: (value: T | PromiseLike<T>) => void, reject: (err: Error) => void) => void): Promise<T> {
+    return new Promise((resolve, reject) => {
+      if (this.atOnce) return answer(true, resolve, reject);
+      this.open.push({ what, of, answer: (well) => answer(well, resolve, reject) });
+    });
+  }
+
+  /** Whether something fails that seldom does. */
+  private fails(more = 1): boolean {
+    return this.chaos > 0 && this.r.chance(this.chaos * more);
+  }
+
+  /* The server */
+
+  /** Starts the server and the runner that is part of it. */
+  async start(): Promise<void> {
+    const { r, here } = this;
+    this.note("the server starts");
+    this.monthPassed = false;
+    let begun = false; // a server that cannot even begin does not start
+    const docks = directoryDocks({ open: () => this.answers("dock", here, (well, resolve, reject) => (well || r.chance(0.7) ? resolve({ directory: this.root }) : reject(new Error("no such dock")))) });
+    const engine = (this.engine = new MortalEngine(this.db, { docks, operator: "ann", holdSeconds: 8, waitHours: 12, personWaitHours: 72 }, () => begun && (here.full || this.fails())));
+    engine.spaces.begin(this.root);
+    here.db = this.db;
+    here.id = engine.firstRunner();
+    if (!engine.one("select 1 from runners where id = ?", this.there.id)) {
+      engine.run("insert into runners (id, name) values (?, 'there')", this.there.id);
+      const { id } = engine.spaces.create({ title: "There", dock: this.root, members: ["jo", "kim"] }, PEOPLE.ann);
+      engine.run("update spaces set runner_id = ? where id = ?", this.there.id, id);
+    }
+    begun = true;
+    engine.onEvent((e) => this.heard(e));
+    const accounts = new Accounts(engine, { fake: { parallel: 2 } });
+    if (this.seed !== null && r.chance(0.5)) {
+      accounts.register(() => {
+        if (r.chance(0.3)) return { refuse: "not now", until: new Date(Date.now() + r.int(1, 3600) * SECOND).toISOString() };
+        if (r.chance(0.3)) return this.answers<null>("account", here, (_, resolve) => resolve(null));
+        return r.chance(0.5) ? { account: "second" } : null;
+      });
+    }
+    this.checks = new Checks(engine, { intervalSeconds: 60 });
+    this.checks.register("test:it", {
+      spaces: "*",
+      poll: (args) =>
+        this.answers(`check ${JSON.stringify(args)}`, here, (well, resolve, reject) => {
+          const done = well || r.chance(0.3);
+          if (!done && r.chance(0.3)) return reject(new Error("no network"));
+          if (done) this.books.premises.set(String(args.q), Date.now());
+          resolve({ done, evidence: { well } });
+        }),
+    });
+    this.automations = new Automations(engine);
+    const services = new Here(engine, {
+      agents: { fake: { command: "fake" }, other: { command: "other" } }, docks, checkouts: new Checkouts(engine, join(this.root, "worktrees")), accountEnv: () => ({}), dataDir: this.root, url: () => "http://x",
+      endProcesses: async () => ({ killed: 0, left: [] }),
+    });
+    const log = (m: string) => engine.dead || this.note(`  server: ${m}`);
+    this.runners = new Runners(engine, accounts, log);
+    this.dispatcher = new Dispatcher(engine, { runners: this.runners, services, accounts, tickMs: 2e9, onTick: () => (this.checks.poll(), this.automations.runDue()), log });
+    void this.dispatcher.start();
+    this.startRunner(here);
+    await this.settle();
+  }
+
+  /** The server is gone from one moment to the next, and the runner in its process with it. */
+  crash(): void {
+    this.note("the server CRASHES");
+    this.engine.dead = true;
+    (this.dispatcher as unknown as { stopping: boolean }).stopping = true;
+    for (const { life } of this.machines) life?.wire?.die(1);
+    this.kill(this.here);
+  }
+
+  /** The server ends as it is meant to. */
+  async stop(): Promise<void> {
+    this.note("the server stops");
+    await this.goes(Promise.all([this.dispatcher.stop(), this.here.life!.runner.stop()]), this.here);
+    this.crash();
+  }
+
+  /** Copies the database while the server runs. */
+  save(): void {
+    const file = join(this.root, `copy-${++this.copies}.db`);
+    this.db.exec(`vacuum into '${file}'`);
+    this.note(`a copy is made: ${this.copies}`);
+    this.copy = { at: Date.now(), file, books: copyOf(this.books), started: new Set(this.started.keys()) };
+  }
+
+  /** Puts the copy in the place of the database. The server must be down. */
+  bringBack(): void {
+    const { file, books, started } = this.copy!;
+    this.note("the server is BROUGHT BACK from the copy");
+    const own = `${file}-${++this.copies}`; // the copy can be needed once more
+    copyFileSync(file, own);
+    this.db = openDb(own);
+    this.db.exec("pragma synchronous = off");
+    this.books = copyOf(books);
+    for (const [run, { machine }] of this.started) if (machine === this.here && !started.has(run)) this.forgotten.add(run);
+  }
+
+  /* The runners */
+
+  startRunner(machine: Machine): void {
+    const { r } = this;
+    this.note(`the runner ${machine.name} starts`);
+    const life: Life = { dead: false, wire: null, runner: null as unknown as Runner };
+    const db = {
+      prepare: (sql: string) => {
+        if (life.dead) throw new Injected("the runner is dead");
+        if (!sql.startsWith("select") && (machine.full || this.fails())) throw new Injected("the disk of the runner takes no writes");
+        return machine.db.prepare(sql);
+      },
+    } as unknown as DatabaseSync;
+    life.runner = new Runner({
+      id: machine.id, db, get places() { return machine.places; }, launcher: this.launcher(machine, life),
+      log: (m) => life.dead || this.note(`  ${machine.name}: ${m}`),
+      dial: async () => {
+        if (life.dead) return never();
+        if (machine.cut || this.down) throw new Error("nobody answers");
+        const wire = new Wire(
+          () => (this.fails(4) ? r.pick(["breaks before", "breaks after", machine === this.here ? "breaks after" : "waits"] as const) : "arrives"),
+          () => (this.seed === null || r.chance(0.6) ? 0 : r.int(1, 60) * SECOND),
+        );
+        life.wire = wire;
+        this.runners.accept(wire.end(1));
+        return wire.end(0);
+      },
+    });
+    machine.life = life;
+    life.runner.start().catch((err: Error) => life.dead || this.breaks(`the runner ${machine.name} does not start: ${err.message}`));
+  }
+
+  /** A runner is gone from one moment to the next. Its agents are not. */
+  kill(machine: Machine): void {
+    const { life } = machine;
+    if (!life) return;
+    this.note(`the runner ${machine.name} is KILLED`);
+    life.dead = true;
+    Object.assign(life.runner, { closed: true, stopping: true });
+    machine.life = null;
+    life.wire?.die(0);
+    this.open = this.open.filter(({ of }) => of !== machine);
+  }
+
+  /** A runner ends as it is meant to. */
+  async stopRunner(machine: Machine): Promise<void> {
+    this.note(`the runner ${machine.name} stops`);
+    await this.goes(machine.life!.runner.stop(), machine);
+    this.kill(machine);
+  }
+
+  /** What is told to end does so, and most agents too. */
+  private async goes(stopped: Promise<unknown>, machine: Machine): Promise<void> {
+    let over = false;
+    void stopped.then(() => (over = true));
+    const deaf = this.agents.filter(() => this.seed !== null && this.r.chance(0.2));
+    for (let i = 0; !over; i++) {
+      if (i > 12) throw new Error("BROKEN: it was told to stop and does not");
+      for (const { answer } of this.open.filter(({ of }) => of === machine)) answer(true);
+      this.open = this.open.filter(({ of }) => of !== machine);
+      for (const agent of this.agents) if (agent.alive && agent.stop && agent.machine === machine && !deaf.includes(agent)) agent.exit({ exit: "ok" });
+      await this.pass(5 * SECOND);
+    }
+  }
+
+  /** The line of a runner breaks, and stays so until `cut` is false. */
+  cut(machine: Machine): void {
+    this.note(`the line to ${machine.name} breaks`);
+    machine.cut = true;
+    machine.life?.wire?.break();
+  }
+
+  private launcher(machine: Machine, life: Life): Launcher {
+    const { r } = this;
+    const living = (is: (agent: Agent) => boolean) => this.agents.filter((agent) => agent.alive && agent.machine === machine && is(agent));
+    return {
+      user: (agent) => (agent === "other" ? "agent" : null),
+      users: () => [null, "agent"],
+      marks: async (user) => {
+        if (life.dead) return never();
+        if (machine.hidden || this.fails(20)) throw new Error("the processes cannot be listed");
+        return living(({ mark }) => userOf(mark) === user).map(({ mark }) => mark);
+      },
+      end: async (marks) => {
+        if (life.dead) return never();
+        const there = living(({ mark }) => marks.includes(mark));
+        const left = there.filter(() => this.chaos > 0 && r.chance(0.3)).map(({ mark }) => mark);
+        for (const agent of there) if (!left.includes(agent.mark)) agent.exit({ exit: "failed", failure: { kind: "killed", signal: "SIGKILL" } });
+        return { killed: there.length - left.length, left, ...(left.length ? { why: "they do not end" } : {}) };
+      },
+      ready: async (order, mark) => {
+        await this.answers<void>(`what the agent of task ${order.task.id} needs`, machine, (well, resolve, reject) => (well || (this.seed !== null && !r.chance(0.1)) ? resolve() : reject(new Error("there is no such program"))));
+        if (life.dead) return never();
+        return (tell) => {
+          // Written down as begun, and then nothing more.
+          if (machine !== this.here && this.fails(5)) return (this.kill(machine), { done: never(), interrupt: () => {} });
+          return this.launch(machine, life, order, mark, tell);
+        };
+      },
+    };
+  }
+
+  /** An agent begins. */
+  private launch(machine: Machine, life: Life, order: StartOrder, mark: string, tell: Agent["tell"]): RunningTurn {
+    const { task, run } = order;
+    const paths = order.locks.map(({ path }) => path);
+    this.note(`  the agent of task ${task.id} begins (${run.slice(0, 8)}, ${machine.name})`);
+    if (this.started.has(run)) this.breaks(`the agent of ${run} was started twice`);
+    this.started.set(run, { machine, task });
+    for (const other of this.agents.filter((agent) => agent.alive)) {
+      if (other.taskId === task.id && other.order.task.key === task.key) this.breaks(`two agents work on task ${task.id}`);
+      if (order.resume !== null && other.order.resume === order.resume) this.breaks(`two agents go on in the session ${order.resume}`);
+      if (other.machine !== machine) continue;
+      for (const a of paths) for (const b of other.paths) if (inside(a, b)) this.breaks(`tasks ${task.id} and ${other.taskId} both write in ${a}`);
+    }
+    let done!: (outcome: Outcome) => void;
+    const over = new Promise<Outcome>((resolve) => (done = resolve));
+    const agent: Agent = {
+      machine, life, order, mark, taskId: task.id, turnId: order.turn.id, token: order.token, paths, brief: order.brief, stop: null, alive: true, tell,
+      exit: (outcome) => {
+        agent.alive = false;
+        const { stop } = agent;
+        if (!life.dead) done(stop ? { exit: stop.exit, diagnostic: stop.why, failure: stop.failure } : outcome);
+      },
+    };
+    this.agents.push(agent);
+    if (this.seed === null || this.r.chance(0.8)) tell.progress({ nativeId: order.resume ?? `s${order.session}-${run.slice(0, 4)}`, usage: { inputTokens: 1000, cachedTokens: 0, outputTokens: 10, contextTokens: this.r.int(1000, 90_000) } });
+    return { done: over, interrupt: (stop) => void (agent.stop ??= stop) };
+  }
+
+  /** Keeps the book on decisions from the events alone. */
+  private heard(e: TaskEvent): void {
+    if (process.env.TJORCH_EVENTS) this.note(`    ${e.kind} ${e.taskId ?? ""} ${JSON.stringify(e.payload).slice(0, 150)}`);
+    if (e.kind === "turn.started") {
+      const others = "select a.path, b.path other, b.task_id from locks a join locks b on b.runner_id = a.runner_id and b.task_id != a.task_id join waits w on w.task_id = b.task_id and w.closed_at is null and w.kind = 'takeover' where a.task_id = ? and a.admitted";
+      for (const { path, other, task_id } of this.rows(others, e.taskId!)) if (inside(path as string, other as string)) this.breaks(`task ${e.taskId} starts where a person works in the session of task ${task_id}`);
+    }
+    const id = (e.payload.decisionId ?? (e.payload.decision as { id: number } | undefined)?.id) as number;
+    if (e.kind === "decision.held") this.books.held.set(id, e.payload.answer as Answer);
+    if (["decision.taken_back", "decision.changed", "decision.asked", "decision.withdrawn"].includes(e.kind)) this.books.held.delete(id);
+    if (e.kind === "decision.answered") {
+      this.trouble ??= this.unjustified(id, e.payload.answer as Answer);
+      this.books.held.delete(id);
+      if (!(e.payload.answer as Answer).reject) this.books.answered.set(id, this.engine.getDecision(id).title);
+    }
+  }
+
+  /** Why an answer should not have taken effect, or null. Written without looking at how the engine decides. */
+  private unjustified(id: number, answer: Answer): string | null {
+    const d = this.engine.getDecision(id);
+    if (JSON.stringify(this.books.held.get(id)) !== JSON.stringify(answer)) return `decision ${id} took an answer that was taken back or never given`;
+    if (Date.now() < Date.parse(answer.effectiveAt)) return `the answer to decision ${id} took effect too early`;
+    if (d.premise && !((this.books.premises.get(String(d.premise.args.q)) ?? 0) >= Date.parse(answer.effectiveAt))) return `the premise of decision ${id} was not checked`;
+    return answer.by.kind === "person" && answer.by.id === d.person ? null : `${answer.by.kind} ${answer.by.id} decided for ${d.person}`;
+  }
+
+  /** Does something a person or a program might do. A refusal is an answer; anything else is a mistake. */
+  tryTo<T>(what: string, command: () => T): T | undefined {
+    try {
+      const result = command();
+      this.note(what);
+      return result;
+    } catch (err) {
+      if (!(err instanceof CommandError || err instanceof Injected)) throw err;
+      this.note(`${what}: ${err.message.slice(0, 110)}`);
+      return undefined;
+    }
+  }
+
+  ids(sql: string): number[] {
+    return this.engine.all(sql).map((row) => row.id as number);
+  }
+
+  question(): EndTurn {
+    const { r } = this;
+    const q = `Q${++this.questions}?`;
+    return { kind: "ask", decision: { title: q, background: "Why now.", options: [{ label: "Yes", effect: "It happens.", recommended: true }, { label: "No", effect: "It happens." }], premise: r.chance(0.6) ? { name: "test:it", args: { q } } : null } };
+  }
+
+  /** One thing an agent does: usually it ends its turn. */
+  agentActs(agent: Agent, easy = false): void {
+    const { r, engine } = this;
+    if (agent.stop) {
+      if (easy || r.chance(0.7)) agent.exit({ exit: "ok" });
+      return;
+    }
+    if (this.down) {
+      if (easy || r.chance(0.5)) agent.exit({ exit: "ok" });
+      return;
+    }
+    if (easy) {
+      this.tryTo(`agent ${agent.taskId} done`, () => engine.endWith(agent.turnId, agent.token, { kind: "done", result: "r", childrenGoOn: "they can" }));
+      return agent.exit({ exit: "ok" });
+    }
+    if (r.chance(0.1)) return agent.tell.progress({ silentSince: r.pick([null, engine.stamp()]) });
+    if (r.chance(0.05)) return agent.tell.account({ quotas: [{ window: "5h", used: r.pick([0.2, 0.9, 1]), resetsAt: new Date(Date.now() + HOUR).toISOString() }] });
+    if (r.chance(0.25)) return void this.tryTo(`agent ${agent.taskId} creates a child`, () => engine.createChildTask(agent.turnId, agent.token, { goal: "part", ...(r.chance(0.4) ? { writes: [] } : {}) }));
+    const task = () => r.pick(this.ids("select id from tasks"));
+    if (r.chance(0.1)) {
+      const [id, text] = [task(), `M${++this.texts}.`];
+      const m = this.tryTo(`agent ${agent.taskId} tells ${id} ${text}`, () => engine.tell(agent.turnId, agent.token, id, text));
+      return void (m && this.books.messages.set(m.id, text));
+    }
+    const hasChildren = engine.one("select 1 from tasks where parent_id = ? and finished_at is null", agent.taskId) !== undefined;
+    // A deadline that passes while the child is being started is worth more than most things that can happen.
+    const forChildren = (): EndTurn => ({ kind: "wait", reason: "w", forChildren: true, ...(r.chance(0.7) ? { until: new Date(Date.now() + r.int(5, 60) * SECOND).toISOString() } : {}) });
+    const ending = hasChildren && r.chance(0.6) ? forChildren() : r.pick<() => EndTurn | null>([
+      () => this.question(),
+      () => this.question(),
+      () => this.question(),
+      () => ({ kind: "done", result: "r", ...(r.chance(0.7) ? { childrenGoOn: "they can" } : {}) }),
+      () => ({ kind: "wait", reason: "w", until: new Date(Date.now() + r.int(1, 300) * 60 * SECOND).toISOString() }),
+      () => ({ kind: "wait", reason: "w", forTask: task() }),
+      forChildren,
+      () => ({ kind: "wait", reason: "w", check: { name: "test:it", args: { n: r.int(1, 3) } } }),
+      () => ({ kind: "stuck", reason: "s" }),
+      () => ({ kind: "fresh" }),
+      () => null,
+    ])();
+    if (ending) this.tryTo(`agent ${agent.taskId} ends with ${ending.kind}`, () => engine.endWith(agent.turnId, agent.token, { notes: "n", ...ending }));
+    if (r.chance(0.1)) return; // it goes on for a while
+    const outcome = r.chance(0.75)
+      ? { exit: "ok" as const }
+      : { exit: "failed" as const, failure: r.pick([{ kind: "error" }, { kind: "transient" }, { kind: "account" }, { kind: "killed", signal: "SIGKILL" }, { kind: "quota", resetAt: new Date(Date.now() + HOUR).toISOString() }, { kind: "quota", resetAt: null }] as const) };
+    this.note(`agent ${agent.taskId} exits: ${outcome.exit} ${"failure" in outcome ? outcome.failure!.kind : ""}`);
+    agent.exit(outcome);
+  }
+
+  /** Whatever somebody waits for is there. */
+  private answerAll(): void {
+    for (const { answer } of this.open.splice(0)) answer(true);
+  }
+
+  async step(): Promise<void> {
+    if (this.down) return this.stepWithoutServer();
+    const { r, engine, there } = this;
+    const { decisions } = engine;
+    const who = (): Actor => r.pick([PEOPLE.jo, PEOPLE.jo, PEOPLE.kim, PEOPLE.ann, service("bot")]);
+    const one = (sql: string) => {
+      const ids = this.ids(sql);
+      if (!ids.length) throw new CommandError("not_found", "there is none");
+      return r.pick(ids);
+    };
+    const task = () => one(r.chance(0.8) ? "select id from tasks where finished_at is null" : "select id from tasks");
+    const living = this.agents.filter((a) => a.alive);
+    const steps: Array<[weight: number, what: () => unknown]> = [
+      [ // as many tasks as get done
+        this.ids("select id from tasks where finished_at is null").length < 12 ? 8 : 0,
+        () => this.tryTo("create", () => engine.createTask({ goal: "g", ...(r.chance(0.5) ? { space: this.elsewhere } : {}), agent: r.pick(["fake", "fake", "other"]), writes: r.chance(0.2) ? [] : [...new Set([r.pick(this.dirs), ...(r.chance(0.2) ? [r.pick(this.dirs)] : [])])].map((directory) => ({ directory })), project: r.pick(["p", "q", undefined]), urgent: r.chance(0.1), ...(r.chance(0.2) ? { budget: { turns: r.int(1, 4) } } : {}) }, r.pick([PEOPLE.jo, PEOPLE.jo, PEOPLE.kim]))),
+      ],
+      [14, () => this.pass(r.pick([1, 5, 20, 20, 60, 600, 3600, 3600 * 9]) * SECOND)],
+      [20, () => this.dispatcher.tick()],
+      [living.length ? 24 : 0, () => this.agentActs(r.pick(living))],
+      [this.open.length ? 20 : 0, () => this.open.splice(r.int(0, this.open.length - 1), 1)[0]!.answer(r.chance(0.8))],
+      [
+        12,
+        () => {
+          const d = engine.getDecision(one("select id from decisions order by id desc limit 6"));
+          const by = r.chance(0.8) ? person(d.person) : who();
+          const revision = r.chance(0.9) ? d.revision : d.revision - 1;
+          const answer = r.pick([{ option: "1" }, { option: "1" }, { option: "1" }, { option: "2" }, { reject: true, children: r.pick([undefined, "close", "keep"] as const) }]);
+          const results = this.tryTo(`${by.id} answers ${d.id}@${revision} ${JSON.stringify(answer)}`, () => decisions.answer([{ decision: d.id, revision, ...answer }], by, r.pick([0, 0, 8, 60])));
+          if (results?.[0]!.result === "answered" && (by.kind !== "person" || by.id !== d.person)) throw new Error(`BROKEN: ${by.id} answered for ${d.person}`);
+        },
+      ],
+      [4, () => { const d = engine.getDecision(one("select id from decisions where answer is not null order by id desc limit 3")); return this.tryTo(`take back ${d.id}`, () => decisions.takeBack([{ decision: d.id, revision: r.chance(0.8) ? d.revision : d.revision - 1 }], person(d.person))); }],
+      [3, () => { const d = engine.getDecision(one("select id from decisions where closed_at is null")); return this.tryTo(`snooze ${d.id}`, () => decisions.snooze([d.id], r.pick([{ until: new Date(Date.now() + HOUR).toISOString() }, { forTask: task() }, { check: { name: "test:it", args: { n: 1 } } }]), person(d.person))); }],
+      [2, () => { const id = one("select id from decisions where closed_at is null"); return this.tryTo(`revise ${id}`, () => decisions.revise(id, r.pick([{ details: "e" }, { person: r.pick(["jo", "kim"]) }]), who())); }],
+      [5, () => { const text = `M${++this.texts}.`; const id = task(); const m = this.tryTo(`message ${text} to ${id}`, () => engine.message(id, text, r.pick([PEOPLE.jo, service("bot")]), { holdSeconds: r.pick([0, 8, 60]) })); if (m) this.books.messages.set(m.id, text); }],
+      [1, () => { const m = engine.getMessage(one("select id from messages order by id desc limit 5")); return this.tryTo(`cancel ${m.id}`, () => engine.cancelMessage(m.id, m.from)) && this.books.messages.delete(m.id); }],
+      [3, () => { const id = task(); return this.tryTo(`take over ${id}`, () => engine.takeOver(id, r.pick(["now", "after_turn"]), PEOPLE.jo)); }],
+      [4, () => { const id = one("select task_id id from waits where kind = 'takeover' and closed_at is null"); return this.tryTo(`hand back ${id}`, () => engine.handBack(id, "n", PEOPLE.jo)); }],
+      [6, () => { const id = one("select task_id id from waits where kind = 'person' and closed_at is null"); return this.tryTo(`resume ${id}`, () => engine.resume(id, who())); }],
+      [1, () => { const id = task(); return this.tryTo(`resume ${id}`, () => engine.resume(id, who())); }],
+      [2, () => { const id = task(); return this.tryTo(`stop ${id}`, () => engine.stop(id, who())); }],
+      [2, () => { const id = task(); return this.tryTo(`restart ${id}`, () => engine.restart(id, who())); }],
+      [1, () => { const id = task(); return this.tryTo(`close ${id}`, () => engine.close(id, null, who(), r.pick([undefined, "close", "keep"]))); }],
+      [1, () => { const id = one("select id from tasks where finished_at is not null"); return this.tryTo(`reopen ${id}`, () => { const text = `M${++this.texts}.`; engine.reopen(id, text, who()); this.books.messages.set(this.ids("select max(id) id from messages")[0]!, text); }); }],
+      // An answer with a premise hangs on a check for a moment. That is when things have to go wrong.
+      [
+        this.ids("select id from decisions where closed_at is null and answer is not null and premise is not null").length ? 25 : 0,
+        () => {
+          const d = engine.getDecision(one("select id from decisions where closed_at is null and answer is not null and premise is not null"));
+          return r.pick([
+            () => this.tryTo(`take back ${d.id}`, () => decisions.takeBack([{ decision: d.id, revision: d.revision }], d.answer!.by)),
+            () => this.tryTo(`restart ${d.taskId}`, () => engine.restart(d.taskId, PEOPLE.jo)),
+            () => this.tryTo(`take over ${d.taskId}`, () => engine.takeOver(d.taskId, "now", PEOPLE.jo)),
+            () => this.answerAll(),
+            () => this.answerAll(),
+          ])();
+        },
+      ],
+      [1, () => { const id = task(); return this.tryTo(`assign ${id}`, () => engine.assign(id, { agent: r.pick(["fake", "other"]) }, who())); }],
+      [1, () => (engine.getPause() ? this.tryTo("unpause", () => engine.unpause(PEOPLE.jo)) : r.chance(0.3) && this.tryTo("pause", () => engine.pause("p", PEOPLE.jo)))],
+      [1, () => this.crash()],
+      [1, () => this.stop()],
+      [1.5, () => this.save()],
+      ...this.stepsOfRunner(),
+      [!there.life?.wire || there.life.wire.broken ? 0.7 : 0, () => this.tryTo("the machine there is declared lost", () => this.runners.declareLost(there.id, PEOPLE.ann))],
+    ];
+    await this.oneOf(steps);
+  }
+
+  /** The agents work on, the runner of the other machine too, and people have nobody to talk to. */
+  private async stepWithoutServer(): Promise<void> {
+    const { r } = this;
+    const living = this.agents.filter((a) => a.alive);
+    await this.oneOf([
+      [6, () => this.pass(r.pick([1, 20, 600, 3600 * 5]) * SECOND)],
+      [living.length ? 6 : 0, () => this.agentActs(r.pick(living))],
+      [this.open.length ? 6 : 0, () => this.open.splice(r.int(0, this.open.length - 1), 1)[0]!.answer(r.chance(0.8))],
+      ...this.stepsOfRunner(),
+      // Longer than a runner keeps what it has written down, but not than missed runs are looked for. The clock is put forward; the timers are not.
+      // What was due is looked for two months back, also from a copy.
+      [this.monthPassed || (this.copy && Date.now() - this.copy.at > 20 * DAY) ? 0 : 0.1, () => (this.note("a month passes"), (this.monthPassed = true), vi.setSystemTime(Date.now() + 31 * DAY))],
+      [this.copy ? 1.5 : 0, () => this.bringBack()],
+      [8, () => this.start()],
+    ]);
+  }
+
+  /** What can happen to a runner on a machine of its own, whether there is a server or not. */
+  private stepsOfRunner(): Array<[weight: number, what: () => unknown]> {
+    const { r, there } = this;
+    const { life } = there;
+    return [
+      [life ? 1 : 0, () => this.kill(there)],
+      [life ? 0.7 : 0, () => this.stopRunner(there)],
+      [life ? 0 : 12, () => this.startRunner(there)],
+      [there.cut ? 0 : 1, () => this.cut(there)],
+      [there.cut ? 10 : 0, () => (there.cut = false)],
+      [life?.wire?.held ? 12 : 0, () => (life!.wire!.held = false)],
+      [life ? 0.3 : 0, () => { there.places = r.int(1, 3); return r.chance(0.5) && this.stopRunner(there); }],
+    ];
+  }
+
+  private async oneOf(steps: Array<[weight: number, what: () => unknown]>): Promise<void> {
+    let at = this.r.next() * steps.reduce((sum, [weight]) => sum + weight, 0);
+    const [, what] = steps.find(([weight]) => (at -= weight) < 0)!;
+    try {
+      await what();
+    } catch (err) {
+      // There was nothing to do it to.
+      if (!(err instanceof CommandError || err instanceof Injected)) throw err;
+    }
+    await this.settle();
+  }
+
+  /** What has to hold at any time. */
+  check(): void {
+    if (this.trouble) throw new Error(`BROKEN: ${this.trouble}`);
+    const none = (what: string, sql: string) => {
+      const [row] = this.rows(sql);
+      if (row) throw new Error(`BROKEN: ${what}: ${JSON.stringify(row)}`);
+    };
+    none("a waiting task has not exactly one wait", "select id, state from tasks t where (state = 'waiting') != (select count(*) from waits w where w.task_id = t.id and closed_at is null)");
+    none("a running task has not exactly one turn", "select id, state from tasks t where (state = 'running') != (select count(*) from turns where task_id = t.id and ended_at is null)");
+    none("a decision and its wait are not both open", "select d.id from decisions d where (d.closed_at is null) != exists (select 1 from waits w where w.decision_id = d.id and w.closed_at is null)");
+    none("a finished task holds a checkout", "select t.id from tasks t join locks l on l.task_id = t.id where finished_at is not null");
+    none("a checkout is kept for a task that has never worked there", "select l.path, l.task_id from locks l where used = 0 and admitted = 0");
+    none("an answer without a time, or the other way round", "select id from decisions where closed_at is null and (answer is null) != (effective_at is null)");
+    none("a message was lost with its turn", "select m.id, m.task_id from messages m join turns t on t.id = m.turn_id where m.state = 'delivered' and t.exit != 'ok'");
+    none("a task is done although nobody has read a message", "select m.id, m.task_id from messages m join tasks t on t.id = m.task_id where m.state = 'queued' and t.state = 'done'");
+    for (const agent of this.agents) {
+      const [turn] = this.rows("select id, task_id, ended_at, exit, unstarted, failure ->> '$.kind' failure from turns where run = ?", agent.order.run);
+      if (!turn) continue; // a turn after the copy
+      if (turn.unstarted && !this.forgotten.has(agent.order.run)) throw new Error(`BROKEN: turn ${turn.id} of task ${turn.task_id} counts as never started, but its agent was`);
+      if (agent.alive && turn.ended_at !== null && turn.failure !== "lost") throw new Error(`BROKEN: turn ${turn.id} of task ${turn.task_id} is over, but its agent is alive`);
+      if (turn.exit !== "ok") continue;
+      for (const { text } of this.rows("select text from messages where turn_id = ?", turn.id as number)) if (!agent.brief.includes(text as string)) throw new Error(`BROKEN: turn ${turn.id} was never told ${text}`);
+    }
+    this.agents = this.agents.filter((a) => a.alive || a.brief.includes("Q") || this.rows("select 1 from turns where run = ? and ended_at is null", a.order.run).length);
+  }
+
+  /** What has to hold once everything that can start has been looked at. */
+  checkReasons(): void {
+    const { engine } = this;
+    if (engine.getPause()) return;
+    const inside = this.dispatcher as unknown as { slots: Map<number, { runner: string }>; releasing: Set<number>; looking: Set<number>; accounts: Map<number, unknown> };
+    const ready = this.runners.ready();
+    const free = (runner: string) => (ready.get(runner)?.places ?? 0) > [...inside.slots.values()].filter((slot) => slot.runner === runner).length + engine.all("select 1 from turns where ended_at is null and runner_id = ?", runner).length;
+    for (const task of engine.queue()) {
+      if (!free(task.runner) || inside.slots.has(task.id) || inside.releasing.has(task.id) || inside.looking.has(task.id) || inside.accounts.has(task.id)) continue;
+      if (task.blocked === null) throw new Error(`BROKEN: task ${task.id} does not start and does not say why`);
+      const [, holder] = /^task (\d+) is working in/.exec(task.blocked) ?? [];
+      if (holder && !engine.one("select 1 from locks where task_id = ?", Number(holder))) throw new Error(`BROKEN: task ${task.id} waits for task ${holder}, which works nowhere`);
+    }
+    for (const wait of engine.all("select id, kind, until from waits w where closed_at is null and until <= ? and not exists (select 1 from decisions d where d.id = w.decision_id and d.answer is not null)", engine.stamp())) throw new Error(`BROKEN: a deadline passed unnoticed: ${JSON.stringify(wait)}`);
+  }
+
+  /** From here on everybody does their part. Then everything has to come to an end, or something is stuck for ever. */
+  async drain(): Promise<void> {
+    const { there } = this;
+    this.chaos = 0;
+    there.cut = false;
+    if (this.down) await this.start();
+    if (!there.life) this.startRunner(there);
+    const { engine } = this;
+    engine.run("update automations set enabled = 0");
+    this.tryTo("unpause", () => engine.unpause(PEOPLE.jo));
+    for (let round = 0; this.ids("select id from tasks where finished_at is null").length; round++) {
+      if (round > 600) throw new Error(`BROKEN: still not finished: ${JSON.stringify(engine.all("select t.id, t.state, t.blocked, w.kind, w.reason, w.until from tasks t left join waits w on w.task_id = t.id and w.closed_at is null where finished_at is null"))}`);
+      this.answerAll();
+      await this.settle();
+      for (const agent of this.agents.filter((a) => a.alive)) this.agentActs(agent, true);
+      for (const wait of engine.all("select task_id, kind, decision_id from waits where closed_at is null")) {
+        const id = wait.task_id as number;
+        if (wait.kind === "person") this.tryTo(`resume ${id}`, () => engine.resume(id, PEOPLE.jo));
+        if (wait.kind === "takeover") this.tryTo(`hand back ${id}`, () => engine.handBack(id, "n", PEOPLE.jo));
+        if (wait.kind === "decision") {
+          const d = engine.getDecision(wait.decision_id as number);
+          this.tryTo(`answer ${d.id}`, () => engine.decisions.answer([{ decision: d.id, revision: d.revision, option: "1" }], person(d.person), 0));
+        }
+      }
+      await this.settle();
+      this.answerAll();
+      await this.settle();
+      if (there.life?.wire) there.life.wire.held = false;
+      await this.pass(10 * 60 * SECOND);
+      this.dispatcher.tick();
+      await this.settle();
+      this.check();
+    }
+    await this.pass(HOUR);
+  }
+
+  /** What must not have been lost on the way. */
+  checkNothingLost(servedUntil: number): void {
+    const { engine } = this;
+    const state = (taskId: number) => engine.getTask(taskId).state;
+    const read = (taskId: number, text: string) => this.agents.some((a) => a.taskId === taskId && a.brief.includes(text) && engine.one("select 1 from turns where run = ? and exit = 'ok'", a.order.run));
+    for (const [id, text] of this.books.messages) {
+      const m = engine.getMessage(id);
+      if (m.state !== "delivered" && state(m.taskId) !== "closed") throw new Error(`BROKEN: message ${text} is ${m.state}`);
+    }
+    for (const [id, question] of this.books.answered) {
+      const { taskId } = engine.getDecision(id);
+      if (state(taskId) !== "closed" && !read(taskId, `Question: ${question}`)) throw new Error(`BROKEN: no turn of task ${taskId} was told the answer to ${question}`);
+    }
+    for (const a of this.automations.list()) {
+      const schedule = parseCron(a.schedule!);
+      let due = 0;
+      for (let minute = Math.floor(Date.parse(a.createdAt) / 60_000) + 1; minute <= servedUntil; minute++) if (isDue(schedule, new Date(minute * 60_000), a.timezone)) due++;
+      const runs = engine.all("select outcome, missed from automation_runs where automation_id = ?", a.id);
+      const recorded = runs.reduce((sum, r) => sum + 1 + (r.missed as number), 0);
+      if (recorded !== due) throw new Error(`BROKEN: automation ${a.id} was due ${due} times, ${recorded} are recorded`);
+      if (runs.some((r) => r.outcome === "due" || r.outcome === "running")) throw new Error(`BROKEN: a run of automation ${a.id} never happened`);
+    }
+  }
+
+  /** What the runners know has to have arrived, and nothing may be left of what they have started. */
+  checkRunners(): void {
+    const alive = this.agents.find((agent) => agent.alive);
+    if (alive) throw new Error(`BROKEN: every task is finished, but an agent of task ${alive.taskId} is alive`);
+    for (const { id, name, db } of this.machines) {
+      const rev = Number(db.prepare("select max(rev) rev from runner_records").get()!.rev);
+      const [known] = this.rows("select rev from runners where id = ?", id);
+      if (known!.rev !== rev) throw new Error(`BROKEN: the server knows the records of ${name} up to ${known!.rev}, there are ${rev}`);
+      for (const { run, body } of db.prepare("select name run, body from runner_records where kind = 'run'").all()) {
+        const { phase, outcome } = JSON.parse(String(body)) as RunRecord;
+        const [turn] = this.rows("select id, exit, stop_at, failure ->> '$.kind' failure from turns where run = ?", String(run));
+        const stopped = turn?.stop_at && turn.exit === "stopped";
+        if (phase === "ended" && turn && turn.failure !== "lost" && !stopped && turn.exit !== outcome!.exit) throw new Error(`BROKEN: turn ${turn.id} came to ${outcome!.exit}, the server says ${turn.exit}`);
+      }
+    }
+    for (const [run, { task }] of this.started) {
+      if (this.forgotten.has(run) || this.rows("select 1 from turns where run = ? and ifnull(failure ->> '$.kind', '') != 'lost'", run).length) continue;
+      if (this.rows("select 1 from tasks where id = ? and key = ?", task.id, task.key).length && !this.rows("select 1 from events where kind = 'turn.stray' and payload ->> '$.run' = ? and payload ->> '$.ended'", run).length) {
+        throw new Error(`BROKEN: nobody was told what became of an agent of task ${task.id} (${run})`);
+      }
+    }
+  }
+}

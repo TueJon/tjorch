@@ -12,8 +12,9 @@ Each answer begins with one word:
 - **Plugin**: not the core's business. It says which plugin would own it, and what the core gives it.
 - **No**: TJorch does not have what the requirement is about, or does not do it; with the reason.
 
-Beyond the single cases, `random.test.ts` drives everything together through random steps, with crashes and
-refused writes, and looks after each one whether the promises still hold.
+Beyond the single cases, `random.test.ts` drives server and runners together through random steps, with crashes, connections
+that break, refused writes and copies that are brought back, and looks after each one whether the promises still hold.
+`kill.test.ts` does the same to real processes.
 
 Tests are written as `file › title`. The files are `packages/*/test/<file>.test.ts`, without a leading
 `engine.`; a title may be shortened. `requirements.test.ts` checks that all 167 numbers are here and
@@ -44,7 +45,7 @@ that every test named here exists.
 | 80 | Nothing sized by a text goes into the arguments, for any adapter | **Yes** `runner › never in the arguments`; the `{prompt}` of the generic adapter is an exception the configuration has to choose |
 | 81 | Success needs exit 0 and an explicit completion | **Yes**: the ending the agent chooses `lifecycle › gives one reminder turn` `lifecycle › hands a failed turn to a person` |
 | 82 | Tokens include cached ones and are those of the turn, not a running total; no report is "unknown", never 0 | **Yes** `sessions › as unknown, not as zero` `adapters › does not guess the usage` `adapters › adds up the results of a turn` `usage › with the turns that said nothing` |
-| 83 | A restarted server finds and ends what the last one left running | **Yes**, by a marker stored before the start `runner › leaves a marker` `dispatcher › ends agents left by a crashed server`. If that is not certain, the turn stays open `dispatcher › is no reason to start beside an agent that may still be there` |
+| 83 | A restarted server finds and ends what the last one left running | **Yes**, by a mark the runner has written down before the start `runner › leaves a mark from which a later start finds everything a turn started` `faults › ends what it finds of its agents, and their tasks go on once` `dispatcher › ends agents left by a crashed server`. If that is not certain, the turn stays open `dispatcher › is no reason to start beside an agent that may still be there` |
 | 84 | Codex runs on its standard service tier unless somebody chose otherwise | **No**: the arguments of an agent are configuration |
 | 85 | A resumed session may silently be a new one | **Yes**: the id the CLI reports counts `sessions › is the one that is continued and taken over from then on` |
 
@@ -53,11 +54,11 @@ that every test named here exists.
 | # | Requirement | Answer |
 |---|---|---|
 | 13 | One turn per task at a time | **Yes** `lifecycle › never runs two turns of one task at once` |
-| 14 | A task has left the queue before its agent starts | **Yes**: opening the turn does both in one transaction, and a crash after it is an open turn `sessions › recover open turns at startup` |
-| 15 | Free places are counted from live turns, and always come back | **Yes** `dispatcher › frees the slot when a turn is over` `runner › frees its place only then` |
+| 14 | A task has left the queue before its agent starts | **Yes**: opening the turn does both in one transaction, and what became of the order after a crash is asked of the runner `faults › the runner had only accepted when it was killed is given anew` `faults › nobody can say anything about` |
+| 15 | Free places are counted from live turns, and always come back | **Yes** `dispatcher › frees the slot when a turn is over` `faults › refused for now is queued again` |
 | 16 | A pause stops new turns and leaves running ones alone | **Yes** `accounts › lets nothing start, with a reason and an owner` |
 | 17 | The end of a process is not the end of the work | **Yes** `lifecycle › gives one reminder turn when the agent chose nothing` |
-| 18 | The turn is closed before anything slower is written | **Yes**: closing the turn and moving the task on are one transaction `runner › settles the turn when the database accepts it again` `busy › no turn that ends is lost` |
+| 18 | The turn is closed before anything slower is written | **Yes**: closing the turn and moving the task on are one transaction `faults › tries an end until its database takes it` `busy › no turn that ends is lost` |
 | 19 | Messages are consumed in the transaction that opens the turn | **Yes** `waits › go into exactly one brief` |
 | 20 | A task that cannot start blocks no other | **Yes** `dispatcher › parks a task that cannot start` |
 | 21 | Nothing unreadable stops the dispatcher | **Yes** `dispatcher › goes on with everything else when a record cannot be read` `mend › goes to a person, and the others go on` |
@@ -86,9 +87,9 @@ that every test named here exists.
 | 24 | A stop during the start is an orderly one | **Yes**: the handlers are the first thing `tjorch serve` sets up. No test, because the moment cannot be hit reliably |
 | 25 | A failed recovery does not keep the server down | **Yes** `dispatcher › a failed recovery` |
 | 26 | No turn before recovery is through | **Yes** `dispatcher › before it recovers their turns` |
-| 27 | Recovery looks at open turns only | **Yes** `sessions › recover open turns at startup` |
+| 27 | Recovery looks at open turns only | **Yes**: the server compares its open turns with what the runner has written down `faults › finds the agents of another machine at work` `faults › together with the server leaves nothing behind either` |
 | 28 | A crash during recovery is harmless | **Yes**: each turn is closed in a transaction of its own, and the next start goes on with the rest |
-| 29 | Recovering twice does nothing twice | **Yes** `sessions › resumed once, repeatable` |
+| 29 | Recovering twice does nothing twice | **Yes**: an end has a number, and counts once `faults › before the server has confirmed an end brings it once more, and it counts once` |
 | 30 | Recovery does not start a task that waits for an answer | **Yes**: its turn has ended, so there is nothing to recover |
 | 31 | An interrupted turn is never closed without what comes next | **Yes**: one transaction `dispatcher › ends turns as interrupted on shutdown` |
 | 32 | An agent may have chosen its ending just before it was killed | **Yes**: it does not take effect, and the next turn is told `lifecycle › names what the agent had chosen` |

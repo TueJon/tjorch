@@ -64,7 +64,7 @@ export function rowToTurn(r: Row): Turn {
     diagnostic: text(r.diagnostic),
     raw: text(r.raw),
     reminder: r.reminder === 1,
-    stopRequested: r.stop_requested === 1,
+    stopRequested: r.stop_at !== null,
     autoResumed: r.auto_resumed === 1,
     silentSince: text(r.silent_since),
     usage: r.input_tokens === null ? null : { inputTokens: r.input_tokens as number, cachedTokens: (r.cached_tokens as number | null) ?? 0, outputTokens: (r.output_tokens as number | null) ?? 0, contextTokens: num(r.context_tokens) },

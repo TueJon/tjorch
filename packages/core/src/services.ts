@@ -1,5 +1,4 @@
 import type { Argv } from "@tjorch/plugin-api";
-import type { ClaimedTurn } from "./engine.js";
 import type { Checkout, Credits, Failure, Quota, Task, TurnExit } from "./types.js";
 import type { Looked } from "./writes.js";
 
@@ -16,8 +15,6 @@ export interface Services {
   prepare(task: Task, agent: AgentThere): Promise<string>;
   /** Where a task writes. Creates nothing. */
   checkouts(task: Pick<Task, "id" | "writes">): Checkout[];
-  /** Starts the agent of a turn. Null, and nothing has been started, if `stopped` says so when all is ready. */
-  run(claim: ClaimedTurn, order: Order, stopped: () => boolean): Promise<RunningTurn | null>;
   /** The command line that opens the session of a task for a person. */
   terminal(task: Task, agent: AgentThere, session: { id: number; nativeId: string; model: string | null; account: string }): Promise<Argv>;
   /** Takes the worktrees of a finished task back, as far as nothing in them is nowhere else. */
@@ -46,18 +43,6 @@ export interface AgentThere {
   opensTerminal: boolean;
 }
 
-/** What an agent is started with. */
-export interface Order {
-  cwd: string;
-  brief: string;
-  account: string;
-  /** What a plugin adds to the environment of the account. */
-  env: Record<string, string>;
-  model: string | null;
-  resume: string | null;
-  onAccount(said: AccountReading): void;
-}
-
 /** What a provider says about an account. */
 export interface AccountReading {
   quotas: Quota[];
@@ -70,13 +55,6 @@ export interface Stop {
   why: string;
   raw?: string;
   failure?: Failure;
-}
-
-export interface RunningTurn {
-  /** Resolves when the turn is settled in the engine. Never rejects. */
-  done: Promise<void>;
-  /** Ends the agent. The first reason counts. */
-  interrupt(stop: Stop): void;
 }
 
 /** What became of the processes with some markers. */

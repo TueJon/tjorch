@@ -2,7 +2,7 @@
 // 30 clients with open streams that ask for something all the time. `pnpm build && pnpm load-test`; about a minute.
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
@@ -35,6 +35,19 @@ setTimeout(() => {
 }, ${TURN_SECONDS * 1000});
 `;
 
+/** Beside them, one after the other, tasks whose agent only notes how long after the order it was there. */
+const QUICK_EVERY_MS = 500;
+const QUICK_AGENTS = 5;
+const QUICK_AGENT = `#!${process.execPath}
+import { execFileSync } from "node:child_process";
+import { appendFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+const [, ordered] = /Ordered at (\\d+)/.exec(readFileSync(0, "utf8"));
+appendFileSync(join(import.meta.dirname, "starts"), Math.round(performance.timeOrigin - ordered) + "\\n");
+execFileSync("tjorch", ["turn", "done", "started"]);
+console.log(JSON.stringify({ type: "result", subtype: "success", result: "ok" }));
+`;
+
 /** What a share of the values stays below. */
 const share = (values: number[], of: number) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * of))] ?? NaN;
 const row = (name: string, values: number[]) => ({ [name]: { calls: values.length, "p50 ms": round(share(values, 0.5)), "p95 ms": round(share(values, 0.95)), "max ms": round(share(values, 1)) } });
@@ -49,6 +62,8 @@ interface ServerSays {
 async function runServer(dataDir: string): Promise<void> {
   const agent = join(dataDir, "agent.mjs");
   writeFileSync(agent, AGENT, { mode: 0o755 });
+  const quick = join(dataDir, "quick.mjs");
+  writeFileSync(quick, QUICK_AGENT, { mode: 0o755 });
   const began = Date.now();
   let measuredSince: Date | null = null;
   const ticks: number[] = [];
@@ -58,7 +73,7 @@ async function runServer(dataDir: string): Promise<void> {
     tick.call(this);
     if (measuredSince) ticks.push(performance.now() - start);
   };
-  const server = await serve({ dataDir, port: 0, person: "jo", holdSeconds: 0, maxParallel: AGENTS, turnBudget: null, agents: { claude: { adapter: "claude", command: agent } }, accounts: { claude: { parallel: AGENTS } }, binDir: join(import.meta.dirname, "../packages/cli/bin"), run: { killGraceMs: 500 } });
+  const server = await serve({ dataDir, port: 0, person: "jo", holdSeconds: 0, maxParallel: AGENTS + QUICK_AGENTS, turnBudget: null, agents: { claude: { adapter: "claude", command: agent }, quick: { adapter: "claude", command: quick } }, accounts: { claude: { parallel: AGENTS }, quick: { parallel: QUICK_AGENTS } }, binDir: join(import.meta.dirname, "../packages/cli/bin"), run: { killGraceMs: 500 } });
   server.engine.pause("filling the database", { kind: "person", id: "jo" });
   fillWithAYear(server.engine, server.automations, "claude", dataDir);
   server.engine.unpause({ kind: "person", id: "jo" });
@@ -132,13 +147,17 @@ async function runClients(): Promise<void> {
       await new Promise((r) => setTimeout(r, Math.random() * 2 * THINK_MS));
     }
   };
+  const orderStarts = async () => {
+    for (; Date.now() < until; await new Promise((r) => setTimeout(r, QUICK_EVERY_MS))) await api.createTask({ goal: `Ordered at ${Date.now()}`, agent: "quick", writes: [] });
+  };
   server.send("measure");
-  await Promise.all(Array.from({ length: CLIENTS }, (_, n) => client(n)));
+  await Promise.all([orderStarts(), ...Array.from({ length: CLIENTS }, (_, n) => client(n))]);
   const said = next();
   over.abort();
   server.send("stop");
   const { stats } = await said;
-  console.table(Object.assign({}, ...Object.entries(times).map(([name, values]) => row(name, values)), row("a tick", stats!.ticks)));
+  const starts = readFileSync(join(dataDir, "starts"), "utf8").trim().split("\n").map(Number);
+  console.table(Object.assign({}, ...Object.entries(times).map(([name, values]) => row(name, values)), row("a tick", stats!.ticks), row("until an agent starts", starts)));
   const sum = (counts: Record<string, number>) => Object.values(counts).reduce((a, b) => a + b, 0);
   console.log(`${sum(events)} events and ${entries} lines of output reached the clients; ${stats!.turns} turns were started; ${sum(refused)} calls were refused`);
   for (const counts of [events, refused]) for (const [what, n] of Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 4)) console.log(`  ${n} × ${what}`);

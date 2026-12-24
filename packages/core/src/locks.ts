@@ -6,6 +6,7 @@ export const IS_GIT = "(select max(w.value ->> '$.git') from json_each(iif(json_
 
 interface Kept {
   id: number;
+  runner: string;
   path: string;
   taskId: number;
   since: string;
@@ -29,11 +30,11 @@ export class Locks {
 
   constructor(private readonly engine: Engine) {
     const rows = engine.all(
-      `select l.id, l.path, l.task_id, l.since, l.admitted, ${IS_GIT} git, l.admitted or exists (select 1 from waits w where w.task_id = l.task_id and w.closed_at is null and w.kind = 'takeover') busy
+      `select l.id, l.runner_id, l.path, l.task_id, l.since, l.admitted, ${IS_GIT} git, l.admitted or exists (select 1 from waits w where w.task_id = l.task_id and w.closed_at is null and w.kind = 'takeover') busy
        from locks l join tasks t on t.id = l.task_id order by l.id`,
     );
     for (const r of rows) {
-      const lock: Kept = { id: r.id as number, path: r.path as string, taskId: r.task_id as number, since: r.since as string, admitted: r.admitted === 1, busy: r.busy === 1 };
+      const lock: Kept = { id: r.id as number, runner: r.runner_id as string, path: r.path as string, taskId: r.task_id as number, since: r.since as string, admitted: r.admitted === 1, busy: r.busy === 1 };
       this.kept.add({ path: lock.path, git: r.git === 1 }, lock);
       this.own.set(lock.taskId, [...(this.own.get(lock.taskId) ?? []), lock]);
     }
@@ -44,13 +45,14 @@ export class Locks {
     return !!this.own.get(taskId)?.some((lock) => lock.admitted);
   }
 
-  /** What keeps a task from working in its checkouts now, or null. `soon` says that only running turns are in the way, so that it is a matter of time. */
-  inTheWay(taskId: number, places: Place[]): { reason: string; soon: boolean } | null {
-    const own = this.own.get(taskId) ?? [];
-    if (own.filter((lock) => lock.admitted).length === places.length) return null;
+  /** What keeps a task from working in its checkouts on a runner now, or null. `soon` says that only running turns are in the way, so that it is a matter of time. */
+  inTheWay(taskId: number, places: Place[], runner: string): { reason: string; soon: boolean } | null {
+    const own = (this.own.get(taskId) ?? []).filter((lock) => lock.runner === runner);
+    // While a turn is being prepared, only a person can still come before it.
+    const admitted = own.filter((lock) => lock.admitted).length === places.length;
     const obstacles = places.flatMap((place) => {
       const mine = own.find((lock) => lock.path === place.path)?.id ?? Infinity;
-      return this.kept.near(place).filter((lock) => lock.taskId !== taskId && (lock.busy || (lock.id < mine && !this.lets(lock.taskId, taskId)))).sort((a, b) => a.id - b.id);
+      return this.kept.near(place).filter((lock) => lock.runner === runner && lock.taskId !== taskId && (lock.busy || (!admitted && lock.id < mine && !this.lets(lock.taskId, taskId)))).sort((a, b) => a.id - b.id);
     });
     const [first] = obstacles;
     return first ? { reason: `task ${first.taskId} is working in ${first.path} since ${first.since}`, soon: obstacles.every((lock) => lock.admitted) } : null;

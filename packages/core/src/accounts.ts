@@ -78,23 +78,30 @@ export const describeRefusal = ({ reason, until }: Refusal): string => (until ? 
  * account a turn gets. A plugin can choose, or refuse; what it leaves open is chosen here.
  */
 export class Accounts {
-  private plugin: ChooseAccount | null = null;
   /** In which order turns were last started on the accounts. */
   private readonly began = new Map<string, number>();
   private turns = 0;
 
-  constructor(private readonly engine: Engine, private readonly config: Record<string, AccountConfig> = {}) {}
+  /** Of the first runner, if none is named. All runners share the configuration and the plugin. */
+  constructor(private readonly engine: Engine, private readonly config: Record<string, AccountConfig> = {}, private readonly runner = engine.firstRunner(), private readonly shared = { plugin: null as ChooseAccount | null, all: new Map<string, Accounts>() }) {
+    shared.all.set(runner, this);
+  }
+
+  /** The accounts of another runner: an account of the same name there is another login. */
+  on(runner: string): Accounts {
+    return this.shared.all.get(runner) ?? new Accounts(this.engine, this.config, runner, this.shared);
+  }
 
   /** Returns the function that takes it away again. */
   register(choose: ChooseAccount): () => void {
-    if (this.plugin) throw new Error("another plugin already chooses the accounts");
-    this.plugin = choose;
-    return () => void (this.plugin = null);
+    if (this.shared.plugin) throw new Error("another plugin already chooses the accounts");
+    this.shared.plugin = choose;
+    return () => void (this.shared.plugin = null);
   }
 
   /** Whether a plugin has to be asked before it is known on which account a task runs. */
   get chosenByPlugin(): boolean {
-    return this.plugin !== null;
+    return this.shared.plugin !== null;
   }
 
   env(account: string): Record<string, string> {
@@ -115,19 +122,19 @@ export class Accounts {
   note(account: string, { quotas, credits }: AccountReading): void {
     for (const q of quotas) {
       this.engine.run(
-        `insert into quotas (account, window, used, reset_at, seen_at) values (?, ?, ?, ?, ?)
-         on conflict (account, window) do update set used = excluded.used, reset_at = excluded.reset_at, seen_at = excluded.seen_at where excluded.seen_at >= quotas.seen_at`,
-        account, q.window, q.used, q.resetAt, q.seenAt,
+        `insert into quotas (runner_id, account, window, used, reset_at, seen_at) values (?, ?, ?, ?, ?, ?)
+         on conflict (runner_id, account, window) do update set used = excluded.used, reset_at = excluded.reset_at, seen_at = excluded.seen_at where excluded.seen_at >= quotas.seen_at`,
+        this.runner, account, q.window, q.used, q.resetAt, q.seenAt,
       );
     }
-    if (credits) this.engine.run("insert into accounts (account, credits) values (?, ?) on conflict (account) do update set credits = excluded.credits where credits is null or excluded.credits ->> '$.seenAt' >= credits ->> '$.seenAt'", account, JSON.stringify(credits));
+    if (credits) this.engine.run("insert into accounts (runner_id, account, credits) values (?, ?, ?) on conflict (runner_id, account) do update set credits = excluded.credits where credits is null or excluded.credits ->> '$.seenAt' >= credits ->> '$.seenAt'", this.runner, account, JSON.stringify(credits));
   }
 
   /** What the program said when it was asked. That is all there is: a window it does not name any more, and that is over, is gone. */
   noteAll(account: string, reading: AccountReading): void {
     this.engine.tx(() => {
       this.note(account, reading);
-      for (const { window, current } of this.known(account).windows) if (!current && !reading.quotas.some((q) => q.window === window)) this.engine.run("delete from quotas where account = ? and window = ?", account, window);
+      for (const { window, current } of this.known(account).windows) if (!current && !reading.quotas.some((q) => q.window === window)) this.engine.run("delete from quotas where runner_id = ? and account = ? and window = ?", this.runner, account, window);
     });
   }
 
@@ -142,15 +149,15 @@ export class Accounts {
     if (before) return before;
     const now = this.engine.stamp();
     const windows = this.engine
-      .all("select * from quotas where account = ?", account)
+      .all("select * from quotas where runner_id = ? and account = ?", this.runner, account)
       .map((r) => {
         const [resetAt, seenAt] = [r.reset_at as string | null, r.seen_at as string];
         const until = resetAt ?? new Date(Date.parse(seenAt) + UNDATED_MINUTES * 60_000).toISOString();
         return { window: r.window as string, used: r.used as number, resetAt, seenAt, until, current: until > now };
       })
       .sort((x, y) => (x.until < y.until ? 1 : -1));
-    const credits = this.engine.one("select credits from accounts where account = ?", account)?.credits;
-    const { heldUntil, trouble } = this.engine.holds.of(account);
+    const credits = this.engine.one("select credits from accounts where runner_id = ? and account = ?", this.runner, account)?.credits;
+    const { heldUntil, trouble } = this.engine.holds.of(this.runner, account);
     const known = { windows, credits: credits ? (JSON.parse(credits as string) as Credits) : null, heldUntil: heldUntil !== null && heldUntil > now ? heldUntil : null, trouble };
     seen?.set(account, known);
     return known;
@@ -158,7 +165,7 @@ export class Accounts {
 
   /** The accounts that are configured, that agents use, or of which something is known. */
   private names(used: string[]): string[] {
-    const known = this.engine.all("select account from quotas union select account from accounts").map((r) => r.account as string);
+    const known = this.engine.all("select account from quotas where runner_id = ? union select account from accounts where runner_id = ?", this.runner, this.runner).map((r) => r.account as string);
     return [...new Set([...used, ...Object.keys(this.config), ...known])].sort();
   }
 
@@ -255,7 +262,7 @@ export class Accounts {
 
   /** What the plugin says, or leaves to `choose`. */
   async ask(request: Parameters<ChooseAccount>[0], own: AccountRequest, running: (account: string) => number): Promise<ChosenAccount | Refusal> {
-    const choice = this.plugin ? await within(this.plugin(request), 10_000, "the plugin that chooses accounts") : null;
+    const choice = this.shared.plugin ? await within(this.shared.plugin(request), 10_000, "the plugin that chooses accounts") : null;
     if (!choice) return this.choose(own, running);
     if ("refuse" in choice) return { reason: choice.refuse, until: choice.until ?? null };
     return { account: choice.account, env: { ...this.env(choice.account), ...choice.env } };

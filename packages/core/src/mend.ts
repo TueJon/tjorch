@@ -11,6 +11,7 @@ const STORED = {
   automations: { docks: "array", writes: "array", probe: "array", error: "object" },
   automation_runs: { event: "object" },
   accounts: { credits: "object", trouble: "object" },
+  runners: { machine: "object" },
   spaces: { docks: "array" },
   refs: { details: "object" },
 } as const;
@@ -30,14 +31,13 @@ export function mend(engine: Engine): number {
     for (const [table, columns] of Object.entries(STORED)) {
       const bad = (column: string, type: string) => `(${column} is not null and case when json_valid(${column}) then json_type(${column}) != '${type}' else 1 end)`;
       const tests = Object.entries(columns).map(([column, type]) => [column, bad(column, type)] as const);
-      const key = table === "accounts" ? "account" : "id";
       for (const row of engine.all(`select *, ${tests.map(([column, test]) => `${test} bad_${column}`).join(", ")} from ${table} where ${tests.map(([, test]) => test).join(" or ")}`)) {
-        const id = row[key] as string | number;
+        const id = row.id as string | number;
         const taskId = ((table === "tasks" ? id : row.task_id) as number | undefined) ?? null;
         for (const [column] of tests.filter(([name]) => row[`bad_${name}`] === 1)) {
           found++;
           const was = String(row[column]);
-          engine.run(`update ${table} set ${column} = ? where ${key} = ?`, LISTS.includes(column) ? "[]" : null, id);
+          engine.run(`update ${table} set ${column} = ? where id = ?`, LISTS.includes(column) ? "[]" : null, id);
           engine.emit(taskId, null, TJORCH, "record.mended", { table, id, column, was });
           const what = `${table}.${column} was ${was.slice(0, 200)}`;
           if (taskId !== null) reasons.set(taskId, [...(reasons.get(taskId) ?? []), what]);

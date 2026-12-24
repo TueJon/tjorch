@@ -257,7 +257,7 @@ describe("the hold of an answer", () => {
     engine.tick();
     expect(state(0)).toBe("waiting");
     clock.advance(60_000);
-    engine.recover(), engine.tick();
+    engine.recover([]), engine.tick();
     expect(state(0)).toBe("queued");
   });
 });

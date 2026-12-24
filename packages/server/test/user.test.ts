@@ -121,7 +121,7 @@ describe.skipIf(!possible)("an agent that runs as another user", () => {
     const made = statSync(join(seen.cwd, "made.txt"));
     expect(made.uid).not.toBe(process.getuid!()); // to the kernel, too, it is somebody else
     expect(statSync(join(home, "operator-token")).mode & 0o777).toBe(0o600);
-    const { marker } = engine.one("select marker from turns")! as { marker: string };
+    const { marker } = engine.one("select body ->> '$.mark' marker from runner_records where kind = 'run'")! as { marker: string };
     expect(marker).toMatch(/@agent$/);
     expect(left("nobody@agent")).toBe("");
     expect(left(marker)).toBe(""); // also what had moved to a session of its own

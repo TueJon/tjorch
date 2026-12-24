@@ -152,7 +152,7 @@ export class Spaces {
   private insert(input: NewSpace & { id: string }, owner: string | null, members: string[], by: Actor): Space {
     const { engine } = this;
     const s = this.validate({ ...input, members }, by, null, owner !== null);
-    engine.run("insert into spaces (id, title, owner, dock, docks, agent, model, language, worktree, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", input.id, s.title, owner, s.dock, JSON.stringify(s.docks), s.agent, s.model, s.language, s.worktree ? 1 : 0, engine.stamp());
+    engine.run("insert into spaces (id, runner_id, title, owner, dock, docks, agent, model, language, worktree, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", input.id, engine.firstRunner(), s.title, owner, s.dock, JSON.stringify(s.docks), s.agent, s.model, s.language, s.worktree ? 1 : 0, engine.stamp());
     this.setMembers(input.id, s.members);
     engine.emit(null, null, by, "space.changed", { space: input.id, change: "created" });
     return this.get(input.id);

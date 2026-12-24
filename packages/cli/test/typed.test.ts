@@ -66,7 +66,7 @@ describe("tjorch usage and tjorch quotas", () => {
     ]);
     expect(await tjorch("usage", "--by", "week")).toContain("by must be day, one of project");
     expect(await tjorch("quotas")).toMatch(/^account  window  used     starts anew  measured\na                unknown\n/);
-    engine.run("insert into quotas values ('a', '5h', 0.42, '2999-01-01T00:00:00.000Z', '2026-01-01T10:30:00.000Z'), ('a', '7d', 0.9, '2026-01-02T00:00:00.000Z', '2026-01-01T10:30:00.000Z')");
+    engine.run("insert into quotas select id, 'a', column1, column2, column3, '2026-01-01T10:30:00.000Z' from runners, (values ('5h', 0.42, '2999-01-01T00:00:00.000Z'), ('7d', 0.9, '2026-01-02T00:00:00.000Z'))");
     expect((await tjorch("quotas")).split("\n").slice(1, 3)).toEqual(["a        5h      42 %     2999-01-01 00:00  2026-01-01 10:30", "a        7d      expired  2026-01-02 00:00  2026-01-01 10:30"]);
   });
 });
