@@ -44,12 +44,12 @@ if (role !== "runner") {
   if (role === "both") {
     dial = async () => {
       const [there, here] = pair();
-      runners.accept(here);
+      runners.accept(here, null);
       return there;
     };
   } else {
     rmSync("line", { force: true });
-    new WebSocketServer({ server: createServer().listen("line") }).on("connection", (socket) => runners.accept(overSocket(socket)));
+    new WebSocketServer({ server: createServer().listen("line") }).on("connection", (socket) => runners.accept(overSocket(socket), null));
   }
   const dispatcher = new Dispatcher(engine, { accounts, runners, tickMs: 30, onTick: () => answer(engine), log });
   void dispatcher.start();

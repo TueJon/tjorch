@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Accounts, AgentCalls, Automations, BUILD, Checks, Dispatcher, Engine, Inquiries, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, VERSION, within, type AccountConfig, type Docks } from "@tjorch/core";
+import { Accounts, AgentCalls, Automations, BUILD, Checks, Dispatcher, Engine, Inquiries, Pairing, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, VERSION, within, type AccountConfig, type Docks } from "@tjorch/core";
 import { Checkouts, Here, listen, Runner, RunnerRecords, type AgentConfig, type Listener, type Login } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
@@ -20,7 +20,8 @@ import { PluginHttp } from "./plugin-http.js";
 import { PLUGIN_DATA, Plugins } from "./plugins.js";
 import { Push, type PushOptions } from "./push/push.js";
 import { Storage } from "./storage.js";
-import { serveTerminals, TerminalClients } from "./terminal.js";
+import { serveSockets } from "./sockets.js";
+import { TerminalClients } from "./terminal.js";
 import { createUi } from "./ui.js";
 
 export interface ServeOptions {
@@ -204,11 +205,11 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const runners = new Runners(engine, accounts, calls, log);
   checks.register("git:commit", commitCheck(runners));
   const runner = new Runner({
-    id: engine.firstRunner(),
+    id: engine.ownRunner()!,
     records,
     dial: async () => {
       const [there, end] = pair();
-      runners.accept(end);
+      runners.accept(end, null);
       return there;
     },
     launcher: here,
@@ -233,6 +234,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     checks,
     accounts,
     runners,
+    pairing: new Pairing(engine, runners, true),
     dispatcher: () => dispatcher,
     agentdock: AGENTDOCK_VERSION,
     plugins,
@@ -251,7 +253,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
     build: BUILD,
     log,
   });
-  serveTerminals(api, { terminals: clients, authentication, allowed });
+  serveSockets(api, { terminals: clients, runners, authentication, allowed });
   await new Promise<void>((resolve, reject) => {
     api.once("error", (err: NodeJS.ErrnoException) => reject(err.code === "EADDRINUSE" ? new Error(`another program listens on ${host}:${options.port ?? 4580}; end it, or name another \`port\` in config.toml`) : err));
     api.listen(options.port ?? 4580, host, resolve);
@@ -306,10 +308,10 @@ export async function serve(options: ServeOptions): Promise<Running> {
   };
   for (const event of mistakes) process.on(event, uncaught);
   desk = await listen(runner.desk);
-  const heard = runners.heard(engine.firstRunner());
+  const heard = runners.heard(engine.ownRunner()!);
   const started = runner.start();
   // Without a machine there is no space yet, and a plugin could not create a task. Later it need not wait until what an earlier start has left behind is ended.
-  if (!engine.machines.of(engine.firstRunner())) await heard;
+  if (!engine.machines.of(engine.ownRunner()!)) await heard;
   await plugins.start();
   memory.begin();
   // So far there was time to wait for another program that writes. From now on everything would stand still meanwhile, and whatever is refused is tried again.

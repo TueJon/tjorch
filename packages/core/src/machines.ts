@@ -49,7 +49,7 @@ export class Machines {
   /** For what cannot be decided without knowing the machine. */
   known(runner: string): Machine {
     const machine = this.of(runner);
-    if (!machine) throw new CommandError("invalid_state", "nothing is known yet of the machine with the agents; its runner has not been connected so far");
+    if (!machine) throw new CommandError("invalid_state", "nothing is known of the machine with the agents; its runner has not been connected so far, or was revoked");
     return machine;
   }
 

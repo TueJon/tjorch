@@ -2,13 +2,14 @@ import { randomBytes } from "node:crypto";
 import type { Accounts } from "./accounts.js";
 import { TJORCH } from "./actors.js";
 import { BUILD } from "./build.js";
-import { CommandError, type Actor, type Task } from "./types.js";
+import { CommandError, type Actor, type Task, type TurnedAway } from "./types.js";
 import type { AgentCalls } from "./calls.js";
 import type { Engine } from "./engine.js";
 import { checkHello, fits, fromRunner, QUESTIONS, RECORDS } from "./frames.js";
+import { isSigned } from "./keys.js";
 import { untilStored } from "./patience.js";
 import { OVER, PROTOCOL } from "./protocol.js";
-import type { AccountReading, AccountSaid, Answered, Ask, AtScreen, End, FromRunner, Hello, Questions, Recorded, Refused, RunnerRecord, RunOutcome, RunRecord, ScreenSize, StartOrder, Stop, StopOrder, TaskRef, ToRunner } from "./protocol.js";
+import type { AccountReading, AccountSaid, Answered, Ask, AtScreen, End, FromRunner, Hello, Questions, Recorded, Refused, RunnerRecord, RunOutcome, RunRecord, ScreenSize, StartOrder, Stop, StopOrder, TaskRef, ToRunner, Written } from "./protocol.js";
 import type { Looked, ToLookAt } from "./writes.js";
 import type { Schema } from "@tjorch/client/schema";
 
@@ -66,6 +67,8 @@ interface Link {
 /** So long a runner has to be let in. */
 const GREETING_MS = 10_000;
 
+const REVOKED = "this runner was revoked at the server";
+
 const STOPPED: Stop = { exit: "stopped", why: "stopped on request" };
 
 /**
@@ -74,6 +77,8 @@ const STOPPED: Stop = { exit: "stopped", why: "stopped on request" };
  */
 export class Runners {
   private readonly links = new Map<string, Link>();
+  /** Those that proved who they are, and were not let in since. */
+  private readonly refused = new Map<string, TurnedAway>();
   private readonly listeners: Array<() => void> = [];
   private readonly keepers: Keeper[] = [];
   /** Who waits until a runner has said what it had to say. */
@@ -186,17 +191,36 @@ export class Runners {
     this.links.get(runner)?.end.send({ ...stop, type: "stop", run });
   }
 
+  connection(runner: string): { connected: boolean; refused: TurnedAway | null } {
+    return { connected: this.links.has(runner), refused: this.refused.get(runner) ?? null };
+  }
+
+  /** Ends the connection of a runner that was revoked. */
+  turnAway(runner: string): void {
+    const link = this.links.get(runner);
+    if (!link) return;
+    this.links.delete(runner);
+    link.end.send({ type: "refused", why: "revoked", text: REVOKED });
+    link.end.close(REVOKED);
+  }
+
   /** Gives up the turns of a runner that does not come back; see `Engine.declareLost`. */
   declareLost(runner: string, by: Actor): Task[] {
     if (this.links.has(runner)) throw new CommandError("invalid_state", "this runner is connected; stop its tasks instead");
+    return this.giveUp(runner, by);
+  }
+
+  /** The same for one that is not to come back; `did` is what has been done with it. */
+  giveUp(runner: string, by: Actor, did?: string): Task[] {
     return this.engine.tx(() => {
       for (const keeper of this.keepers) keeper.lost(runner);
-      return this.engine.declareLost(runner, by);
+      return this.engine.declareLost(runner, by, did);
     });
   }
 
-  /** A runner has opened a connection. */
-  accept(end: End<ToRunner>): void {
+  /** A runner has opened a connection. `hosts` are the addresses of this server, for one of which it has to sign; null for the runner within this process. */
+  accept(end: End<ToRunner>, hosts: string[] | null): void {
+    const nonce = randomBytes(32).toString("base64url");
     const inbox: FromRunner[] = [];
     let greeted = false;
     let link: Link | null = null;
@@ -217,7 +241,7 @@ export class Runners {
           const message = inbox[0]!;
           await untilStored("what a runner says cannot be stored", () => {
             if (!open) return;
-            if (message.type === "hello") link = this.greet(end, message);
+            if (message.type === "hello") link = this.greet(end, message, nonce, hosts);
             else this.hear(link!, message);
           }, this.log);
         }
@@ -250,26 +274,30 @@ export class Runners {
         for (const watcher of this.leave(({ runner }) => runner === link!.hello.runner)) watcher.gone();
       },
     });
-    end.send({ type: "challenge", protocol: PROTOCOL, build: BUILD, nonce: randomBytes(32).toString("base64url") });
+    end.send({ type: "challenge", protocol: PROTOCOL, build: BUILD, nonce });
   }
 
   /** Lets a runner in, if it is the one it says, and tells it what is known here. */
-  private greet(end: End<ToRunner>, hello: Hello): Link | null {
+  private greet(end: End<ToRunner>, hello: Hello, nonce: string, hosts: string[] | null): Link | null {
     const { engine } = this;
-    const { runner, boot, protocol } = hello;
+    const { runner, boot, protocol, build } = hello;
+    const row = engine.one("select key, rev, boot, machine, revoked_at from runners where id = ?", runner);
+    const proven = row !== undefined && (hosts === null || (row.key !== null && hosts.some((host) => isSigned(row.key as string, { host, nonce, runner }, hello.signature ?? ""))));
     const refuse = (why: Refused["why"], text: string) => {
+      if (proven) this.refused.set(runner, { why, text, build, at: engine.stamp() });
       end.send({ type: "refused", why, text });
       return null;
     };
+    if (!proven) return refuse("unknown", "the server does not know this runner, or knows it by another key; pair it with `tjorch runner pair`");
+    if (row.revoked_at !== null && hosts !== null) return refuse("revoked", REVOKED);
     if (protocol !== PROTOCOL) return refuse("protocol", `the tjorch of the runner (${hello.build}) and that of the server (${BUILD}) do not understand each other; bring the ${protocol < PROTOCOL ? "runner" : "server"} up to date`);
     checkHello(hello);
-    const row = engine.one("select rev, boot, machine from runners where id = ?", runner);
-    if (!row) return refuse("unknown", "this server does not know the runner");
     const other = this.links.get(runner);
     if (other && other.hello.boot !== boot) return refuse("taken", "the runner is already connected from somewhere else");
     // Numbers this server has seen, but written by another start: the runner's records were brought back from a copy, or there are two of it.
     const have = row.rev as number;
-    if (have > 0 && (hello.rev < have || writer(hello, have) !== row.boot)) return refuse("behind", "the runner does not have all records that are known of it here; it was brought back from a copy, or there are two of it");
+    if (isBehind(hello, have, row.boot as string | null)) return refuse("behind", "the runner does not have all records that are known of it here; it was brought back from a copy, or there are two of it. If there is only this one, pair it again");
+    this.refused.delete(runner);
     engine.run("update runners set seen_at = ? where id = ?", engine.stamp(), runner);
     const link: Link = { end, hello, places: null, synced: false, refused: false, strays: new Set(), questions: new Map() };
     const machine = engine.machines.of(runner);
@@ -428,6 +456,11 @@ export function readingOf({ quotas, credits }: AccountSaid, now: Date): AccountR
 const isReady = (link: Link): boolean => link.synced && !link.refused && link.strays.size === 0 && link.places !== null;
 
 /** Which start of a runner has written the record with a number. */
-const writer = ({ boot, rev: latest, boots }: Hello, rev: number): string | undefined => (rev > latest ? boot : boots.findLast(([, from]) => from <= rev)?.[0]);
+const writer = ({ boot, rev: latest, boots }: Hello, rev: number): string | undefined => (rev > latest ? boot : startOf(boots, rev));
+
+const startOf = (boots: Written["boots"], rev: number): string | undefined => boots.findLast(([, from]) => from <= rev)?.[0];
+
+/** Whether a runner lacks records that are known of it here: `have` of them, the last one written by its start `boot`. */
+export const isBehind = ({ rev, boots }: Written, have: number, boot: string | null): boolean => have > 0 && (rev < have || startOf(boots, have) !== boot);
 
 const text = (err: unknown): string => (err instanceof Error ? err.message : String(err));

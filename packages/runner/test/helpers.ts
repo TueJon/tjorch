@@ -38,7 +38,7 @@ export const runnerOf = (engine: Engine, { runners, launcher, records, places = 
     records,
     dial: async () => {
       const [there, end] = pair();
-      runners.accept(end);
+      runners.accept(end, null);
       return there;
     },
     launcher,

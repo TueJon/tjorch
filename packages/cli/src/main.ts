@@ -14,6 +14,7 @@ import { OVERVIEW, overviewCommand } from "./overview.js";
 import { instructionsCommand } from "./instructions.js";
 import { spaceCommand } from "./spaces.js";
 import { taskCommand } from "./tasks.js";
+import { runnerCommand } from "./runner.js";
 import { sessionCommand } from "./session.js";
 
 const HELP = `tjorch — run coding agents on tasks
@@ -35,6 +36,9 @@ const HELP = `tjorch — run coding agents on tasks
                                                  credits, and which account a new task gets
   tjorch person list | invite <id> [--name <name>] [--operator] | remove <id> | name <your name> | password
                                                  who may log in; the invitation is a link with which they set a password
+  tjorch runner list | invite [--name <name>] [--replaces <runner>] | revoke <runner>
+                                                 the machines with the agents; the invitation is a command that is run on one more
+                                                 of them, --replaces: instead of one that is gone or has lost its data
   tjorch plugin list | add <folder|package> | check [<id>|<folder>] | remove <id> [--data]
                                                  plugins run inside the server; adding one allows the version it has now
   tjorch release <account>                       lift what holds an account: somebody has logged in or paid, or there is more quota
@@ -145,6 +149,7 @@ export async function main(argv: string[]): Promise<number> {
     if (group === "space" && command) return await spaceCommand(command, rest);
     if (group === "session" && command) return await sessionCommand(command, rest);
     if (group === "person" && command) return await personCommand(command, rest);
+    if (group === "runner" && command) return await runnerCommand(command, rest);
     if (group === "plugin" && command) return await pluginCommand(command, rest);
     if (group === "turn" && command) return await turnCommand(command, rest);
     if (group && OVERVIEW.includes(group)) return await overviewCommand(group, argv.slice(1));

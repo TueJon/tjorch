@@ -29,6 +29,7 @@ TJorch runs coding agents on tasks. One server process, one SQLite file, any age
 | Automation | what starts it, goal, probe, purpose, scope; its runs and findings |
 | Instructions | the text of the installation or of a space, every version |
 | Reference, attachment | what a task is about outside of TJorch; files it was given |
+| Runner | a machine that starts agents: its name, its public key unless it is built into the server, the number of its latest record, what it last said of itself, and when it was paired, revoked or replaced |
 | Worktree | what the runner says of each: task, checkout, path, branch, the commit it began from, whether it is there and what keeps it |
 | Event | increasing id, task, turn, actor, kind, payload: the audit log and the feed of clients and plugins |
 | Person, login, invitation | who may use the server, and the browsers they are logged in with |

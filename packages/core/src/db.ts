@@ -850,6 +850,23 @@ export const MIGRATIONS: string[] = [
       left text -- why it does not count as ended although its program has
     );
   `,
+
+  // Runners on other machines: each is known by its key, and a person has vouched for it with a code.
+  `
+    alter table runners add column key text; -- the public half of it; null for one that has only ever been part of this server
+    alter table runners add column paired_at text;
+    alter table runners add column revoked_at text;
+    alter table runners add column replaced_at text; -- its machine has begun anew; what it had not handed over may be gone
+    create unique index runners_key on runners(key);
+    create table runner_invites (
+      code text primary key, -- hashed
+      name text,
+      replaces text references runners(id),
+      by text not null,
+      until text not null,
+      key text -- of the machine that has used it, which may ask again
+    ) without rowid;
+  `,
 ];
 
 /** Why this version cannot work with a database, null if it can. */

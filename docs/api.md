@@ -83,6 +83,32 @@ What stands below `/turn` is for the agent of a running turn. The runner answers
 }
 ```
 
+### POST /runners/invite
+
+```
+{
+  name?: name
+  replaces?: name
+}
+```
+
+### POST /runners/revoke
+
+```
+{
+  runner: name
+}
+```
+
+### POST /runner/pair
+
+```
+{
+  code: text
+  machine?: { id: name; key: name; name: name or null; host: name; rev: whole number; boots: [[name, whole number], …] }
+}
+```
+
 ### POST /push/settings
 
 ```

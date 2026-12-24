@@ -9,11 +9,11 @@ function connected() {
   const { engine } = world;
   const logs: string[] = [];
   const runners = new Runners(engine, new Accounts(engine), new AgentCalls(engine, { full: () => null, log: (line) => logs.push(line) }), (line) => logs.push(line));
-  const dial = () => {
+  const dial = (hosts: string[] | null = null) => {
     const sent: ToRunner[] = [];
     const closed: string[] = [];
     let on: Parameters<End<ToRunner>["open"]>[0];
-    runners.accept({ send: (message) => void sent.push(message), close: (why) => void (closed.push(why), on.closed(why)), open: (listeners) => void (on = listeners) });
+    runners.accept({ send: (message) => void sent.push(message), close: (why) => void (closed.push(why), on.closed(why)), open: (listeners) => void (on = listeners) }, hosts);
     const say = async (frame: unknown) => {
       on.message(typeof frame === "string" ? frame : JSON.stringify(frame));
       await new Promise(setImmediate);

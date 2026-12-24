@@ -491,7 +491,7 @@ export class World {
           () => (this.seed === null || r.chance(0.6) ? 0 : r.int(1, 60) * SECOND),
         );
         life.wire = wire;
-        this.runners.accept(wire.end(1));
+        this.runners.accept(wire.end(1), null);
         return wire.end(0);
       },
     });

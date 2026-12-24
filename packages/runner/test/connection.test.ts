@@ -4,12 +4,12 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { openDb, PROTOCOL, type End, type FromRunner, type ToRunner } from "@tjorch/core";
-import { connectTo, LONGEST_FRAME, overSocket, Runner, RunnerRecords, type Launcher, type Pulse } from "../src/index.js";
+import { connectTo, doorOf, LONGEST_FRAME, overSocket, Runner, RunnerRecords, type Launcher, type Outcome, type Pulse, type RunnerOptions, type Running } from "../src/index.js";
 
 afterEach(() => void vi.useRealTimers());
 
 /** A runner that can start nothing, and whose server is the test. The clock stands still. */
-async function alone() {
+async function alone(more: Partial<RunnerOptions> = {}) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   const nothing = async () => {};
   const launcher = { worktrees: "/worktrees", dock: "", agents: () => [], docks: () => [], users: () => [null], user: () => null, marks: async () => [], tidy: nothing, release: nothing, close: nothing, models: async (agent: string) => [`${agent}-1`] };
@@ -18,9 +18,10 @@ async function alone() {
   const lines: Array<{ sent: FromRunner[]; closed: string[]; say(frame: object | string): Promise<void>; cut(why: string): void }> = [];
   let away: string | null = null;
   const runner = new Runner({
+    ...more,
     id: "one",
     records: new RunnerRecords(openDb(":memory:")),
-    launcher: launcher as unknown as Launcher,
+    launcher: { ...launcher, ...more.launcher } as unknown as Launcher,
     places: 2,
     log: (line) => logs.push(line),
     dial: async () => {
@@ -85,6 +86,32 @@ describe("the connection of a runner", () => {
       expect(lines).toHaveLength(before + 1);
     }
     expect(logs).toEqual(["no connection to the server: there are two of it"]);
+  });
+
+  it("signs what the server asks it to", async () => {
+    const { line } = await alone({ sign: (nonce) => `signed ${nonce}` });
+    await line().say(CHALLENGE);
+    expect(line().sent).toMatchObject([{ type: "hello", signature: "signed n" }]);
+  });
+
+  it("ends whatever runs when the server has revoked the runner, and only then", async () => {
+    const stops: Array<Parameters<Running["interrupt"]>[0]> = [];
+    let over: (outcome: Outcome) => void;
+    const running: Running = { done: new Promise((resolve) => (over = resolve)), interrupt: (stop) => void (stops.push(stop), over({ exit: "interrupted" })) };
+    const { line, pass, welcome } = await alone({ launcher: { ready: async () => () => running } as unknown as Launcher });
+    await line().say(CHALLENGE);
+    await line().say(welcome);
+    await line().say({ type: "start", purpose: "turn", run: "r", task: { key: "1", id: 1 }, cwd: "/", agent: "a", account: "a", model: null, resume: null, brief: "b", locks: [], turn: { id: 1, number: 1 }, session: 1, dock: "/", docks: [] });
+    await pass(0);
+    expect((line().sent.at(-1) as any).record).toMatchObject({ run: "r", phase: "accepted", outcome: null });
+    for (const why of ["behind", "revoked"]) {
+      line().cut("the line was cut");
+      await pass(30_000);
+      await line().say(CHALLENGE);
+      expect(stops).toEqual([]);
+      await line().say({ type: "refused", why, text: "go away" });
+    }
+    expect(stops).toEqual([{ exit: "stopped", why: "go away" }]);
   });
 
   it("is closed with the reason when the server says what cannot be understood, and nothing of that is done", async () => {
@@ -206,5 +233,15 @@ describe("a connection over the network", () => {
     await expect(connectTo(address)).rejects.toThrow(/404/);
     await new Promise((resolve) => http.close(resolve));
     await expect(connectTo(address)).rejects.toThrow(/ECONNREFUSED/);
+  });
+});
+
+describe("the address of a server", () => {
+  it("leads to the door for runners, and has to be encrypted unless it is on the same machine", () => {
+    expect(doorOf("https://tjorch.example.com")).toEqual({ address: "wss://tjorch.example.com/api/v1/runner", host: "tjorch.example.com" });
+    expect(doorOf("https://tjorch.example.com:8443/tasks?x=1")).toEqual({ address: "wss://tjorch.example.com:8443/api/v1/runner", host: "tjorch.example.com:8443" });
+    for (const host of ["127.0.0.1:7420", "localhost:7420", "[::1]:7420"]) expect(doorOf(`http://${host}/`)).toEqual({ address: `ws://${host}/api/v1/runner`, host });
+    for (const far of ["http://tjorch.example.com", "http://127.0.0.1.example.com", "http://192.168.0.7:7420"]) expect(() => doorOf(far)).toThrow(/would not be encrypted/);
+    for (const none of ["tjorch.example.com", "ftp://tjorch.example.com", ""]) expect(() => doorOf(none)).toThrow(/is no address of a server/);
   });
 });

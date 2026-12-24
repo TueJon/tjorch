@@ -624,9 +624,9 @@ describe("a worktree", () => {
     const { runners } = world;
     const accept = runners.accept.bind(runners);
     let lost = 0;
-    runners.accept = (end) => {
+    runners.accept = (end, hosts) => {
       there.life!.wire!.fate = ({ type }) => (type === "release" && lost++ < 3 ? "breaks before" : "arrives");
-      accept(end);
+      accept(end, hosts);
     };
     expect(there.trees.size).toBe(1);
     await world.pass(AGAIN);

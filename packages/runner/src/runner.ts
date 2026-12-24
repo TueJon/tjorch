@@ -82,6 +82,8 @@ export interface RunnerOptions {
   records: RunnerRecords;
   /** Opens a connection to the server. */
   dial(): Promise<End<FromRunner>>;
+  /** Proves to a server on another machine that this is the runner it was paired with. */
+  sign?(nonce: string): string;
   launcher: Launcher;
   /** So many agents may run at a time. */
   places: number;
@@ -289,7 +291,7 @@ export class Runner {
   }
 
   private hear(link: Link, message: ToRunner): void {
-    if (message.type === "challenge") return link.end.send({ type: "hello", protocol: PROTOCOL, build: BUILD, runner: this.options.id, signature: null, boot: this.boot, rev: this.records.rev, boots: this.records.boots(), tasks: this.records.tasksWithTrees() });
+    if (message.type === "challenge") return link.end.send({ type: "hello", protocol: PROTOCOL, build: BUILD, runner: this.options.id, signature: this.options.sign?.(message.nonce) ?? null, boot: this.boot, rev: this.records.rev, boots: this.records.boots(), tasks: this.records.tasksWithTrees() });
     if (message.type === "welcome") return this.compare(link, message);
     if (message.type === "start") return this.accept(message);
     if (message.type === "stop") return this.end(message.run, message);
@@ -302,6 +304,8 @@ export class Runner {
       return this.send(link);
     }
     if (message.type !== "refused") return this.screens.hear(message);
+    // Whatever runs here has nobody any more whom it works for. What it has done so far stays where it is.
+    if (message.why === "revoked") for (const name of [...this.living.keys()]) this.end(name, { exit: "stopped", why: message.text });
     link.end.close(message.text);
   }
 

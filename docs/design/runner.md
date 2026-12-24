@@ -156,6 +156,13 @@ was refused is told by the end of the turn it was refused to. `Machine` is the r
 directory of the worktrees. A runner that is being stopped says `null` for its places and is sent nothing; one with 0 runs
 no agents, but still looks for automations and opens terminals.
 
+**Who is let in.** The server looks in this order, and says the first thing that is wrong. If it does not know the id, or the
+signature does not fit, it says `unknown` and nothing else, so nobody learns which runners there are. Then `revoked`, `protocol`,
+`taken`, `behind`. What it said to a runner whose key was right is shown to people at that machine until it is let in; what it
+said to anybody else is only in its log. The runner signs the nonce, its own id and the address it has dialled
+(host and port). The server accepts any address it is configured for, because a proxy in front may pass on another one; an
+address of somebody else's server is not among them, so a signature given there is of no use here.
+
 `ageMs` is the age of what the record tells: for a run that has ended, of its end. The runner stores its own times and turns
 them into ages when it sends.
 
@@ -256,8 +263,8 @@ budget, and the next one does not take it for the turn before.
 | Both restart | The two cases above, one after the other; neither needs the other to be there. |
 | Server restored from a copy | `have` is lower than before, so all later records come again: ends, notes and chosen ends of turns the copy knows as open are applied as if nothing had been. Runs the copy has never heard of are stopped, not taken over. If the copy knows their task, by number and key, that goes to a person, with what the run came to: the machine is further than the server. That needs a runner with a database of its own. On a single machine its records are as old as the copy: it ends what still carries its id, and the tasks go on from where the copy has them. Answers people gave after the copy are gone, as today. A chosen end that names a task younger than itself (`wait --for-task 57`, and there is a new 57 by now) is refused, and the agent chooses anew. A runner that was revoked after the copy was made is let in again: the start after a restore lists all runners, to be revoked once more. |
 | Restored from a copy older than 30 days | The runner still knows the name and answers `forgotten`; the turn goes to a person. So does the task of a run the copy has never heard of, unless its agent never ran. |
-| Runner's disk lost | The key was on it, so it cannot connect; a machine has to be paired as its replacement. Pairing with empty tables ends all stored sessions of the old one, sets `have` back to nothing and revokes the old key. **Open turns go to a person.** Other tasks go on with an empty context and their notes; the next brief says that the machine was replaced and that what was not pushed is gone. |
-| Runner's disk set back (snapshot), or two machines with one key | The server knows which boot wrote the last record it has. A runner is let in only if its own list has the same boot at that number, and its latest record is not older, or it is refused as `behind`: two clones may both have written a record 2, but not in the same boot. A runner whose disk nobody has touched is always let in. If both are connected at the same time, the second is refused as `taken` as long as the first answers a ping; the same boot replaces its own old connection at once. Nothing is stopped on the refused machine; its log and `tjorch runner status` say that it has to be paired anew. |
+| Runner's disk lost | The key was on it, so it cannot connect; a machine has to be paired as its replacement (`tjorch runner invite --replaces <runner>`). That takes the place of the old one in all it had: its spaces, its accounts, its name. Its key is no longer good, all sessions stored there end, `have` goes back to nothing, and so does what was known of its quotas and worktrees. **Open turns go to the person who has invited it.** Other tasks go on with an empty context and their notes; the next brief says that the machine was replaced and that what was not pushed is gone. |
+| Runner's disk set back (snapshot), or two machines with one key | The server knows which boot wrote the last record it has. A runner is let in only if its own list has the same boot at that number, and its latest record is not older, or it is refused as `behind`: two clones may both have written a record 2, but not in the same boot. A runner whose disk nobody has touched is always let in. If both are connected at the same time, the second is refused as `taken` as long as the first answers a ping; the same boot replaces its own old connection at once. Nothing is stopped on the refused machine; its log and `tjorch runner status` say that it has to be paired anew. That is done with an ordinary code: the server knows the id, and if its records do not go on from what the server has, it is treated as in the row above. |
 | An order comes twice | The second finds the primary key and gets the record as an answer. |
 | A person declares the turns of a runner lost | They end as `lost`, and the tasks go to that person, or to those of the space if it is not one of them. That is refused while the runner is connected. The dialog says that the agents may still be running, and may still push. If the runner comes back, its records of living runs come first, whatever their number, and these are stopped before anything starts; what they came to is kept as an event and has no effect. |
 | Clocks differ, or are set | Ages of a record are measured by the runner's own clock, and never put an end before the start of its turn. More than a minute of difference is shown at the machine. |
@@ -384,14 +391,27 @@ What building step 6 decided:
 ## 5. Security
 
 **Pairing.** An operator asks the server for a code (`tjorch runner invite`, or in the web interface). It has 100 random
-bits, works once and for ten minutes. On the machine, `tjorch runner pair https://server <code>` makes an Ed25519 key there
+bits, works once and for ten minutes; the server keeps only its hash. With so many bits nobody guesses one in that time, so
+there is no limit on tries. On the machine, `tjorch runner pair https://server <code>` makes an Ed25519 key there
 and sends only the public half. Before that it shows which agents, directories and users the server will be able to use.
 With every connection the runner signs the server's challenge together with the server's address. So there is no secret in
 the server's database or in its copies with which somebody could pose as the runner. Without TLS it connects to loopback
 only.
 
-**Revoking** (`tjorch runner revoke`) closes the connection and refuses the key. The runner then ends its runs and leaves
-the worktrees.
+What pairing makes of a machine follows from the id in its tables:
+
+- The server does not know it, and it has never worked: a new runner. The first one of a server that has none built in
+  takes the place that is kept for it, with the spaces that were made before.
+- The server knows it, whether it was built in, was revoked, or has a new address: the new key replaces the old one, and if
+  its records go on from what the server has, nothing else changes. If they do not, it begins anew, as after a lost disk.
+- The server does not know it, but it has records: it has worked for another server. That is refused, or its open runs
+  would be stopped as unknown ones.
+- It is connected at this moment, or it is the runner built into this very server: refused.
+
+**Revoking** (`tjorch runner revoke`) closes the connection and refuses the key. The turns that are open there end as `lost` in the
+same step, and their tasks go to a person. The runner ends its runs as soon as it is told, now or
+when it next asks to be let in, and leaves the worktrees. The server forgets its places, quotas and accounts, and keeps the list of
+its worktrees, because they are still there. The built-in one cannot be revoked: whoever does not want it sets `runner = false`.
 
 **What a taken-over server can do to the machine, said plainly: nearly everything the agents' OS user can.** It writes the
 briefs, and agents run commands without asking. It can type into a terminal, name a probe, read all kept output and files
@@ -449,8 +469,8 @@ terminals. **Never leaves:** logins, environments, arguments, turn tokens, trans
 
 Right in the data model now, because it cannot be repaired later:
 
-- a table `runners`: id, name, highest `rev` and the boot that wrote it, last `Machine` record, last seen; with step 7 the
-  public key (none for one that was only ever built in) and the pairing. The built-in one has a random id as well, or two
+- a table `runners`: id, name, highest `rev` and the boot that wrote it, last `Machine` record, last seen, the
+  public key (none for one that was only ever built in), and when it was paired, revoked and replaced. The built-in one has a random id as well, or two
   installations would have the same;
 - `spaces.runner_id`: docks are directories of one machine, so a space belongs to one runner, and its tasks and automations
   with it;
@@ -678,7 +698,7 @@ named.
 | Command | Decides | Exit code |
 |---|---|---|
 | `tjorch setup [--url <address>] [--agents here\|elsewhere] [--agents-user <name>]  [--service] [--json]` | layout 1, 2, 3 | 0 it runs, 1 it failed, 2 a decision is missing |
-| `tjorch runner invite [--name <name>] [--json]` | | the same |
+| `tjorch runner invite [--name <name>] [--replaces <runner>] [--json]` | | the same |
 | `tjorch runner pair <url> <code> [--name <name>] [--service] [--yes] [--json]` | the runner | the same |
 | `tjorch check [--json]` | nothing; says whether all of it works, from address and login to a runner that is connected | the same |
 

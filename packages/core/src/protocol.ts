@@ -1,6 +1,6 @@
 import type { TurnOutcome } from "./engine.js";
 import type { AgentState, Entry, OfferedAgent } from "@tjorch/client";
-import type { Attachment, ChildTask, Checkout, CommandError, Credits, DockInfo, Ending, Failure, Quota, Reference, ReferenceInput, SentMessageResponse, TaskResponse, TextLimits, TurnExit, Usage, Write } from "./types.js";
+import type { Attachment, ChildTask, Checkout, CommandError, Credits, DockInfo, Ending, Failure, Quota, Reference, ReferenceInput, RunnerRefusal, SentMessageResponse, TaskResponse, TextLimits, TurnExit, Usage, Write } from "./types.js";
 import type { Place } from "./writes.js";
 
 /**
@@ -45,18 +45,22 @@ export interface Challenge {
   nonce: string;
 }
 
-export interface Hello {
+/** What a runner has written down so far. */
+export interface Written {
+  /** The number of its latest record. */
+  rev: number;
+  /** Which start of the runner wrote from which number on: a clone counts on under the same numbers. */
+  boots: Array<[boot: string, from: number]>;
+}
+
+export interface Hello extends Written {
   type: "hello";
   protocol: number;
   build: string;
   runner: string;
-  /** Null within the process of the server. */
+  /** See `Greeted`. Null within the process of the server. */
   signature: string | null;
   boot: string;
-  /** Of its latest record. */
-  rev: number;
-  /** Which start of the runner wrote from which number on: a clone counts on under the same numbers. */
-  boots: Array<[boot: string, from: number]>;
   /** The tasks it keeps worktrees for, as far as it knows they are not over. */
   tasks: TaskRef[];
 }
@@ -74,7 +78,7 @@ export interface Welcome {
 
 export interface Refused {
   type: "refused";
-  why: "protocol" | "unknown" | "behind" | "taken";
+  why: RunnerRefusal;
   text: string;
 }
 

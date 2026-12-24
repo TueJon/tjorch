@@ -586,7 +586,7 @@ export class Engine extends Records {
     return true;
   }
 
-  private requirePerson(by: Actor, what: string): string {
+  requirePerson(by: Actor, what: string): string {
     if (by.kind !== "person") throw new CommandError("forbidden", `only a person can ${what}`);
     return by.id;
   }
@@ -902,7 +902,7 @@ export class Engine extends Records {
    * Gives up the turns on a runner that does not come back. Their agents may still be running: only a person can know that
    * nobody is hurt if the tasks go on elsewhere, and gets them.
    */
-  declareLost(runner: string, by: Actor): Task[] {
+  declareLost(runner: string, by: Actor, did = "declared the machine lost"): Task[] {
     const person = this.requirePerson(by, "declare the turns of a runner lost");
     return this.tx(() =>
       this.all("select id, task_id from turns where runner_id = ? and ended_at is null order by id", runner).map(({ id, task_id }) => {
@@ -911,7 +911,7 @@ export class Engine extends Records {
           this.run("update tasks set person = ?, updated_at = ?, revision = revision + 1 where id = ?", person, this.stamp(), task.id);
           this.emit(task.id, null, by, "task.handed_over", { from: task.person, to: person });
         }
-        return this.endTurn(id as number, { exit: "interrupted", failure: { kind: "lost" }, diagnostic: `${describeActor(by)} has declared the machine lost on which its agent ran` });
+        return this.endTurn(id as number, { exit: "interrupted", failure: { kind: "lost" }, diagnostic: `${describeActor(by)} has ${did} on which its agent ran` });
       }),
     );
   }

@@ -19,6 +19,7 @@ import {
   type InstructionsSaved,
   type InvitationResponse,
   type InviteResponse,
+  type InviteRunnerResponse,
   type LoggedInResponse,
   type LoginResponse,
   type LogoutResponse,
@@ -29,6 +30,7 @@ import {
   type PageQuery,
   type PauseResponse,
   type StopResponse,
+  type PairResponse,
   type PeopleResponse,
   type PluginsResponse,
   type PushResponse,
@@ -36,6 +38,7 @@ import {
   type QuotasResponse,
   type ReferenceResponse,
   type RemovedPersonResponse,
+  type RunnersResponse,
   type SentMessageResponse,
   type SessionResponse,
   type StatusResponse,
@@ -70,7 +73,7 @@ import type {
   WaitGroup,
 } from "./types.js";
 
-import type { AnswerInput, AnswerRef, ChildTask, CreateTaskRequest, EndTurn, NewAttachment, NewAutomation, NewSpace, PushSubscription, ReferenceInput, ReviseDecisionRequest, SnoozeInput, SpacePatch, TaskCommand, UpdateAutomationRequest } from "./requests.js";
+import type { AnswerInput, AnswerRef, ChildTask, CreateTaskRequest, EndTurn, NewAttachment, NewAutomation, NewRunner, NewSpace, PushSubscription, ReferenceInput, ReviseDecisionRequest, SnoozeInput, SpacePatch, TaskCommand, UpdateAutomationRequest } from "./requests.js";
 
 /** The server says something at least every 25 seconds. A connection that is silent for longer than this is none any more. */
 const SILENCE_MS = 60_000;
@@ -162,6 +165,14 @@ export class TjorchClient {
   rename = (name: string) => this.post<PeopleResponse>("/people/name", { name });
   invite = (id: string, options: { name?: string; operator?: boolean } = {}) => this.post<InviteResponse>("/people/invite", { id, ...options });
   removePerson = (id: string) => this.post<RemovedPersonResponse>("/people/remove", { id });
+
+  /** The machines with the agents. */
+  runners = () => this.get<RunnersResponse>("/runners");
+  /** A code with which one more machine can be paired, or one instead of a runner that is gone. */
+  inviteRunner = (options: { name?: string; replaces?: string } = {}) => this.post<InviteRunnerResponse>("/runners/invite", options);
+  revokeRunner = (runner: string) => this.post<RunnersResponse>("/runners/revoke", { runner });
+  /** What such a code is good for. With a machine it is used. */
+  pairRunner = (code: string, machine?: NewRunner) => this.post<PairResponse>("/runner/pair", { code, machine });
 
   /** On which of your devices you are told what waits for you or is done, and what you want to be told. */
   push = () => this.get<PushResponse>("/push");

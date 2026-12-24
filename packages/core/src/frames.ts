@@ -1,5 +1,5 @@
 import { BODIES, type Entry, type OfferedAgent } from "@tjorch/client";
-import { flag, kinds, list, maybe, name, nullable, number, object, oneOf, record, whole, type Infer, type Schema } from "@tjorch/client/schema";
+import { both, flag, kinds, list, maybe, name, nullable, number, object, oneOf, record, whole, type Infer, type Schema } from "@tjorch/client/schema";
 import type { Ask, Calls, Challenge, FromRunner, Hello, Questions, RunnerRecord, StartOrder, ToRunner } from "./protocol.js";
 
 /**
@@ -24,10 +24,6 @@ const words: Schema<string> = { says: "text", check: (value, at) => (typeof valu
 const passedOn = <T>() => record as unknown as Schema<T>;
 const anything: Schema<unknown> = { says: "anything", check: () => null };
 const nothing: Schema<null> = { says: "null", check: (value, at) => (value === null ? null : `${at} must be null`) };
-const both = <A, B>(first: Schema<A>, second: Schema<B>): Schema<[A, B]> => ({
-  says: `[${first.says}, ${second.says}]`,
-  check: (value, at) => (Array.isArray(value) && value.length === 2 ? (first.check(value[0], `${at}[0]`) ?? second.check(value[1], `${at}[1]`)) : `${at} must be a list of two`),
-});
 
 const task = having({ id: whole, key: name });
 const place = having({ path: words, git: flag });
