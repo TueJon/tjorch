@@ -151,7 +151,10 @@ export class Spaces {
   /** What a space would be with a patch, which is refused as it would be then. */
   patched(current: Space, patch: Omit<SpacePatch, "revision">, by: Actor): ReturnType<Spaces["validate"]> & { runner: string } {
     const runner = patch.runner ?? current.runner;
-    return { runner, ...this.validate({ ...current, ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) }, by, runner, runner === current.runner ? current : null) };
+    const named = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
+    // A model is one of its agent.
+    const model = patch.agent !== undefined && patch.agent !== current.agent ? null : current.model;
+    return { runner, ...this.validate({ ...current, model, ...named }, by, runner, runner === current.runner ? current : null) };
   }
 
   /**

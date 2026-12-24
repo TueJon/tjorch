@@ -110,12 +110,14 @@ describe("a machine that is not connected", () => {
   });
 
   it("is not missed when it was revoked, or when no space is on it", async () => {
-    const { line, clock, engine, texts, told, pairing, first } = await world();
+    const { line, clock, engine, texts, told, pairing, first, absences } = await world();
     line.cut();
     clock.advance(HOUR);
     expect(texts()).toHaveLength(1);
+    expect(absences.list()).toMatchObject([{ name: "workshop", revokedAt: null }]);
     pairing.revoke("workshop", jo);
     expect(texts()).toEqual([]);
+    expect(absences.list()).toMatchObject([{ name: "workshop", connected: false, revokedAt: expect.any(String) }]);
     engine.run("update runners set revoked_at = null");
     engine.run("update spaces set runner_id = ?", first);
     engine.run("update runners set seen_at = ? where id = ?", engine.stamp(), first);

@@ -22,7 +22,8 @@ What is there:
   default. [docs/setup.md](docs/setup.md) leads through each way to set it up, and a test types its commands. The design is in
   [docs/design/runner.md](docs/design/runner.md).
 - Several such machines: a space is on one of them, and as soon as there are two, lists name them. If one is not connected, one line
-  says what waits for it; what people do counts at once and takes effect when it is back. A task that is typed in a repository is
+  says what waits for it; what people do counts at once and takes effect when it is back. One that was revoked is named as such, for it
+  does not come back. A task that is typed in a repository is
   refused if its space works on another machine, instead of writing at the same path there.
 - A space can go to another machine: `tjorch space update <id> --runner <runner>` says what stays behind there because it was not
   pushed, asks, and takes tasks, notes, questions and automations along. The agents go on from the notes, and their briefs say what was

@@ -252,6 +252,15 @@ describe("a space", () => {
     expect(() => team({ model: "big" })).toThrow(/a model belongs to an agent/);
   });
 
+  it("does not keep the model of one agent for another", () => {
+    const { engine, team } = setup();
+    team({ agent: "codex", model: "big" });
+    expect(engine.spaces.update("team", { revision: 1, agent: "codex" }, jo)).toMatchObject({ agent: "codex", model: "big" });
+    expect(engine.spaces.update("team", { revision: 2, agent: "other" }, jo)).toMatchObject({ agent: "other", model: null });
+    expect(engine.spaces.update("team", { revision: 3, agent: "codex", model: "small" }, jo)).toMatchObject({ agent: "codex", model: "small" });
+    expect(engine.spaces.update("team", { revision: 4, agent: null }, jo)).toMatchObject({ agent: null, model: null });
+  });
+
   it("is changed on the revision that was seen, and not away from under somebody's work", () => {
     const { engine, create, team } = setup();
     team();

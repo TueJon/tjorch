@@ -244,6 +244,15 @@ describe("a space goes to another machine", () => {
     expect(w.engine.spaces.get("shop").runner).toBe(FAR);
   });
 
+  it("asks for another agent where its own is missing, and not for the model that one had", async () => {
+    const w = world();
+    w.engine.spaces.update("shop", { revision: 1, agent: "fake", model: "big" }, ann);
+    w.engine.machines.says(FAR, { ...w.engine.machines.known(FAR), agents: [agentThere("x", { models: false })], agent: "x" });
+    expect((await w.preview()).refused).toEqual([expect.stringContaining('no agent named "fake"')]);
+    expect((await w.preview({ agent: "x" })).refused).toEqual([]);
+    expect(await w.go({ agent: "x" })).toMatchObject({ runner: FAR, agent: "x", model: null });
+  });
+
   it("is a matter for persons, and for another machine", async () => {
     const w = world();
     await expect(w.relocation.preview("shop", { runner: w.near }, ann)).rejects.toMatchObject({ code: "invalid_input" });

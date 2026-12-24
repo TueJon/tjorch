@@ -41,8 +41,8 @@ export class Absences {
   list(spaces?: string[]): StatusRunner[] {
     const { engine, runners } = this;
     const seen = spaces === undefined ? null : JSON.stringify(spaces);
-    const rows = engine.all("select r.id, r.name, r.seen_at, json_group_array(s.id order by s.id) spaces from runners r join spaces s on s.runner_id = r.id where ? is null or s.id in (select value from json_each(?)) group by r.id order by r.rowid", seen, seen);
-    return rows.map((row) => ({ id: row.id as string, name: row.name as string, connected: runners.connection(row.id as string).connected, seenAt: row.seen_at as string | null, spaces: JSON.parse(row.spaces as string) as string[] }));
+    const rows = engine.all("select r.id, r.name, r.seen_at, r.revoked_at, json_group_array(s.id order by s.id) spaces from runners r join spaces s on s.runner_id = r.id where ? is null or s.id in (select value from json_each(?)) group by r.id order by r.rowid", seen, seen);
+    return rows.map((row) => ({ id: row.id as string, name: row.name as string, connected: runners.connection(row.id as string).connected, seenAt: row.seen_at as string | null, revokedAt: row.revoked_at as string | null, spaces: JSON.parse(row.spaces as string) as string[] }));
   }
 
   private level(runner: string): Level {

@@ -173,6 +173,10 @@ describe("a server with agents of its own and a laptop", () => {
     writeFileSync(join(laptop.home, "dock/go"), "");
     await said("waited", "task", "show", "2");
     await said("worked on over there", "task", "show", "3");
+
+    await text("runner", "revoke", "laptop");
+    expect(await text("status")).toMatch(/machine: {3}laptop, revoked\n/);
+    expect(await text("task", "reopen", "2", "and again")).toContain("\nThe machine laptop was revoked and does not come back. The task goes on when the space is on another one: tjorch space update field --runner <runner>\n");
   }, 90_000);
 });
 

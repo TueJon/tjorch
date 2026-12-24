@@ -125,7 +125,7 @@ export interface KnownRunner {
 }
 
 /** A machine as everybody sees it whose spaces are on it. */
-export interface StatusRunner extends Pick<KnownRunner, "id" | "name" | "connected" | "seenAt"> {
+export interface StatusRunner extends Pick<KnownRunner, "id" | "name" | "connected" | "seenAt" | "revokedAt"> {
   spaces: string[];
 }
 

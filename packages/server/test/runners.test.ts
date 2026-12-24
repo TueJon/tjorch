@@ -104,7 +104,7 @@ describe("a runner on another machine", () => {
     const { code } = await operator.inviteRunner({ name: "laptop" });
     await nobody.pairRunner(code, machine);
     await connect(url);
-    const own = { id: server!.engine.firstRunner(), name: "here", connected: true, seenAt: expect.any(String), spaces: ["jo"] };
+    const own = { id: server!.engine.firstRunner(), name: "here", connected: true, seenAt: expect.any(String), revokedAt: null, spaces: ["jo"] };
     expect((await operator.status()).runners).toEqual([own]);
     await expect(operator.makeRunnerDefault("laptop")).rejects.toMatchObject({ code: "invalid_state", message: expect.stringMatching(/^nothing is known of the machine/) });
     server!.engine.machines.says("far", server!.engine.machines.known(own.id));
@@ -115,7 +115,7 @@ describe("a runner on another machine", () => {
     const dock = (await operator.docks()).docks[0]!.id;
     expect((await operator.createSpace({ id: "field", title: "Field", dock })).space.runner).toBe("far");
     expect((await operator.createSpace({ id: "yard", title: "Yard", dock, runner: "here" })).space.runner).toBe(own.id);
-    expect((await operator.status()).runners).toEqual([{ ...own, spaces: ["jo", "yard"] }, { id: "far", name: "laptop", connected: false, seenAt: expect.any(String), spaces: ["field"] }]);
+    expect((await operator.status()).runners).toEqual([{ ...own, spaces: ["jo", "yard"] }, { id: "far", name: "laptop", connected: false, seenAt: expect.any(String), revokedAt: null, spaces: ["field"] }]);
     await expect(operator.agents(false, "laptop")).rejects.toMatchObject({ code: "away", status: 409, message: expect.stringMatching(/^the machine "laptop" has not been connected since /) });
   });
 
