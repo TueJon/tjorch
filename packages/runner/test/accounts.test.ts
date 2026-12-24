@@ -159,7 +159,7 @@ describe("restart and another agent or model", () => {
     const { engine, create, claim, turn } = engineSetup();
     const task = create();
     const running = claim(task.id);
-    engine.checkpoint(running.turn.id, running.token, "half of it is done");
+    engine.checkpoint(running.turn.id, "half of it is done");
     engine.restart(task.id, jo);
     expect(engine.getTurn(running.turn.id).stopRequested).toBe(true);
     expect(engine.endTurn(running.turn.id, { exit: "stopped" }).state).toBe("queued"); // nobody has to resume it
@@ -176,8 +176,8 @@ describe("restart and another agent or model", () => {
     const { engine, create, claim } = engineSetup();
     const task = create("t", { model: "small" });
     const c = claim(task.id);
-    expect(engine.createChildTask(c.turn.id, c.token, { goal: "part" }).model).toBe("small");
-    expect(engine.createChildTask(c.turn.id, c.token, { goal: "part", agent: "codex" }).model).toBeNull();
+    expect(engine.createChildTask(c.turn.id, { goal: "part" }).model).toBe("small");
+    expect(engine.createChildTask(c.turn.id, { goal: "part", agent: "codex" }).model).toBeNull();
     expect(engine.assign(task.id, { model: "large" }, jo)).toMatchObject({ agent: "fake", model: "large" });
     expect(engine.assign(task.id, { agent: "codex" }, jo)).toMatchObject({ agent: "codex", model: null });
   });

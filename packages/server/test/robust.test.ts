@@ -12,6 +12,7 @@ import WS from "ws";
 import { TjorchClient } from "@tjorch/client";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
+import { endWith } from "../../core/test/helpers.js";
 
 const jo = person("jo");
 let servers: Running[] = [];
@@ -170,7 +171,7 @@ describe("plugins", () => {
   const decision = async (s: Awaited<ReturnType<typeof start>>, question: string) => {
     const task = s.engine.createTask({ goal: question, agent: "a", writes: [{ directory: folder() }] }, jo);
     const claim = s.engine.claim(task.id, { adapter: "generic", account: "acc", cwd: "/" })!;
-    s.engine.endWith(claim.turn.id, claim.token, { kind: "ask", decision: { title: question, background: "Why now." }, notes: "n" });
+    endWith(s.engine, claim.turn.id, { kind: "ask", decision: { title: question, background: "Why now." }, notes: "n" });
     s.engine.endTurn(claim.turn.id, { exit: "ok" });
     return task.id;
   };
@@ -210,7 +211,7 @@ describe("plugins", () => {
     const s = await start({ plugins: ["./p.mjs"], maxParallel: 0 }, { "p.mjs": plugin(`api.checks.register("c", { spaces: "*", poll: () => new Promise(() => {}) }); api.onEvent(() => new Promise(() => {}));`) });
     const task = s.engine.createTask({ goal: "g", agent: "a", writes: [{ directory: folder() }] }, jo);
     const claim = s.engine.claim(task.id, { adapter: "generic", account: "acc", cwd: "/" })!;
-    s.engine.endWith(claim.turn.id, claim.token, { kind: "wait", reason: "r", check: { name: "p:c" }, until: "2099-01-01T00:00:00Z", notes: "n" });
+    endWith(s.engine, claim.turn.id, { kind: "wait", reason: "r", check: { name: "p:c" }, until: "2099-01-01T00:00:00Z", notes: "n" });
     s.engine.endTurn(claim.turn.id, { exit: "ok" });
     await sleep(60);
     expect((await s.api.status()).checks).toContain("p:c");

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createTask, move, directoryDocks, spaceAt } from "../../core/test/docks.js";
 import { Accounts, CommandError, Dispatcher, Engine, MARKER, openDb, renderBrief, type Checkout, type DispatcherOptions, type Ended, type Task, type Docks } from "@tjorch/core";
 import { Checkouts, endMarked, RunnerRecords, type AgentConfig } from "../src/index.js";
-import { jo } from "../../core/test/helpers.js";
+import { endWith, jo } from "../../core/test/helpers.js";
 import { dispatcherOf, leaveBehind, placeOf, readEntries, type Together } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -104,7 +104,7 @@ describe("dispatcher", () => {
     const { engine, make, create, order } = setup();
     const [broken, asking, healthy] = [create("a"), create("b"), create("c")];
     const c = engine.claim(asking.id, { adapter: "generic", account: "a", cwd: "/" })!;
-    engine.endWith(c.turn.id, c.token, { kind: "ask", notes: "n", decision: { title: "Go on?", background: "Why now." } });
+    endWith(engine, c.turn.id, { kind: "ask", notes: "n", decision: { title: "Go on?", background: "Why now." } });
     engine.endTurn(c.turn.id, { exit: "ok" });
     engine.decisions.answer([{ decision: 1, revision: 1, text: "yes" }], jo, 60);
     engine.run("update decisions set answer = '{oops', effective_at = '2020-01-01'");
@@ -236,16 +236,16 @@ describe("locks", () => {
     const start = (id: number) => engine.lockCheckouts(engine.getTask(id));
     expect(start(parent.id)).toBe(true);
     const c = engine.claim(parent.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
-    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
+    const child = engine.createChildTask(c.turn.id, { goal: "part" });
     const stranger = create("same");
     expect(start(child.id)).toBe(false); // the parent is still running
-    engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
+    endWith(engine, c.turn.id, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
     engine.endTurn(c.turn.id, { exit: "ok" });
     expect(start(stranger.id)).toBe(false);
     expect(start(child.id)).toBe(true);
     // The child gets stuck and the parent is woken. It must be able to start, although the child holds the checkout as well.
     const part = engine.claim(child.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
-    engine.endWith(part.turn.id, part.token, { kind: "stuck", reason: "no access", notes: "n" });
+    endWith(engine, part.turn.id, { kind: "stuck", reason: "no access", notes: "n" });
     engine.endTurn(part.turn.id, { exit: "ok" });
     expect(engine.getTask(parent.id).state).toBe("queued");
     expect(start(parent.id)).toBe(true);
@@ -265,8 +265,8 @@ describe("one writer per checkout", () => {
     });
     const parent = create("repo");
     const c = engine.claim(parent.id, { adapter: "generic", account: "a", cwd: "/" })!;
-    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
-    engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
+    const child = engine.createChildTask(c.turn.id, { goal: "part" });
+    endWith(engine, c.turn.id, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
     engine.endTurn(c.turn.id, { exit: "ok" });
     await make().start();
     await until(() => engine.one("select 1 from locks where admitted = 1") !== undefined, "the child being prepared");
@@ -284,8 +284,8 @@ describe("one writer per checkout", () => {
     const { engine, create } = setup();
     const parent = create("same");
     const c = engine.claim(parent.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
-    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
-    engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
+    const child = engine.createChildTask(c.turn.id, { goal: "part" });
+    endWith(engine, c.turn.id, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
     engine.endTurn(c.turn.id, { exit: "ok" });
     const part = engine.claim(child.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
     engine.noteProgress(part.turn.id, { nativeId: "s", usage: null });
@@ -304,8 +304,8 @@ describe("one writer per checkout", () => {
     const start = () => engine.claim(child.id, { adapter: "fake", account: "acc", cwd: "/x" });
     const c = engine.claim(parent.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
     engine.noteProgress(c.turn.id, { nativeId: "s", usage: null });
-    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
-    engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
+    const child = engine.createChildTask(c.turn.id, { goal: "part" });
+    endWith(engine, c.turn.id, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
     engine.endTurn(c.turn.id, { exit: "ok" });
     expect(engine.lockCheckouts(engine.getTask(child.id))).toBe(true);
     engine.takeOver(parent.id, "now", jo);
@@ -334,7 +334,7 @@ describe("one writer per checkout", () => {
     // From before it was written down what is git, and kept by a task that waits: what lies in it is still free for others.
     const waiting = create("repo");
     const c = engine.claim(waiting.id, { adapter: "generic", account: "a", cwd: "/" })!;
-    engine.endWith(c.turn.id, c.token, { kind: "stuck", reason: "r", notes: "n" });
+    endWith(engine, c.turn.id, { kind: "stuck", reason: "r", notes: "n" });
     engine.endTurn(c.turn.id, { exit: "ok" });
     engine.run("update tasks set writes = json_remove(writes, '$[0].git') where id = ?", waiting.id);
     const within = create("repo/vendor/lib", { writes: [] });
@@ -517,8 +517,8 @@ describe("a task that cannot start now", () => {
     const { engine, make, order, create } = setup({ maxParallel: 1 }, { open: async (directory) => (prepared++, { directory }) });
     const parent = create("a", { budget: { turns: 1 } });
     const c = engine.claim(parent.id, { adapter: "generic", account: "a", cwd: "/" })!;
-    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part", writes: [], urgent: true });
-    engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
+    const child = engine.createChildTask(c.turn.id, { goal: "part", writes: [], urgent: true });
+    endWith(engine, c.turn.id, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
     engine.endTurn(c.turn.id, { exit: "ok" });
     const other = create("b");
     await make().start();

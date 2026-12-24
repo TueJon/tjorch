@@ -2,7 +2,7 @@
 // crosses with the end of a turn.
 import { describe, expect, it } from "vitest";
 import { renderBrief, type EndTurn } from "@tjorch/core";
-import { ci, jo, setup } from "./helpers.js";
+import { ci, endWith, jo, setup } from "./helpers.js";
 
 describe("between commands", () => {
   it("briefs an answer again when the turn that got it did not end cleanly", () => {
@@ -56,7 +56,7 @@ describe("between commands", () => {
     const task = create();
     const c = claim(task.id);
     engine.message(task.id, "the password is in the vault", jo); // sent while the agent was about to give up
-    engine.endWith(c.turn.id, c.token, { notes: "n", kind: "stuck", reason: "I need the password" });
+    endWith(engine, c.turn.id, { notes: "n", kind: "stuck", reason: "I need the password" });
     expect(engine.endTurn(c.turn.id, { exit: "ok" }).state).toBe("queued");
     const brief = renderBrief(engine.briefs.of(claim(task.id).turn.id));
     expect(brief).toContain('You handed back ("I need the password"), but a message arrived');

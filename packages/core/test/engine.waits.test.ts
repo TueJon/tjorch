@@ -1,7 +1,7 @@
 import { createTask } from "./docks.js";
 import { describe, expect, it } from "vitest";
 import { renderBrief, type EndTurn } from "@tjorch/core";
-import { ci, jo, kim, setup } from "./helpers.js";
+import { ci, endWith, jo, kim, setup } from "./helpers.js";
 
 describe("waits the server checks", () => {
   it("wakes a time wait when the time has come, not before", () => {
@@ -14,11 +14,10 @@ describe("waits the server checks", () => {
     expect(engine.getTask(task.id).state).toBe("queued");
   });
 
-  it("refuses a wait in the past, without a target, or with two", () => {
+  it("refuses a wait without a target, with two, or for something that cannot come", () => {
     const { engine, create, claim, later } = setup();
     const c = claim(create().id);
-    const set = (d: object) => () => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "r", ...d } as EndTurn);
-    expect(set({ until: "2020-01-01T00:00:00Z" })).toThrow(/in the past/);
+    const set = (d: object) => () => endWith(engine, c.turn.id, { notes: "n", kind: "wait", reason: "r", ...d } as EndTurn);
     expect(set({})).toThrow(/exactly one of/);
     expect(set({ forTask: 1, forChildren: true })).toThrow(/exactly one of/);
     expect(set({ until: "soon" })).toThrow(/not an ISO time/);
@@ -32,9 +31,9 @@ describe("waits the server checks", () => {
     const { engine, create, claim, turn } = setup();
     const parent = create("parent");
     const c = claim(parent.id);
-    const one = engine.createChildTask(c.turn.id, c.token, { goal: "one" });
-    const two = engine.createChildTask(c.turn.id, c.token, { goal: "two" });
-    engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "both parts", forChildren: true });
+    const one = engine.createChildTask(c.turn.id, { goal: "one" });
+    const two = engine.createChildTask(c.turn.id, { goal: "two" });
+    endWith(engine, c.turn.id, { notes: "n", kind: "wait", reason: "both parts", forChildren: true });
     engine.endTurn(c.turn.id, { exit: "ok" });
     turn(one.id, { kind: "done", result: "one ok" });
     expect(engine.getTask(parent.id).state).toBe("waiting");
@@ -51,7 +50,7 @@ describe("waits the server checks", () => {
     const b = create("b", { directory: "b" });
     turn(a.id, { kind: "wait", reason: "needs b", forTask: b.id });
     const c = claim(b.id);
-    expect(() => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "needs a", forTask: a.id })).toThrow(/itself waiting for this task/);
+    expect(() => endWith(engine, c.turn.id, { notes: "n", kind: "wait", reason: "needs a", forTask: a.id })).toThrow(/itself waiting for this task/);
   });
 
   it("says in one sentence what each wait hangs on, since when, and which tasks hang on it", () => {
@@ -112,8 +111,8 @@ describe("waiting for a task that is stuck", () => {
     const { engine, create, claim, turn } = setup();
     const parent = create("parent");
     const c = claim(parent.id);
-    const [one, two] = ["one", "two"].map((goal) => engine.createChildTask(c.turn.id, c.token, { goal }));
-    engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "both", forChildren: true });
+    const [one, two] = ["one", "two"].map((goal) => engine.createChildTask(c.turn.id, { goal }));
+    endWith(engine, c.turn.id, { notes: "n", kind: "wait", reason: "both", forChildren: true });
     engine.endTurn(c.turn.id, { exit: "ok" });
     turn(two!.id, { kind: "stuck", reason: "disk full" });
     expect(engine.getTask(parent.id).state).toBe("queued");
@@ -126,8 +125,8 @@ describe("waiting for a task that is stuck", () => {
     const { engine, create, claim, turn } = setup();
     const [waiter, target] = [create("w", { directory: "w" }), create("t", { directory: "t" })];
     const [w, t] = [claim(waiter.id), claim(target.id)];
-    engine.endWith(w.turn.id, w.token, { kind: "wait", reason: "needs it", forTask: target.id, notes: "n" });
-    engine.endWith(t.turn.id, t.token, { kind: "stuck", reason: "no key", notes: "n" });
+    endWith(engine, w.turn.id, { kind: "wait", reason: "needs it", forTask: target.id, notes: "n" });
+    endWith(engine, t.turn.id, { kind: "stuck", reason: "no key", notes: "n" });
     engine.endTurn(t.turn.id, { exit: "ok" });
     engine.endTurn(w.turn.id, { exit: "ok" }); // its process took a moment longer
     expect(engine.getTask(waiter.id).state).toBe("queued");
@@ -157,7 +156,7 @@ describe("waiting for a task that is stuck", () => {
     const { engine, a, b, claim } = pair();
     engine.close(b.id, null, jo);
     const c = claim(a.id);
-    expect(() => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "again", forTask: b.id })).toThrow(/closed without a result/);
+    expect(() => endWith(engine, c.turn.id, { notes: "n", kind: "wait", reason: "again", forTask: b.id })).toThrow(/closed without a result/);
   });
 });
 
@@ -255,7 +254,7 @@ describe("messages", () => {
     const first = claim(task.id);
     expect(engine.getMessage(message.id)).toMatchObject({ state: "delivered", turnId: first.turn.id });
     expect(renderBrief(engine.briefs.of(first.turn.id))).toContain("use the staging database");
-    engine.endWith(first.turn.id, first.token, { kind: "fresh", notes: "h" });
+    endWith(engine, first.turn.id, { kind: "fresh", notes: "h" });
     engine.endTurn(first.turn.id, { exit: "ok" });
     expect(renderBrief(engine.briefs.of(claim(task.id).turn.id))).not.toContain("use the staging database");
   });
@@ -278,13 +277,13 @@ describe("messages", () => {
     const task = create();
     const c = claim(task.id);
     engine.message(task.id, "wait, also update the changelog", jo); // arrives while the turn runs
-    engine.endWith(c.turn.id, c.token, { kind: "done", result: "feature shipped" });
+    endWith(engine, c.turn.id, { kind: "done", result: "feature shipped" });
     expect(engine.endTurn(c.turn.id, { exit: "ok" }).state).toBe("queued");
     const next = claim(task.id);
     const brief = renderBrief(engine.briefs.of(next.turn.id));
     expect(brief).toContain('You reported done ("feature shipped"), but a message arrived');
     expect(brief).toContain("wait, also update the changelog");
-    engine.endWith(next.turn.id, next.token, { kind: "done", result: "with changelog" });
+    endWith(engine, next.turn.id, { kind: "done", result: "with changelog" });
     expect(engine.endTurn(next.turn.id, { exit: "ok" })).toMatchObject({ state: "done", result: "with changelog" });
   });
 
@@ -352,8 +351,8 @@ describe("messages", () => {
     turn(waiting!.id, { kind: "wait", reason: "the interface of a", forTask: speaker!.id });
     turn(busy!.id, { kind: "wait", reason: "the second part", forTask: waiting!.id });
     const c = claim(speaker!.id);
-    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
-    const tell = (id: number, text = "the interface is there") => engine.whenRead(engine.tell(c.turn.id, c.token, id, text));
+    const child = engine.createChildTask(c.turn.id, { goal: "part" });
+    const tell = (id: number, text = "the interface is there") => engine.whenRead(engine.tell(c.turn.id, id, text));
     tell(busy!.id);
     expect(engine.getTask(busy!.id).state).toBe("waiting");
     tell(waiting!.id);
@@ -382,7 +381,7 @@ describe("messages", () => {
       const task = create();
       const c = claim(task.id);
       engine.message(task.id, "do not wait for the night", jo);
-      engine.endWith(c.turn.id, c.token, ending === "wait" ? { notes: "n", kind: "wait", reason: "the night", until: later(86_400_000) } : { notes: "n", kind: "ask", decision: { title: "Now or at night?", background: "Why now." } });
+      endWith(engine, c.turn.id, ending === "wait" ? { notes: "n", kind: "wait", reason: "the night", until: later(86_400_000) } : { notes: "n", kind: "ask", decision: { title: "Now or at night?", background: "Why now." } });
       engine.endTurn(c.turn.id, { exit: "ok" });
       expect(engine.activeDecision(task.id)).toBeNull();
       expect(engine.getTask(task.id).state).toBe("waiting");

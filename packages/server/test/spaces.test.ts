@@ -6,6 +6,8 @@ import { API_PREFIX, TjorchClient, type TaskEvent } from "@tjorch/client";
 import { person, renderBrief, service } from "@tjorch/core";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
+import { endWith } from "../../core/test/helpers.js";
+import { deskFor } from "../../runner/test/helpers.js";
 
 let server: Running | undefined;
 afterEach(async () => {
@@ -53,7 +55,7 @@ describe("spaces", () => {
     const { attachment } = await kim.attach(task.id, { name: "a.txt", data: new Blob(["x"]) });
     const claim = engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" })!;
     engine.references.link(task.id, { kind: "pull_request", id: "acme/web#1", state: "open" }, person("kim"));
-    engine.endWith(claim.turn.id, claim.token, { kind: "ask", notes: "n", decision: { title: "Publish the secret plan?", background: "Why now." } });
+    endWith(engine, claim.turn.id, { kind: "ask", notes: "n", decision: { title: "Publish the secret plan?", background: "Why now." } });
     engine.endTurn(claim.turn.id, { exit: "ok" });
     const { automation } = await kim.createAutomation({ space: "team", goal: "secret", schedule: "0 0 1 1 *", writes: [] });
 
@@ -133,8 +135,10 @@ describe("spaces", () => {
     for (const nothing of [pr, { ...pr, id: "acme/web#2" }]) await expect(lee.updateReference({ ...nothing, state: "merged" })).rejects.toMatchObject({ status: 404, message: `no task is about pull_request ${nothing.id}` });
     // With a task about the same thing one still learns nothing, and changes nothing there. That is true for agents, too.
     const mine = (await lee.createTask({ goal: "g", writes: [] })).task.id;
-    const { turn, token } = engine.claim(mine, { adapter: "generic", account: "a", cwd: "/" })!;
-    expect((await lee.turn({ turn: turn.id, token }).link({ ...pr, title: "Look here" })).reference).toMatchObject({ url: null, title: "Look here", state: null });
+    const { turn } = engine.claim(mine, { adapter: "generic", account: "a", cwd: "/" })!;
+    const { agent, close } = await deskFor(engine, turn.id);
+    expect((await agent.link({ ...pr, title: "Look here" })).reference).toMatchObject({ url: null, title: "Look here", state: null });
+    await close();
     await lee.updateReference({ ...pr, state: "merged", url: "https://elsewhere.example" });
     expect((await kim.task(theirs)).references).toMatchObject([{ title: "Our secret", state: "open", url: "https://git.example/1" }]);
     expect((await lee.references()).items).toMatchObject([{ reference: { title: "Look here", state: "merged" }, tasks: [{ id: mine }] }]);
@@ -179,15 +183,15 @@ describe("spaces", () => {
   it("let go of whoever leaves one, also in the middle of what they follow", async () => {
     const { as, engine, url } = await start();
     const { task } = await as("kim").createTask({ goal: "g", space: "team", person: "jo", writes: [] });
-    const { turn, token } = engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" })!;
+    const { turn } = engine.claim(task.id, { adapter: "generic", account: "a", cwd: "/" })!;
     const follow = (path: string) => followed(`${url}${API_PREFIX}${path}`);
     const [all, one] = [await follow("/events"), await follow(`/events?task=${task.id}`)];
-    engine.checkpoint(turn.id, token, "for the team");
+    engine.checkpoint(turn.id, "for the team");
     await vi.waitUntil(() => all.text.includes("notes") && one.text.includes("notes"));
     const { space } = await as("jo").space("team");
     await as("jo").updateSpace("team", { members: ["jo"], revision: space.revision });
     [all, one].forEach((heard) => (heard.text = ""));
-    engine.checkpoint(turn.id, token, "not for kim any more");
+    engine.checkpoint(turn.id, "not for kim any more");
     engine.tx(() => engine.emit(null, null, person("jo"), "for.everybody", {}));
     await vi.waitUntil(() => one.ended && all.text.includes("for.everybody"));
     expect(one.text + all.text).not.toContain("notes");

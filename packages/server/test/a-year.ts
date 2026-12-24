@@ -1,5 +1,6 @@
 import type { EndTurn } from "@tjorch/client";
 import { person, type Automations, type Engine } from "@tjorch/core";
+import { endWith } from "../../core/test/helpers.js";
 
 export const DONE = 5000;
 export const OPEN = 100;
@@ -18,7 +19,7 @@ export function fillWithAYear(engine: Engine, automations: Automations, agent: s
       const task = engine.createTask({ goal: `Task ${i}: repair the ${["invoice", "login", "backup", "search"][i % 4]} of site ${i}\n${"Details of the work. ".repeat(40)}`, agent, writes: [], project: `p${i % 12}`, automationId: i % 3 ? undefined : automation.id }, jo);
       engine.references.link(task.id, { kind: "pull_request", id: `acme/web#${i >> 1}`, state: "open" }, jo);
       const claim = engine.claim(task.id, { adapter: "generic", account: agent, cwd })!;
-      engine.endWith(claim.turn.id, claim.token, i % 2 ? ask : { kind: "done", result: `Repaired.\n${"r".repeat(800)}` });
+      endWith(engine, claim.turn.id, i % 2 ? ask : { kind: "done", result: `Repaired.\n${"r".repeat(800)}` });
       engine.endTurn(claim.turn.id, { exit: "ok", usage: { inputTokens: 9000, cachedTokens: 0, outputTokens: 100, contextTokens: 9100 } });
       const decision = engine.activeDecision(task.id);
       if (decision && i <= DONE) engine.decisions.answer([{ decision: decision.id, revision: 1, reject: true }], jo);
@@ -28,8 +29,8 @@ export function fillWithAYear(engine: Engine, automations: Automations, agent: s
     const perTask = Math.ceil(TURNS / (DONE + OPEN));
     engine.run(
       `with recursive n(i) as (select 2 union all select i + 1 from n where i <= ?)
-       insert into turns (task_id, seq, agent, runner_id, account, token_hash, run, started_at, ended_at, exit, input_tokens, output_tokens)
-       select t.id, n.i, ?, ?, ?, 'h', t.id || '-' || n.i, strftime('%Y-%m-%dT%H:%M:%fZ', t.created_at, '-' || (t.id * 1440 * 360 / ${DONE + OPEN} + n.i * 10) || ' minutes'), t.created_at, 'ok', 9000, 100 from tasks t join n on n.i <= ?`,
+       insert into turns (task_id, seq, agent, runner_id, account, run, started_at, ended_at, exit, input_tokens, output_tokens)
+       select t.id, n.i, ?, ?, ?, t.id || '-' || n.i, strftime('%Y-%m-%dT%H:%M:%fZ', t.created_at, '-' || (t.id * 1440 * 360 / ${DONE + OPEN} + n.i * 10) || ' minutes'), t.created_at, 'ok', 9000, 100 from tasks t join n on n.i <= ?`,
       perTask, agent, engine.firstRunner(), agent, perTask,
     );
     engine.run("insert into events (task_id, turn_id, actor, kind, payload, at) select task_id, id, 'tjorch:', 'turn.started', '{}', started_at from turns union all select task_id, id, 'tjorch:', 'turn.ended', '{}', ended_at from turns");

@@ -21,7 +21,7 @@ What TJorch protects:
   writes only from their own pages. The server listens on `127.0.0.1` unless you change that. [docs/login.md](docs/login.md)
 - Spaces keep people apart: who is no member sees nothing of a space.
 - A running agent has a token for its own turn. With it, it can end the turn and work on its own task, but not answer a
-  question or act as a person.
+  question or act as a person. It opens nothing at the address people use, only one on `127.0.0.1` of the agent's machine.
 - An agent with an operating system `user` of its own cannot read the server's files. TJorch checks that
   before it starts one. [docs/separate-user.md](docs/separate-user.md)
 - The server sends push messages only to public addresses, although browsers name them, and encrypts them for the

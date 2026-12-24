@@ -16,6 +16,7 @@ const WORLDS = 4;
 /**
  * Writes down in its checkout who is at work there: itself, and a process it leaves behind. Then it looks whether
  * anybody else of whom that is written still lives. A process that has ended but was not collected yet has no environment.
+ * At last it ends its turn, now and then without staying for the answer, and writes down if it was told that it may.
  */
 const AGENT = `#!/bin/sh
 cat > /dev/null
@@ -29,9 +30,12 @@ done
 setsid sleep 60 > /dev/null 2>&1 &
 : > at-work.$!
 sleep 0.$(($$ % 6))
-ask="$ROOT/asks/$TJORCH_TURN.$TJORCH_TOKEN"
-: > "$ask"
-while [ -e "$ask" ]; do sleep 0.05; done
+ending='{"kind":"fresh","notes":"n"}'
+[ -e "$ROOT/enough" ] && ending='{"kind":"done","result":"r"}'
+patience=60
+[ $(($$ % 5)) = 0 ] && patience=0.01
+said=$(curl -s --max-time $patience -H "authorization: Turn $TJORCH_TURN.$TJORCH_TOKEN" -H "idempotency-key: end" -d "{\\"ending\\":$ending}" "$TJORCH_RUNNER/api/v1/turn/end")
+case $said in *'"ok":true'*) echo "$TJORCH_TURN" >> "$ROOT/told" ;; esac
 `;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -40,7 +44,7 @@ const lines = (file: string): string[] => (existsSync(file) ? readFileSync(file,
 /** Two checkouts with three tasks each, which go on until there is a file "enough". */
 function world(runner: string | null) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "kill-")));
-  for (const directory of ["asks", "a", "b"]) mkdirSync(join(root, directory));
+  for (const directory of ["a", "b"]) mkdirSync(join(root, directory));
   writeFileSync(join(root, "agent"), AGENT, { mode: 0o755 });
   const db = openDb(join(root, "server.db"));
   const engine = new Engine(db, { docks: directoryDocks(), holdSeconds: 0, turnBudget: null });
@@ -94,6 +98,9 @@ async function run(apart: boolean, rounds: number) {
     expect(rows("select id from turns where ended_at is null"), "never ended").toEqual([]);
     expect(rows("select id from turns where unstarted = 1").filter(({ id }) => begun.includes(id as number)), "began, and is said not to have").toEqual([]);
     expect(rows("select id from turns where exit = 'ok'").filter(({ id }) => !begun.includes(id as number)), "ended well without having begun").toEqual([]);
+    const told = lines(join(root, "told")).map(Number);
+    expect(told.length, "told that they may end").toBeGreaterThan(rounds / 2);
+    expect(rows("select id from turns where ending is null").filter(({ id }) => told.includes(id as number)), "told that it may end, and nobody knows of it").toEqual([]);
     const alive = ["a", "b"].flatMap((checkout) => readdirSync(join(root, checkout))).filter((name) => name.startsWith("at-work.")).filter((name) => existsSync(`/proc/${name.slice(8)}/environ`) && readFileSync(`/proc/${name.slice(8)}/environ`, "utf8").includes(root));
     expect(alive, "still at work").toEqual([]);
     expect(begun.length).toBeGreaterThan(rounds);

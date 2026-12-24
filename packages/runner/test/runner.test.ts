@@ -20,7 +20,7 @@ function setup(options: Partial<RunContext> = {}) {
     const adapter = adapterOf(agent)!;
     const claim = engine.claim(task.id, { adapter: adapter.id, account: "acc", cwd: dir })!;
     const headless = adapter.headless(agent, { brief: renderBrief(engine.briefs.of(claim.turn.id)), resume: null, model: null });
-    const env = agentEnvironment({}, agent.env, { TJORCH_TASK: String(task.id), TJORCH_TURN: String(claim.turn.id), TJORCH_TOKEN: claim.token });
+    const env = agentEnvironment({}, agent.env, { TJORCH_TASK: String(task.id), TJORCH_TURN: String(claim.turn.id), TJORCH_TOKEN: "of-this-turn" });
     const running = runClaimed(
       engine,
       claim,
@@ -57,7 +57,7 @@ describe("runTurn", () => {
     delete process.env.TJORCH_TOKEN;
     expect(turn.exit).toBe("ok");
     expect(text).toContain("## Goal\nsay hello");
-    expect(text).toMatch(new RegExp(`task=${task.id} turn=${turn.id} token=[\\w-]{32} args=0`));
+    expect(text).toMatch(new RegExp(`task=${task.id} turn=${turn.id} token=of-this-turn args=0`));
   });
 
   it.runIf(existsSync("/proc/self/oom_score_adj"))("lets the kernel end the agent and all it starts before the server when memory runs out", async () => {

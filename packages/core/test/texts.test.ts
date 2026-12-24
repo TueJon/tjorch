@@ -1,7 +1,7 @@
 import { createTask } from "./docks.js";
 import { describe, expect, it } from "vitest";
 import { checkText, cut, TEXT_LIMITS } from "@tjorch/core";
-import { ci, setup } from "./helpers.js";
+import { ci, endWith, setup } from "./helpers.js";
 
 const check = (text: string, limit = 280) => checkText("the title", text, limit);
 
@@ -83,7 +83,7 @@ describe("what a task shows", () => {
   it("is a title that names its subject: whoever creates a task by program has to give a fitting one", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    const child = (input: object) => () => engine.createChildTask(c.turn.id, c.token, { goal: "Fix src/login.ts so that the test passes", ...input });
+    const child = (input: object) => () => engine.createChildTask(c.turn.id, { goal: "Fix src/login.ts so that the test passes", ...input });
     expect(child({ goal: "Look at the login" })().title).toBe("Look at the login");
     expect(child({})).toThrow(/^the title, here the first line of the goal, contains a path .* put this into the goal$/);
     expect(child({ title: "Fix src/login.ts" })).toThrow(/^the title contains a path/);
@@ -102,7 +102,7 @@ describe("what a task shows", () => {
   it("is a result whose first line says what is different now", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    const done = (result: string) => () => engine.endWith(c.turn.id, c.token, { kind: "done", result });
+    const done = (result: string) => () => endWith(engine, c.turn.id, { kind: "done", result });
     expect(done("x".repeat(141))).toThrow(/the first line of the result has 141 characters/);
     expect(done("Changed src/login.ts")).toThrow(/the first line of the result contains a path/);
     done("Customers can log in again.\n\nChanged src/login.ts in 3f2a9bc1.")();

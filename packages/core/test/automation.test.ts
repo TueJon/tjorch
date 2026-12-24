@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { starter } from "../../runner/src/here.js";
 import { directoryDocks, spaceAt } from "./docks.js";
 import { Automations, cronMatches, Engine, fieldsOf, isDue, lastDue, nextDue, openDb, parseCron, parseReports, renderBrief, type EndTurn, type Probes, type TaskEvent } from "@tjorch/core";
-import { jo, kim } from "./helpers.js";
+import { endWith, jo, kim } from "./helpers.js";
 
 describe("cron", () => {
   it("knows when a schedule is due next, also over a change of the clocks and never for a day that does not come", () => {
@@ -94,7 +94,7 @@ function setup() {
   /** Lets the task run one turn that ends with `ending`. */
   const turn = (taskId: number, ending: EndTurn) => {
     const claim = engine.claim(taskId, { adapter: "fake", account: "acc", cwd: dir })!;
-    engine.endWith(claim.turn.id, claim.token, { notes: "n", ...ending });
+    endWith(engine, claim.turn.id, { notes: "n", ...ending });
     engine.endTurn(claim.turn.id, { exit: "ok", usage: { inputTokens: 900, cachedTokens: 0, outputTokens: 100, contextTokens: 1000 } });
     return claim;
   };
@@ -531,8 +531,8 @@ describe("automation runs", () => {
     const a = automations.create(daily, jo);
     const [task] = (await automations.run(a.id, jo)).tasks;
     const claim = engine.claim(task!.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
-    const child = engine.createChildTask(claim.turn.id, claim.token, { goal: "bisect" });
-    engine.endWith(claim.turn.id, claim.token, { notes: "n", kind: "wait", reason: "bisect", forChildren: true });
+    const child = engine.createChildTask(claim.turn.id, { goal: "bisect" });
+    endWith(engine, claim.turn.id, { notes: "n", kind: "wait", reason: "bisect", forChildren: true });
     engine.endTurn(claim.turn.id, { exit: "ok", usage: { inputTokens: 5000, cachedTokens: 4000, outputTokens: 200, contextTokens: 5200 } });
     turn(child.id, { kind: "done", result: "commit abc broke it" });
     turn(task!.id, { kind: "done", result: "reverted abc" });
@@ -558,7 +558,7 @@ describe("automation runs", () => {
     const [task] = (await automations.run(a.id, jo)).tasks;
     const claim = engine.claim(task!.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
     expect(renderBrief(engine.briefs.of(claim.turn.id))).toContain("## What you may do without asking\nRestart the build once. Read anything.\nAsk before anything beyond that.");
-    expect(engine.createChildTask(claim.turn.id, claim.token, { goal: "part" })).toMatchObject({ automationId: a.id, project: "shop" });
+    expect(engine.createChildTask(claim.turn.id, { goal: "part" })).toMatchObject({ automationId: a.id, project: "shop" });
   });
 });
 
@@ -568,8 +568,8 @@ describe("questions of an automation", () => {
     const a = automations.create(daily, jo);
     const run = await automations.run(a.id, jo);
     const parent = engine.claim(run.tasks[0]!.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
-    const parts = Array.from({ length: 12 }, (_, n) => engine.createChildTask(parent.turn.id, parent.token, { goal: `part ${n}`, writes: [] }));
-    engine.endWith(parent.turn.id, parent.token, { notes: "n", kind: "wait", reason: "the parts", forChildren: true });
+    const parts = Array.from({ length: 12 }, (_, n) => engine.createChildTask(parent.turn.id, { goal: `part ${n}`, writes: [] }));
+    endWith(engine, parent.turn.id, { notes: "n", kind: "wait", reason: "the parts", forChildren: true });
     engine.endTurn(parent.turn.id, { exit: "ok" });
     for (const part of parts) turn(part.id, { kind: "ask", decision: { title: "Go on?", background: "Why now." } });
     expect(engine.openDecisions().map((d) => d.taskId)).toEqual(parts.map((p) => p.id));

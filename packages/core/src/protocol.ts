@@ -1,6 +1,6 @@
 import type { TurnOutcome } from "./engine.js";
 import type { Stop } from "./services.js";
-import type { Checkout, CommandError, Credits, Quota, Usage, Write } from "./types.js";
+import type { Attachment, ChildTask, Checkout, CommandError, Credits, Ending, Quota, Reference, ReferenceInput, SentMessageResponse, TaskResponse, TextLimits, Usage, Write } from "./types.js";
 import type { Place } from "./writes.js";
 
 /**
@@ -34,6 +34,8 @@ export interface Welcome {
   /** Runs that are open here; the runner says of each what became of it. */
   open: string[];
   stop: StopOrder[];
+  /** How long texts may be: the runner checks what its agents say also while it is alone. */
+  texts: TextLimits;
 }
 
 export interface Refused {
@@ -63,6 +65,12 @@ export interface RunRecord {
   silentForMs: number | null;
   /** Its agent has ended, but these processes it started have not. */
   left: string | null;
+  /**
+   * What its agent has said last about its work, and how it chose to end the turn, each with the id of its call. They stay
+   * here also when the server has taken them: one that was brought back from a copy gets them again.
+   */
+  notes: { call: string; text: string } | null;
+  ending: { call: string; body: Ending } | null;
   outcome: RunOutcome | null;
 }
 
@@ -142,15 +150,37 @@ export interface Prepared {
 
 export type Ask = { [Name in keyof Questions]: { type: "ask"; id: number; name: Name; body: Questions[Name]["body"] } }[keyof Questions];
 
-export interface Answered {
+export interface Answered<Id> {
   type: "answer";
-  id: number;
+  id: Id;
   ok?: unknown;
   /** The code is that of a refused command. `busy` passes; any other reason is the same at the next try. */
   error?: { code: CommandError["code"] | null; message: string };
 }
 
-export type FromRunner = Hello | Recorded | { type: "current" } | Answered;
+/** The bytes of a file that one call carries. */
+export const PIECE = 256 * 1024;
+
+/**
+ * What a running agent wants done. A call is done once for its id, however often it arrives: over another connection it is
+ * sent again as it was.
+ */
+export interface Calls {
+  end: { body: Ending; answer: null };
+  checkpoint: { body: { notes: string }; answer: null };
+  tell: { body: { task: number; text: string }; answer: SentMessageResponse };
+  /** `looked`: the checkouts the directories named are in, as far as the runner could look at them. */
+  task: { body: { task: ChildTask; looked: Array<[directory: string, place: Place]> }; answer: TaskResponse };
+  link: { body: ReferenceInput; answer: { reference: Reference } };
+  /** A piece of a file, named by the id of the command. Its answer says how much is there: the next one begins there. */
+  attach: { body: { file: string; name: string; mediaType: string; from: number; data: string; last: boolean }; answer: { received: number } | { attachment: Attachment } };
+  /** A piece of a file that was given to the task. */
+  fetch: { body: { id: number; from: number }; answer: { name: string; mediaType: string; size: number; data: string } };
+}
+
+export type Call = { [Name in keyof Calls]: { type: "call"; id: string; run: string; name: Name; body: Calls[Name]["body"] } }[keyof Calls];
+
+export type FromRunner = Hello | Recorded | { type: "current" } | Answered<number> | Call;
 
 export interface StartOrder {
   type: "start";
@@ -165,10 +195,9 @@ export interface StartOrder {
   brief: string;
   /** The checkouts the turn works in: no two turns in one. */
   locks: Place[];
-  /** Until the runner answers its agents itself, it needs to know what the server calls the turn. */
+  /** What the server calls the turn: its agent names it with every call, and the file of its output is named after it. */
   turn: { id: number; number: number };
   session: number;
-  token: string;
   dock: string;
   docks: string[];
   env: Record<string, string>;
@@ -182,7 +211,7 @@ export interface Release {
   task: TaskRef;
 }
 
-export type ToRunner = Welcome | Refused | { type: "ack"; rev: number } | StartOrder | StopOrder | Release | Ask;
+export type ToRunner = Welcome | Refused | { type: "ack"; rev: number } | StartOrder | StopOrder | Release | Ask | Answered<string>;
 
 /** One end of a connection. */
 export interface End<Sent, Got> {

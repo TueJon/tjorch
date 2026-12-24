@@ -1,9 +1,35 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Dispatcher, pair, Runners, type ClaimedTurn, type DispatcherOptions, type Engine, type Entry, type FromRunner, type Prepare, type Task, type ToRunner } from "@tjorch/core";
-import { Checkouts, Here, Runner, RunnerRecords, runTurn, turnOutputFile, type HereOptions, type Launch, type RunContext } from "../src/index.js";
+import { TjorchClient } from "@tjorch/client";
+import { AgentCalls, Dispatcher, pair, Runners, type Answered, type Call, type CallOptions, type ClaimedTurn, type DispatcherOptions, type Engine, type Entry, type FromRunner, type Prepare, type RunRecord, type Task, type ToRunner } from "@tjorch/core";
+import { Checkouts, Desk, Here, listen, Runner, RunnerRecords, runTurn, turnOutputFile, type HereOptions, type Launch, type Launcher, type RunContext, type Work } from "../src/index.js";
 
-export type Together = Omit<DispatcherOptions, "services" | "runners"> & { maxParallel?: number; runners?: Runners } & Omit<HereOptions, "docks" | "checkouts" | "accountEnv" | "url">;
+export type Together = Omit<DispatcherOptions, "services" | "runners"> & { maxParallel?: number; runners?: Runners } & Omit<HereOptions, "docks" | "checkouts" | "accountEnv" | "url" | "desk">;
+
+/** What agents ask of a server that has room for files, and nothing to say about agents and models. */
+export const callsOf = (engine: Engine, options: Partial<CallOptions> = {}): AgentCalls => new AgentCalls(engine, { checkAgent: () => {}, userOf: () => null, full: () => null, log: () => {}, ...options });
+
+/**
+ * The desk of a runner opened to the agent of a turn that a test holds itself, with the commands of a real server behind
+ * it. `line` says what gets through, and `again` sends over another connection what has no answer.
+ */
+export async function deskFor(engine: Engine, turnId: number, { look = async () => [], ...options }: Partial<CallOptions> & { look?: Launcher["look"] } = {}) {
+  const calls = callsOf(engine, options);
+  const { run, runner_id, task_id } = engine.one("select run, runner_id, task_id from turns where id = ?", turnId) as { run: string; runner_id: string; task_id: number };
+  const line = { calls: (_: Call): boolean => true, answers: (_: Answered<string>): boolean => true };
+  const connect = () => ({ send: (call: Call) => void (line.calls(call) && calls.take(runner_id, call, (answer) => line.answers(answer) && desk.hear(answer))) });
+  let link = connect();
+  const desk: Desk = new Desk({ look, send: () => desk.send(link, () => true), log: () => {} });
+  const again = () => (calls.dropped(runner_id), (link = connect()), desk.send(link, () => true));
+  desk.texts = engine.texts;
+  desk.connected(true);
+  const kept: Pick<RunRecord, "notes" | "ending"> = { notes: null, ending: null };
+  const work: Work = { run, turn: turnId, task: task_id, kept: () => kept, keep: (what) => void Object.assign(kept, what) };
+  const token = desk.open(work);
+  const { url, close } = await listen(desk);
+  const env = { TJORCH_RUNNER: url, TJORCH_TASK: String(task_id), TJORCH_TURN: String(turnId), TJORCH_TOKEN: token };
+  return { url, token, close, agent: new TjorchClient({ url }).turn({ turn: turnId, token }), env, desk, caller: desk.caller(turnId, token), kept, line, again };
+}
 
 /** The runner of the server's own machine. */
 export const runnerOf = (engine: Engine, { runners, launcher, records, places = 2, log }: { runners: Runners; launcher: Here; records: RunnerRecords; places?: number; log?: (message: string) => void }): Runner =>
@@ -22,9 +48,9 @@ export const runnerOf = (engine: Engine, { runners, launcher, records, places = 
 
 /** A dispatcher and the runner whose agents it starts, as the server puts them together; the two start and stop as one. */
 export function dispatcherOf(engine: Engine, options: Together): Dispatcher & { runner: Runner; connect(): Promise<void> } {
-  const { accounts, log, maxParallel, runners = new Runners(engine, accounts, log) } = options;
+  const { accounts, log, maxParallel, runners = new Runners(engine, accounts, callsOf(engine), log) } = options;
   const records = new RunnerRecords(engine.db);
-  const here = new Here({ ...options, docks: engine.docks, checkouts: new Checkouts(records, join(options.dataDir, "worktrees"), log), accountEnv: (account) => options.accounts.env(account), url: () => "http://127.0.0.1:0" });
+  const here = new Here({ ...options, docks: engine.docks, checkouts: new Checkouts(records, join(options.dataDir, "worktrees"), log), accountEnv: (account) => options.accounts.env(account), url: () => "http://127.0.0.1:0", desk: () => "" });
   const runner = runnerOf(engine, { runners, launcher: here, records, places: maxParallel, log });
   const dispatcher = new Dispatcher(engine, { ...options, runners, services: here });
   const start = dispatcher.start.bind(dispatcher);

@@ -232,7 +232,7 @@ describe("tjorch end to end", () => {
     expect(log).not.toContain(server.operatorToken);
     expect(server.engine.listTurns(1)[0]!.stopRequested).toBe(false);
     const res = await fetch(server.url + "/api/v1/turn/tasks", { method: "POST", headers: { "idempotency-key": "k", authorization: "Turn 1.guess" }, body: JSON.stringify({ task: { goal: "x" } }) });
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404); // agents turn to their runner
   });
 
   it("shows the whole output of a turn, however long it is", async () => {

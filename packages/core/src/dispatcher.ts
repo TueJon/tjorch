@@ -356,10 +356,10 @@ export class Dispatcher {
     });
     if (!begun) return false;
     this.slots.delete(task.id); // it is counted as an open one now
-    const { turn, session, run, key, token, brief } = begun;
+    const { turn, session, run, key, brief } = begun;
     runners.start(runner, {
       type: "start",
-      run, cwd, account, model, brief, token, env,
+      run, cwd, account, model, brief, env,
       task: { id: task.id, key },
       agent: task.agent,
       resume: turn.mode === "resume" ? session.nativeId : null,

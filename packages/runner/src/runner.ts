@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type Ask, type Credits, type End, type Ended, type FromRunner, type Place, type Prepare, type Prepared, type Questions, type Quota, type RunnerRecord, type RunOutcome, type RunPhase, type StartOrder, type Stop, type TaskRef, type ToRunner, type Usage, type Welcome } from "@tjorch/core";
+import { CommandError, insist, passes, PerCheckout, userOf, type AccountReading, type Ask, type Credits, type End, type Ended, type FromRunner, type Place, type Prepare, type Prepared, type Questions, type Quota, type RunnerRecord, type RunRecord, type RunOutcome, type RunPhase, type StartOrder, type Stop, type TaskRef, type ToRunner, type Usage, type Welcome } from "@tjorch/core";
+import { Desk } from "./desk.js";
 import type { RunnerRecords, Tree } from "./records.js";
 
 /** What is known of a run while its agent works. */
@@ -31,8 +32,8 @@ export interface Launcher {
   release(task: TaskRef, busy: (key: string) => boolean): Promise<void>;
   /** Removes what the task with this key, or every one, has left that is over. */
   tidy(busy: (key: string) => boolean, key?: string): Promise<void>;
-  /** Makes everything ready for an agent, and returns what starts it. Refuses, with the reason, what cannot be started. */
-  ready(order: StartOrder, mark: string): Promise<(tell: { progress(what: Progress): void; account(said: AccountReading): void }) => RunningTurn>;
+  /** Makes everything ready for an agent, and returns what starts it. Refuses, with the reason, what cannot be started. The agent shows the token when it calls. */
+  ready(order: StartOrder, mark: string, token: string): Promise<(tell: { progress(what: Progress): void; account(said: AccountReading): void }) => RunningTurn>;
   /** The OS user an agent runs as; null for the runner's own. */
   user(agent: string): string | null;
   /** All that agents may run as. */
@@ -69,6 +70,9 @@ interface Run {
   contextTokens: number | null;
   silentSince: number | null;
   left: string | null;
+  /** What its agent has said last, each with the id of its call: the server takes each once. */
+  notes: RunRecord["notes"];
+  ending: RunRecord["ending"];
   outcome: RunOutcome | null;
 }
 
@@ -106,6 +110,7 @@ interface Link {
 }
 
 const FLYING = 50;
+/** So long the end of a run stays here after the server has it. The records note as `heardAt` when that was seen. */
 const KEPT_MS = 30 * 24 * 3_600_000;
 /** What keeps a worktree of a finished task may have gone without anybody saying so: a file was committed, a repository can be reached again. */
 const TIDY_MS = 3_600_000;
@@ -123,6 +128,8 @@ const restarted = (planned: boolean, unstarted: boolean): Outcome => ({
  * only the runner says; when a turn starts, only the server.
  */
 export class Runner {
+  /** Where agents turn to while they work. */
+  readonly desk: Desk;
   private readonly records: RunnerRecords;
   private readonly boot = randomUUID();
   private readonly living = new Map<string, Living>();
@@ -140,6 +147,7 @@ export class Runner {
 
   constructor(private readonly options: RunnerOptions) {
     this.records = options.records;
+    this.desk = new Desk({ look: (directories) => options.launcher.look(directories), send: () => this.link && this.send(this.link), log: (message) => options.log?.(message) });
     this.records.onWrite = ({ kind, name }) => {
       if (!this.link?.welcomed) return;
       this.link.pending.delete(`${kind} ${name}`);
@@ -222,6 +230,7 @@ export class Runner {
         },
         closed: () => {
           if (this.link === link) this.link = null;
+          this.desk.connected(false);
           this.idle.splice(0).forEach((told) => told());
           resolve(link.welcomed);
         },
@@ -236,6 +245,7 @@ export class Runner {
     if (message.type === "stop") return this.end(message.run, message);
     if (message.type === "ask") return void this.answer(link, message);
     if (message.type === "release") return this.free(message.task);
+    if (message.type === "answer") return this.desk.hear(message);
     if (message.type === "ack") {
       for (const [key, rev] of link.flying) if (rev === message.rev) link.flying.delete(key);
       return this.send(link);
@@ -245,15 +255,17 @@ export class Runner {
   }
 
   /** Says everything the server has not heard, and what became of the runs it takes for open. */
-  private compare(link: Link, { have, open, stop }: Welcome): void {
+  private compare(link: Link, { have, open, stop, texts }: Welcome): void {
+    this.desk.texts = texts;
     this.records.forgetBoots(have);
-    this.records.forgetRuns(Date.now() - KEPT_MS);
+    this.records.forgetRuns(have, Date.now() - KEPT_MS);
     const found = open.map((name) => ({ name, rev: this.records.read("run", name)?.rev ?? null }));
     const again = new Map([...found, ...[...this.living.keys()].map((name) => ({ name, rev: this.records.read("run", name)?.rev ?? null }))].flatMap(({ name, rev }) => (rev !== null && rev <= have ? [[name, rev]] : [])));
     for (const [name] of [...again].sort(([, a], [, b]) => a - b)) link.pending.set(`run ${name}`, { kind: "run", name });
     for (const { kind, name } of this.records.above(have)) link.pending.set(`${kind} ${name}`, { kind, name });
     link.first = new Set(link.pending.keys());
     link.welcomed = true;
+    this.desk.connected(true);
     for (const { name, rev } of found) {
       if (rev !== null) continue;
       link.first.add(`run ${name}`);
@@ -278,6 +290,7 @@ export class Runner {
       link.current = true;
       link.end.send({ type: "current" });
     }
+    this.desk.send(link.end, (run) => !link.pending.has(`run ${run}`));
     if (link.pending.size + link.flying.size === 0) this.idle.splice(0).forEach((resolve) => resolve());
   }
 
@@ -330,7 +343,8 @@ export class Runner {
     }
     this.write("run", order.run, run);
     const living = this.watch(order.run, run);
-    living.done = this.run(order, living);
+    const token = this.desk.open({ run: order.run, turn: order.turn.id, task: order.task.id, kept: () => living.run, keep: (what, certain) => this.keep(order.run, living, what, certain) });
+    living.done = this.run(order, living, token);
   }
 
   private watch(name: string, run: Run): Living {
@@ -365,10 +379,10 @@ export class Runner {
     return taken ? `another turn in ${taken.path} has not ended yet` : null;
   }
 
-  private async run(order: StartOrder, living: Living): Promise<void> {
+  private async run(order: StartOrder, living: Living, token: string): Promise<void> {
     let outcome: Outcome;
     try {
-      const start = await this.options.launcher.ready(order, living.run.mark);
+      const start = await this.options.launcher.ready(order, living.run.mark, token);
       outcome = await this.begin(order, living, start);
     } catch (err) {
       outcome = { exit: "failed", unstarted: true, diagnostic: `could not start: ${text(err)}`, refused: { lasting: true } };
@@ -397,6 +411,17 @@ export class Runner {
     this.write("run", name, living.run);
   }
 
+  /** What an agent hears of. If it cannot be written down it has not been said, unless the server knows it: then the next one says it as well. */
+  private keep(name: string, living: Living, what: Partial<Run>, certain: boolean): void {
+    const { run } = living;
+    try {
+      this.note(name, living, what);
+    } catch (err) {
+      if (!certain) living.run = run;
+      throw err;
+    }
+  }
+
   private noteAccount(name: string, { quotas, credits }: AccountReading): void {
     const was = this.records.read<Account>("account", name)?.body;
     const key = `account ${name}`;
@@ -408,6 +433,7 @@ export class Runner {
 
   /** The end of a run, or that nothing is known of it, is written down however long that takes: nothing else would ever say so. */
   private async finish(name: string, living: Living, outcome: Outcome | null): Promise<void> {
+    await this.desk.close(name);
     const { nativeId = living.run.nativeId, usage = living.run.usage, contextTokens = living.run.contextTokens, ...rest } = outcome ?? {};
     const run: Run = { ...living.run, nativeId, usage, contextTokens, phase: outcome ? "ended" : "unknown", at: Date.now(), silentSince: null, left: null, outcome: outcome && (rest as RunOutcome) };
     await insist("the end of a turn is not written down", () => this.closed || this.write("run", name, run), this.options.log);
@@ -513,7 +539,7 @@ export class Runner {
   }
 }
 
-const UNKNOWN: Run = { task: null, mark: "", places: [], resume: null, phase: "begun", at: 0, nativeId: null, usage: null, contextTokens: null, silentSince: null, left: null, outcome: null };
+const UNKNOWN: Run = { task: null, mark: "", places: [], resume: null, phase: "begun", at: 0, nativeId: null, usage: null, contextTokens: null, silentSince: null, left: null, notes: null, ending: null, outcome: null };
 
 const text = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -523,7 +549,7 @@ const ago = <T extends { seenAt: string }>({ seenAt, ...rest }: T) => ({ ...rest
 
 /** What is stored, as it is sent. */
 const RECORD: Record<RunnerRecord["kind"], (name: string, body: Run & Account & Machine & Tree) => RunnerRecord> = {
-  run: (run, { task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, outcome = null }) => ({ kind: "run", run, task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, outcome }),
+  run: (run, { task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, notes = null, ending = null, outcome = null }) => ({ kind: "run", run, task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, notes, ending, outcome }),
   account: (account, { quotas, credits }) => ({ kind: "account", account, quotas: quotas.map(ago), credits: credits && ago(credits) }),
   machine: (_, { places, worktrees }) => ({ kind: "machine", places, worktrees }),
   tree: (_, { task, checkout, path, branch, base, outdated, state, over, uncommitted, why }) => ({ kind: "tree", task, checkout, path, branch, base, outdated, state, over, uncommitted, why }),

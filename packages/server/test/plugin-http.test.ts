@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { TjorchClient } from "@tjorch/client";
 import { directoryDocks } from "../../core/test/docks.js";
 import { serve, type Running, type ServeOptions } from "../src/index.js";
+import { endWith } from "../../core/test/helpers.js";
 
 let server: Running | undefined;
 afterEach(async () => {
@@ -194,7 +195,7 @@ describe("a plugin", () => {
     expect(await ask("all")).toMatchObject({ code: "invalid_input", error: expect.stringContaining("needs the spaces that may know this") });
 
     const claim = engine.claim(theirs.id, { adapter: "generic", account: "a", cwd: "/" })!;
-    engine.endWith(claim.turn.id, claim.token, { kind: "ask", notes: "n", decision: { title: "Go on?", background: "Why now." } });
+    endWith(engine, claim.turn.id, { kind: "ask", notes: "n", decision: { title: "Go on?", background: "Why now." } });
     engine.endTurn(claim.turn.id, { exit: "ok" });
     engine.decisions.answer([{ decision: 1, revision: 1, text: "yes" }], { kind: "person", id: "kim" });
     expect(await ask("back", "jo")).toMatchObject({ code: "not_found" });

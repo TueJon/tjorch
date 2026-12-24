@@ -1,9 +1,10 @@
 import type { Accounts } from "./accounts.js";
 import { TJORCH } from "./actors.js";
 import { CommandError, type Actor, type Task } from "./types.js";
+import type { AgentCalls } from "./calls.js";
 import type { Engine } from "./engine.js";
 import { untilStored } from "./patience.js";
-import type { Answered, Ask, End, FromRunner, Hello, Questions, Recorded, RunnerRecord, RunRecord, StartOrder, StopOrder, TaskRef, ToRunner } from "./protocol.js";
+import type { Answered, Ask, Call, End, FromRunner, Hello, Questions, Recorded, RunnerRecord, RunRecord, StartOrder, StopOrder, TaskRef, ToRunner } from "./protocol.js";
 import type { Stop } from "./services.js";
 import type { Looked, ToLookAt } from "./writes.js";
 
@@ -41,7 +42,7 @@ export class Runners {
   private readonly listeners: Array<() => void> = [];
   private asked = 0;
 
-  constructor(private readonly engine: Engine, private readonly accounts: Accounts, private readonly log: (message: string) => void = () => {}) {
+  constructor(private readonly engine: Engine, private readonly accounts: Accounts, private readonly calls: AgentCalls, private readonly log: (message: string) => void = () => {}) {
     engine.onEvent((event) => {
       if (event.kind === "task.done" || event.kind === "task.closed") for (const runner of engine.worktrees.runnersWith(event.taskId!)) this.release(runner, engine.refOf(event.taskId!));
       if (event.kind !== "turn.stop_requested" || event.turnId === null) return;
@@ -141,6 +142,7 @@ export class Runners {
         if (this.links.get(link.hello.runner) === link) this.links.delete(link.hello.runner);
         for (const { failed } of link.questions.values()) failed(new CommandError("busy", "the connection to the runner was lost"));
         link.questions.clear();
+        this.calls.dropped(link.hello.runner);
       },
     });
   }
@@ -169,14 +171,16 @@ export class Runners {
     end.send({
       type: "welcome",
       have,
+      texts: engine.texts,
       open: turns.map((turn) => turn.run as string),
       stop: turns.filter((turn) => turn.stop_at !== null).map((turn): StopOrder => ({ ...STOPPED, type: "stop", run: turn.run as string })),
     });
     return link;
   }
 
-  private hear(link: Link, message: Recorded | { type: "current" } | Answered): void {
+  private hear(link: Link, message: Recorded | { type: "current" } | Answered<number> | Call): void {
     if (message.type === "answer") return this.answered(link, message);
+    if (message.type === "call") return this.calls.take(link.hello.runner, message, (answer) => link.end.send(answer));
     const was = isReady(link);
     if (message.type === "current") {
       // What it was to be told while there was no connection.
@@ -187,7 +191,7 @@ export class Runners {
     if (!was && isReady(link)) for (const listener of this.listeners) listener();
   }
 
-  private answered({ questions }: Link, { id, ok, error }: Answered): void {
+  private answered({ questions }: Link, { id, ok, error }: Answered<number>): void {
     const question = questions.get(id);
     questions.delete(id);
     if (error) question?.failed(error.code ? new CommandError(error.code, error.message) : new Error(error.message));
@@ -239,6 +243,7 @@ export class Runners {
     const turn = engine.one("select id, boot, ended_at from turns where run = ? and runner_id = ?", record.run, runner);
     if (!turn || turn.ended_at !== null) return this.stray(link, record, turn ? (turn.id as number) : null);
     const id = turn.id as number;
+    this.calls.settle(id, record);
     if (!OVER.includes(record.phase)) {
       const { overBudget } = engine.noteProgress(id, record);
       engine.noteSilence(id, record.silentForMs === null ? null : ageMs + record.silentForMs);
@@ -255,17 +260,17 @@ export class Runners {
 
   /**
    * A run for which no turn is open here: its turn was declared lost, or this server was brought back from a copy that is
-   * older than the run. Nobody can take it over, because its token is not known here. It is ended, and what it came
-   * to is kept with the task.
+   * older than the run. The task may have gone on without it, so it is ended, and what it came to is kept with the task:
+   * also how its agent chose to end, and its notes.
    */
-  private stray(link: Link, { run, task: ref, phase, outcome }: RunRecord, turnId: number | null): () => void {
+  private stray(link: Link, { run, task: ref, phase, outcome, notes, ending }: RunRecord, turnId: number | null): () => void {
     const { engine } = this;
     const over = OVER.includes(phase);
     const task = ref && !outcome?.unstarted ? engine.one("select id, finished_at from tasks where id = ? and key = ?", ref.id, ref.key) : undefined;
     const heard = task ? engine.all("select payload ->> '$.ended' ended from events where task_id = ? and kind = 'turn.stray' and payload ->> '$.run' = ?", task.id as number, run) : [];
     const wasLost = turnId !== null && engine.one("select 1 from turns where id = ? and failure ->> '$.kind' = 'lost'", turnId) !== undefined;
     if (task && (turnId === null || wasLost) && (over ? heard.every(({ ended }) => !ended) : heard.length === 0)) {
-      engine.emit(task.id as number, turnId, TJORCH, "turn.stray", { run, ended: over, exit: outcome?.exit ?? null, diagnostic: outcome?.diagnostic ?? null });
+      engine.emit(task.id as number, turnId, TJORCH, "turn.stray", { run, ended: over, exit: outcome?.exit ?? null, diagnostic: outcome?.diagnostic ?? null, ending: ending?.body ?? null, notes: notes?.text ?? null });
       const what = over ? `has ended${outcome ? ` (${outcome.exit}${outcome.diagnostic ? `: ${outcome.diagnostic}` : ""})` : ""}` : "is being ended";
       if (turnId === null && heard.length === 0) engine.setAside(task.id as number, `an agent has worked on it that this server knows nothing of, as after it was brought back from a copy; it ${what}`);
     }

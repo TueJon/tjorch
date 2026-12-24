@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CommandError, openDb, renderBrief } from "@tjorch/core";
 import { createTask, spaceAt } from "./docks.js";
-import { jo, kim, setup } from "./helpers.js";
+import { endWith, jo, kim, setup } from "./helpers.js";
 
 describe("task lifecycle", () => {
   it("runs a task to done through an explicit ending", () => {
@@ -12,7 +12,7 @@ describe("task lifecycle", () => {
     expect(task.state).toBe("queued");
     const c = claim(task.id);
     expect(c.task.state).toBe("running");
-    engine.endWith(c.turn.id, c.token, { kind: "done", result: "shipped" });
+    endWith(engine, c.turn.id, { kind: "done", result: "shipped" });
     expect(engine.getTask(task.id).state).toBe("running"); // takes effect when the process is gone
     const after = engine.endTurn(c.turn.id, { exit: "ok" });
     expect(after).toMatchObject({ state: "done", result: "shipped" });
@@ -26,33 +26,28 @@ describe("task lifecycle", () => {
     expect(engine.claim(task.id, { adapter: "fake", account: "acc", cwd: task.dock })).toBeNull();
   });
 
-  it("keeps the first ending: repeating is fine, changing is refused", () => {
+  it("keeps the first ending", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    engine.endWith(c.turn.id, c.token, { kind: "done", result: "a" });
-    engine.endWith(c.turn.id, c.token, { kind: "done", result: "a" });
-    expect(() => engine.endWith(c.turn.id, c.token, { notes: "n", kind: "stuck", reason: "b" })).toThrow(/already ended with "done"/);
+    endWith(engine, c.turn.id, { kind: "done", result: "a" });
+    expect(() => endWith(engine, c.turn.id, { notes: "n", kind: "stuck", reason: "b" })).toThrow(/already ended with "done"/);
   });
 
-  it("takes a wait that names no time twice, and counts its deadline from the end of the turn", () => {
+  it("counts the deadline of a wait that names no time from the end of the turn", () => {
     const { engine, create, claim, clock, later } = setup({ waitHours: 6 });
     const c = claim(create().id);
-    const wait = { kind: "wait" as const, reason: "the build is running", check: { name: "test:build" }, notes: "n" };
-    engine.endWith(c.turn.id, c.token, wait);
+    endWith(engine, c.turn.id, { kind: "wait", reason: "the build is running", check: { name: "test:build" }, notes: "n" });
     clock.advance(3 * 3_600_000);
-    engine.endWith(c.turn.id, c.token, wait);
-    expect(() => engine.endWith(c.turn.id, c.token, { ...wait, until: later(3_600_000) })).toThrow(/already ended with "wait"/);
     const ended = later(0);
     engine.endTurn(c.turn.id, { exit: "ok" });
     expect(Date.parse(engine.activeWait(c.task.id)!.until!) - Date.parse(ended)).toBeGreaterThanOrEqual(6 * 3_600_000);
   });
 
-  it("accepts an ending only from the running turn with its token", () => {
+  it("accepts an ending only for the running turn", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    expect(() => engine.endWith(c.turn.id, "wrong", { kind: "done", result: "x" })).toThrow(/wrong turn token/);
     engine.endTurn(c.turn.id, { exit: "ok" });
-    expect(() => engine.endWith(c.turn.id, c.token, { kind: "done", result: "x" })).toThrow(/already ended/);
+    expect(() => endWith(engine, c.turn.id, { kind: "done", result: "x" })).toThrow(/already ended/);
   });
 
   it("gives one reminder turn when the agent chose nothing, then hands to a person", () => {
@@ -72,7 +67,7 @@ describe("task lifecycle", () => {
   it("hands a failed turn to a person and names what the agent had chosen", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    engine.endWith(c.turn.id, c.token, { kind: "done", result: "x" });
+    endWith(engine, c.turn.id, { kind: "done", result: "x" });
     const after = engine.endTurn(c.turn.id, { exit: "failed", diagnostic: "exit code 7" });
     expect(after.state).toBe("waiting"); // a process exit is not an ending, and a failed one applies none
     expect(engine.activeWait(after.id)!.reason).toBe('the turn failed: exit code 7 (the agent had chosen "done")');
@@ -81,7 +76,7 @@ describe("task lifecycle", () => {
   it("settles a turn once: a second end changes nothing", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    engine.endWith(c.turn.id, c.token, { kind: "done", result: "x" });
+    endWith(engine, c.turn.id, { kind: "done", result: "x" });
     engine.endTurn(c.turn.id, { exit: "ok" });
     expect(engine.endTurn(c.turn.id, { exit: "failed" }).state).toBe("done");
     expect(engine.getTurn(c.turn.id).exit).toBe("ok");
@@ -90,7 +85,7 @@ describe("task lifecycle", () => {
   it("stops a running turn on request, even if the agent exits cleanly first", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    engine.endWith(c.turn.id, c.token, { kind: "done", result: "x" });
+    endWith(engine, c.turn.id, { kind: "done", result: "x" });
     engine.stop(c.task.id, jo);
     const after = engine.endTurn(c.turn.id, { exit: "ok" });
     expect(engine.getTurn(c.turn.id).exit).toBe("stopped");
@@ -124,9 +119,8 @@ describe("task lifecycle", () => {
     const { engine, create, claim } = setup();
     const parent = create("parent", { urgent: true });
     const c = claim(parent.id);
-    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part one" });
+    const child = engine.createChildTask(c.turn.id, { goal: "part one" });
     expect(child).toMatchObject({ parentId: parent.id, space: parent.space, dock: parent.dock, writes: parent.writes, agent: "fake", urgent: true, createdBy: { kind: "agent", id: String(parent.id) }, person: "jo" });
-    expect(() => engine.createChildTask(c.turn.id, "wrong", { goal: "x" })).toThrow(/wrong turn token/);
   });
 
   it("runs a write once per actor and request key", () => {
@@ -153,7 +147,7 @@ describe("task lifecycle", () => {
 
   it("enforces foreign keys and refuses a database of tjorch 0.1", () => {
     const { engine } = setup();
-    expect(() => engine.db.prepare("insert into turns (task_id, seq, agent, runner_id, account, token_hash, run, started_at) values (999, 1, 'a', ?, 'a', 'h', 'r', 'now')").run(engine.firstRunner())).toThrow(/FOREIGN KEY/);
+    expect(() => engine.db.prepare("insert into turns (task_id, seq, agent, runner_id, account, run, started_at) values (999, 1, 'a', ?, 'a', 'r', 'now')").run(engine.firstRunner())).toThrow(/FOREIGN KEY/);
     const { root } = setup();
     const old = openDb(join(root, "old.db"));
     old.exec("pragma application_id = 0; pragma user_version = 1"); // as tjorch 0.1 left it
@@ -176,7 +170,7 @@ describe("closing", () => {
     const c = claim(running.id);
     engine.close(running.id, null, jo);
     expect(engine.getTurn(c.turn.id).stopRequested).toBe(true);
-    engine.endWith(c.turn.id, c.token, { kind: "done", result: "too late" });
+    endWith(engine, c.turn.id, { kind: "done", result: "too late" });
     expect(engine.endTurn(c.turn.id, { exit: "ok" })).toMatchObject({ state: "closed", result: null });
     expect(() => engine.close(running.id, null, jo)).toThrow(/already closed/);
     engine.reopen(running.id, "after all", jo);
@@ -185,45 +179,6 @@ describe("closing", () => {
 });
 
 describe("notes for whoever continues", () => {
-  const endings = [
-    { kind: "ask", decision: { title: "Merge?", background: "Why now." } },
-    { kind: "wait", reason: "deploy window", until: "2030-01-01T00:00:00Z" },
-    { kind: "stuck", reason: "no access" },
-    { kind: "fresh" },
-  ] as const;
-
-  it("are required before a turn may end in anything but done", () => {
-    for (const ending of endings) {
-      const { engine, create, claim } = setup();
-      const c = claim(create().id);
-      expect(() => engine.endWith(c.turn.id, c.token, ending)).toThrow(/save your notes/);
-      expect(engine.getTurn(c.turn.id).ending).toBeNull();
-      engine.checkpoint(c.turn.id, c.token, "tests are green, the merge is left");
-      engine.endWith(c.turn.id, c.token, ending);
-      expect(engine.getTurn(c.turn.id).ending).toEqual(expect.objectContaining({ kind: ending.kind }));
-    }
-    const { engine, create, claim } = setup();
-    const c = claim(create().id);
-    engine.endWith(c.turn.id, c.token, { kind: "done", result: "ok" });
-  });
-
-  it("can come with the ending itself, and are saved only when the ending is accepted", () => {
-    const { engine, create, claim } = setup();
-    const c = claim(create().id);
-    expect(() => engine.endWith(c.turn.id, c.token, { kind: "ask", decision: { title: " ", background: "Why now." }, notes: "lost" })).toThrow(/needs a title/);
-    expect(engine.getTask(c.task.id).notes).toBeNull();
-    engine.endWith(c.turn.id, c.token, { kind: "ask", decision: { title: "Merge?", background: "Why now." }, notes: "tests are green" });
-    expect(engine.getTask(c.task.id).notes).toBe("tests are green");
-  });
-
-  it("of an earlier turn do not count: they say nothing about what this turn did", () => {
-    const { engine, create, turn, claim } = setup();
-    const task = create();
-    turn(task.id, { kind: "fresh", notes: "turn 1" });
-    const c = claim(task.id);
-    expect(() => engine.endWith(c.turn.id, c.token, { kind: "stuck", reason: "stuck" })).toThrow(/save your notes/);
-  });
-
   it("reach the fresh agent that continues after an answer an hour later", () => {
     const { engine, create, turn, claim, clock } = setup();
     const task = create();
@@ -240,13 +195,13 @@ describe("checkpoint", () => {
   it("saves the notes without ending the turn, and may be repeated", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    engine.checkpoint(c.turn.id, c.token, "step 1 done");
-    engine.checkpoint(c.turn.id, c.token, "step 2 done, tests next");
+    engine.checkpoint(c.turn.id, "step 1 done");
+    engine.checkpoint(c.turn.id, "step 2 done, tests next");
     expect(engine.getTask(c.task.id)).toMatchObject({ state: "running", notes: "step 2 done, tests next" });
     expect(engine.getTurn(c.turn.id)).toMatchObject({ endedAt: null, ending: null });
     // The turn can still end with any ending, and a note after it is accepted.
-    engine.endWith(c.turn.id, c.token, { kind: "done", result: "ok" });
-    engine.checkpoint(c.turn.id, c.token, "final notes");
+    endWith(engine, c.turn.id, { kind: "done", result: "ok" });
+    engine.checkpoint(c.turn.id, "final notes");
     expect(engine.endTurn(c.turn.id, { exit: "ok" }).state).toBe("done");
   });
 
@@ -254,7 +209,7 @@ describe("checkpoint", () => {
     const { engine, create, claim } = setup();
     const task = create();
     const c = claim(task.id, null);
-    engine.checkpoint(c.turn.id, c.token, "migration written, not yet applied");
+    engine.checkpoint(c.turn.id, "migration written, not yet applied");
     engine.endTurn(c.turn.id, { exit: "failed", diagnostic: "exit code 1" });
     engine.resume(task.id, jo);
     const brief = renderBrief(engine.briefs.of(claim(task.id).turn.id));
@@ -262,11 +217,10 @@ describe("checkpoint", () => {
     expect(brief).toContain("Your previous turn failed: exit code 1");
   });
 
-  it("needs the turn token and a text", () => {
+  it("needs a text", () => {
     const { engine, create, claim } = setup();
     const c = claim(create().id);
-    expect(() => engine.checkpoint(c.turn.id, "wrong", "x")).toThrow(/wrong turn token/);
-    expect(() => engine.checkpoint(c.turn.id, c.token, " ")).toThrow(/needs the notes/);
+    expect(() => engine.checkpoint(c.turn.id, " ")).toThrow(/needs the notes/);
   });
 });
 
@@ -275,16 +229,16 @@ describe("a task with unfinished children", () => {
     const s = setup();
     const parent = s.create("parent", { writes: [] });
     const c = s.claim(parent.id);
-    const [one, two] = ["one", "two"].map((goal) => s.engine.createChildTask(c.turn.id, c.token, { goal }));
+    const [one, two] = ["one", "two"].map((goal) => s.engine.createChildTask(c.turn.id, { goal }));
     const inner = s.claim(one!.id);
-    const deep = s.engine.createChildTask(inner.turn.id, inner.token, { goal: "deep" });
+    const deep = s.engine.createChildTask(inner.turn.id, { goal: "deep" });
     const states = () => [parent, one!, two!, deep].map((t) => s.engine.getTask(t.id).state);
     return { ...s, parent, c, one: one!, two: two!, deep, inner, states };
   }
 
   it("is done only with a reason why they go on", () => {
     const { engine, c, parent, one, two } = family();
-    const done = (childrenGoOn?: string) => engine.endWith(c.turn.id, c.token, { kind: "done", result: "The plan stands.", childrenGoOn });
+    const done = (childrenGoOn?: string) => endWith(engine, c.turn.id, { kind: "done", result: "The plan stands.", childrenGoOn });
     expect(() => done()).toThrow(`2 tasks created from this one are not finished (${one.id} "one", ${two.id} "two"). Wait with: tjorch turn wait`);
     done("they only tidy up");
     engine.endTurn(c.turn.id, { exit: "ok" });
@@ -293,7 +247,7 @@ describe("a task with unfinished children", () => {
 
   it("is closed with one answer to what becomes of all of them", () => {
     const { engine, c, parent, deep, states, inner } = family();
-    engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "both", forChildren: true, notes: "n" });
+    endWith(engine, c.turn.id, { kind: "wait", reason: "both", forChildren: true, notes: "n" });
     engine.endTurn(c.turn.id, { exit: "ok" });
     expect(() => engine.close(parent.id, null, jo)).toThrow(/^3 tasks created from task 1 are not finished \(.*\)\. Are they closed too, or do they go on\?$/);
     expect(states()).toEqual(["waiting", "running", "queued", "queued"]);
@@ -311,7 +265,7 @@ describe("a task with unfinished children", () => {
   it("leaves nothing behind that its agent would still create while it is being stopped", () => {
     const { engine, c, parent } = family();
     engine.close(parent.id, null, jo, "close");
-    expect(() => engine.createChildTask(c.turn.id, c.token, { goal: "one more" })).toThrow(/is being closed/);
+    expect(() => engine.createChildTask(c.turn.id, { goal: "one more" })).toThrow(/is being closed/);
     engine.endTurn(c.turn.id, { exit: "stopped" });
     expect(engine.listTasks({}).filter((t) => t.state === "queued" || t.state === "waiting")).toEqual([]);
   });
@@ -319,7 +273,7 @@ describe("a task with unfinished children", () => {
   it("is rejected with the same answer to what becomes of them", () => {
     const rejected = (children?: "close" | "keep", text?: string) => {
       const f = family();
-      f.engine.endWith(f.c.turn.id, f.c.token, { kind: "ask", decision: { title: "Go on?", background: "It costs more than planned." }, notes: "n" });
+      endWith(f.engine, f.c.turn.id, { kind: "ask", decision: { title: "Go on?", background: "It costs more than planned." }, notes: "n" });
       f.engine.endTurn(f.c.turn.id, { exit: "ok" });
       const { id } = f.engine.activeDecision(f.parent.id)!;
       const reject = (what: object) => () => f.engine.decisions.answer([{ decision: id, revision: 1, text, ...what }], jo);

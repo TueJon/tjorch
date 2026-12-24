@@ -7,6 +7,7 @@ import { Attachments } from "./attachments.js";
 import { Briefs } from "./briefs.js";
 import { outOfBudget, refillBudget, refillStoppedBudget, spentBudget, type Spent } from "./budgets.js";
 import { Decisions, normalizeQuestion } from "./decisions.js";
+import { alreadyEnded, checkEnding, isoTime } from "./endings.js";
 import { noDocks, type Docks } from "./docks.js";
 import { Holds } from "./holds.js";
 import { Instructions } from "./instructions.js";
@@ -18,11 +19,11 @@ import { References } from "./references.js";
 import { rowToTask, toWrites } from "./rows.js";
 import { Settling } from "./settling.js";
 import { Spaces } from "./spaces.js";
-import { blank, hash } from "./store.js";
+import { blank } from "./store.js";
 import { lockedPlaces, PerCheckout, readWrites, storeWrites, unlooked, type Looked, type Place, type StoredWrite, type ToLookAt } from "./writes.js";
 import { Worktrees } from "./worktrees.js";
-import { checkResult, checkText, cut, TEXT_LIMITS } from "./texts.js";
-import { CommandError, type Actor, type Attachment, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type PersonCause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write, type WriteInput } from "./types.js";
+import { checkText, cut, TEXT_LIMITS } from "./texts.js";
+import { CommandError, type Actor, type Attachment, type CheckEvidence, type CheckRef, type DockInfo, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type PersonCause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write, type WriteInput } from "./types.js";
 
 export interface EngineOptions {
   /** The docks of this machine. */
@@ -59,8 +60,6 @@ export interface ClaimedTurn {
   task: Task;
   turn: Turn;
   session: Session;
-  /** Secret the agent presents to end this turn. Only returned here, stored hashed. */
-  token: string;
   /** The secret part of the task's name at the runner. */
   key: string;
   runner: string;
@@ -656,14 +655,13 @@ export class Engine extends Records {
         session = this.getSession(Number(res.lastInsertRowid));
       }
 
-      const token = randomBytes(24).toString("base64url");
       const run = randomUUID();
       const seq = (this.lastTurn(taskId)?.seq ?? 0) + 1;
       // All that waits until now: the end of its own is in this brief, and what others wait for has begun before this turn.
       const briefWait = this.one("select coalesce(max(id), 0) id from waits")!.id as number;
       const res = this.run(
-        "insert into turns (task_id, seq, agent, model, account, session_id, mode, token_hash, runner_id, run, boot, started_at, reminder, brief_wait) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        taskId, seq, task.agent, model, start.account, session.id, resume ? "resume" : "fresh", hash(token), runner, run, start.boot ?? null, at, reminder ? 1 : 0, briefWait,
+        "insert into turns (task_id, seq, agent, model, account, session_id, mode, runner_id, run, boot, started_at, reminder, brief_wait) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        taskId, seq, task.agent, model, start.account, session.id, resume ? "resume" : "fresh", runner, run, start.boot ?? null, at, reminder ? 1 : 0, briefWait,
       );
       const turnId = Number(res.lastInsertRowid);
       // Delivery and the turn are one transaction: a message is in exactly one brief, or still queued.
@@ -671,7 +669,7 @@ export class Engine extends Records {
       this.run("update tasks set fresh_next = 0 where id = ?", taskId);
       this.setState(taskId, "running");
       this.emit(taskId, turnId, TJORCH, "turn.started", { seq, reminder, mode: resume ? "resume" : "fresh", sessionId: session.id });
-      return { task: this.getTask(taskId), turn: this.getTurn(turnId), session: this.getSession(session.id), token, key: this.row("tasks", taskId).key as string, runner, run };
+      return { task: this.getTask(taskId), turn: this.getTurn(turnId), session: this.getSession(session.id), key: this.row("tasks", taskId).key as string, runner, run };
     });
   }
 
@@ -716,49 +714,50 @@ export class Engine extends Records {
   }
 
   /**
-   * Records what the agent wants to happen after this turn. Only the running turn may call it, with
-   * its token. The first one counts: repeating it is fine, changing it is refused. It takes effect in
-   * `endTurn`, and only if the agent process then exits cleanly.
+   * Records what the agent wants to happen after this turn. The first one counts, another one is refused. It takes
+   * effect in `endTurn`, and only if the agent process then exits cleanly.
    */
-  endWith(turnId: number, token: string, input: EndTurn): void {
+  endWith(turnId: number, input: Ending): void {
     this.tx(() => {
-      const turn = this.authorizeTurn(turnId, token);
+      const turn = this.openTurn(turnId);
+      if (turn.ending !== null) throw new CommandError("invalid_state", alreadyEnded(turn.ending));
       const ending = this.normalizeEnding(turn.taskId, input);
-      if (turn.ending !== null) {
-        if (this.row("turns", turnId).ending === JSON.stringify(ending)) return;
-        throw new CommandError("invalid_state", `this turn already ended with "${turn.ending.kind}"; it cannot be changed`);
-      }
-      if (!blank(input.notes)) this.saveNotes(turn, input.notes);
-      else if (ending.kind !== "done" && this.row("turns", turnId).notes_saved === 0) {
-        throw new CommandError("invalid_input", "save your notes first: whoever continues may start without your memory. Repeat the command with --notes \"<what is done, what is left>\"");
-      }
-      this.run("update turns set ending = ? where id = ?", JSON.stringify(ending), turnId);
+      this.run("update turns set ending = ?, refused = null where id = ?", JSON.stringify(ending), turnId);
       this.emit(turn.taskId, turnId, agentOf(turn.taskId), "turn.ending", { ending: ending.kind });
     });
   }
 
-  /** Saves the agent's notes for whoever continues. Does not end the turn and may be repeated. */
-  checkpoint(turnId: number, token: string, notes: string): void {
-    this.tx(() => {
-      const turn = this.authorizeTurn(turnId, token);
-      if (blank(notes)) throw new CommandError("invalid_input", "a checkpoint needs the notes to save");
-      this.saveNotes(turn, notes);
-    });
+  /**
+   * The agent chose an ending while the server could not be reached, and it cannot be. It counts as none, once the turn
+   * ends: until then it may still become possible.
+   */
+  refuseEnding(turnId: number, ending: Ending, why: string): void {
+    this.run("update turns set refused = ? where id = ? and ending is null", JSON.stringify({ ending: ending.kind, why }), turnId);
   }
 
-  private saveNotes(turn: Turn, notes: string): void {
-    this.run("update turns set notes_saved = 1 where id = ?", turn.id);
-    this.run("update tasks set notes = ?, updated_at = ?, revision = revision + 1 where id = ?", notes.trim(), this.stamp(), turn.taskId);
-    this.emit(turn.taskId, turn.id, agentOf(turn.taskId), "turn.checkpoint", { notes: notes.trim() });
+  /** What the agent of a turn chose and could not have. */
+  refusedEnding(turnId: number): { ending: Ending["kind"]; why: string } | null {
+    const refused = this.row("turns", turnId).refused as string | null;
+    return refused === null ? null : JSON.parse(refused);
+  }
+
+  /** Saves the agent's notes for whoever continues. Does not end the turn and may be repeated. */
+  checkpoint(turnId: number, notes: string): void {
+    this.tx(() => {
+      const turn = this.openTurn(turnId);
+      if (blank(notes)) throw new CommandError("invalid_input", "a checkpoint needs the notes to save");
+      this.run("update tasks set notes = ?, updated_at = ?, revision = revision + 1 where id = ?", notes.trim(), this.stamp(), turn.taskId);
+      this.emit(turn.taskId, turn.id, agentOf(turn.taskId), "turn.checkpoint", { notes: notes.trim() });
+    });
   }
 
   /**
    * A message to another task of the same tree or space: "you can go on", or what it has to know. It is read with that
    * task's next turn, and ends its wait only if it waits for this very task. Agents that could wake each other would.
    */
-  tell(turnId: number, token: string, taskId: number, text: string): Message {
+  tell(turnId: number, taskId: number, text: string): Message {
     return this.tx(() => {
-      const own = this.getTask(this.authorizeTurn(turnId, token).taskId);
+      const own = this.getTask(this.openTurn(turnId).taskId);
       if (taskId === own.id) throw new CommandError("invalid_input", "that is this task itself; save notes with `tjorch turn checkpoint`");
       const root = (id: number): number => this.one("with recursive up(id, parent_id) as (select id, parent_id from tasks where id = ? union all select t.id, t.parent_id from tasks t join up on t.id = up.parent_id) select id from up where parent_id is null", id)?.id as number;
       const other = this.one("select space_id from tasks where id = ?", taskId);
@@ -768,9 +767,9 @@ export class Engine extends Records {
   }
 
   /** Creates a child of the task a running turn belongs to. The only way an agent creates tasks. */
-  createChildTask(turnId: number, token: string, input: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "space" | "docks" | "writes" | "urgent">>, looked?: Looked): Task {
+  createChildTask(turnId: number, input: Partial<Pick<NewTask, "goal" | "title" | "agent" | "model" | "space" | "docks" | "writes" | "urgent">>, looked?: Looked): Task {
     return this.tx(() => {
-      const parent = this.getTask(this.authorizeTurn(turnId, token).taskId);
+      const parent = this.getTask(this.openTurn(turnId).taskId);
       if (this.intent(parent.id)?.kind === "close") throw new CommandError("invalid_state", "this task is being closed; nothing more is created from it");
       return this.createTask(
         {
@@ -792,10 +791,8 @@ export class Engine extends Records {
     });
   }
 
-  /** Checks that `token` belongs to the turn and that the turn is still running. */
-  authorizeTurn(turnId: number, token: string): Turn {
-    const stored = this.one("select token_hash from turns where id = ?", turnId) as { token_hash: string } | undefined;
-    if (!stored || stored.token_hash !== hash(token)) throw new CommandError("forbidden", "wrong turn token");
+  /** What a running agent does is only taken from one whose turn is not over. */
+  openTurn(turnId: number): Turn {
     const turn = this.getTurn(turnId);
     if (turn.endedAt !== null) throw new CommandError("invalid_state", "this turn has already ended");
     return turn;
@@ -863,6 +860,8 @@ export class Engine extends Records {
       this.leaveCheckouts(taskId);
       const held = this.holds.turnEnded(runner, turn, exit, outcome.failure ?? null, outcome.diagnostic ?? null);
       this.emit(taskId, turnId, TJORCH, "turn.ended", { exit, diagnostic: outcome.diagnostic ?? null, failure, usage: this.getTurn(turnId).usage });
+      const refused = exit === "ok" ? this.refusedEnding(turnId) : null;
+      if (refused) this.emit(taskId, turnId, TJORCH, "turn.ending_refused", refused);
       if (tooLate) this.emit(taskId, turnId, TJORCH, "turn.stop_too_late", { ending: turn.ending!.kind });
       // A turn that did not end cleanly may not have read its brief: its messages are delivered again.
       if (exit !== "ok") this.run("update messages set state = 'queued', turn_id = null, delivered_at = null where turn_id = ?", turnId);
@@ -964,7 +963,8 @@ export class Engine extends Records {
       return this.stopForBudget(taskId, spent);
     }
     // Anything else is a person's call. What the agent wanted is kept on the turn and named here.
-    const what = exit === "ok" ? "the agent ended twice without choosing how to end its turn" : `the turn ${exit === "failed" ? "failed" : "was " + exit}`;
+    const refused = exit === "ok" ? this.refusedEnding(turn.id) : null;
+    const what = refused ? `the agent chose "${refused.ending}" while the server could not be reached, and it was refused afterwards: ${refused.why}` : exit === "ok" ? "the agent ended twice without choosing how to end its turn" : `the turn ${exit === "failed" ? "failed" : "was " + exit}`;
     this.park(taskId, { kind: "person", cause: exit === "ok" ? "no_ending" : exit === "stopped" ? "stopped" : "failed", reason: `${what}${diagnostic ? `: ${diagnostic}` : ""}${ending ? ` (the agent had chosen "${ending.kind}")` : ""}` }, TJORCH);
   }
 
@@ -1139,10 +1139,9 @@ export class Engine extends Records {
 
   /** A time somebody named, which has to be one and to lie ahead. */
   future(text: string): string {
-    const time = Date.parse(text);
-    if (Number.isNaN(time)) throw new CommandError("invalid_input", `"${text}" is not an ISO time`);
-    if (time <= this.now().getTime()) throw new CommandError("invalid_input", `${text} is in the past; it is now ${this.stamp()}`);
-    return new Date(time).toISOString();
+    const time = isoTime(text);
+    if (time <= this.stamp()) throw new CommandError("invalid_input", `${text} is in the past; it is now ${this.stamp()}`);
+    return time;
   }
 
   /** A check somebody in a space named, which has to exist, to understand its arguments and to be open to that space. */
@@ -1154,50 +1153,26 @@ export class Engine extends Records {
 
   // ---------------------------------------------------------------- internals
 
-  private normalizeEnding(taskId: number, d: Ending): Ending {
-    const need = (text: string | undefined, what: string) => {
-      if (blank(text)) throw new CommandError("invalid_input", `${what} must not be empty`);
-    };
-    switch (d?.kind) {
-      case "fresh":
-        return { kind: "fresh" };
-      case "done":
-        need(d.result, "result");
-        const children = this.unfinishedChildren(taskId);
-        if (children.length && blank(d.childrenGoOn)) throw new CommandError("invalid_input", `${unfinished(children, "this one", this.getTask(taskId).space)}. Wait with: tjorch turn wait "<reason>" --for-children. Or say why the goal is reached all the same: --children-go-on "<why>"`);
-        return { kind: "done", result: checkResult(d.result, this.texts), ...(blank(d.childrenGoOn) ? {} : { childrenGoOn: d.childrenGoOn.trim() }) };
-      case "stuck":
-        need(d.reason, "reason");
-        return { kind: "stuck", reason: d.reason };
-      case "ask": {
-        const decision = normalizeQuestion(d.decision ?? {}, this.texts);
-        if (decision.premise) this.checkRef(decision.premise, this.getTask(taskId).space);
-        return { kind: "ask", decision: { ...decision, ...(decision.until ? { until: this.future(decision.until) } : {}) } };
-      }
-      case "wait": {
-        need(d.reason, "reason");
-        const targets = [d.forTask !== undefined, d.forChildren === true, d.check !== undefined].filter(Boolean).length;
-        if (targets > 1 || (targets === 0 && d.until === undefined)) throw new CommandError("invalid_input", "wait needs exactly one of: until, forTask, forChildren, check");
-        // A deadline nobody named is set when the wait begins. Here it would make the same command another ending each time.
-        const wait = { kind: "wait" as const, reason: d.reason, ...(d.until === undefined ? {} : { until: this.future(d.until) }) };
-        if (d.forTask !== undefined) {
-          if (d.forTask === taskId) throw new CommandError("invalid_input", "a task cannot wait for itself");
-          const target = this.getTask(d.forTask);
-          // Its result would go into a brief that other people read.
-          if (target.space !== this.getTask(taskId).space && target.parentId !== taskId) throw new CommandError("not_found", `task ${target.id} does not exist in this space`);
-          if (target.state === "closed") throw new CommandError("invalid_input", `task ${target.id} was closed without a result; there is nothing to wait for`);
-          if (this.waitsFor(d.forTask, taskId)) throw new CommandError("invalid_input", `task ${d.forTask} is itself waiting for this task`);
-          return { ...wait, forTask: d.forTask };
-        }
-        if (d.forChildren) {
-          if (!this.unfinishedChildren(taskId).length) throw new CommandError("invalid_input", "this task has no unfinished child tasks to wait for");
-          return { ...wait, forChildren: true };
-        }
-        return d.check === undefined ? wait : { ...wait, check: this.checkRef(d.check, this.getTask(taskId).space) };
-      }
-      default:
-        throw new CommandError("invalid_input", "unknown ending");
+  /** `checkEnding`, and what only the server knows. A time that has passed on the way here is no mistake of the agent: it is due at once. */
+  private normalizeEnding(taskId: number, input: Ending): Ending {
+    const ending = checkEnding(input, taskId, this.texts);
+    const { space } = this.getTask(taskId);
+    if (ending.kind === "done") {
+      const children = this.unfinishedChildren(taskId);
+      if (children.length && ending.childrenGoOn === undefined) throw new CommandError("invalid_input", `${unfinished(children, "this one", space)}. Wait with: tjorch turn wait "<reason>" --for-children. Or say why the goal is reached all the same: --children-go-on "<why>"`);
     }
+    if (ending.kind === "ask" && ending.decision.premise) this.checkRef(ending.decision.premise, space);
+    if (ending.kind !== "wait") return ending;
+    if (ending.check) this.checkRef(ending.check, space);
+    if (ending.forChildren && !this.unfinishedChildren(taskId).length) throw new CommandError("invalid_input", "this task has no unfinished child tasks to wait for");
+    if (ending.forTask !== undefined) {
+      const target = this.getTask(ending.forTask);
+      // Its result would go into a brief that other people read.
+      if (target.space !== space && target.parentId !== taskId) throw new CommandError("not_found", `task ${target.id} does not exist in this space`);
+      if (target.state === "closed") throw new CommandError("invalid_input", `task ${target.id} was closed without a result; there is nothing to wait for`);
+      if (this.waitsFor(target.id, taskId)) throw new CommandError("invalid_input", `task ${target.id} is itself waiting for this task`);
+    }
+    return ending;
   }
 
   private applyEnding(taskId: number, d: Ending): void {

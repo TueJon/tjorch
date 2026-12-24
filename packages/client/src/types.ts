@@ -1002,4 +1002,4 @@ export interface Pause {
   at: string;
 }
 
-export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict" | "cursor_ahead" | "unfinished_children" | "storage_full" | "busy";
+export type ErrorCode = "unauthorized" | "not_found" | "invalid_state" | "invalid_input" | "forbidden" | "conflict" | "cursor_ahead" | "unfinished_children" | "storage_full" | "busy" | "unreachable";

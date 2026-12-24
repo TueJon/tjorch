@@ -5,7 +5,7 @@ export { copyDbFile, packDbAside, packDbNow } from "./backup.js";
 export { Store } from "./store.js";
 export type { Row } from "./rows.js";
 export { actorOf, actorText, describeActor, person, service, TJORCH } from "./actors.js";
-export { Attachments, type Incoming } from "./attachments.js";
+export { Attachments, MAX_BYTES, type Incoming } from "./attachments.js";
 export { Lists, pageLimit, type PageRequest, type TaskFilter } from "./lists.js";
 export { usageReport, type UsageQuery } from "./usage.js";
 export { References } from "./references.js";
@@ -20,6 +20,8 @@ export { describeCheck, describeWait, waitKey, checkKey, canonical } from "./wai
 export { Automations, MAX_EVENT } from "./automations.js";
 export * from "./services.js";
 export * from "./protocol.js";
+export { AgentCalls, type CallOptions } from "./calls.js";
+export * from "./endings.js";
 export { Runners, type Ready } from "./runners.js";
 export { passes } from "./mend.js";
 export { MARKER, newMarker, userOf } from "./marker.js";

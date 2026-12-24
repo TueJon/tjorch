@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { protocol, renderBrief, TEXT_LIMITS } from "@tjorch/core";
-import { jo, kim, setup, usage } from "./helpers.js";
+import { endWith, jo, kim, setup, usage } from "./helpers.js";
 
 const fresh = { kind: "fresh", notes: "more to do" } as const;
 
@@ -12,7 +12,7 @@ describe("sessions", () => {
     expect(c.session).toMatchObject({ adapter: "fake", nativeId: null, cwd: task.dock, heldBy: null, contextTokens: null });
     engine.noteProgress(c.turn.id, { nativeId: "abc-123", usage: null }); // stored at once, long before the turn ends
     expect(engine.currentSession(task.id)!.nativeId).toBe("abc-123");
-    engine.endWith(c.turn.id, c.token, fresh);
+    endWith(engine, c.turn.id, fresh);
     engine.endTurn(c.turn.id, { exit: "ok", usage: usage(12_000, 300) });
     expect(engine.currentSession(task.id)).toMatchObject({ contextTokens: 12_000, lastUsedAt: engine.getTurn(c.turn.id).endedAt });
   });
@@ -66,13 +66,13 @@ describe("sessions", () => {
     const { engine, create, claim } = setup();
     const task = create();
     const c = claim(task.id, null);
-    engine.endWith(c.turn.id, c.token, { notes: "n", kind: "stuck", reason: "r" });
+    endWith(engine, c.turn.id, { notes: "n", kind: "stuck", reason: "r" });
     engine.endTurn(c.turn.id, { exit: "ok", usage: usage(100) });
     engine.resume(task.id, jo);
     expect(claim(task.id, null).turn.mode).toBe("fresh");
     const other = create("other", { directory: "o" });
     const o = claim(other.id);
-    engine.endWith(o.turn.id, o.token, { notes: "n", kind: "stuck", reason: "r" });
+    endWith(engine, o.turn.id, { notes: "n", kind: "stuck", reason: "r" });
     engine.endTurn(o.turn.id, { exit: "ok", usage: usage(100) });
     engine.resume(other.id, jo);
     expect(engine.claim(other.id, { adapter: "another", account: "acc", cwd: other.dock })!.turn.mode).toBe("fresh");
@@ -150,9 +150,9 @@ describe("budgets", () => {
     const { engine, create, claim, turn } = setup({ turnBudget: null });
     const parent = create("parent", { budget: { tokens: 10_000 } });
     const c = claim(parent.id);
-    const child = engine.createChildTask(c.turn.id, c.token, { goal: "child" });
-    const grandchildHolder = engine.createChildTask(c.turn.id, c.token, { goal: "second child" });
-    engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "children", forChildren: true });
+    const child = engine.createChildTask(c.turn.id, { goal: "child" });
+    const grandchildHolder = engine.createChildTask(c.turn.id, { goal: "second child" });
+    endWith(engine, c.turn.id, { notes: "n", kind: "wait", reason: "children", forChildren: true });
     engine.endTurn(c.turn.id, { exit: "ok", usage: usage(3000, 500) });
     expect(engine.getTask(child.id).budget).toEqual({ turns: null, tokens: null });
     turn(child.id, { kind: "done", result: "ok" }, { exit: "ok", usage: usage(6000, 600) });
@@ -166,8 +166,8 @@ describe("budgets", () => {
     const { engine, create, claim } = setup({ turnBudget: 1 });
     const parent = create("parent");
     const c = claim(parent.id);
-    const children = [1, 2, 3, 4].map((n) => engine.createChildTask(c.turn.id, c.token, { goal: `part ${n}` }));
-    engine.endWith(c.turn.id, c.token, { notes: "n", kind: "wait", reason: "the parts", forChildren: true });
+    const children = [1, 2, 3, 4].map((n) => engine.createChildTask(c.turn.id, { goal: `part ${n}` }));
+    endWith(engine, c.turn.id, { notes: "n", kind: "wait", reason: "the parts", forChildren: true });
     engine.endTurn(c.turn.id, { exit: "ok" });
     const start = (id: number) => engine.claim(id, { adapter: "fake", account: "acc", cwd: parent.dock });
     for (const child of children) expect(start(child.id)).toBeNull();
@@ -186,7 +186,7 @@ describe("budgets", () => {
     expect(engine.claim(task.id, { adapter: "fake", account: "acc", cwd: task.dock })).toBeNull();
     engine.message(task.id, "yes, go on", jo);
     const c = claim(task.id);
-    engine.endWith(c.turn.id, c.token, { kind: "done", result: "r" });
+    endWith(engine, c.turn.id, { kind: "done", result: "r" });
     engine.endTurn(c.turn.id, { exit: "ok" });
     engine.reopen(task.id, "one more thing", jo);
     expect(claim(task.id).turn.seq).toBe(3);
@@ -203,7 +203,7 @@ describe("budgets", () => {
     expect(engine.activeWait(task.id)).toMatchObject({ kind: "person", reason: "the budget of 1000 tokens is used up" });
     engine.resume(task.id, jo);
     const next = claim(task.id);
-    engine.endWith(next.turn.id, next.token, { kind: "done", result: "r" });
+    endWith(engine, next.turn.id, { kind: "done", result: "r" });
     expect(engine.noteProgress(next.turn.id, { nativeId: "n", usage: usage(5000) }).overBudget).toBeNull();
   });
 
@@ -404,7 +404,7 @@ describe("take over and hand back", () => {
     const c = claim(task.id);
     engine.takeOver(task.id, "after_turn", jo);
     expect(engine.getTurn(c.turn.id).stopRequested).toBe(false);
-    engine.endWith(c.turn.id, c.token, fresh);
+    endWith(engine, c.turn.id, fresh);
     engine.endTurn(c.turn.id, { exit: "ok", usage: usage(1000) });
     expect(engine.activeWait(task.id)).toMatchObject({ kind: "takeover", reason: "session taken over by jo" });
     expect(engine.currentSession(task.id)!.heldBy).toBe("jo");

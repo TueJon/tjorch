@@ -12,7 +12,9 @@ import { vi } from "vitest";
 import { directoryDocks } from "../../core/test/docks.js";
 import { Accounts, Automations, Checks, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, Runners, service, untilStored, userOf, type AccountReading, type Actor, type Answer, type Checkout, type End, type EndTurn, type EngineOptions, type RunRecord, type StartOrder, type Stop, type TaskEvent, type TreeRecord } from "@tjorch/core";
 import { Checkouts, Here, lookAt, Runner, RunnerRecords, type Launcher, type Outcome, type Progress, type RunningTurn } from "../src/index.js";
+import type { Caller, Desk } from "../src/desk.js";
 import type { Tree } from "../src/records.js";
+import { callsOf } from "./helpers.js";
 
 export const PEOPLE = { jo: person("jo"), kim: person("kim"), ann: person("ann") }; // ann is the operator
 export const SECOND = 1000;
@@ -36,6 +38,9 @@ function random(seed: number) {
   return { next, chance, pick, int: (from: number, to: number) => from + Math.floor(next() * (to - from + 1)) };
 }
 
+const NO_WRITES = "the database takes no writes";
+const NOBODY_KNOWS = "nobody knows";
+
 export class Injected extends Error {
   // What SQLite says when the disk does not answer: no record is to blame.
   code = "ERR_SQLITE_ERROR";
@@ -53,7 +58,7 @@ class MortalEngine extends Engine {
   }
   override run(...args: Parameters<Engine["run"]>) {
     this.alive();
-    if (this.refuses()) throw new Injected("the database takes no writes");
+    if (this.refuses()) throw new Injected(NO_WRITES);
     return super.run(...args);
   }
   override one(...args: Parameters<Engine["one"]>) {
@@ -166,6 +171,8 @@ export interface Agent {
   brief: string;
   stop: Stop | null;
   alive: boolean;
+  /** It has asked its runner for something and waits for the answer. */
+  asking: boolean;
   tell: { progress(what: Progress): void; account(said: AccountReading): void };
   exit(outcome: Outcome): void;
 }
@@ -181,8 +188,32 @@ interface Books {
   /** When the check of a question's premise last said yes. */
   premises: Map<string, number>;
   messages: Map<number, string>;
+  /** What the child tasks are for that agents were told they have. */
+  children: Set<string>;
 }
-const copyOf = (books: Books): Books => ({ held: new Map(books.held), answered: new Map(books.answered), premises: new Map(books.premises), messages: new Map(books.messages) });
+const copyOf = (books: Books): Books => ({ held: new Map(books.held), answered: new Map(books.answered), premises: new Map(books.premises), messages: new Map(books.messages), children: new Set(books.children) });
+
+/** What the agent of a run has said last. What it was told is recorded has to be there in the end. */
+interface Said {
+  machine: Machine;
+  /** Endings it has tried. One without an answer may have arrived, and then it is the first. */
+  tried: Set<string>;
+  /** One of them it was told is recorded. */
+  recorded: boolean;
+  /** The notes that may be the latest, and whether some were recorded. */
+  notes: Set<string>;
+  noted: boolean;
+  /** When it was told so last, in which life of its runner. */
+  at: number;
+  life: Life | null;
+  /** The server was brought back from a copy that is older than that. */
+  older: boolean;
+  /** Its turn is over, and everything was there. */
+  found: boolean;
+}
+const saidIn = (all: Map<string, Said>): Map<string, Said> => new Map([...all].map(([run, said]) => [run, { ...said, tried: new Set(said.tried), notes: new Set(said.notes) }]));
+
+const inShort = (ending: Record<string, unknown>): string => `${ending.kind} ${(ending.decision as { title: string } | undefined)?.title ?? ending.reason ?? ending.result ?? ""}`.trim();
 
 export class World {
   readonly r;
@@ -209,10 +240,13 @@ export class World {
   readonly forgotten = new Set<string>();
   /** What has not been answered yet: agentdock, checks, the plugin that chooses accounts, what an agent needs before it starts. */
   open: Array<{ what: string; of: Machine; answer: (well: boolean) => void }> = [];
-  copy: { at: number; file: string; books: Books; started: Set<string> } | null = null;
-  books: Books = { held: new Map(), answered: new Map(), premises: new Map(), messages: new Map() };
+  copy: { at: number; file: string; books: Books; started: Set<string>; said: Map<string, Said> } | null = null;
+  books: Books = { held: new Map(), answered: new Map(), premises: new Map(), messages: new Map(), children: new Set() };
+  /** By run. */
+  said = new Map<string, Said>();
   questions = 0;
   texts = 0;
+  keys = 0;
   copies = 0;
   /** The server has been away for a month already. */
   private monthPassed = false;
@@ -336,11 +370,11 @@ export class World {
     });
     this.automations = new Automations(engine);
     const services = new Here({
-      agents: { fake: { command: "fake" }, other: { command: "other" } }, docks, checkouts: new Checkouts(new RunnerRecords(engine.db), join(this.root, "worktrees")), accountEnv: () => ({}), dataDir: this.root, url: () => "http://x",
+      agents: { fake: { command: "fake" }, other: { command: "other" } }, docks, checkouts: new Checkouts(new RunnerRecords(engine.db), join(this.root, "worktrees")), accountEnv: () => ({}), dataDir: this.root, url: () => "http://x", desk: () => "http://x",
       endProcesses: async () => ({ killed: 0, left: [] }),
     });
     const log = (m: string) => engine.dead || this.note(`  server: ${m}`);
-    this.runners = new Runners(engine, accounts, log);
+    this.runners = new Runners(engine, accounts, callsOf(engine, { log }), log);
     this.dispatcher = new Dispatcher(engine, { runners: this.runners, services, accounts, tickMs: 2e9, onTick: () => (this.checks.poll(), this.automations.runDue()), log });
     void this.dispatcher.start();
     this.startRunner(here);
@@ -368,21 +402,23 @@ export class World {
     const file = join(this.root, `copy-${++this.copies}.db`);
     this.db.exec(`vacuum into '${file}'`);
     this.note(`a copy is made: ${this.copies}`);
-    this.copy = { at: Date.now(), file, books: copyOf(this.books), started: new Set(this.started.keys()) };
+    this.copy = { at: Date.now(), file, books: copyOf(this.books), started: new Set(this.started.keys()), said: saidIn(this.said) };
   }
 
   /** Puts the copy in the place of the database. The server must be down. */
   bringBack(): void {
-    const { file, books, started } = this.copy!;
+    const { at, file, books, started, said } = this.copy!;
     this.note("the server is BROUGHT BACK from the copy");
     const own = `${file}-${++this.copies}`; // the copy can be needed once more
     copyFileSync(file, own);
     this.db = openDb(own);
     this.db.exec("pragma synchronous = off");
     this.books = copyOf(books);
+    // The records of the first runner are as old as the copy. The other one still has its own.
+    this.said = new Map([...saidIn(said), ...this.said].filter(([run, { machine }]) => machine !== this.here || said.has(run)).map(([run, it]) => [run, it.machine === this.here ? saidIn(said).get(run)! : { ...it, older: it.older || it.at > at, found: false }]));
     for (const [run, { machine }] of this.started) if (machine === this.here && !started.has(run)) this.forgotten.add(run);
-    // Whoever brings a copy back moves away the worktrees it does not know.
-    const known = new Map(this.rows("select body ->> 'path' path, body ->> '$.task.key' key from runner_records where kind = 'tree' and body ->> 'state' != 'merged'").map((row) => [row.path, row.key]));
+    // Whoever brings a copy back removes the worktrees it does not know, or knows as removed.
+    const known = new Map(this.rows("select body ->> 'path' path, body ->> '$.task.key' key from runner_records where kind = 'tree' and body ->> 'state' not in ('gone', 'merged')").map((row) => [row.path, row.key]));
     for (const [path, { key }] of this.here.trees) if (known.get(path) !== key) this.here.trees.delete(path);
   }
 
@@ -501,7 +537,7 @@ export class World {
     };
     return {
       worktrees,
-      look: async (directories) => [...(await lookAt(await done("where directories are", directories, "nobody knows")))],
+      look: async (directories) => [...(await lookAt(await done("where directories are", directories, NOBODY_KNOWS)))],
       prepare: async ({ task, writes }) => {
         await done("dock", null, "no such dock");
         const checkouts = await inOrder(task.key, async () => {
@@ -553,20 +589,20 @@ export class World {
         for (const agent of there) if (!left.includes(agent.mark)) agent.exit({ exit: "failed", failure: { kind: "killed", signal: "SIGKILL" } });
         return { killed: there.length - left.length, left, ...(left.length ? { why: "they do not end" } : {}) };
       },
-      ready: async (order, mark) => {
+      ready: async (order, mark, token) => {
         await this.answers<void>(`what the agent of task ${order.task.id} needs`, machine, (well, resolve, reject) => (well || (this.seed !== null && !r.chance(0.1)) ? resolve() : reject(new Error("there is no such program"))));
         if (life.dead) return never();
         return (tell) => {
           // Written down as begun, and then nothing more.
           if (machine !== this.here && this.fails(5)) return (this.kill(machine), { done: never(), interrupt: () => {} });
-          return this.launch(machine, life, order, mark, tell);
+          return this.launch(machine, life, order, mark, token, tell);
         };
       },
     };
   }
 
   /** An agent begins. */
-  private launch(machine: Machine, life: Life, order: StartOrder, mark: string, tell: Agent["tell"]): RunningTurn {
+  private launch(machine: Machine, life: Life, order: StartOrder, mark: string, token: string, tell: Agent["tell"]): RunningTurn {
     const { task, run } = order;
     const paths = order.locks.map(({ path }) => path);
     this.note(`  the agent of task ${task.id} begins (${run.slice(0, 8)}, ${machine.name})`);
@@ -583,7 +619,7 @@ export class World {
     let done!: (outcome: Outcome) => void;
     const over = new Promise<Outcome>((resolve) => (done = resolve));
     const agent: Agent = {
-      machine, life, order, mark, taskId: task.id, turnId: order.turn.id, token: order.token, paths, brief: order.brief, stop: null, alive: true, tell,
+      machine, life, order, mark, taskId: task.id, turnId: order.turn.id, token, paths, brief: order.brief, stop: null, alive: true, asking: false, tell,
       exit: (outcome) => {
         agent.alive = false;
         const { stop } = agent;
@@ -645,47 +681,112 @@ export class World {
     return { kind: "ask", decision: { title: q, background: "Why now.", options: [{ label: "Yes", effect: "It happens.", recommended: true }, { label: "No", effect: "It happens." }], premise: r.chance(0.6) ? { name: "test:it", args: { q } } : null } };
   }
 
+  /**
+   * What an agent runs on the command line of tjorch. It gets the answer its runner has for it, if both live to see it.
+   * If the server cannot be reached, it may say the same again; in a test of one case the test does.
+   */
+  async asks<T>(agent: Agent, what: string, call: (desk: Desk, caller: Caller, key: string) => Promise<T>): Promise<T | undefined> {
+    const { life } = agent;
+    const alone = life.dead; // its runner was gone before
+    const gone = () => !agent.alive || life.dead !== alone;
+    for (let again = false; ; again = true) {
+      try {
+        if (alone) throw new CommandError("unreachable", "nobody listens");
+        const { desk } = life.runner;
+        const answer = await call(desk, desk.caller(agent.turnId, agent.token), `k${++this.keys}`);
+        if (gone()) return never();
+        this.note(`agent ${agent.taskId} ${what}`);
+        return answer;
+      } catch (err) {
+        if (gone()) return never();
+        const { message } = err as Error;
+        if (!(err instanceof CommandError || message === NO_WRITES || message === NOBODY_KNOWS)) throw err;
+        this.note(`agent ${agent.taskId} ${what}: ${message.slice(0, 110)}`);
+        if ((err as CommandError).code !== "unreachable" || again || this.seed === null || !this.r.chance(0.5)) return undefined;
+      }
+    }
+  }
+
+  private saidBy({ order, machine }: Agent): Said {
+    const said = this.said.get(order.run) ?? { machine, tried: new Set(), recorded: false, notes: new Set(), noted: false, at: 0, life: null, older: false, found: false };
+    this.said.set(order.run, said);
+    return said;
+  }
+
+  /** An agent chooses how its turn ends. */
+  async ends(agent: Agent, { notes, ...ending }: EndTurn): Promise<{ kept: boolean } | undefined> {
+    const said = this.saidBy(agent);
+    if (!said.recorded) said.tried.add(inShort(ending));
+    if (notes) said.notes.add(notes);
+    const told = await this.asks(agent, `ends with ${inShort(ending)}`, (desk, caller, key) => desk.end(caller, key, { notes, ...ending }));
+    if (!told) return;
+    Object.assign(said, { recorded: true, at: Date.now(), life: agent.machine.life, older: false });
+    if (notes) Object.assign(said, { notes: new Set([notes]), noted: true });
+    return told;
+  }
+
+  /** An agent saves its notes and works on. */
+  async saves(agent: Agent, notes: string): Promise<{ kept: boolean } | undefined> {
+    const said = this.saidBy(agent);
+    said.notes.add(notes);
+    const told = await this.asks(agent, `notes ${notes}`, (desk, caller, key) => desk.checkpoint(caller, key, notes));
+    if (told) Object.assign(said, { notes: new Set([notes]), noted: true, at: Date.now(), life: agent.machine.life, older: false });
+    return told;
+  }
+
+  /** An agent makes a child task. */
+  async makes(agent: Agent, goal: string, input: { writes?: [] } = {}): Promise<number | undefined> {
+    const made = await this.asks(agent, `creates a child for ${goal}`, (desk, caller, key) => desk.task(caller, key, { goal, ...input }));
+    if (made) this.books.children.add(goal);
+    return made?.task.id;
+  }
+
+  async tells(agent: Agent, task: number, text: string): Promise<void> {
+    const told = await this.asks(agent, `tells ${task} ${text}`, (desk, caller, key) => desk.tell(caller, key, { task, text }));
+    if (told) this.books.messages.set(told.message.id, text);
+  }
+
   /** One thing an agent does: usually it ends its turn. */
   agentActs(agent: Agent, easy = false): void {
-    const { r, engine } = this;
     if (agent.stop) {
-      if (easy || r.chance(0.7)) agent.exit({ exit: "ok" });
+      if (easy || this.r.chance(0.7)) agent.exit({ exit: "ok" });
       return;
     }
-    if (this.down) {
-      if (easy || r.chance(0.5)) agent.exit({ exit: "ok" });
-      return;
-    }
+    if (agent.asking && !agent.life.dead) return;
+    agent.asking = true;
+    this.works(agent, easy).then(() => (agent.asking = false), (err: Error) => this.breaks(`an agent has got an answer that is none: ${err.stack}`));
+  }
+
+  private async works(agent: Agent, easy: boolean): Promise<void> {
+    const { r } = this;
     if (easy) {
-      this.tryTo(`agent ${agent.taskId} done`, () => engine.endWith(agent.turnId, agent.token, { kind: "done", result: "r", childrenGoOn: "they can" }));
+      await this.ends(agent, { kind: "done", result: `R${++this.texts}`, childrenGoOn: "they can" });
       return agent.exit({ exit: "ok" });
     }
     if (r.chance(0.1)) return agent.tell.progress({ silentSince: r.pick([null, Date.now()]) });
-    if (r.chance(0.05)) return agent.tell.account({ quotas: [{ window: "5h", used: r.pick([0.2, 0.9, 1]), resetAt: new Date(Date.now() + HOUR).toISOString(), seenAt: engine.stamp() }] });
-    if (r.chance(0.25)) return void this.tryTo(`agent ${agent.taskId} creates a child`, () => engine.createChildTask(agent.turnId, agent.token, { goal: "part", ...(r.chance(0.4) ? { writes: [] } : {}) }));
-    const task = () => r.pick(this.ids("select id from tasks"));
-    if (r.chance(0.1)) {
-      const [id, text] = [task(), `M${++this.texts}.`];
-      const m = this.tryTo(`agent ${agent.taskId} tells ${id} ${text}`, () => engine.tell(agent.turnId, agent.token, id, text));
-      return void (m && this.books.messages.set(m.id, text));
-    }
-    const hasChildren = engine.one("select 1 from tasks where parent_id = ? and finished_at is null", agent.taskId) !== undefined;
+    if (r.chance(0.05)) return agent.tell.account({ quotas: [{ window: "5h", used: r.pick([0.2, 0.9, 1]), resetAt: new Date(Date.now() + HOUR).toISOString(), seenAt: new Date().toISOString() }] });
+    if (r.chance(0.1)) return void (await this.saves(agent, `N${++this.texts}.`));
+    if (r.chance(0.25)) return void (await this.makes(agent, `part ${++this.texts}`, r.chance(0.4) ? { writes: [] } : {}));
+    const task = () => r.pick(this.rows("select id from tasks")).id as number;
+    if (r.chance(0.1)) return this.tells(agent, task(), `M${++this.texts}.`);
+    const hasChildren = this.rows("select 1 from tasks where parent_id = ? and finished_at is null", agent.taskId).length > 0;
+    const reason = `W${++this.texts}`;
     // A deadline that passes while the child is being started is worth more than most things that can happen.
-    const forChildren = (): EndTurn => ({ kind: "wait", reason: "w", forChildren: true, ...(r.chance(0.7) ? { until: new Date(Date.now() + r.int(5, 60) * SECOND).toISOString() } : {}) });
+    const forChildren = (): EndTurn => ({ kind: "wait", reason, forChildren: true, ...(r.chance(0.7) ? { until: new Date(Date.now() + r.int(5, 60) * SECOND).toISOString() } : {}) });
     const ending = hasChildren && r.chance(0.6) ? forChildren() : r.pick<() => EndTurn | null>([
       () => this.question(),
       () => this.question(),
       () => this.question(),
-      () => ({ kind: "done", result: "r", ...(r.chance(0.7) ? { childrenGoOn: "they can" } : {}) }),
-      () => ({ kind: "wait", reason: "w", until: new Date(Date.now() + r.int(1, 300) * 60 * SECOND).toISOString() }),
-      () => ({ kind: "wait", reason: "w", forTask: task() }),
+      () => ({ kind: "done", result: reason, ...(r.chance(0.7) ? { childrenGoOn: "they can" } : {}) }),
+      () => ({ kind: "wait", reason, until: new Date(Date.now() + r.int(1, 300) * 60 * SECOND).toISOString() }),
+      () => ({ kind: "wait", reason, forTask: task() }),
       forChildren,
-      () => ({ kind: "wait", reason: "w", check: { name: "test:it", args: { n: r.int(1, 3) } } }),
-      () => ({ kind: "stuck", reason: "s" }),
+      () => ({ kind: "wait", reason, check: { name: "test:it", args: { n: r.int(1, 3) } } }),
+      () => ({ kind: "stuck", reason }),
       () => ({ kind: "fresh" }),
       () => null,
     ])();
-    if (ending) this.tryTo(`agent ${agent.taskId} ends with ${ending.kind}`, () => engine.endWith(agent.turnId, agent.token, { notes: "n", ...ending }));
+    if (ending) await this.ends(agent, { ...ending, ...(r.chance(0.9) ? { notes: `N${++this.texts}.` } : {}) });
     if (r.chance(0.1)) return; // it goes on for a while
     const outcome = r.chance(0.75)
       ? { exit: "ok" as const }
@@ -838,7 +939,10 @@ export class World {
     none("a checkout is kept for a task that has never worked there", "select l.path, l.task_id from locks l where used = 0 and admitted = 0");
     none("an answer without a time, or the other way round", "select id from decisions where closed_at is null and (answer is null) != (effective_at is null)");
     none("a message was lost with its turn", "select m.id, m.task_id from messages m join turns t on t.id = m.turn_id where m.state = 'delivered' and t.exit != 'ok'");
+    none("a child task was made twice", "select goal, count(*) n from tasks where goal like 'part %' group by goal having n > 1");
+    none("an agent's message was sent twice", "select text, count(*) n from messages where text like 'M%' group by text having n > 1");
     none("a task is done although nobody has read a message", "select m.id, m.task_id from messages m join tasks t on t.id = m.task_id where m.state = 'queued' and t.state = 'done'");
+    for (const [run, said] of this.said) if (!said.found) said.found = this.isThere(run, said);
     for (const agent of this.agents) {
       const [turn] = this.rows("select id, task_id, ended_at, exit, unstarted, failure ->> '$.kind' failure from turns where run = ?", agent.order.run);
       if (!turn) continue; // a turn after the copy
@@ -848,6 +952,30 @@ export class World {
       for (const { text } of this.rows("select text from messages where turn_id = ?", turn.id as number)) if (!agent.brief.includes(text as string)) throw new Error(`BROKEN: turn ${turn.id} was never told ${text}`);
     }
     this.agents = this.agents.filter((a) => a.alive || a.brief.includes("Question: ") || this.rows("select 1 from turns where run = ? and ended_at is null", a.order.run).length);
+  }
+
+  /** Whether the turn of a run is over, and what its agent was told is recorded has arrived, or been refused with a reason. */
+  private isThere(run: string, said: Said): boolean {
+    const { tried, recorded, notes, noted } = said;
+    const [turn] = this.rows("select id, task_id, ending, refused from turns where run = ? and ended_at is not null and ifnull(failure ->> '$.kind', '') != 'lost'", run);
+    if (!turn) return false;
+    if (this.onlyInTheServer(run, said)) return true;
+    const ending = turn.ending === null ? null : inShort(JSON.parse(turn.ending as string) as Record<string, unknown>);
+    if (ending === null ? recorded && turn.refused === null : !tried.has(ending)) throw new Error(`BROKEN: the agent of turn ${turn.id} of task ${turn.task_id} has said ${[...tried].join(" or ")}, the server says ${ending ?? "nothing"}`);
+    const [last] = this.rows("select payload ->> '$.notes' notes from events where turn_id = ? and kind = 'turn.checkpoint' order by id desc limit 1", turn.id as number);
+    if (noted && !notes.has(last?.notes as string)) throw new Error(`BROKEN: the notes of turn ${turn.id} of task ${turn.task_id} were ${[...notes].join(" or ")}, the server has ${last?.notes ?? "none"}`);
+    return true;
+  }
+
+  /**
+   * What an agent has said can be lost in one way: the server had it and was brought back from an older copy, and the runner has
+   * not written it down, because its disk took no writes until it was killed, or has forgotten it, a month after the server had it.
+   */
+  private onlyInTheServer(run: string, { machine, recorded, noted, older, life }: Said): boolean {
+    if (!older) return false;
+    const body = JSON.parse(String(machine.db.prepare("select body from runner_records where kind = 'run' and name = ?").get(run)?.body ?? "{}")) as { phase?: string; ending?: unknown; notes?: unknown };
+    if ((!recorded || body.ending) && (!noted || body.notes)) return false;
+    return body.phase === "forgotten" || life !== machine.life;
   }
 
   /** What has to hold once everything that can start has been looked at. */
@@ -916,6 +1044,11 @@ export class World {
     for (const [id, text] of this.books.messages) {
       const m = engine.getMessage(id);
       if (m.state !== "delivered" && state(m.taskId) !== "closed") throw new Error(`BROKEN: message ${text} is ${m.state}`);
+    }
+    for (const goal of this.books.children) if (!this.rows("select 1 from tasks where goal = ?", goal).length) throw new Error(`BROKEN: an agent was told of a child task for ${goal}, and there is none`);
+    for (const [run, said] of this.said) {
+      const [turn] = this.rows("select id from turns where run = ? and ifnull(failure ->> '$.kind', '') != 'lost'", run);
+      if (turn && !said.found) throw new Error(`BROKEN: nobody has looked at what the agent of turn ${turn.id} has said`);
     }
     for (const [id, question] of this.books.answered) {
       const { taskId } = engine.getDecision(id);

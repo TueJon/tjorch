@@ -19,6 +19,8 @@ export interface HereOptions {
   dataDir: string;
   /** Where the server listens; known when that has begun. */
   url: () => string;
+  /** Where agents turn to while they work. */
+  desk: () => string;
   /** Directory that contains the `tjorch` executable; first on the PATH of turns and terminals. */
   binDir?: string;
   /** Files an agent that runs as another user must not be able to read; nothing is started if it can. */
@@ -70,7 +72,7 @@ export class Here implements Services, Probes, Launcher {
     return this.options.checkouts.tidy(busy, key);
   }
 
-  async ready(order: StartOrder, marker: string): ReturnType<Launcher["ready"]> {
+  async ready(order: StartOrder, marker: string, token: string): ReturnType<Launcher["ready"]> {
     const { task, turn, brief, resume, model, cwd } = order;
     const config = this.options.agents[order.agent];
     const adapter = config && adapterOf(config);
@@ -80,7 +82,7 @@ export class Here implements Services, Probes, Launcher {
     const headless = adapter.headless(config, { brief, resume, model });
     const argv = await this.command(order, cwd, { command: config.command, args: headless.args, mode: "headless", sessionId: order.session });
     // The identity of the turn comes last: it replaces whatever the layers before it carried.
-    const env = agentEnvironment(this.environment(user), config.env, order.env, argv.env, { TJORCH_URL: this.options.url(), TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: order.token });
+    const env = agentEnvironment(this.environment(user), config.env, order.env, argv.env, { TJORCH_URL: this.options.url(), TJORCH_RUNNER: this.options.desk(), TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token });
     const launch = { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env }, config, brief, model, cwd }), limits: config };
     const { hub, killGraceMs, endProcesses, dataDir, log } = this.options;
     return (tell) => runTurn(launch, { ...tell, turn: turn.id, marker, hub, killGraceMs, endProcesses, outputFile: turnOutputFile(dataDir, turn.id), log });

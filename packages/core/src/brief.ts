@@ -82,7 +82,7 @@ function reasons(data: BriefData): string[] {
     lines.push(`Your previous turn ${how}${previous.diagnostic ? `: ${previous.diagnostic}` : ""}. Check what it left behind before you continue.`);
     if (previous.ending) lines.push(`It had chosen "${previous.ending.kind}", which did not take effect. Choose again when you are done.`);
   }
-  if (turn.reminder) lines.push("Your previous turn ended without a next action. Do not redo the work. Choose the next action now.");
+  if (turn.reminder) lines.push(`${data.refused ? `Your previous turn chose "${data.refused.ending}" while the server could not be reached. It was refused afterwards: ${data.refused.why}.` : "Your previous turn ended without a next action."} Do not redo the work. Choose the next action now.`);
   const chosen = data.superseded ? previous?.ending : null;
   if (chosen && chosen.kind !== "fresh") {
     const what = { done: () => `reported done ("${(chosen as { result: string }).result.split("\n")[0]}")`, stuck: () => `handed back ("${(chosen as { reason: string }).reason}")`, wait: () => `chose to wait ("${(chosen as { reason: string }).reason}")`, ask: () => `asked "${(chosen as { decision: { title: string } }).decision.title}"` }[chosen.kind]();

@@ -32,10 +32,10 @@ async function until(check: () => unknown, what: string) {
     await new Promise((r) => setTimeout(r, 20));
   }
 }
-/** An agent that works until the file `go` is there. */
+/** An agent that makes the file `began` and works until the file `go` is there. */
 function agent(home: string) {
   const command = join(home, "agent.sh");
-  writeFileSync(command, `#!/bin/sh\nwhile [ ! -e "${join(home, "go")}" ]; do sleep 0.05; done\n`, { mode: 0o755 });
+  writeFileSync(command, `#!/bin/sh\n: > "${join(home, "began")}"\nwhile [ ! -e "${join(home, "go")}" ]; do sleep 0.05; done\n`, { mode: 0o755 });
   return { a: { command } };
 }
 async function start(options: Partial<ServeOptions> = {}) {
@@ -278,9 +278,9 @@ describe("copies of the database", () => {
   });
 
   it("bring a server back to what it was, as docs/operation.md says", async () => {
-    const { engine, home, create } = await start();
+    const { home, create } = await start();
     const kept = create();
-    await until(() => engine.getTask(kept).state === "running", "the turn");
+    await until(() => existsSync(join(home, "began")), "the agent");
     const copy = join(home, "backups", "daily-2026-01-31.db.gz");
     await packDbAside(join(home, "tjorch.db"), copy, new AbortController().signal);
     const lost = create();

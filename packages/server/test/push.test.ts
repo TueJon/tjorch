@@ -14,6 +14,7 @@ import { serve, type Running, type ServeOptions } from "../src/index.js";
 import { Level } from "../src/level.js";
 import { encrypt, keyProblem, ServerKey } from "../src/push/crypto.js";
 import { addressProblem, isPublic, post, publicOnly, type Answer, type Post } from "../src/push/post.js";
+import { endWith } from "../../core/test/helpers.js";
 
 const bytes = (text: string) => Buffer.from(text.replace(/\s/g, ""), "base64url");
 
@@ -174,7 +175,7 @@ async function start(options: Partial<ServeOptions> = {}, phones = new Map<strin
   /** What an agent does in one turn, without the agent. */
   const turn = (task: number, ending: EndTurn | null) => {
     const claim = engine.claim(task, { adapter: "generic", account: "a", cwd: "/" })!;
-    if (ending) engine.endWith(claim.turn.id, claim.token, ending);
+    if (ending) endWith(engine, claim.turn.id, ending);
     engine.endTurn(claim.turn.id, { exit: ending ? "ok" : "failed" });
   };
   const create = (by = "jo", space?: string) => engine.createTask({ goal: "Do it.", title: "The work", agent: "a", writes: [], space }, person(by));

@@ -90,8 +90,9 @@ connection ends with the reason; if it is only the record inside, that run is de
 (section 3), or the same record would end every connection. In memory the same messages go through JSON as well, so nothing
 can be shared by mistake.
 
-This is the whole protocol. The code has of it what the steps built so far need (section 8). Until step 5 an order also
-carries what the server still tells the agent itself: the turn and its number, the session, the token, the docks.
+This is the whole protocol. The code has of it what the steps built so far need (section 8). An order also carries the turn
+and its number, the session and the docks: the agent names its turn in every command, and the file of its output is called
+after it.
 
 ```ts
 // The greeting. `challenge`, `refused` and the first fields of `hello` never change, so that any two versions can say what is wrong.
@@ -170,8 +171,8 @@ ones; at most 50 wait for their acknowledgement. A day of progress is then one r
 gone. The boot that wrote a record is often not the one that sends it: a runner may have been restarted before the
 server heard of it. The server reads it off the list in `hello`; what has a higher number than that list was written
 since, by the boot that is connected. Progress is stored at most every two seconds; accepted, begun, chosen and ended at
-once, and they are on disk before anything follows from them. After 30 days the content of an ended run goes; its name
-stays for ever, some hundred bytes.
+once, and they are on disk before anything follows from them. 30 days after the server has the end of a run its content
+goes; its name stays for ever, some hundred bytes.
 
 **Orders** need no numbers. Within a connection they arrive in order or not at all. With the connection they are void: the
 runner ignores what an old socket still delivers.
@@ -267,8 +268,8 @@ two breaks and one kill beside each other fault, in less than a minute. It shows
 single one of ten of them something breaks, with the shortest way to it. The simulator grew out of it (section 8). That one
 runs the real code of both sides, and adds what the model leaves out: refused starts, processes that do not die or cannot be
 listed, several runners, a lost and a cloned disk, copies of any age, and worktrees with something in them that is nowhere
-else; at its end none is left that nothing keeps, and both sides say the same of each. Calls other than an ending come with
-their step.
+else; at its end none is left that nothing keeps, and both sides say the same of each. Its agents say how their turns end,
+save notes, create child tasks and write to other tasks, over connections that break before or after each of it.
 
 ## 4. What an agent's command does without the server
 
@@ -293,6 +294,27 @@ wants to wait for; that cannot be made up.
 - **No answer is not a no.** `task new` may have arrived although no answer came. If the agent repeats the same command in
   the same turn, the runner sends it under the same id, and there is one task.
 - **A message** a person sent meanwhile sets a kept `done` aside, as today: the agent has not seen it.
+
+What building it decided:
+
+- **What was kept goes with the record of the run**, and is no call any more. So it has one way to the server, survives the
+  end of the runner, and comes before the end of the turn, because it is in the same record.
+- **A call waits while records of its own run are on the way**, and for nothing else. Otherwise notes kept during a break
+  could arrive after newer ones and replace them.
+- **Endings and notes of a turn go one after the other**, other commands beside them. Two at once would leave open which was
+  first.
+- **Notes that come with an ending are sent with it**, in one call. They are saved also if the server then refuses the
+  ending, because they stay true; not if the ending is wrong in itself, because the agent repeats the whole command.
+- **After 30 seconds without a connection a command fails at once** instead of waiting 30 seconds more, and an ending is kept
+  at once. The same when the agent has gone: nobody waits any more.
+- **What could not be written down is not "recorded".** With a full disk the agent hears the error and can say it again. If the
+  server has taken it, the agent hears that, and the runner writes it with whatever it writes next. It is lost only if the
+  runner is killed before that and the server is then brought back from an older copy.
+- **Where a child task may write is looked at here**, before it is created. If the look fails, there is no task: the agent
+  can name another directory, and a task without a place could only fail later.
+- **Files cross in pieces of 256 KB**, so that nothing else waits behind one. After a break a file begins again from its start:
+  at most 25 MB, and there is nothing to remember on either side. The runner holds one file in memory while it crosses.
+- **What the server has answered it notes under the id of the call**, in the same transaction, and answers the same again.
 
 ## 5. Security
 
@@ -387,7 +409,7 @@ lines, without what is only moved.
 | 2 | `packages/runner`: move what starts programs there (about 2,300 lines), no change in what it does; a test refuses `child_process` and `node-pty` in `core`, except where the database is copied. The PTY stays in the server until step 6, which makes it a run like any other (built) | 25 | 100 | 50 | 50 |
 | 3 | Turns through records: the runner's tables, names, `key` of tasks, boots, the channel in memory that passes JSON, comparing after a connect, refused starts, places per runner; `locks` in the order. The simulator, grown out of the model, comes with it (built) | 12 | 1,050 | 500 | 750 |
 | 4 | Worktrees through the runner: prepare, release (built) | 6 | 350 | 150 | 250 |
-| 5 | The agents' listener, kept ends, ids of calls, tokens out of the server | 9 | 450 | 200 | 400 |
+| 5 | The agents' listener, kept ends, ids of calls, tokens out of the server (built) | 9 | 450 | 200 | 400 |
 | 6 | Terminals, probes with their markers, output, agents, quotas, docks, `git:commit` through the runner, listed per runner; `agents.register`, `AccountChoice.env` and plugins from docks go | 17 | 800 | 650 | 500 |
 | 7 | WebSocket, pairing, keys, several connections, `tjorch runner`, settings of server and machine told apart; the runner checks each order against its settings; declaring lost, which the engine can do since step 3, for people | 14 | 1,150 | 100 | 850 |
 | 8 | What people see: offline, away, late; the runner of a space; web interface and CLI | 10 | 600 | 50 | 400 |
