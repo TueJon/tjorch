@@ -13,6 +13,7 @@
 const RULES = {
   accept: "at once",     // a start is stored in the step in which it is received, and one from an old connection is ignored
   unknown: "same boot",  // "nothing has happened" only if the runner still is the process for which the turn was claimed
+  writer: "of the record", // the server stores with a number the boot that wrote it, not the one that sends it
   history: "boot",       // a runner is let in only if the server's last record was written by a boot it knows, at that number
   resend: "open",        // after a connect the records of all runs that are open there or alive here are sent, whatever their number
   names: "kept",         // after 30 days only the content of a run goes, never its name
@@ -23,7 +24,7 @@ const RULES = {
 };
 /** What each of them replaces: the obvious way, or that of the first draft. */
 const WITHOUT = {
-  accept: "late", unknown: "same pairing", history: "number", resend: "new", names: "deleted", digest: "counts", order: "any", calls: "kept ones", stop: "wins",
+  accept: "late", unknown: "same pairing", writer: "the sender", history: "number", resend: "new", names: "deleted", digest: "counts", order: "any", calls: "kept ones", stop: "wins",
 };
 const clone = (x) => structuredClone(x);
 const NONE = { breaks: 0, kills: 0, copy: 0, restore: 0, forget: 0, setback: 0, clone: 0, bad: 0, lost: 0, call: 0, stop: 0, turns: 2 };
@@ -33,6 +34,7 @@ const start = (left) => ({
   server: { queued: true, turns: {}, have: { rev: 0, boot: null }, got: [] },
   wrote: [],               // machines whose records the server has stored since the clone was started
   copy: null, snap: null,
+  altered: false,          // whether a disk was set back or cloned
   runners: [{ on: true, boot: "b1", disk: { rev: 0, hist: [["b1", 1]], runs: {} }, pending: [], live: [] }],
   conn: null,              // { who, synced, down: [], up: [] }
   spawned: {},             // run -> how often an agent was started for it
@@ -40,7 +42,7 @@ const start = (left) => ({
 });
 const put = (s, r, run, phase) => { r.disk.runs[run] = { ...(phase === "forgotten" ? {} : r.disk.runs[run]), phase, rev: ++r.disk.rev, uid: ++s.uid }; };
 const bootOf = (disk, rev) => disk.hist.findLast(([, from]) => from <= rev)?.[0] ?? null;
-const push = (s, r, run) => { if (s.conn && s.runners[s.conn.who] === r) s.conn.up.push({ record: run, ...r.disk.runs[run], boot: r.boot }); };
+const push = (s, r, run) => { if (s.conn && s.runners[s.conn.who] === r) s.conn.up.push({ record: run, ...r.disk.runs[run], boot: r.boot, by: bootOf(r.disk, r.disk.runs[run].rev) }); };
 const open = (s) => Object.entries(s.server.turns).filter(([, t]) => t.fate === "open").map(([n]) => n);
 
 function begin(s, r, run) {
@@ -62,7 +64,10 @@ function* next(s0, rule) {
   if (!conn) for (const [i, r] of s0.runners.entries()) if (r.on) {
     const { have } = server;
     const refused = rule.history === "number" ? r.disk.rev < have.rev : have.rev > 0 && (r.disk.rev < have.rev || bootOf(r.disk, have.rev) !== have.boot);
-    if (refused) continue;
+    if (refused) {
+      if (!s0.altered) yield go(`runner ${"AB"[i]} wants to connect`, () => `runner ${"AB"[i]} is refused for ever, although nobody has touched its disk`);
+      continue;
+    }
     yield go(`runner ${"AB"[i]} connects (rev ${r.disk.rev}, the server has ${have.rev})`, (s) => {
       const me = s.runners[i];
       const missed = Object.entries(me.disk.runs).find(([n, run]) => run.rev <= have.rev && !s.server.got.includes(run.uid) && s.server.turns[n]?.fate === "open" && rule.resend === "new");
@@ -93,7 +98,7 @@ function* next(s0, rule) {
       const take = (digests) => (s) => {
         s.conn.up.shift();
         if (m.current) return void (s.conn.synced = true);
-        if (m.rev > s.server.have.rev) s.server.have = { rev: m.rev, boot: m.boot };
+        if (m.rev > s.server.have.rev) s.server.have = { rev: m.rev, boot: rule.writer === "of the record" ? m.by : m.boot };
         s.server.got.push(m.uid);
         if (s.runners.length > 1 && m.rev > s.snap.rev && !s.wrote.includes(s.conn.who)) s.wrote.push(s.conn.who);
         const t = s.server.turns[m.record];
@@ -151,8 +156,8 @@ function* next(s0, rule) {
   if (left.copy) yield go("the server is copied", (s) => { spend(s, "copy"); s.copy = clone(s.server); });
   if (left.restore && s0.copy) yield go("the server is restored from the copy", (s) => { spend(s, "restore"); s.server = clone(s.copy); s.conn = null; });
   if ((left.setback || left.clone) && !s0.snap) yield go("a snapshot of the runner's disk is made", (s) => { s.snap = clone(s.runners[0].disk); });
-  if (left.setback && s0.snap) yield go("the runner's machine is set back to the snapshot", (s) => { spend(s, "setback"); if (s.conn?.who === 0) s.conn = null; const r = s.runners[0]; r.disk = clone(s.snap); r.live = []; restart(s, r); });
-  if (left.clone && s0.snap) yield go("the snapshot is started as a second machine B", (s) => { spend(s, "clone"); const r = { on: true, boot: "", disk: clone(s.snap), pending: [], live: [] }; s.runners.push(r); restart(s, r); });
+  if (left.setback && s0.snap) yield go("the runner's machine is set back to the snapshot", (s) => { spend(s, "setback"); s.altered = true; if (s.conn?.who === 0) s.conn = null; const r = s.runners[0]; r.disk = clone(s.snap); r.live = []; restart(s, r); });
+  if (left.clone && s0.snap) yield go("the snapshot is started as a second machine B", (s) => { spend(s, "clone"); s.altered = true; const r = { on: true, boot: "", disk: clone(s.snap), pending: [], live: [] }; s.runners.push(r); restart(s, r); });
 }
 
 function check(s) {
@@ -206,7 +211,7 @@ const MORE = {
   more3: ["a restored copy together with a disk set back, a stop and a choice", { breaks: 2, kills: 1, copy: 1, restore: 1, setback: 1, stop: 1, call: 1 }],
 };
 const NEEDED = {
-  accept: { breaks: 1 }, unknown: { breaks: 1, setback: 1 }, history: { breaks: 3, clone: 1 }, resend: { breaks: 2, kills: 1, lost: 1 }, names: { copy: 1, restore: 1, forget: 1 },
+  accept: { breaks: 1 }, writer: { breaks: 1, kills: 1 }, unknown: { breaks: 1, setback: 1 }, history: { breaks: 3, clone: 1 }, resend: { breaks: 2, kills: 1, lost: 1 }, names: { copy: 1, restore: 1, forget: 1 },
   digest: { bad: 1 }, order: { breaks: 2, lost: 1 }, calls: { copy: 1, restore: 1, call: 1 }, stop: { breaks: 1, stop: 1 },
 };
 

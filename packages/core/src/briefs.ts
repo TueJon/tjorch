@@ -36,7 +36,7 @@ export class Briefs {
   of(turnId: number): BriefData {
     const turn = this.engine.getTurn(turnId);
     const task = this.engine.getTask(turn.taskId);
-    const previousRow = this.engine.one("select id, superseded from turns where task_id = ? and seq = ?", task.id, turn.seq - 1);
+    const previous = this.engine.turnBefore(task.id, turn.seq);
     // Like messages, a wake reason counts as delivered only once a turn that got it ended cleanly.
     const briefed = this.engine.one("select coalesce(max(brief_wait), 0) m from turns where task_id = ? and seq < ? and exit = 'ok'", task.id, turn.seq)!.m as number;
     const waits = this.engine.all("select * from waits where task_id = ? and id > ? and closed_at is not null order by id", task.id, briefed).map(rowToWait);
@@ -47,11 +47,11 @@ export class Briefs {
       task,
       turn,
       files: this.filesOf(files),
-      previous: previousRow ? this.engine.getTurn(previousRow.id as number) : null,
+      previous,
       waits: waits.map((w) => ({ ...w, outcome: this.engine.decisions.outcome(w) })),
       awaited: awaited.map((t) => ({ id: t.id, state: t.state, here: t.space === task.space ? t : null })),
       messages,
-      superseded: previousRow?.superseded === 1,
+      superseded: previous !== null && this.engine.one("select superseded from turns where id = ?", previous.id)!.superseded === 1,
       scope: this.scopeOf(task),
       ...this.surroundings(this.engine.spaces.get(task.space), task.docks),
     };
@@ -70,12 +70,12 @@ export class Briefs {
       return { ...nothing, task: { id: 0, title: "<title>", goal: "<goal>", notes: null, dock: space.dock, docks }, turn: { seq: 1, mode: "fresh", reminder: false }, ...this.surroundings(space, docks) };
     }
     const task = this.engine.getTask(of.task);
-    const last = this.engine.one("select max(id) id, coalesce(max(seq), 0) seq from turns where task_id = ?", task.id)!;
+    const last = this.engine.turnBefore(task.id);
     return {
       ...nothing,
       task,
-      turn: { seq: (last.seq as number) + 1, mode: "fresh", reminder: false },
-      previous: last.id === null ? null : { ...this.engine.getTurn(last.id as number), exit: "ok" }, // how it ends is not known yet
+      turn: { seq: (this.engine.lastTurn(task.id)?.seq ?? 0) + 1, mode: "fresh", reminder: false },
+      previous: last && { ...last, exit: "ok" }, // how it ends is not known yet
       messages: this.engine.listMessages(task.id).filter((m) => m.state === "queued"),
       files: this.filesOf(this.engine.attachments.of(task.id)),
       scope: this.scopeOf(task),

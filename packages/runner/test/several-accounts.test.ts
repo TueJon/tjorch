@@ -116,7 +116,7 @@ function setup(adapter: "codex" | "claude", { limits = {}, accounts = {}, agent 
     return { engine, registry, dispatcher };
   };
   const first = server();
-  const lines = <T>(file: string): T[] => (existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8").trim().split("\n").map((l) => JSON.parse(l) as T) : []);
+  const lines = <T>(file: string): T[] => (existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8").split("\n").slice(0, -1).map((l) => JSON.parse(l) as T) : []); // without a line that is still being written
   const turns = () => lines<TurnSeen>("turns.log");
   const started = (n: number) => until(() => turns()[n - 1], `turn ${n}`);
   const create = (engine = first.engine) => createTask(engine, { goal: "the goal", agent: "x", space: spaceAt(engine, join(root, "ws")), writes: [] }, jo);

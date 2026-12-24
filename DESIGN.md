@@ -85,11 +85,20 @@ a person: the next agent is told that the turn before was cut off, and looks at 
 that did not end cleanly does not take effect; the next brief names it. Why a turn failed is told in one sentence, also where the CLI wraps it in
 JSON; what it printed is kept beside it (`raw`) and shown on request.
 
-Each process gets a random marker in its environment, stored before the start. A turn is settled only when no
-process carries its marker any more, whatever became of the parents. A starting server first ends what the
-last one left and recovers the turns of which nothing is left. If the processes cannot be listed or do not
-die, those turns stay open and their checkouts locked, with the reason on the task, and the server keeps
-trying; other tasks go on. What clears its own environment and leaves its process group escapes this.
+**The server decides, the runner runs.** The runner is the part that starts agents. It runs in the server's process, and
+the two talk only by messages, so that it can stand on another machine later ([docs/design/runner.md](docs/design/runner.md)
+has the protocol, and what follows from each thing that can go wrong). The server opens the turn, gives it a random name and
+sends the order, once. The runner writes down that it has the order, then that it begins, and only then starts the
+agent; a name it has written down it never starts again. It keeps the latest state of every run, of every account and of
+its machine under a running number, and sends what the server has not acknowledged. The end of a turn is on its disk before it is
+sent. After every connect both compare what is open, and only then does anything new start. No timer of the server ends
+a turn: it is over when the runner says so, or when a person declares it lost.
+
+Each process has the name of its run in its environment, with the id of its runner. A turn is over only when no process
+carries its name any more, whatever became of the parents. A runner that starts first ends what the last one left. If
+the processes cannot be listed, it starts nothing until they can. If they do not die, those turns stay open and their
+checkouts locked, with the reason on the task, and it keeps trying; other tasks go on. What clears its own
+environment and leaves its process group escapes this.
 
 **One broken record stops nothing else.** Whatever comes due, a message, an answer, a wait, a start, is done for each
 task apart from the others; where it fails, that task goes to a person with the reason. A stored value that cannot be
@@ -456,7 +465,8 @@ packages/
   client/            types of every record and route, and a small HTTP client; no dependencies
   plugin-api/        the plugin contract (types only)
   core/              engine, store, brief, dispatcher, checks, automations; starts no program and reads no repository
-  runner/            adapters, catalogue of agents, processes, output, worktrees: what the core asks for (core/src/services.ts)
+  runner/            the runner with its records, adapters, catalogue of agents, processes, output, worktrees: what the
+                     core orders (core/src/protocol.ts) and asks for (core/src/services.ts)
   server/            HTTP API, people and login, terminal, plugins, the small reference UI or another one, serve()
   cli/               the `tjorch` binary
   agentdock/         a pinned copy of agentdock, and how docks are found and agents started in them

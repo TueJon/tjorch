@@ -1,7 +1,8 @@
-import { inWords, settle, untilStored, type AccountReading, type ClaimedTurn, type Engine, type Failure, type ProcessEnd, type RunningTurn, type Stop, type TurnOutcome } from "@tjorch/core";
+import { inWords, type AccountReading, type Failure, type ProcessEnd, type RunOutcome, type Stop } from "@tjorch/core";
 import type { AgentConfig, OutputParser } from "./adapters/types.js";
 import { Recorder, type OutputHub } from "./output.js";
 import { signalExitCode, supervise, type endMarked } from "./process.js";
+import type { Outcome, Progress, RunningTurn } from "./runner.js";
 
 /** The finished command line of a turn, as the adapter and the docks built it. */
 export interface Launch {
@@ -16,12 +17,18 @@ export interface Launch {
 }
 
 export interface RunContext {
+  /** What the server calls the turn: its output is found under this number. */
+  turn: number;
+  /** What all processes of the turn carry. */
+  marker: string;
+  /** Told what changes while the agent works. */
+  progress(what: Progress): void;
+  /** Told whenever the agent says how much of its account is used. */
+  account(said: AccountReading): void;
   /** File the turn's entries are appended to. */
   outputFile: string;
   /** Live watchers of the turn. */
   hub?: OutputHub;
-  /** Told whenever the agent says how much of its account is used. */
-  onAccount?: (said: AccountReading) => void;
   /** Grace period between SIGTERM and SIGKILL. Default 10 seconds. */
   killGraceMs?: number;
   /** How much of the turn's output is kept. */
@@ -56,15 +63,14 @@ class AwakeClock {
 }
 
 /**
- * Runs one turn: starts the agent, turns its output into entries, watches silence, time and budget,
- * and settles the turn in the engine exactly once when the agent and all it started are gone. No
- * line an agent prints, and no moment in which the database does not answer, ends more than that.
+ * Runs one turn: starts the agent, turns its output into entries, watches silence and time, and says what came of it once
+ * the agent and all it started are gone. No line an agent prints ends more than that.
  */
-export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx: RunContext): RunningTurn {
-  const { turn, marker } = claim;
+export function runTurn(launch: Launch, ctx: RunContext): RunningTurn {
+  const { turn } = ctx;
   const { parser, limits } = launch;
   const log = ctx.log ?? (() => {});
-  const recorder = new Recorder(turn.id, ctx.outputFile, ctx.hub, ctx.maxOutputBytes);
+  const recorder = new Recorder(turn, ctx.outputFile, ctx.hub, ctx.maxOutputBytes);
   const warnAfter = (limits.silenceWarnMinutes ?? 15) * MINUTE;
   const stopAfter = (limits.silenceStopMinutes ?? 30) * MINUTE;
   const timeout = (limits.timeoutMinutes ?? 24 * 60) * MINUTE;
@@ -80,36 +86,37 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
   let stop: Stop | null = null;
   let leaving: NodeJS.Timeout | undefined;
   const killGraceMs = ctx.killGraceMs ?? 10_000;
-  let known = ""; // what the engine has been told about session and usage
+  let known = { progress: "", account: "" }; // what has been told already
   let told = { nativeId: null as string | null, at: -Infinity };
 
-  /** Passes on what the parser has learned. */
-  const tell = () => {
-    const facts = { nativeId: parser.nativeId, usage: parser.usage, contextTokens: parser.contextTokens, quotas: parser.quotas ?? [], credits: parser.credits };
-    if (JSON.stringify(facts) === known) return;
-    if (facts.quotas.length || facts.credits) ctx.onAccount?.(facts);
-    const { overBudget } = engine.noteProgress(turn.id, facts);
-    known = JSON.stringify(facts);
-    told = { nativeId: facts.nativeId, at: performance.now() };
-    if (overBudget) interrupt({ exit: "failed", why: overBudget, failure: { kind: "budget" } });
+  /** Passes on what the parser has learned. What it knows of the turn itself goes with the end of one that is over. */
+  const tell = (over = false) => {
+    const { nativeId } = parser;
+    const facts = { nativeId, usage: parser.usage, contextTokens: parser.contextTokens };
+    const said = { quotas: parser.quotas ?? [], credits: parser.credits };
+    const now = { progress: JSON.stringify(facts), account: JSON.stringify(said) };
+    if (now.account !== known.account && (said.quotas.length || said.credits)) ctx.account(said);
+    if (!over && now.progress !== known.progress) ctx.progress(facts);
+    known = now;
+    told = { nativeId, at: performance.now() };
   };
   /**
-   * While the agent works. If the database does not take it now, it is told again with the next line. The tokens change
-   * with every message, and the whole server waits while they are written to the disk, so that happens once a second at most.
+   * While the agent works. The tokens change with every message, and everything else waits while they are written to the
+   * disk, by the runner and then by the server, so that happens every two seconds at most.
    */
   const report = () => {
-    if (parser.nativeId !== told.nativeId || performance.now() - told.at >= 1000) attempt(tell);
+    if (parser.nativeId !== told.nativeId || performance.now() - told.at >= 2000) tell();
   };
 
   const agent = supervise({
     ...launch,
-    marker,
+    marker: ctx.marker,
     talk: !!parser.talk,
     killGraceMs,
     endProcesses: ctx.endProcesses,
     onLeft: (why) => {
-      attempt(() => engine.setBlocked(claim.task.id, `the agent has ended, but not all it started: ${why}`));
-      log(`turn ${turn.id} cannot be settled yet: ${why}`);
+      ctx.progress({ left: why });
+      log(`turn ${turn} has not ended yet, although its agent has: ${why}`);
     },
     full: () => recorder.full(),
     onLine(line, stream) {
@@ -126,7 +133,7 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
         if (entries.length && entries.every((e) => e.type === "error")) sign = false;
       } catch (err) {
         recorder.write({ type: "text", text: line.slice(0, 2000), stream: "stderr" });
-        log(`turn ${turn.id}: a line of the agent could not be read: ${(err as Error).message}`);
+        log(`turn ${turn}: a line of the agent could not be read: ${(err as Error).message}`);
       }
       if (sign) (lastSign = clock.now()), (lastSignAt = new Date()), (errorsSince = 0);
       report();
@@ -152,7 +159,10 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
       if (ran >= timeout) interrupt({ exit: "failed", why: `timed out after ${timeout / MINUTE} minutes`, failure: { kind: "timeout" } });
       else if (silent >= stopAfter && errorsSince > 1) interrupt({ exit: "failed", ...because(`nothing but errors for ${stopAfter / MINUTE} minutes`, lastError), failure: { kind: "transient" } });
       else if (silent >= stopAfter) interrupt({ exit: "failed", why: `the agent printed nothing for ${stopAfter / MINUTE} minutes`, failure: { kind: "silence" } });
-      if (silent >= warnAfter !== warned) attempt(() => (engine.noteSilence(turn.id, lastSignAt.toISOString(), silent >= warnAfter), (warned = silent >= warnAfter)));
+      if (silent >= warnAfter !== warned) {
+        warned = !warned;
+        ctx.progress({ silentSince: warned ? lastSignAt.getTime() : null });
+      }
       attempt(() => parser.refresh?.());
       report();
     },
@@ -162,25 +172,25 @@ export function runTurn(engine: Engine, claim: ClaimedTurn, launch: Launch, ctx:
     try {
       what();
     } catch (err) {
-      log(`turn ${turn.id}: ${(err as Error).message}`);
+      log(`turn ${turn}: ${(err as Error).message}`);
     }
   };
 
-  const done = agent.ended.then(async (end) => {
+  const done = agent.ended.then(async (end): Promise<Outcome> => {
     clearInterval(watch);
     clearTimeout(leaving);
     attempt(() => parser.refresh?.());
-    await untilStored(`what turn ${turn.id} has used could not be stored`, tell, log).catch((err: Error) => log(`turn ${turn.id}: ${err.message}`));
+    tell(true);
     // The turn counts as ended only once its output is on disk, so whoever reads it next sees all of it.
     await recorder.close();
-    await settle(engine, turn.id, { ...outcome(end, stop, parser, launch.command, lastError || lastLine), nativeId: parser.nativeId, usage: parser.usage, contextTokens: parser.contextTokens }, log);
-    ctx.hub?.publish(turn.id, null);
+    ctx.hub?.publish(turn, null);
+    return { ...outcome(end, stop, parser, launch.command, lastError || lastLine), nativeId: parser.nativeId, usage: parser.usage, contextTokens: parser.contextTokens };
   });
   return { done, interrupt };
 }
 
 /** What an ended process means for its turn. */
-function outcome(end: ProcessEnd, stop: Stop | null, parser: OutputParser, command: string, said: string): Pick<TurnOutcome, "exit" | "diagnostic" | "raw" | "failure"> {
+function outcome(end: ProcessEnd, stop: Stop | null, parser: OutputParser, command: string, said: string): RunOutcome {
   const failed = (what: string, failure?: Failure) => {
     const { why, raw } = because(what, said);
     return { exit: "failed" as const, diagnostic: why, raw, failure };

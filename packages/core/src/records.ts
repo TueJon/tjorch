@@ -20,7 +20,7 @@ const UNFINISHED = "state not in ('done', 'closed')";
 export const NEEDS_PERSON = ["decision", "person", "takeover"];
 
 /** SQL for what some turns have used. A turn whose account was refused has done nothing and is not counted. */
-export const USED = "coalesce(sum(coalesce(failure ->> '$.kind', '') != 'account'), 0) turns, coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0) tokens";
+export const USED = "coalesce(sum(unstarted = 0 and coalesce(failure ->> '$.kind', '') != 'account'), 0) turns, coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0) tokens";
 
 export const finished = (task: Pick<Task, "state">): boolean => task.state === "done" || task.state === "closed";
 
@@ -71,6 +71,24 @@ export class Records extends Store {
   lastTurn(taskId: number): Turn | null {
     const row = this.one("select * from turns where task_id = ? order by seq desc limit 1", taskId);
     return row ? rowToTurn(row) : null;
+  }
+
+  /** The turn before one with this number, for what follows from it. One whose agent never started has left nothing behind. */
+  turnBefore(taskId: number, seq = Number.MAX_SAFE_INTEGER): Turn | null {
+    const row = this.one("select * from turns where task_id = ? and seq < ? and unstarted = 0 order by seq desc limit 1", taskId, seq);
+    return row ? rowToTurn(row) : null;
+  }
+
+  /** The runner spaces get that name none: the one that was there first. */
+  firstRunner(): string {
+    return this.one("select id from runners order by rowid limit 1")!.id as string;
+  }
+
+  /** Where the turns of a space run. */
+  runnerOf(space: string): string {
+    const row = this.one("select runner_id from spaces where id = ?", space);
+    if (!row) throw new Error(`there is no space "${space}"`);
+    return row.runner_id as string;
   }
 
   activeWait(taskId: number): Wait | null {

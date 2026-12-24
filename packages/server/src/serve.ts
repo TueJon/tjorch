@@ -5,8 +5,8 @@ import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { Accounts, Automations, Checks, Dispatcher, Engine, countOn, forgetFiles, openDb, within, type AccountConfig, type Docks } from "@tjorch/core";
-import { Agents, Checkouts, Here, Inquiries, OutputHub, gitCommitCheck, type AgentConfig } from "@tjorch/runner";
+import { Accounts, Automations, Checks, Dispatcher, Engine, Runners, countOn, forgetFiles, openDb, pair, within, type AccountConfig, type Docks, type FromRunner, type ToRunner } from "@tjorch/core";
+import { Agents, Checkouts, Here, Inquiries, OutputHub, Runner, gitCommitCheck, type AgentConfig } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { createApi } from "./api.js";
@@ -206,6 +206,19 @@ export async function serve(options: ServeOptions): Promise<Running> {
   const checkouts = new Checkouts(engine, worktrees);
   let url!: string;
   const here = new Here(engine, { agents, docks, checkouts, accountEnv: (account) => accounts.env(account), dataDir: options.dataDir, url: () => url, binDir: options.binDir, secrets, passEnv: options.passEnv, hub, killGraceMs: options.run?.killGraceMs, log });
+  const runners = new Runners(engine, accounts, log);
+  const runner = new Runner({
+    id: engine.firstRunner(),
+    db,
+    dial: async () => {
+      const [there, end] = pair<FromRunner, ToRunner>();
+      runners.accept(end);
+      return there;
+    },
+    launcher: here,
+    places: options.maxParallel ?? 2,
+    log,
+  });
   const automations = new Automations(engine, { probes: here });
   const pluginHttp = new PluginHttp({ engine, authentication, allowed, log, answerTimeoutMs: options.pluginAnswerMs });
   const plugins = new Plugins({ engine, checks, automations, accounts, authentication, http: pluginHttp, publicUrl: allowed.public, agents, specifiers: options.plugins ?? [], dataDir: options.dataDir, config: options.plugin ?? {}, log, retryMs: options.pluginRetryMs });
@@ -265,7 +278,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   let sweptAt = 0;
   dispatcher = new Dispatcher(engine, {
     services: here,
-    maxParallel: options.maxParallel,
+    runners,
     accounts,
     binDir: options.binDir,
     tickMs: options.tickMs,
@@ -310,7 +323,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
   // So far there was time to wait for another program that writes. From now on everything would stand still meanwhile, and whatever is refused is tried again.
   db.exec("pragma busy_timeout = 250");
   if (!authentication.kind) log(`nobody but the operator can log in: config.toml names "${login}" as the login, and no plugin of that name provides one`);
-  await dispatcher.start();
+  await Promise.all([runner.start(), dispatcher.start()]);
   terminals.ready();
 
   return {
@@ -326,7 +339,7 @@ export async function serve(options: ServeOptions): Promise<Running> {
       gate.close();
       storage.close();
       await Promise.all([backups.close(), push.close()]);
-      await Promise.all([dispatcher.stop(), inquiries.close()]);
+      await Promise.all([dispatcher.stop(), runner.stop(), inquiries.close()]);
       await terminals.closeAll();
       // Probes are ended like agents; checks and plugins get a moment to finish. A hanging one must not keep the server from stopping.
       await within(Promise.all([automations.stop(), checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));

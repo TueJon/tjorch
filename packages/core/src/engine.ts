@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -13,7 +13,6 @@ import { Instructions } from "./instructions.js";
 import { inSpaces, Lists } from "./lists.js";
 import { IS_GIT, Locks } from "./locks.js";
 import { databaseFails, mend } from "./mend.js";
-import { newMarker } from "./marker.js";
 import { finished, NEEDS_PERSON, Records, type OpenCheck } from "./records.js";
 import { References } from "./references.js";
 import { rowToTask, toWrites } from "./rows.js";
@@ -61,8 +60,11 @@ export interface ClaimedTurn {
   session: Session;
   /** Secret the agent presents to end this turn. Only returned here, stored hashed. */
   token: string;
-  /** Marks every process of this turn. Stored before any is started, so a crashed server's leftovers can be found. */
-  marker: string;
+  /** The secret part of the task's name at the runner. */
+  key: string;
+  runner: string;
+  /** The turn's name at the runner. Stored before the order goes out, so that both can ask each other about it whatever happens. */
+  run: string;
 }
 
 export interface TurnOutcome {
@@ -77,13 +79,15 @@ export interface TurnOutcome {
   /** Size of the session's context, where the usage does not say it. */
   contextTokens?: number | null;
   nativeId?: string | null;
-  /** The agent was never started. */
+  /** The agent was never started. The turn counts for no budget, and unless something else is wrong the task goes on as if there had been none. */
   unstarted?: boolean;
 }
 
 /** A queued task with what decides whether it can start, read at once for all of them. */
 export interface Queued {
   id: number;
+  /** Where its agent runs. */
+  runner: string;
   agent: string;
   model: string | null;
   /** The checkouts it works in itself. */
@@ -191,10 +195,10 @@ export class Engine extends Records {
       }
       const id = Number(
         this.run(
-          `insert into tasks (title, goal, space_id, dock, docks, writes, agent, model, project, person, parent_id, automation_id, run_id, state, urgent,
+          `insert into tasks (key, title, goal, space_id, dock, docks, writes, agent, model, project, person, parent_id, automation_id, run_id, state, urgent,
              budget_turns, budget_tokens, created_by, created_at, updated_at, queued_at)
-           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
-          title, input.goal, space.id, space.dock, JSON.stringify(docks), JSON.stringify(writes), agent, model, input.project === undefined ? (parent?.project ?? null) : input.project?.trim() || null, person,
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
+          randomBytes(8).toString("hex"), title, input.goal, space.id, space.dock, JSON.stringify(docks), JSON.stringify(writes), agent, model, input.project === undefined ? (parent?.project ?? null) : input.project?.trim() || null, person,
           input.parentId ?? null, input.automationId ?? null, input.runId ?? null, input.urgent ? 1 : 0, turns, tokens, `${by.kind}:${by.id}`, at, at, at,
         ).lastInsertRowid,
       );
@@ -240,7 +244,8 @@ export class Engine extends Records {
       const writes = task.writes.map((w) => (w.directory === before.path ? { ...w, directory: after.path, git: after.git } : w)).filter((w, i, all) => all.findIndex((other) => other.directory === w.directory) === i);
       const stays = (person: string) => (space.members.includes(person) ? person : by.id);
       this.run("update tasks set space_id = ?, dock = ?, docks = ?, writes = ?, person = ?, fresh_next = 1, updated_at = ?, revision = revision + 1 where id = ?", space.id, space.dock, JSON.stringify(docks), JSON.stringify(writes), stays(task.person), this.stamp(), taskId);
-      for (const { path } of this.all("select path from locks where task_id = ?", taskId)) if (!writes.some((w) => w.directory === path)) this.run("delete from locks where task_id = ? and path = ?", taskId, path as string);
+      const runner = this.runnerOf(space.id);
+      for (const { id, path, runner_id } of this.all("select id, path, runner_id from locks where task_id = ?", taskId)) if (runner_id !== runner || !writes.some((w) => w.directory === path)) this.run("delete from locks where id = ?", id as number);
       if (decision) this.run("update decisions set person = ? where id = ?", stays(decision.person), decision.id);
       this.references.move(taskId, space.id);
       this.emit(taskId, null, by, "task.moved", { from: task.space, space: space.id, dock: space.dock, docks });
@@ -334,7 +339,7 @@ export class Engine extends Records {
   }
 
   private requestStop(taskId: number, by: Actor, cause: string): void {
-    this.run("update turns set stop_requested = 1 where task_id = ? and ended_at is null", taskId);
+    this.run("update turns set stop_at = coalesce(stop_at, ?) where task_id = ? and ended_at is null", this.stamp(), taskId);
     this.emit(taskId, this.activeTurn(taskId)?.id ?? null, by, "turn.stop_requested", { cause });
   }
 
@@ -613,9 +618,10 @@ export class Engine extends Records {
    * the queued messages to the turn and takes the task out of the queue, all in one transaction.
    * Returns null when the task is not queued any more, its budget is used up, somebody else works in its checkouts, or
    * somebody has changed it (moved it, given it to another agent) since the `revision` for which the start was
-   * prepared. `sharedWith` names the accounts whose sessions this one can continue.
+   * prepared. `sharedWith` names the accounts whose sessions this one can continue, `boot` the start of the runner
+   * the order goes to: if that one never hears of it, the agent has not run.
    */
-  claim(taskId: number, start: { revision?: number; adapter: string; account: string; sharedWith?: string[]; model?: string | null; cwd: string; user?: string | null }): ClaimedTurn | null {
+  claim(taskId: number, start: { revision?: number; adapter: string; account: string; sharedWith?: string[]; model?: string | null; cwd: string; boot?: string }): ClaimedTurn | null {
     return this.tx(() => {
       const task = this.getTask(taskId);
       if (task.state !== "queued" || task.revision !== (start.revision ?? task.revision)) return null;
@@ -623,10 +629,11 @@ export class Engine extends Records {
       if (spent) return this.stopForBudget(taskId, spent), null;
       if (!this.lockCheckouts(task)) return null;
       this.run("update locks set used = 1 where task_id = ?", taskId);
-      const previous = this.lastTurn(taskId);
+      const previous = this.turnBefore(taskId);
       // The reminder only asks for the missing ending. Whoever dealt with the task since then wants more than that.
       const reminder = previous !== null && previous.exit === "ok" && previous.ending === null && !previous.reminder && !this.one("select 1 from waits where task_id = ? and id > (select brief_wait from turns where id = ?)", taskId, previous.id);
       const at = this.stamp();
+      const runner = this.runnerOf(task.space);
 
       let session = this.currentSession(taskId);
       const forced = session !== null && this.row("sessions", session.id).resume_next === 1;
@@ -636,24 +643,24 @@ export class Engine extends Records {
       const wantsFresh = previous?.exit === "ok" && previous.ending?.kind === "fresh";
       const restarted = this.row("tasks", taskId).fresh_next === 1;
       const model = start.model ?? null;
-      // A session belongs to its CLI, its account and its model; on another one it cannot be continued, except by accounts that share theirs.
-      const same = session?.adapter === start.adapter && (session.account === start.account || !!start.sharedWith?.includes(session.account)) && session.model === model;
+      // A session belongs to its machine, its CLI, its account and its model; on another one it cannot be continued, except by accounts that share theirs.
+      const same = session !== null && this.row("sessions", session.id).runner_id === runner && session.adapter === start.adapter && (session.account === start.account || !!start.sharedWith?.includes(session.account)) && session.model === model;
       const resume = !!session?.nativeId && same && session.heldBy === null && !restarted && (forced || (!wantsFresh && warm && small));
       if (session && resume) {
         this.run("update sessions set resume_next = 0, account = ?, last_used_at = ? where id = ?", start.account, at, session.id);
       } else {
-        const res = this.run("insert into sessions (task_id, adapter, account, model, cwd, created_at, last_used_at) values (?, ?, ?, ?, ?, ?, ?)", taskId, start.adapter, start.account, model, start.cwd, at, at);
+        const res = this.run("insert into sessions (task_id, runner_id, adapter, account, model, cwd, created_at, last_used_at) values (?, ?, ?, ?, ?, ?, ?, ?)", taskId, runner, start.adapter, start.account, model, start.cwd, at, at);
         session = this.getSession(Number(res.lastInsertRowid));
       }
 
       const token = randomBytes(24).toString("base64url");
-      const marker = newMarker(start.user ?? null);
-      const seq = (previous?.seq ?? 0) + 1;
+      const run = randomUUID();
+      const seq = (this.lastTurn(taskId)?.seq ?? 0) + 1;
       // All that waits until now: the end of its own is in this brief, and what others wait for has begun before this turn.
       const briefWait = this.one("select coalesce(max(id), 0) id from waits")!.id as number;
       const res = this.run(
-        "insert into turns (task_id, seq, agent, model, account, session_id, mode, token_hash, marker, started_at, reminder, brief_wait) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        taskId, seq, task.agent, model, start.account, session.id, resume ? "resume" : "fresh", hash(token), marker, at, reminder ? 1 : 0, briefWait,
+        "insert into turns (task_id, seq, agent, model, account, session_id, mode, token_hash, runner_id, run, boot, started_at, reminder, brief_wait) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        taskId, seq, task.agent, model, start.account, session.id, resume ? "resume" : "fresh", hash(token), runner, run, start.boot ?? null, at, reminder ? 1 : 0, briefWait,
       );
       const turnId = Number(res.lastInsertRowid);
       // Delivery and the turn are one transaction: a message is in exactly one brief, or still queued.
@@ -661,19 +668,19 @@ export class Engine extends Records {
       this.run("update tasks set fresh_next = 0 where id = ?", taskId);
       this.setState(taskId, "running");
       this.emit(taskId, turnId, TJORCH, "turn.started", { seq, reminder, mode: resume ? "resume" : "fresh", sessionId: session.id });
-      return { task: this.getTask(taskId), turn: this.getTurn(turnId), session: this.getSession(session.id), token, marker };
+      return { task: this.getTask(taskId), turn: this.getTurn(turnId), session: this.getSession(session.id), token, key: this.row("tasks", taskId).key as string, runner, run };
     });
   }
 
   /** Queued tasks in the order they should start: urgent ones first, then first in, first out. */
   queue(): Queued[] {
     return this.all(
-      `select t.id, t.agent, t.model, t.writes, t.blocked, t.queued_at, s.account, t.fresh_next = 0 and s.resume_next = 1 bound
-       from tasks t left join sessions s on s.id = (select max(id) from sessions where task_id = t.id) where t.state = 'queued' order by t.urgent desc, t.queued_at, t.id`,
+      `select t.id, p.runner_id, t.agent, t.model, t.writes, t.blocked, t.queued_at, s.account, t.fresh_next = 0 and s.resume_next = 1 bound
+       from tasks t join spaces p on p.id = t.space_id left join sessions s on s.id = (select max(id) from sessions where task_id = t.id) where t.state = 'queued' order by t.urgent desc, t.queued_at, t.id`,
     ).flatMap((r) => {
       try {
         const writes = toWrites(JSON.parse(r.writes as string) as StoredWrite[]);
-        return { id: r.id as number, agent: r.agent as string, model: r.model as string | null, places: lockedPlaces({ writes }), unlooked: unlooked(writes), blocked: r.blocked as string | null, since: r.queued_at as string, session: r.account as string | null, bound: r.bound === 1 };
+        return { id: r.id as number, runner: r.runner_id as string, agent: r.agent as string, model: r.model as string | null, places: lockedPlaces({ writes }), unlooked: unlooked(writes), blocked: r.blocked as string | null, since: r.queued_at as string, session: r.account as string | null, bound: r.bound === 1 };
       } catch (err) {
         return this.failed(r.id as number, err), [];
       }
@@ -800,14 +807,15 @@ export class Engine extends Records {
       const turn = this.getTurn(turnId);
       if (turn.endedAt !== null) return { overBudget: null };
       this.storeFacts(turn, facts);
-      if (facts.usage?.outputTokens) this.holds.works(turn);
+      if (facts.usage?.outputTokens) this.holds.works(this.row("turns", turnId).runner_id as string, turn);
       // An agent that has already chosen how the turn ends is not kept from finishing it.
       const spent = turn.ending === null && facts.usage ? spentBudget(this, turn.taskId, "tokens") : null;
       return { overBudget: spent?.text ?? null };
     });
   }
 
-  private storeFacts(turn: Turn, { nativeId, usage, contextTokens = usage?.contextTokens }: Pick<TurnOutcome, "nativeId" | "usage" | "contextTokens">): void {
+  private storeFacts(turn: Turn, { nativeId, usage, contextTokens: size }: Pick<TurnOutcome, "nativeId" | "usage" | "contextTokens">): void {
+    const contextTokens = size ?? usage?.contextTokens;
     // It comes from what a program printed and goes into the arguments of the next one.
     if (nativeId && !nativeId.startsWith("-") && turn.sessionId !== null && this.getSession(turn.sessionId).nativeId !== nativeId) {
       this.run("update sessions set native_id = ? where id = ?", nativeId, turn.sessionId);
@@ -818,40 +826,83 @@ export class Engine extends Records {
     if (usage) this.run("update turns set input_tokens = ?, cached_tokens = ?, output_tokens = ?, context_tokens = ? where id = ?", usage.inputTokens, usage.cachedTokens, usage.outputTokens, usage.contextTokens, turn.id);
   }
 
-  /** The agent has printed nothing since `since` for longer than usual, or it prints again. */
-  noteSilence(turnId: number, since: string, silent: boolean): void {
+  /** The agent has printed nothing for longer than usual, or, with null, it prints again. */
+  noteSilence(turnId: number, forMs: number | null): void {
+    const turn = this.getTurn(turnId);
+    if ((turn.silentSince === null) === (forMs === null)) return;
+    const since = forMs === null ? null : new Date(this.now().getTime() - forMs).toISOString();
     this.tx(() => {
-      const turn = this.getTurn(turnId);
-      this.run("update turns set silent_since = ? where id = ?", silent ? since : null, turnId);
-      this.emit(turn.taskId, turnId, TJORCH, silent ? "turn.silent" : "turn.heard", { since });
+      this.run("update turns set silent_since = ? where id = ?", since, turnId);
+      this.emit(turn.taskId, turnId, TJORCH, since ? "turn.silent" : "turn.heard", { since: since ?? turn.silentSince });
     });
   }
 
   /**
-   * The stop hook. Called exactly once when the agent process of a turn is gone. Applies the ending
-   * the agent chose, or decides deterministically what happens without one.
+   * The stop hook. Called when no process of a turn is left; only the first call counts. Applies the ending
+   * the agent chose, or decides deterministically what happens without one. `agoMs` says how long ago the turn ended.
    */
-  endTurn(turnId: number, outcome: TurnOutcome): Task {
+  endTurn(turnId: number, outcome: TurnOutcome, agoMs = 0): Task {
     return this.tx(() => {
       const turn = this.getTurn(turnId);
       const { taskId } = turn;
       if (turn.endedAt !== null) return this.getTask(taskId);
-      // A stop a person asked for wins, even if the agent managed to exit cleanly first.
-      const exit: TurnExit = turn.stopRequested ? "stopped" : outcome.exit;
+      const row = this.row("turns", turnId);
+      const runner = row.runner_id as string;
+      const at = new Date(Math.max(this.now().getTime() - agoMs, Date.parse(turn.startedAt))).toISOString();
+      // A stop a person asked for wins, even if the agent managed to exit cleanly first. Only what it had chosen when it ended before it was asked for stands; to go on is no result.
+      const tooLate = turn.stopRequested && at < (row.stop_at as string) && outcome.exit === "ok" && turn.ending !== null && turn.ending.kind !== "fresh";
+      // Nobody knows whether an agent on a lost machine was stopped.
+      const exit: TurnExit = turn.stopRequested && !tooLate && outcome.failure?.kind !== "lost" ? "stopped" : outcome.exit;
       const failure = exit === "ok" || exit === "stopped" ? null : (outcome.failure ?? { kind: "error" as const });
       this.storeFacts(turn, outcome);
-      const at = this.stamp();
-      this.run("update turns set ended_at = ?, exit = ?, diagnostic = ?, raw = ?, failure = ?, silent_since = null where id = ?", at, exit, outcome.diagnostic ?? null, outcome.raw ?? null, failure ? JSON.stringify(failure) : null, turnId);
+      this.run("update turns set ended_at = ?, exit = ?, diagnostic = ?, raw = ?, failure = ?, silent_since = null, unstarted = ? where id = ?", at, exit, outcome.diagnostic ?? null, outcome.raw ?? null, failure ? JSON.stringify(failure) : null, outcome.unstarted ? 1 : 0, turnId);
       if (turn.sessionId !== null) this.run("update sessions set last_used_at = ? where id = ?", at, turn.sessionId);
       this.leaveCheckouts(taskId);
-      const held = this.holds.turnEnded(turn, exit, outcome.failure ?? null, outcome.diagnostic ?? null);
+      const held = this.holds.turnEnded(runner, turn, exit, outcome.failure ?? null, outcome.diagnostic ?? null);
       this.emit(taskId, turnId, TJORCH, "turn.ended", { exit, diagnostic: outcome.diagnostic ?? null, failure, usage: this.getTurn(turnId).usage });
+      if (tooLate) this.emit(taskId, turnId, TJORCH, "turn.stop_too_late", { ending: turn.ending!.kind });
       // A turn that did not end cleanly may not have read its brief: its messages are delivered again.
       if (exit !== "ok") this.run("update messages set state = 'queued', turn_id = null, delivered_at = null where turn_id = ?", turnId);
       this.afterTurn(turn, exit, failure, outcome.diagnostic ?? null, held, !!outcome.unstarted);
       this.settling.waits();
       return this.getTask(taskId);
     });
+  }
+
+  /**
+   * Ends a turn whose end cannot be stored as it is. The agent is gone, so its turn must not stay open for ever: as
+   * little as possible is written, and a person decides.
+   */
+  giveUp(turnId: number, why: string): void {
+    this.tx(() => {
+      const { task_id, ended_at } = this.row("turns", turnId);
+      if (ended_at !== null) return;
+      const taskId = task_id as number;
+      this.run("update turns set ended_at = ?, exit = 'failed', diagnostic = ?, failure = ?, silent_since = null where id = ?", this.stamp(), why, JSON.stringify({ kind: "error" } satisfies Failure), turnId);
+      this.run("update messages set state = 'queued', turn_id = null, delivered_at = null where turn_id = ?", turnId);
+      this.setIntent(taskId, null);
+      this.leaveCheckouts(taskId);
+      this.emit(taskId, turnId, TJORCH, "turn.ended", { exit: "failed", diagnostic: why, failure: { kind: "error" }, usage: null });
+      this.park(taskId, { kind: "person", cause: "failed", reason: why }, TJORCH);
+    });
+  }
+
+  /**
+   * Gives up the turns on a runner that does not come back. Their agents may still be running: only a person can know that
+   * nobody is hurt if the tasks go on elsewhere, and gets them.
+   */
+  declareLost(runner: string, by: Actor): Task[] {
+    const person = this.requirePerson(by, "declare the turns of a runner lost");
+    return this.tx(() =>
+      this.all("select id, task_id from turns where runner_id = ? and ended_at is null order by id", runner).map(({ id, task_id }) => {
+        const task = this.getTask(task_id as number);
+        if (task.person !== person && this.spaces.get(task.space).members.includes(person)) {
+          this.run("update tasks set person = ?, updated_at = ?, revision = revision + 1 where id = ?", person, this.stamp(), task.id);
+          this.emit(task.id, null, by, "task.handed_over", { from: task.person, to: person });
+        }
+        return this.endTurn(id as number, { exit: "interrupted", failure: { kind: "lost" }, diagnostic: `${describeActor(by)} has declared the machine lost on which its agent ran` });
+      }),
+    );
   }
 
   /** The one place that decides how a task goes on when a turn is over. The first case that fits applies. */
@@ -871,6 +922,7 @@ export class Engine extends Records {
       const awaited = ending.kind === "wait" && ending.forTask !== undefined ? actorText(agentOf(ending.forTask)) : "";
       const unseen = this.one("select count(*) n, max(effective_at) at from messages where task_id = ? and state = 'queued' and wake = 1 and (actor like ? or actor = ?)", taskId, from, awaited)!;
       if (ending.kind !== "fresh" && (unseen.n as number) > 0) {
+        if (turn.stopRequested) return this.park(taskId, { kind: "person", cause: "stopped", reason: `stopped; the agent had chosen "${ending.kind}" without having read all messages` }, TJORCH);
         // A message arrived during the turn and was never read. It may be the very thing the agent asks for or
         // waits for, or a change to what it calls done: it gets a turn instead of being lost or read a day later.
         this.run("update turns set superseded = 1 where id = ?", turn.id);
@@ -883,8 +935,8 @@ export class Engine extends Records {
     }
     // One follow-up turn that only asks for the missing ending.
     if (exit === "ok" && !turn.reminder) return this.setState(taskId, "queued");
-    if (unstarted && failure?.kind === "restart") {
-      // The server was stopped before anybody had begun anything. All is as before, also a session that has to go on.
+    if (unstarted && exit === "interrupted") {
+      // Nobody has begun anything, and what was in the way passes. All is as before, also a session that has to go on.
       if (session && turn.mode === "resume") this.run("update sessions set resume_next = 1 where id = ?", session.id);
       return this.setState(taskId, "queued");
     }
@@ -913,25 +965,11 @@ export class Engine extends Records {
     this.park(taskId, { kind: "person", cause: exit === "ok" ? "no_ending" : exit === "stopped" ? "stopped" : "failed", reason: `${what}${diagnostic ? `: ${diagnostic}` : ""}${ending ? ` (the agent had chosen "${ending.kind}")` : ""}` }, TJORCH);
   }
 
-  /**
-   * Startup recovery: ends the turns and terminals of a server that is gone. `gone` are the markers of
-   * which no process is left; a turn that still has one is not over, and its task stays where it is.
-   */
-  recover(gone = this.leftoverMarkers()): number {
-    // Rows are read first and closed one by one, so a crash in the middle repeats safely.
-    const open = this.all("select id, marker from turns where ended_at is null").filter((r) => gone.includes(r.marker as string)) as Array<{ id: number }>;
-    for (const { id } of open) this.endTurn(id, { exit: "interrupted", failure: { kind: "restart", planned: false }, diagnostic: "the server crashed during the turn" });
+  /** No process with these markers is left: the terminals and probes of a server that is gone are over. */
+  recover(gone: string[]): void {
     for (const marker of gone) {
       this.run("update sessions set terminal_marker = null where terminal_marker = ?", marker);
       this.run("update automation_runs set marker = null where marker = ?", marker);
-    }
-    return open.length;
-  }
-
-  /** Says on the tasks whose processes could not be ended why they do not go on. */
-  notRecovered(left: string[], why: string): void {
-    for (const { task_id, marker } of this.all("select task_id, marker from turns where ended_at is null")) {
-      if (left.includes(marker as string)) this.setBlocked(task_id as number, `its last turn ended with the server, but not all it started: ${why}`);
     }
   }
 
@@ -993,31 +1031,32 @@ export class Engine extends Records {
     this.run("update sessions set terminal_marker = ?, last_used_at = ? where id = ?", marker, this.stamp(), sessionId);
   }
 
-  /** Markers of open turns, terminals and probes. At startup their processes are leftovers to end before `recover`. */
+  /** Markers of terminals and probes. At startup their processes are leftovers to end before `recover`. */
   leftoverMarkers(): string[] {
-    return this.all("select marker from turns where ended_at is null union all select terminal_marker from sessions where terminal_marker is not null union all select marker from automation_runs where marker is not null").map((r) => r.marker as string);
+    return this.all("select terminal_marker marker from sessions where terminal_marker is not null union all select marker from automation_runs where marker is not null").map((r) => r.marker as string);
   }
 
   /** Who keeps which checkout since when, and who waits for it; of one task, or of some spaces. */
   locks({ task, spaces }: { task?: number; spaces?: string[] } = {}): Lock[] {
     const [seen, ...values] = inSpaces("t.space_id", spaces) || ["1"];
-    const rows = this.all(`select l.path, l.since, ${IS_GIT} git, t.id, t.title, t.state from locks l join tasks t on t.id = l.task_id where t.id = coalesce(?, t.id) and ${seen} order by l.id`, task ?? null, ...values);
-    const want = new PerCheckout<{ id: number; place: number }>();
-    if (rows.length) this.queue().forEach(({ id, places }, place) => places.forEach((at) => want.add(at, { id, place })));
-    return rows.map(({ path, git, since, id, title, state }) => ({
+    const rows = this.all(`select l.runner_id, l.path, l.since, ${IS_GIT} git, t.id, t.title, t.state from locks l join tasks t on t.id = l.task_id where t.id = coalesce(?, t.id) and ${seen} order by l.id`, task ?? null, ...values);
+    const want = new PerCheckout<{ id: number; runner: string; place: number }>();
+    if (rows.length) this.queue().forEach(({ id, runner, places }, place) => places.forEach((at) => want.add(at, { id, runner, place })));
+    return rows.map(({ runner_id, path, git, since, id, title, state }) => ({
       path: path as string,
       task: { id: id as number, title: title as string, state: state as TaskState },
       since: since as string,
-      waiting: [...new Set(want.near({ path: path as string, git: git === 1 }).sort((a, b) => a.place - b.place).map((t) => t.id))].filter((other) => other !== id),
+      waiting: [...new Set(want.near({ path: path as string, git: git === 1 }).filter((t) => t.runner === runner_id).sort((a, b) => a.place - b.place).map((t) => t.id))].filter((other) => other !== id),
     }));
   }
 
   /** Locks the checkouts of a task for its next turn, all or none. False, with the reason on the task, when another one is in the way. */
   lockCheckouts(task: Task): boolean {
     return this.tx(() => {
-      const obstacle = new Locks(this).inTheWay(task.id, lockedPlaces(task));
+      const runner = this.runnerOf(task.space);
+      const obstacle = new Locks(this).inTheWay(task.id, lockedPlaces(task), runner);
       if (obstacle) return this.setBlocked(task.id, obstacle.reason), false;
-      for (const { path } of lockedPlaces(task)) this.run("insert into locks (path, task_id, admitted, since) values (?, ?, 1, ?) on conflict (path, task_id) do update set admitted = 1", path, task.id, this.stamp());
+      for (const { path } of lockedPlaces(task)) this.run("insert into locks (runner_id, path, task_id, admitted, since) values (?, ?, ?, 1, ?) on conflict (runner_id, path, task_id) do update set admitted = 1", runner, path, task.id, this.stamp());
       return true;
     });
   }

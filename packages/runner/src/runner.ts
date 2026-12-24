@@ -1,0 +1,484 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { insist, PerCheckout, userOf, type AccountReading, type Credits, type End, type Ended, type FromRunner, type Place, type Quota, type RunnerRecord, type RunOutcome, type RunPhase, type StartOrder, type Stop, type TaskRef, type ToRunner, type Usage, type Welcome } from "@tjorch/core";
+import { RunnerRecords } from "./records.js";
+
+/** What is known of a run while its agent works. */
+export interface Progress {
+  nativeId?: string | null;
+  usage?: Usage | null;
+  contextTokens?: number | null;
+  /** Since when its agent has given no sign of life, once that is worth telling. */
+  silentSince?: number | null;
+  left?: string | null;
+}
+
+export type Outcome = RunOutcome & Pick<Progress, "nativeId" | "usage" | "contextTokens">;
+
+export interface RunningTurn {
+  /** Resolves when the agent and all it started have ended. Never rejects. */
+  done: Promise<Outcome>;
+  /** Ends the agent. The first reason counts. */
+  interrupt(stop: Stop): void;
+}
+
+/** Who starts and ends agents for a runner. */
+export interface Launcher {
+  /** Makes everything ready for an agent, and returns what starts it. Refuses, with the reason, what cannot be started. */
+  ready(order: StartOrder, mark: string): Promise<(tell: { progress(what: Progress): void; account(said: AccountReading): void }) => RunningTurn>;
+  /** The OS user an agent runs as; null for the runner's own. */
+  user(agent: string): string | null;
+  /** All that agents may run as. */
+  users(): Array<string | null>;
+  /** The marks of the processes of a user. */
+  marks(user: string | null): Promise<string[]>;
+  end(marks: string[]): Promise<Ended>;
+}
+
+export interface RunnerOptions {
+  id: string;
+  db: DatabaseSync;
+  /** Opens a connection to the server. */
+  dial(): Promise<End<FromRunner, ToRunner>>;
+  launcher: Launcher;
+  /** So many agents may run at a time. */
+  places: number;
+  log?: (message: string) => void;
+}
+
+/** A run as it is written down. Its times are those of this machine. */
+interface Run {
+  /** Null for a name this runner had never heard of. */
+  task: TaskRef | null;
+  /** What all of its processes carry. */
+  mark: string;
+  places: Place[];
+  /** The session of the agent it goes on with. */
+  resume: string | null;
+  phase: RunPhase;
+  at: number;
+  nativeId: string | null;
+  usage: Usage | null;
+  contextTokens: number | null;
+  silentSince: number | null;
+  left: string | null;
+  outcome: RunOutcome | null;
+}
+
+interface Account {
+  at: number;
+  quotas: Quota[];
+  credits: Credits | null;
+}
+
+interface Machine {
+  at: number;
+  places: number;
+}
+
+/** A run that has not ended. */
+interface Living {
+  run: Run;
+  /** Why it is to end. */
+  stop: Stop | null;
+  interrupt: ((stop: Stop) => void) | null;
+  done: Promise<void>;
+}
+
+interface Link {
+  end: End<FromRunner, ToRunner>;
+  welcomed: boolean;
+  /** Records to send, by what they are about, in the order of their numbers. */
+  pending: Map<string, { kind: RunnerRecord["kind"]; name: string }>;
+  /** Sent, and not yet confirmed. */
+  flying: Map<string, number>;
+  /** What the server has to hear before it may start anything here. */
+  first: Set<string>;
+  current: boolean;
+}
+
+const FLYING = 50;
+const KEPT_MS = 30 * 24 * 3_600_000;
+/** What an agent was stopped by when nobody decided about its turn. */
+const restarted = (planned: boolean, unstarted: boolean): Outcome => ({
+  exit: "interrupted",
+  failure: { kind: "restart", planned },
+  diagnostic: `tjorch ${planned ? "stopped" : "crashed"} ${unstarted ? "before the agent was started" : "during the turn"}`,
+  ...(unstarted ? { unstarted } : {}),
+});
+
+/**
+ * Runs agents for a server that may be on another machine. It writes down what it is told and what becomes of it before
+ * it does or says anything, and sends the server its records until they are confirmed. Whether an agent runs,
+ * only the runner says; when a turn starts, only the server.
+ */
+export class Runner {
+  private readonly records: RunnerRecords;
+  private readonly boot = randomUUID();
+  private readonly living = new Map<string, Living>();
+  private link: Link | null = null;
+  /** Something that passes kept an order from being taken. The server hears when it has. */
+  private refused = false;
+  /** Users whose processes could not be looked at since the start, and why. */
+  private readonly unseen = new Map<string | null, string>();
+  private stopping = false;
+  private closed = false;
+  /** Ends the wait for the next connection. */
+  private wake = () => {};
+  private idle: Array<() => void> = [];
+
+  constructor(private readonly options: RunnerOptions) {
+    this.records = new RunnerRecords(options.db);
+  }
+
+  /** Ends what an earlier start has left behind, and connects. */
+  async start(): Promise<void> {
+    const { log } = this.options;
+    await insist("the start of the runner is not written down", () => this.records.begin(this.boot), log);
+    await this.endLeftovers();
+    // Each start says so anew: the server may only hear now that an earlier one has refused an order, and waits for this.
+    await insist("what this machine has room for is not written down", () => this.sayMachine(), log);
+    void this.stayConnected();
+  }
+
+  /** Ends all agents and says so, as far as that works within the limit. What is left then, or cannot be said without a connection, the next start ends and says. */
+  async stop(limitMs = 30_000): Promise<void> {
+    this.stopping = true;
+    const { diagnostic: why, exit, failure } = restarted(true, false);
+    for (const name of this.living.keys()) this.end(name, { exit, why: why!, failure });
+    // An order that crosses this is refused, and the refusal arrives too: none is lost with the connection.
+    const full = insist("that this machine takes nothing more is not written down", () => this.closed || this.sayMachine(0), this.options.log);
+    const quiet = Promise.all([full, ...[...this.living.values()].map((living) => living.done)]).then(() => this.delivered());
+    let limit: NodeJS.Timeout;
+    await Promise.race([quiet, new Promise((r) => (limit = setTimeout(r, limitMs)))]);
+    clearTimeout(limit!);
+    this.closed = true;
+    this.wake();
+    this.link?.end.close();
+  }
+
+  /** Resolves when the server has everything, or nobody is there to tell. */
+  private delivered(): Promise<void> {
+    const { link } = this;
+    if (!link || (link.welcomed && link.pending.size + link.flying.size === 0)) return Promise.resolve();
+    return new Promise((resolve) => this.idle.push(resolve));
+  }
+
+  /* The connection */
+
+  private async stayConnected(): Promise<void> {
+    for (let wait = 250; !this.closed; wait = Math.min(wait * 2, 10_000)) {
+      try {
+        if (await this.talk(await this.options.dial())) wait = 125;
+      } catch (err) {
+        this.options.log?.(`no connection to the server: ${text(err)}`);
+      }
+      if (!this.closed) await this.rest(wait);
+    }
+  }
+
+  /** The timer holds the process: it may have nothing else to do until the server is back. */
+  private rest(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      this.wake = () => (clearTimeout(timer), resolve());
+    });
+  }
+
+  /** Resolves when the connection is closed, with whether the server has let this runner in. */
+  private talk(end: End<FromRunner, ToRunner>): Promise<boolean> {
+    return new Promise((resolve) => {
+      const link: Link = { end, welcomed: false, pending: new Map(), flying: new Map(), first: new Set(), current: false };
+      this.link = link;
+      end.open({
+        message: (message) => {
+          try {
+            this.hear(link, message);
+          } catch (err) {
+            // What could not be written down has not been heard. The next connection compares anew.
+            this.options.log?.(`the connection to the server is closed: ${text(err)}`);
+            end.close();
+          }
+        },
+        closed: () => {
+          if (this.link === link) this.link = null;
+          this.idle.splice(0).forEach((told) => told());
+          resolve(link.welcomed);
+        },
+      });
+      end.send({ type: "hello", runner: this.options.id, boot: this.boot, rev: this.records.rev, boots: this.records.boots() });
+    });
+  }
+
+  private hear(link: Link, message: ToRunner): void {
+    if (message.type === "welcome") return this.compare(link, message);
+    if (message.type === "start") return this.accept(message);
+    if (message.type === "stop") return this.end(message.run, message);
+    if (message.type === "ack") {
+      for (const [key, rev] of link.flying) if (rev === message.rev) link.flying.delete(key);
+      return this.send(link);
+    }
+    this.options.log?.(`the server does not let this runner in: ${message.text}`);
+    link.end.close();
+  }
+
+  /** Says everything the server has not heard, and what became of the runs it takes for open. */
+  private compare(link: Link, { have, open, stop }: Welcome): void {
+    this.records.forgetBoots(have);
+    this.records.forgetRuns(Date.now() - KEPT_MS);
+    const found = open.map((name) => ({ name, rev: this.records.read("run", name)?.rev ?? null }));
+    const again = new Map([...found, ...[...this.living.keys()].map((name) => ({ name, rev: this.records.read("run", name)?.rev ?? null }))].flatMap(({ name, rev }) => (rev !== null && rev <= have ? [[name, rev]] : [])));
+    for (const [name] of [...again].sort(([, a], [, b]) => a - b)) link.pending.set(`run ${name}`, { kind: "run", name });
+    for (const { kind, name } of this.records.above(have)) link.pending.set(`${kind} ${name}`, { kind, name });
+    link.first = new Set(link.pending.keys());
+    link.welcomed = true;
+    for (const { name, rev } of found) {
+      if (rev !== null) continue;
+      link.first.add(`run ${name}`);
+      if (!this.living.has(name)) this.clear(name, { ...UNKNOWN, mark: name });
+    }
+    for (const order of stop) this.end(order.run, order);
+    this.send(link);
+  }
+
+  private send(link: Link): void {
+    if (link !== this.link || !link.welcomed) return;
+    for (const [key, { kind, name }] of link.pending) {
+      // One after the other for each run, and never a number before a lower one: the server keeps only the highest.
+      if (link.flying.size >= FLYING || link.flying.has(key)) break;
+      const { rev, body } = this.records.read<Run & Account & Machine>(kind, name)!;
+      link.pending.delete(key);
+      link.flying.set(key, rev);
+      link.first.delete(key);
+      link.end.send({ type: "record", rev, ageMs: Math.max(0, Date.now() - body.at), record: RECORD[kind](name, body) });
+    }
+    if (!link.current && link.first.size === 0) {
+      link.current = true;
+      link.end.send({ type: "current" });
+    }
+    if (link.pending.size + link.flying.size === 0) this.idle.splice(0).forEach((resolve) => resolve());
+  }
+
+  private write(kind: RunnerRecord["kind"], name: string, body: Run | Account | Machine): void {
+    this.records.write(kind, name, body);
+    if (!this.link?.welcomed) return;
+    this.link.pending.delete(`${kind} ${name}`);
+    this.link.pending.set(`${kind} ${name}`, { kind, name });
+    this.send(this.link);
+  }
+
+  private sayMachine(places = this.options.places): void {
+    this.write("machine", "", { at: Date.now(), places });
+  }
+
+  /* The runs */
+
+  private accept(order: StartOrder): void {
+    // What became of it is the answer, if this order was heard before.
+    if (this.records.read("run", order.run)) return this.sayAgain(order.run);
+    if (this.living.has(order.run)) return;
+    const user = this.options.launcher.user(order.agent);
+    const run: Run = { ...UNKNOWN, task: order.task, mark: `${order.run}/${this.options.id}${user === null ? "" : `@${user}`}`, places: order.locks, resume: order.resume, phase: "accepted", at: Date.now() };
+    const why = this.whyNot(order);
+    if (why) {
+      this.write("run", order.run, { ...run, phase: "ended", outcome: notNow(why) });
+      this.refused = true;
+      return;
+    }
+    this.write("run", order.run, run);
+    const living = this.watch(order.run, run);
+    living.done = this.run(order, living);
+  }
+
+  private watch(name: string, run: Run): Living {
+    const living: Living = { run, stop: null, interrupt: null, done: Promise.resolve() };
+    this.living.set(name, living);
+    return living;
+  }
+
+  /** Sends the record of a run once more, unless it is on its way. */
+  private sayAgain(name: string): void {
+    const { link } = this;
+    const key = `run ${name}`;
+    if (!link || link.flying.has(key) || link.pending.has(key)) return;
+    link.pending.set(key, { kind: "run", name });
+    this.send(link);
+  }
+
+  /** What is in the way of an order for now. */
+  private whyNot({ resume, locks }: StartOrder): string | null {
+    if (this.stopping) return "tjorch is being stopped on the agent's machine";
+    // An agent nobody knows of may be at work, in any checkout.
+    for (const why of this.unseen.values()) return `what an earlier start left behind cannot be looked for: ${why}`;
+    const { places } = this.options;
+    if (this.living.size >= places) return `all ${places} places for agents are taken`;
+    const inUse = new PerCheckout<true>();
+    for (const { run } of this.living.values()) {
+      if (!run.task) return "an agent nothing is known of has not ended yet";
+      if (resume !== null && run.resume === resume) return "another turn of the same session has not ended yet";
+      for (const place of run.places) inUse.add(place, true);
+    }
+    const taken = locks.find((place) => inUse.near(place).length > 0);
+    return taken ? `another turn in ${taken.path} has not ended yet` : null;
+  }
+
+  private async run(order: StartOrder, living: Living): Promise<void> {
+    let outcome: Outcome;
+    try {
+      const start = await this.options.launcher.ready(order, living.run.mark);
+      outcome = await this.begin(order, living, start);
+    } catch (err) {
+      outcome = { exit: "failed", unstarted: true, diagnostic: `could not start: ${text(err)}`, refused: { lasting: true } };
+    }
+    await this.finish(order.run, living, outcome);
+  }
+
+  private async begin(order: StartOrder, living: Living, start: Awaited<ReturnType<Launcher["ready"]>>): Promise<Outcome> {
+    // A stop that came while everything was made ready found no process to end.
+    if (living.stop) return living.stop.failure?.kind === "restart" ? restarted(true, true) : { exit: living.stop.exit, failure: living.stop.failure, unstarted: true, diagnostic: "stopped before the agent was started" };
+    try {
+      this.note(order.run, living, { phase: "begun" });
+    } catch (err) {
+      this.refused = true;
+      return notNow(`it could not be written down: ${text(err)}`);
+    }
+    const running = start({
+      progress: (what) => this.tryTo("the state of a turn", () => this.note(order.run, living, what)),
+      account: (said) => this.tryTo(`what the provider said about the account ${order.account}`, () => this.noteAccount(order.account, said)),
+    });
+    living.interrupt = running.interrupt;
+    return running.done;
+  }
+
+  private note(name: string, living: Living, what: Partial<Run>): void {
+    living.run = { ...living.run, ...what, at: Date.now() }; // whatever happens to this try, the next one says it all
+    this.write("run", name, living.run);
+  }
+
+  private noteAccount(name: string, { quotas, credits }: AccountReading): void {
+    const was = this.records.read<Account>("account", name)?.body;
+    const key = `account ${name}`;
+    // What the server has confirmed it does not hear again: a person may have said since that it is no longer true.
+    const heard = this.link?.welcomed && !this.link.pending.has(key) && !this.link.flying.has(key);
+    const others = heard || !was ? [] : was.quotas.filter((old) => !quotas.some(({ window }) => window === old.window));
+    this.write("account", name, { at: Date.now(), quotas: [...others, ...quotas], credits: credits === undefined ? (heard ? null : (was?.credits ?? null)) : credits });
+  }
+
+  /** The end of a run, or that nothing is known of it, is written down however long that takes: nothing else would ever say so. */
+  private async finish(name: string, living: Living, outcome: Outcome | null): Promise<void> {
+    const { nativeId = living.run.nativeId, usage = living.run.usage, contextTokens = living.run.contextTokens, ...rest } = outcome ?? {};
+    const run: Run = { ...living.run, nativeId, usage, contextTokens, phase: outcome ? "ended" : "unknown", at: Date.now(), silentSince: null, left: null, outcome: outcome && (rest as RunOutcome) };
+    await insist("the end of a turn is not written down", () => this.closed || this.write("run", name, run), this.options.log);
+    this.living.delete(name);
+    await this.sayRoom();
+  }
+
+  /** What kept an order from being taken may have passed. */
+  private async sayRoom(): Promise<void> {
+    if (this.refused) await insist("what this machine has room for is not written down", () => this.closed || this.stopping || (this.sayMachine(), (this.refused = false)), this.options.log);
+  }
+
+  private end(name: string, stop: Stop): void {
+    const living = this.living.get(name);
+    // The server only stops what it has ordered or heard of; if that is not written down, the line is closed already.
+    if (!living) return void (this.records.read("run", name) && this.sayAgain(name));
+    living.stop ??= stop;
+    living.interrupt?.(stop);
+  }
+
+  /* What nobody looks after any more */
+
+  private async endLeftovers(): Promise<void> {
+    const { launcher, log } = this.options;
+    const open = new Map(this.records.open<Run>().map(({ name, body }) => [name, body]));
+    const look = async (user: string | null) => {
+      for (const [name, run] of await this.strangers(user)) open.set(name, run);
+    };
+    await Promise.all(launcher.users().map((user) => look(user).catch((err) => void this.lookAgain(user, text(err)))));
+    const marks = [...open.values()].map(({ mark }) => mark);
+    // One user whose processes cannot be reached keeps nobody else's from being ended.
+    const ended = await Promise.all([...new Set(marks.map(userOf))].map((user) => launcher.end(marks.filter((mark) => userOf(mark) === user))));
+    const killed = ended.reduce((sum, each) => sum + each.killed, 0);
+    if (killed) log?.(`ended ${killed} processes an earlier start had left behind`);
+    const left = new Set(ended.flatMap((each) => each.left));
+    for (const [name, run] of open) {
+      if (left.has(run.mark)) this.clear(name, run);
+      else if (run.task) await this.finish(name, this.watch(name, run), restarted(false, run.phase === "accepted"));
+      else if (this.records.read("run", name)) await this.finish(name, this.watch(name, run), null);
+    }
+  }
+
+  /** Agents this runner has started and has nothing written of: its records may have been brought back from a copy. */
+  private async strangers(user: string | null): Promise<Array<[name: string, run: Run]>> {
+    return (await this.options.launcher.marks(user)).flatMap((mark) => {
+      const [name = "", runner] = mark.split("@")[0]!.split("/");
+      return runner === this.options.id && !this.living.has(name) && !this.records.read("run", name) ? [[name, { ...UNKNOWN, mark }]] : [];
+    });
+  }
+
+  private async lookAgain(user: string | null, why: string): Promise<void> {
+    this.options.log?.(`what an earlier start left behind cannot be looked for: ${why}`);
+    this.unseen.set(user, why);
+    for (let wait = 250; this.unseen.has(user) && !this.closed; wait = Math.min(wait * 2, 10_000)) {
+      await new Promise((r) => setTimeout(r, wait).unref());
+      try {
+        for (const [name, run] of await this.strangers(user)) this.clear(name, run);
+        this.unseen.delete(user);
+      } catch (err) {
+        this.unseen.set(user, text(err));
+      }
+    }
+    await this.sayRoom();
+  }
+
+  /** Ends what is left of a run, however long that takes. */
+  private clear(name: string, run: Run): void {
+    const living = this.watch(name, run);
+    living.done = (async () => {
+      for (let wait = 250; ; wait = Math.min(wait * 2, 10_000)) {
+        const left = await this.left(name, living.run);
+        if (left === null) break;
+        if (left !== living.run.left) this.tryTo("what is left of a turn", () => this.note(name, living, { phase: "begun", left }));
+        await new Promise((r) => setTimeout(r, wait).unref());
+      }
+      await this.finish(name, living, run.task && restarted(false, false));
+    })();
+  }
+
+  /** Ends the processes of a run. Says why some may be left, null if none is. */
+  private async left(name: string, { task, mark }: Run): Promise<string | null> {
+    const { launcher } = this.options;
+    try {
+      // Nobody knows as whom an unknown one ran.
+      const marks = task ? [mark] : (await Promise.all(launcher.users().map((user) => launcher.marks(user)))).flat().filter((there) => there === name || there.startsWith(`${name}/`));
+      if (marks.length === 0) return null;
+      const { left, why } = await launcher.end(marks);
+      return left.length ? (why ?? "its processes do not end") : null;
+    } catch (err) {
+      return text(err);
+    }
+  }
+
+  private tryTo(what: string, write: () => void): void {
+    try {
+      write();
+    } catch (err) {
+      this.options.log?.(`${what} is not written down: ${text(err)}`);
+    }
+  }
+}
+
+const UNKNOWN: Run = { task: null, mark: "", places: [], resume: null, phase: "begun", at: 0, nativeId: null, usage: null, contextTokens: null, silentSince: null, left: null, outcome: null };
+
+const text = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+const notNow = (why: string): Outcome => ({ exit: "interrupted", unstarted: true, diagnostic: `could not start: ${why}`, refused: { lasting: false } });
+
+const ago = <T extends { seenAt: string }>({ seenAt, ...rest }: T) => ({ ...rest, seenAgoMs: Math.max(0, Date.now() - Date.parse(seenAt)) });
+
+/** What is stored, as it is sent. */
+const RECORD: Record<RunnerRecord["kind"], (name: string, body: Run & Account & Machine) => RunnerRecord> = {
+  run: (run, { task, phase, at, nativeId = null, usage = null, contextTokens = null, silentSince = null, left = null, outcome = null }) => ({ kind: "run", run, task, phase, nativeId, usage, contextTokens, silentForMs: silentSince && Math.max(0, at - silentSince), left, outcome }),
+  account: (account, { quotas, credits }) => ({ kind: "account", account, quotas: quotas.map(ago), credits: credits && ago(credits) }),
+  machine: (_, { places }) => ({ kind: "machine", places }),
+};

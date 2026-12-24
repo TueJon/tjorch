@@ -1,0 +1,112 @@
+import { fork, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { Engine, openDb } from "@tjorch/core";
+import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
+import { jo } from "../../core/test/helpers.js";
+
+/** The server, the runner or both are killed so often. `TJORCH_ROUNDS=100 pnpm vitest run packages/runner/test/kill.test.ts` for a longer look. */
+const ROUNDS = Number(process.env.TJORCH_ROUNDS ?? 16);
+const WORLDS = 4;
+
+/**
+ * Writes down in its checkout who is at work there: itself, and a process it leaves behind. Then it looks whether
+ * anybody else of whom that is written still lives. A process that has ended but was not collected yet has no environment.
+ */
+const AGENT = `#!/bin/sh
+cat > /dev/null
+echo "$TJORCH_TURN" >> "$ROOT/begun"
+: > at-work.$$
+for other in at-work.*; do
+  pid=\${other#at-work.}
+  [ "$pid" = $$ ] && continue
+  if grep -qz "^TJORCH_TURN=" "/proc/$pid/environ" 2> /dev/null; then echo "turn $TJORCH_TURN beside process $pid" >> "$ROOT/two"; else rm -f "$other"; fi
+done
+setsid sleep 60 > /dev/null 2>&1 &
+: > at-work.$!
+sleep 0.$(($$ % 6))
+ask="$ROOT/asks/$TJORCH_TURN.$TJORCH_TOKEN"
+: > "$ask"
+while [ -e "$ask" ]; do sleep 0.05; done
+`;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const lines = (file: string): string[] => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : []);
+
+/** Two checkouts with three tasks each, which go on until there is a file "enough". */
+function world(runner: string | null) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "kill-")));
+  for (const directory of ["asks", "a", "b"]) mkdirSync(join(root, directory));
+  writeFileSync(join(root, "agent"), AGENT, { mode: 0o755 });
+  const db = openDb(join(root, "server.db"));
+  const engine = new Engine(db, { docks: directoryDocks(), holdSeconds: 0, turnBudget: null });
+  if (runner) engine.run("insert into runners (id, name) values (?, 'there')", runner);
+  for (const checkout of ["a", "b"]) {
+    const space = spaceAt(engine, join(root, checkout));
+    if (runner) engine.run("update spaces set runner_id = ? where id = ?", runner, space);
+    for (let i = 0; i < 3; i++) createTask(engine, { goal: "g", agent: "fake", space }, jo);
+  }
+  db.close();
+  return root;
+}
+
+/** Ends as it should, or because it was killed here; anything else is a fault. */
+function start(role: string, root: string, runner: string | null): ChildProcess {
+  return fork(join(import.meta.dirname, "kill-process.ts"), [role], { cwd: root, env: { PATH: process.env.PATH, ROOT: root, ...(runner && { RUNNER: runner }) }, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+}
+async function stop(process: ChildProcess, signal: "SIGKILL" | "SIGTERM") {
+  if (process.exitCode !== null || process.signalCode !== null) throw new Error(`it had ended by itself: ${process.exitCode ?? process.signalCode}`);
+  const ended = once(process, "exit");
+  process.kill(signal);
+  return (await ended) as [number | null, NodeJS.Signals | null];
+}
+
+async function run(apart: boolean, rounds: number) {
+  const runner = apart ? randomUUID() : null; // each world ends what carries the name of its own
+  const root = world(runner);
+  const roles = apart ? ["server", "runner"] : ["both"];
+  const processes = new Map(roles.map((role) => [role, start(role, root, runner)]));
+  try {
+    for (let round = 0; round < rounds; round++) {
+      await sleep(100 + Math.random() * 1400);
+      const victims = Math.random() < 0.2 ? roles : [roles[Math.floor(Math.random() * roles.length)]!];
+      await Promise.all(victims.map((role) => stop(processes.get(role)!, "SIGKILL")));
+      await sleep(Math.random() * 300);
+      for (const role of victims) processes.set(role, start(role, root, runner));
+    }
+    writeFileSync(join(root, "enough"), "");
+    const db = openDb(join(root, "server.db"));
+    const rows = (sql: string) => db.prepare(sql).all();
+    for (let i = 0; rows("select 1 from tasks where state <> 'done'").length > 0; i++) {
+      if (i > 300) throw new Error(`not all tasks came to an end: ${JSON.stringify(rows("select id, state, blocked from tasks"))}\n${lines(join(root, "log")).slice(-40).join("\n")}`);
+      await sleep(100);
+    }
+    for (const role of roles) expect(await stop(processes.get(role)!, "SIGTERM"), role).toEqual([0, null]);
+
+    const begun = lines(join(root, "begun")).map(Number);
+    expect(lines(join(root, "two")), "two at once in one checkout").toEqual([]);
+    expect(begun.filter((turn, i) => begun.indexOf(turn) !== i), "begun twice").toEqual([]);
+    expect(rows("select diagnostic from turns where failure ->> '$.kind' = 'killed'"), "ended by nobody known").toEqual([]);
+    expect(rows("select id from turns where ended_at is null"), "never ended").toEqual([]);
+    expect(rows("select id from turns where unstarted = 1").filter(({ id }) => begun.includes(id as number)), "began, and is said not to have").toEqual([]);
+    expect(rows("select id from turns where exit = 'ok'").filter(({ id }) => !begun.includes(id as number)), "ended well without having begun").toEqual([]);
+    const alive = ["a", "b"].flatMap((checkout) => readdirSync(join(root, checkout))).filter((name) => name.startsWith("at-work.")).filter((name) => existsSync(`/proc/${name.slice(8)}/environ`) && readFileSync(`/proc/${name.slice(8)}/environ`, "utf8").includes(root));
+    expect(alive, "still at work").toEqual([]);
+    expect(begun.length).toBeGreaterThan(rounds);
+    db.close();
+  } finally {
+    for (const process of processes.values()) process.kill("SIGKILL");
+  }
+}
+
+describe.skipIf(process.platform !== "linux")("killed at any moment, with real processes and agents", () => {
+  for (let i = 0; i < WORLDS; i++) {
+    const apart = i > 0;
+    const rounds = Math.ceil(ROUNDS / WORLDS);
+    it.concurrent(`${apart ? `server and runner apart (${i})` : "server and runner in one process"}: no two agents in one checkout, no turn twice, and all tasks get done`, { timeout: 60_000 + rounds * 5_000 }, () => run(apart, rounds));
+  }
+});

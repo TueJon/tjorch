@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createTask, directoryDocks, spaceAt } from "../../core/test/docks.js";
-import { Engine, openDb, renderBrief, type Entry, type RunningTurn } from "@tjorch/core";
-import { OutputHub, adapterOf, agentEnvironment, endMarked, runTurn, type AgentConfig, type RunContext } from "../src/index.js";
+import { Engine, openDb, renderBrief, type Entry } from "@tjorch/core";
+import { OutputHub, adapterOf, agentEnvironment, endMarked, type AgentConfig, type Progress, type RunContext, type RunningTurn } from "../src/index.js";
+import { markersOf } from "../src/process.js";
 import { jo } from "../../core/test/helpers.js";
-import { readEntries } from "./helpers.js";
+import { markOf, readEntries, runClaimed } from "./helpers.js";
 
 function setup(options: Partial<RunContext> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-runner-"));
@@ -20,7 +21,7 @@ function setup(options: Partial<RunContext> = {}) {
     const claim = engine.claim(task.id, { adapter: adapter.id, account: "acc", cwd: dir })!;
     const headless = adapter.headless(agent, { brief: renderBrief(engine.briefs.of(claim.turn.id)), resume: null, model: null });
     const env = agentEnvironment({}, agent.env, { TJORCH_TASK: String(task.id), TJORCH_TURN: String(claim.turn.id), TJORCH_TOKEN: claim.token });
-    const running = runTurn(
+    const running = runClaimed(
       engine,
       claim,
       { command: agent.command, args: args ?? headless.args, cwd: dir, env, stdin: headless.stdin, parser: adapter.parser({ resume: null, env }), limits: agent },
@@ -149,38 +150,41 @@ describe("runTurn", () => {
 
   it("ends a turn as interrupted by a restart when the server stops", async () => {
     const { run } = setup();
-    const { turn } = await run(sh("sleep 30"), (running) => setTimeout(() => running.interrupt({ exit: "interrupted", why: "the server stopped during the turn", failure: { kind: "restart", planned: true } }), 50));
+    const { turn } = await run(sh("sleep 30"), (running) => setTimeout(() => running.interrupt({ exit: "interrupted", why: "tjorch stopped during the turn", failure: { kind: "restart", planned: true } }), 50));
     expect(turn).toMatchObject({ exit: "interrupted", failure: { kind: "restart" } });
   });
 
-  it("leaves a marker from which a later server finds everything a turn started, and only that", async () => {
-    const { start, engine } = setup();
+  it("leaves a mark from which a later start finds everything a turn started, and only that", async () => {
+    const { start } = setup();
     const { claim, running } = start(sh("setsid sleep 30 & sleep 30"));
-    expect(engine.leftoverMarkers()).toEqual([claim.marker]); // stored before anything was started
+    const mark = markOf(claim);
     await sleep(150);
-    const bystander = spawn("sleep", ["30"], { env: { NOTE: `TJORCH_RUN=${claim.marker}` } }); // it only mentions the marker
+    const bystander = spawn("sleep", ["30"], { env: { NOTE: `TJORCH_RUN=${mark}` } }); // it only mentions the mark
     await new Promise((r) => bystander.once("spawn", r));
-    expect(await endMarked(["another-marker"])).toEqual({ killed: 0, left: [] });
-    const ended = await endMarked([claim.marker]);
+    expect(await endMarked(["another-mark"])).toEqual({ killed: 0, left: [] });
+    const ended = await endMarked([mark]);
     expect(ended).toMatchObject({ left: [] });
     expect(ended.killed).toBeGreaterThan(0); // the turn itself ends the rest of its group as soon as the shell is gone
     expect(alive(bystander.pid!)).toBe(true);
     bystander.kill();
     await running.done;
-    expect(engine.leftoverMarkers()).toEqual([]);
   });
 
-  it("does not settle a turn while something it started may still be there, and says so", async () => {
+  it("has left nothing running as a user who does not exist or cannot be asked and has no processes", async () => {
+    expect(await markersOf("nobody-we-know")).toEqual([]);
+  });
+
+  it("is not over while something it started may still be there, and says so", async () => {
     let sure = false;
-    const { start, engine } = setup({ endProcesses: async (markers) => (sure ? { killed: 0, left: [] } : { killed: 0, left: markers, why: "the processes 7 do not end" }) });
+    const said: Progress[] = [];
+    const { start, engine } = setup({ progress: (what) => said.push(what), endProcesses: async (marks) => (sure ? { killed: 0, left: [] } : { killed: 0, left: marks, why: "the processes 7 do not end" }) });
     const { claim, running } = start(sh("exit 0"));
     await sleep(400);
     expect(engine.getTurn(claim.turn.id).endedAt).toBeNull();
-    expect(engine.getTask(claim.task.id)).toMatchObject({ state: "running", blocked: "the agent has ended, but not all it started: the processes 7 do not end" });
+    expect(said).toContainEqual({ left: "the processes 7 do not end" });
     sure = true;
     await running.done;
     expect(engine.getTurn(claim.turn.id).exit).toBe("ok");
-    expect(engine.getTask(claim.task.id).blocked).toBeNull();
   });
 
   it("ends a helper that moved to a session of its own, as the shell commands of agents do", async () => {
@@ -206,21 +210,6 @@ describe("runTurn", () => {
     expect(turn.exit).toBe("ok");
     expect(text).toBe(`${odd}\nstill here`);
     expect(logs[0]).toContain("a line of the agent could not be read");
-  });
-
-  it("settles the turn when the database accepts it again, and frees its place only then", async () => {
-    const { start, engine, logs } = setup();
-    const endTurn = engine.endTurn.bind(engine);
-    let failures = 2;
-    engine.endTurn = (...args) => {
-      if (failures-- > 0) throw new Error("database is locked");
-      return endTurn(...args);
-    };
-    const { claim, running } = start(sh("exit 0"));
-    await running.done;
-    expect(engine.getTurn(claim.turn.id).exit).toBe("ok");
-    expect(logs).toHaveLength(2);
-    expect(logs[0]).toContain("could not be settled, trying again: database is locked");
   });
 
   it("ends a turn that prints nothing for too long, and says so before", async () => {

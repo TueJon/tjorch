@@ -7,7 +7,7 @@ import { createTask, move, directoryDocks, spaceAt } from "../../core/test/docks
 import { Accounts, CommandError, Dispatcher, Engine, MARKER, openDb, renderBrief, type DispatcherOptions, type Ended, type Task, type Docks } from "@tjorch/core";
 import { Checkouts, endMarked, type AgentConfig } from "../src/index.js";
 import { jo } from "../../core/test/helpers.js";
-import { dispatcherOf, readEntries, type Together } from "./helpers.js";
+import { dispatcherOf, leaveBehind, readEntries, type Together } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(check: () => boolean, what: string, ms = 5000) {
@@ -122,12 +122,14 @@ describe("dispatcher", () => {
     const task = create("a");
     // What a server leaves that dies in the middle of a turn: an open turn, and an agent with its marker.
     const claim = engine.claim(task.id, { adapter: "generic", account: "acc", cwd: "/" })!;
-    const agent = spawn("sleep", ["30"], { detached: true, stdio: "ignore", env: { [MARKER]: claim.marker } });
+    const mark = leaveBehind(engine, claim);
+    const agent = spawn("sleep", ["30"], { detached: true, stdio: "ignore", env: { [MARKER]: mark } });
     await new Promise((r) => agent.once("spawn", r));
     const logs: string[] = [];
     await make({ log: (m) => logs.push(m), maxParallel: 0 }).start();
-    expect(logs).toEqual(["recovered 1 interrupted turns and ended 1 leftover processes"]);
-    expect(await endMarked([claim.marker])).toEqual({ killed: 0, left: [] });
+    expect(logs).toEqual(["ended 1 processes an earlier start had left behind"]);
+    expect(await endMarked([mark])).toEqual({ killed: 0, left: [] });
+    await until(() => engine.getTurn(claim.turn.id).endedAt !== null, "the end of the turn");
     expect(engine.listTurns(task.id)[0]).toMatchObject({ exit: "interrupted", failure: { kind: "restart", planned: false } });
   });
 });
@@ -137,32 +139,30 @@ describe("trouble in the dispatcher itself", () => {
     const { engine, make, create, order } = setup();
     const [task, same, other] = [create("a"), create("a"), create("b")];
     const claim = engine.claim(task.id, { adapter: "generic", account: "acc", cwd: "/" })!;
+    const mark = leaveBehind(engine, claim);
     let answer: (markers: string[]) => Ended = (markers) => ({ killed: 0, left: markers, why: "the running processes cannot be listed: no ps" });
-    const logs: string[] = [];
-    await make({ endProcesses: async (markers) => (markers.includes(claim.marker) ? answer(markers) : { killed: 0, left: [] }), log: (m) => logs.push(m) }).start();
+    await make({ endProcesses: async (markers) => (markers.includes(mark) ? answer(markers) : { killed: 0, left: [] }) }).start();
     await until(() => order().includes(`start ${other.id}`), "the task with another checkout");
     await sleep(100);
     expect(engine.getTurn(claim.turn.id).endedAt).toBeNull();
-    expect(engine.getTask(task.id)).toMatchObject({ state: "running", blocked: "its last turn ended with the server, but not all it started: the running processes cannot be listed: no ps" });
+    expect(engine.getTask(task.id)).toMatchObject({ state: "running", blocked: "the agent has ended, but not all it started: the running processes cannot be listed: no ps" });
     expect(engine.getTask(same.id).blocked).toContain(`task ${task.id} is working in ${task.dock}`);
-    expect(engine.leftoverMarkers()).toContain(claim.marker);
     answer = () => ({ killed: 1, left: [] });
     await until(() => engine.getTurn(claim.turn.id).endedAt !== null, "the recovery");
     expect(engine.getTurn(claim.turn.id)).toMatchObject({ exit: "interrupted" });
-    expect(logs.join()).toContain("cannot be recovered yet");
   });
 
   it("is logged and keeps no task from starting: a failed recovery, a failed tick, a failed hook", async () => {
     const { engine, make, order, go, create } = setup();
     const task = create("a");
-    const failing = <T extends "recover" | "tick">(name: T) => {
-      const real = engine[name].bind(engine);
-      engine[name] = () => {
-        engine[name] = real; // only the first call fails
-        throw new Error(`${name} went wrong`);
-      };
-    };
-    failing("recover"), failing("tick");
+    const failOnce = (name: "recover" | "tick") =>
+      Object.assign(engine, {
+        [name]: () => {
+          delete (engine as Partial<Engine>)[name];
+          throw new Error(`${name} went wrong`);
+        },
+      });
+    failOnce("recover"), failOnce("tick");
     const logs: string[] = [];
     let hooks = 0;
     const onTick = () => {
@@ -298,6 +298,23 @@ describe("one writer per checkout", () => {
     expect(engine.lockCheckouts(engine.getTask(parent.id))).toBe(true);
   });
 
+  it("are not entered beside a person who has come to the terminal while the start was being prepared", () => {
+    const { engine, create } = setup();
+    const parent = create("same");
+    const start = () => engine.claim(child.id, { adapter: "fake", account: "acc", cwd: "/x" });
+    const c = engine.claim(parent.id, { adapter: "fake", account: "acc", cwd: "/x" })!;
+    engine.noteProgress(c.turn.id, { nativeId: "s", usage: null });
+    const child = engine.createChildTask(c.turn.id, c.token, { goal: "part" });
+    engine.endWith(c.turn.id, c.token, { kind: "wait", reason: "the part", forChildren: true, notes: "n" });
+    engine.endTurn(c.turn.id, { exit: "ok" });
+    expect(engine.lockCheckouts(engine.getTask(child.id))).toBe(true);
+    engine.takeOver(parent.id, "now", jo);
+    expect(start()).toBeNull();
+    expect(engine.getTask(child.id)).toMatchObject({ state: "queued", blocked: expect.stringContaining(`task ${parent.id} is working in`) });
+    engine.handBack(parent.id, "done by hand", jo);
+    expect(start()).not.toBeNull();
+  });
+
   it("includes a directory outside of git and whatever lies in it", () => {
     const { engine, ws, create } = setup();
     const [outer, inner, beside] = [create("data"), create("data/reports"), create("data-old")];
@@ -400,7 +417,7 @@ describe("what happens while a start is being prepared", () => {
       await dispatcher.start();
       await begun();
       if (what === "pause") engine.pause("a look at the server", jo);
-      if (what === "account") engine.run("insert into accounts (account, held_until) values ('a', '2099-01-01T00:00:00.000Z')");
+      if (what === "account") engine.run("insert into accounts (runner_id, account, held_until) values (?, 'a', '2099-01-01T00:00:00.000Z')", engine.firstRunner());
       const stopped = what === "stop" ? dispatcher.stop() : null;
       release();
       await (stopped ?? until(() => dispatcher.activeTurns === 0, "the end of the preparation"));
@@ -423,21 +440,22 @@ describe("what happens while a start is being prepared", () => {
     answer();
     await stopped;
     expect(engine.getTask(task.id).state).toBe("queued");
-    expect(engine.lastTurn(task.id)).toMatchObject({ exit: "interrupted", diagnostic: "the server stopped before the agent was started" });
+    expect(engine.lastTurn(task.id)).toMatchObject({ exit: "interrupted", diagnostic: "tjorch stopped before the agent was started" });
   });
 });
 
 describe("a tick", () => {
-  it("asks the database the same few questions however many tasks are in the queue", () => {
-    const asked = (tasks: number) => {
+  it("asks the database the same few questions however many tasks are in the queue", async () => {
+    const asked = async (tasks: number) => {
       const { engine, ws, make } = setup();
       const space = spaceAt(engine, ws("dock"));
       const holder = createTask(engine, { goal: "g", agent: "a", space, writes: [{ directory: ws("same") }] }, jo);
       expect(engine.lockCheckouts(holder)).toBe(true);
       engine.stop(holder.id, jo);
-      engine.run("insert into accounts (account, held_until) values ('a', '2099-01-01T00:00:00.000Z')");
+      engine.run("insert into accounts (runner_id, account, held_until) values (?, 'a', '2099-01-01T00:00:00.000Z')", engine.firstRunner());
       for (let i = 0; i < tasks; i++) createTask(engine, { goal: "g", agent: "a", writes: i % 2 ? [] : [{ directory: ws("same") }], ...(i % 3 ? { space } : { parentId: holder.id }) }, jo);
       const dispatcher = make({ tickMs: 1e6 });
+      await dispatcher.connect();
       dispatcher.tick();
       expect(engine.queue().every((t) => t.blocked !== null)).toBe(true);
       let n = 0;
@@ -448,7 +466,7 @@ describe("a tick", () => {
       dispatcher.tick();
       return n;
     };
-    expect(asked(60)).toBe(asked(6));
+    expect(await asked(60)).toBe(await asked(6));
   });
 
   it("leaves time for everything else while a plugin answers for a full queue", async () => {
@@ -457,7 +475,7 @@ describe("a tick", () => {
     const accounts = new Accounts(engine);
     let answers = 0;
     accounts.register(async () => (await sleep(5 * Math.random()), answers++, answers % 2 ? { account: "a" } : null));
-    engine.run("insert into accounts (account, held_until) values ('a', '2099-01-01T00:00:00.000Z')");
+    engine.run("insert into accounts (runner_id, account, held_until) values (?, 'a', '2099-01-01T00:00:00.000Z')", engine.firstRunner());
     engine.tx(() => { for (let i = 0; i < 500; i++) createTask(engine, { goal: "g", agent: "a", space, writes: [] }, jo); });
     let [worst, last] = [0, performance.now()];
     const timer = setInterval(() => (([worst, last] = [Math.max(worst, performance.now() - last), performance.now()])), 5);
@@ -519,7 +537,7 @@ describe("a task that cannot start now", () => {
     await until(() => order().includes(`start ${other.id}`), "the other task");
   });
 
-  it("gets its checkouts in the end, although others always take one of them", () => {
+  it("gets its checkouts in the end, although others always take one of them", async () => {
     const { engine, ws, make, create } = setup();
     const d = make({ tickMs: 1e6, onTick: undefined });
     const both = create("a", { writes: [{ directory: "." }, { directory: ws("b") }] });
@@ -530,6 +548,7 @@ describe("a task that cannot start now", () => {
     const tried: number[] = [];
     const lock = engine.lockCheckouts.bind(engine);
     engine.lockCheckouts = (task) => (tried.push(task.id), lock(task));
+    await d.connect();
     d.tick();
     expect(tried).not.toContain(later.id); // `both` has waited for longer than an hour; `b` is kept for it as long as somebody works in `a`
     expect(engine.getTask(later.id).blocked).toBe(`task ${both.id} has waited longer for ${ws("b")}`);
@@ -537,7 +556,7 @@ describe("a task that cannot start now", () => {
 });
 
 describe("a task that is in its checkout already", () => {
-  it("is not kept out for one that waits for it", () => {
+  it("is not kept out for one that waits for it", async () => {
     const { engine, ws, make, create } = setup();
     const d = make({ tickMs: 1e6 });
     const holder = create("a");
@@ -546,6 +565,7 @@ describe("a task that is in its checkout already", () => {
     engine.run("update tasks set queued_at = '2020-01-01' where id = ?", waiting.id);
     const tried: number[] = [];
     engine.lockCheckouts = (task) => (tried.push(task.id), false);
+    await d.connect();
     d.tick();
     engine.run("update tasks set queued_at = '2021-01-01' where id = ?", holder.id);
     d.tick();
@@ -574,6 +594,7 @@ describe("docks", () => {
     make().start();
     await until(() => engine.activeTurn(id) !== null, "the claim");
     engine.stop(id, jo); // no process exists yet
+    await sleep(50); // the runner has heard it
     release();
     await until(() => engine.getTask(id).state === "waiting", "the turn to be settled");
     await sleep(100);

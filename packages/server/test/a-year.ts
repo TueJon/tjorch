@@ -28,9 +28,9 @@ export function fillWithAYear(engine: Engine, automations: Automations, agent: s
     const perTask = Math.ceil(TURNS / (DONE + OPEN));
     engine.run(
       `with recursive n(i) as (select 2 union all select i + 1 from n where i <= ?)
-       insert into turns (task_id, seq, agent, account, token_hash, marker, started_at, ended_at, exit, input_tokens, output_tokens)
-       select t.id, n.i, ?, ?, 'h', 'm', strftime('%Y-%m-%dT%H:%M:%fZ', t.created_at, '-' || (t.id * 1440 * 360 / ${DONE + OPEN} + n.i * 10) || ' minutes'), t.created_at, 'ok', 9000, 100 from tasks t join n on n.i <= ?`,
-      perTask, agent, agent, perTask,
+       insert into turns (task_id, seq, agent, runner_id, account, token_hash, run, started_at, ended_at, exit, input_tokens, output_tokens)
+       select t.id, n.i, ?, ?, ?, 'h', t.id || '-' || n.i, strftime('%Y-%m-%dT%H:%M:%fZ', t.created_at, '-' || (t.id * 1440 * 360 / ${DONE + OPEN} + n.i * 10) || ' minutes'), t.created_at, 'ok', 9000, 100 from tasks t join n on n.i <= ?`,
+      perTask, agent, engine.firstRunner(), agent, perTask,
     );
     engine.run("insert into events (task_id, turn_id, actor, kind, payload, at) select task_id, id, 'tjorch:', 'turn.started', '{}', started_at from turns union all select task_id, id, 'tjorch:', 'turn.ended', '{}', ended_at from turns");
   });

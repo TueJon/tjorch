@@ -1,0 +1,245 @@
+import type { Accounts } from "./accounts.js";
+import { TJORCH } from "./actors.js";
+import { CommandError, type Actor, type Task } from "./types.js";
+import type { Engine } from "./engine.js";
+import { untilStored } from "./patience.js";
+import type { End, FromRunner, Hello, Recorded, RunnerRecord, RunRecord, StartOrder, StopOrder, ToRunner } from "./protocol.js";
+import type { Stop } from "./services.js";
+
+/** A runner that can take orders. */
+export interface Ready {
+  /** Its start, by which an order is known that never reached it. */
+  boot: string;
+  /** How many agents it runs at a time. */
+  places: number;
+}
+
+/** The connection of a runner. */
+interface Link {
+  end: End<ToRunner, FromRunner>;
+  hello: Hello;
+  places: number | null;
+  /** It has said what became of all that is open here. */
+  synced: boolean;
+  /** It could not take an order. What it says next about its machine tells that the reason has passed. */
+  refused: boolean;
+  /** What runs there although no turn here is open for it. Nothing starts beside it. */
+  strays: Set<string>;
+}
+
+const STOPPED: Stop = { exit: "stopped", why: "stopped on request" };
+
+/**
+ * The runners as the server sees them: takes in what they say, in order and each thing once, and hands them orders. A turn
+ * is open until its runner says that nothing of it is left. How long that takes ends no turn.
+ */
+export class Runners {
+  private readonly links = new Map<string, Link>();
+  private readonly listeners: Array<() => void> = [];
+
+  constructor(private readonly engine: Engine, private readonly accounts: Accounts, private readonly log: (message: string) => void = () => {}) {
+    engine.onEvent((event) => {
+      if (event.kind !== "turn.stop_requested" || event.turnId === null) return;
+      const { runner_id, run } = engine.one("select runner_id, run from turns where id = ?", event.turnId)!;
+      this.stop(runner_id as string, run as string, STOPPED);
+    });
+  }
+
+  /** Called whenever a runner has become ready to take orders. */
+  onReady(listener: () => void): void {
+    this.listeners.push(listener);
+  }
+
+  /** Those that can be given work now. */
+  ready(): Map<string, Ready> {
+    return new Map([...this.links].flatMap(([runner, link]) => (isReady(link) ? [[runner, { boot: link.hello.boot, places: link.places! }]] : [])));
+  }
+
+  /** Sends an order that was stored in this moment. It is sent only once: if it is lost, the runner says so when the two compare. */
+  start(runner: string, order: StartOrder): void {
+    this.links.get(runner)?.end.send(order);
+  }
+
+  /** Has a run ended. What does not reach the runner now, it hears when it connects. */
+  private stop(runner: string, run: string, stop: Stop): void {
+    this.links.get(runner)?.end.send({ ...stop, type: "stop", run });
+  }
+
+  /** Gives up the turns of a runner that does not come back; see `Engine.declareLost`. */
+  declareLost(runner: string, by: Actor): Task[] {
+    if (this.links.has(runner)) throw new CommandError("invalid_state", "this runner is connected; stop its tasks instead");
+    return this.engine.declareLost(runner, by);
+  }
+
+  /** A runner has opened a connection. */
+  accept(end: End<ToRunner, FromRunner>): void {
+    const inbox: FromRunner[] = [];
+    let link: Link | null = null;
+    let open = true;
+    let busy = false;
+    // In order, and one that the database does not take now holds up those behind it: whatever is confirmed is stored.
+    const drain = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        for (; open && inbox.length > 0; inbox.shift()) {
+          const message = inbox[0]!;
+          await untilStored("what a runner says cannot be stored", () => {
+            if (!open) return;
+            if (message.type === "hello") link ??= this.greet(end, message);
+            else if (link) this.hear(link, message);
+          }, this.log);
+        }
+      } catch (err) {
+        this.log(`the connection to a runner is closed: ${err instanceof Error ? err.message : err}`);
+        end.close();
+      }
+      busy = false;
+    };
+    end.open({
+      message: (message) => {
+        inbox.push(message);
+        void drain();
+      },
+      closed: () => {
+        open = false;
+        if (link && this.links.get(link.hello.runner) === link) this.links.delete(link.hello.runner);
+      },
+    });
+  }
+
+  /** Lets a runner in, if it is the one it says, and tells it what is known here. */
+  private greet(end: End<ToRunner, FromRunner>, hello: Hello): Link | null {
+    const { engine } = this;
+    const { runner, boot } = hello;
+    const refuse = (why: "unknown" | "behind" | "taken", text: string) => {
+      end.send({ type: "refused", why, text });
+      return null;
+    };
+    const row = engine.one("select rev, boot, machine from runners where id = ?", runner);
+    if (!row) return refuse("unknown", "this server does not know the runner");
+    const other = this.links.get(runner);
+    if (other && other.hello.boot !== boot) return refuse("taken", "the runner is already connected from somewhere else");
+    // Numbers this server has seen, but written by another start: the runner's records were brought back from a copy, or there are two of it.
+    const have = row.rev as number;
+    if (have > 0 && (hello.rev < have || writer(hello, have) !== row.boot)) return refuse("behind", "the runner does not have all records that are known of it here; it was brought back from a copy, or there are two of it");
+    engine.run("update runners set seen_at = ? where id = ?", engine.stamp(), runner);
+    const link: Link = { end, hello, places: null, synced: false, refused: false, strays: new Set() };
+    if (row.machine !== null) link.places = (JSON.parse(row.machine as string) as { places: number }).places;
+    this.links.set(runner, link);
+    other?.end.close(); // the runner has given it up
+    const turns = engine.all("select run, stop_at from turns where runner_id = ? and ended_at is null order by id", runner);
+    end.send({
+      type: "welcome",
+      have,
+      open: turns.map((turn) => turn.run as string),
+      stop: turns.filter((turn) => turn.stop_at !== null).map((turn): StopOrder => ({ ...STOPPED, type: "stop", run: turn.run as string })),
+    });
+    return link;
+  }
+
+  private hear(link: Link, message: Recorded | { type: "current" }): void {
+    const was = isReady(link);
+    if (message.type === "current") {
+      // What it was to be told while there was no connection.
+      this.stopOverspent(link);
+      link.synced = true;
+    } else this.take(link, message);
+    if (!was && isReady(link)) for (const listener of this.listeners) listener();
+  }
+
+  /** Stores a record, that it is stored, and what follows from it, or nothing of that. */
+  private take(link: Link, { rev, ageMs, record }: Recorded): void {
+    const { engine } = this;
+    const { runner } = link.hello;
+    let then = () => {};
+    engine.tx(() => {
+      engine.run("update runners set rev = ?, boot = ?, seen_at = ? where id = ? and rev < ?", rev, writer(link.hello, rev) ?? null, engine.stamp(), runner, rev);
+      const store = () => void (then = this.store(link, record, ageMs));
+      const lost = (err: unknown) => this.log(`a record of a runner is lost, because it cannot be stored: ${err instanceof Error ? err.message : err}`);
+      // The runner would send it for ever. An end that cannot be stored as it is ends the turn all the same.
+      const without = (err: unknown) => {
+        lost(err);
+        const turn = record.kind === "run" && OVER.includes(record.phase) && engine.one("select id from turns where run = ? and runner_id = ? and ended_at is null", record.run, runner);
+        if (turn) engine.apart(() => engine.giveUp(turn.id as number, `the end of the turn cannot be stored: ${err instanceof Error ? err.message : err}`), lost);
+      };
+      engine.apart(store, (err) => (engine.mend(err) ? engine.apart(store, without) : without(err)));
+    });
+    link.end.send({ type: "ack", rev });
+    then();
+  }
+
+  /** Returns what is to be done once all is stored. */
+  private store(link: Link, record: RunnerRecord, ageMs: number): () => void {
+    const { engine } = this;
+    const { runner } = link.hello;
+    if (record.kind === "machine") {
+      engine.run("update runners set machine = ? where id = ?", JSON.stringify({ places: record.places }), runner);
+      return () => {
+        link.places = record.places;
+        link.refused = false;
+      };
+    }
+    if (record.kind === "account") {
+      const seen = <T extends { seenAgoMs: number }>({ seenAgoMs, ...rest }: T) => ({ ...rest, seenAt: new Date(engine.now().getTime() - seenAgoMs).toISOString() });
+      this.accounts.on(runner).note(record.account, { quotas: record.quotas.map(seen), credits: record.credits ? seen(record.credits) : undefined });
+      return () => this.stopOverspent(link, record.account);
+    }
+    const turn = engine.one("select id, boot, ended_at from turns where run = ? and runner_id = ?", record.run, runner);
+    if (!turn || turn.ended_at !== null) return this.stray(link, record, turn ? (turn.id as number) : null);
+    const id = turn.id as number;
+    if (!OVER.includes(record.phase)) {
+      const { overBudget } = engine.noteProgress(id, record);
+      engine.noteSilence(id, record.silentForMs === null ? null : ageMs + record.silentForMs);
+      if (record.left !== null) engine.setBlocked(engine.getTurn(id).taskId, `the agent has ended, but not all it started: ${record.left}`);
+      return () => void (overBudget && this.stop(runner, record.run, { exit: "failed", why: overBudget, failure: { kind: "budget" } }));
+    }
+    const { nativeId, usage, contextTokens } = record;
+    if (record.phase === "ended") engine.endTurn(id, { ...record.outcome!, nativeId, usage, contextTokens }, ageMs);
+    // An order that was lost on its way to the runner that is still the same: nobody has begun anything. Of any other nobody knows.
+    else if (record.phase === "unknown" && turn.boot === link.hello.boot) engine.endTurn(id, { exit: "interrupted", unstarted: true, diagnostic: "the order to start the agent was lost with the connection" });
+    else engine.endTurn(id, { exit: "failed", diagnostic: "its runner knows nothing of this turn any more; the agent may have worked or not" });
+    return () => void (link.refused ||= record.outcome?.refused?.lasting === false);
+  }
+
+  /**
+   * A run for which no turn is open here: its turn was declared lost, or this server was brought back from a copy that is
+   * older than the run. Nobody can take it over, because its token is not known here. It is ended, and what it came
+   * to is kept with the task.
+   */
+  private stray(link: Link, { run, task: ref, phase, outcome }: RunRecord, turnId: number | null): () => void {
+    const { engine } = this;
+    const over = OVER.includes(phase);
+    const task = ref && !outcome?.unstarted ? engine.one("select id, finished_at from tasks where id = ? and key = ?", ref.id, ref.key) : undefined;
+    const heard = task ? engine.all("select payload ->> '$.ended' ended from events where task_id = ? and kind = 'turn.stray' and payload ->> '$.run' = ?", task.id as number, run) : [];
+    const wasLost = turnId !== null && engine.one("select 1 from turns where id = ? and failure ->> '$.kind' = 'lost'", turnId) !== undefined;
+    if (task && (turnId === null || wasLost) && (over ? heard.every(({ ended }) => !ended) : heard.length === 0)) {
+      engine.emit(task.id as number, turnId, TJORCH, "turn.stray", { run, ended: over, exit: outcome?.exit ?? null, diagnostic: outcome?.diagnostic ?? null });
+      const what = over ? `has ended${outcome ? ` (${outcome.exit}${outcome.diagnostic ? `: ${outcome.diagnostic}` : ""})` : ""}` : "is being ended";
+      if (turnId === null && heard.length === 0) engine.setAside(task.id as number, `an agent has worked on it that this server knows nothing of, as after it was brought back from a copy; it ${what}`);
+    }
+    return () => {
+      if (over) return void link.strays.delete(run);
+      link.strays.add(run);
+      this.stop(link.hello.runner, run, { exit: "stopped", why: "the server has no open turn for this agent" });
+    };
+  }
+
+  /** Ends the turns that go on with credits nobody has allowed them to spend, unless they have already chosen how to end. */
+  private stopOverspent(link: Link, account?: string): void {
+    const { runner } = link.hello;
+    const turns = this.engine.all("select run, account from turns where runner_id = ? and account = coalesce(?, account) and ended_at is null and ending is null", runner, account ?? null);
+    for (const name of new Set(turns.map((turn) => turn.account as string))) {
+      const over = this.accounts.on(runner).overspends(name);
+      if (over) for (const { run } of turns.filter((turn) => turn.account === name)) this.stop(runner, run as string, { exit: "failed", why: "the account's quota is used up, and its credits are not to be spent", failure: { kind: "quota", resetAt: over.until } });
+    }
+  }
+}
+
+/** Phases after which nothing of a run is left. */
+const OVER: Array<RunRecord["phase"]> = ["ended", "unknown", "forgotten"];
+
+const isReady = (link: Link): boolean => link.synced && !link.refused && link.strays.size === 0 && link.places !== null;
+
+/** Which start of a runner has written the record with a number. */
+const writer = ({ boot, rev: latest, boots }: Hello, rev: number): string | undefined => (rev > latest ? boot : boots.findLast(([, from]) => from <= rev)?.[0]);

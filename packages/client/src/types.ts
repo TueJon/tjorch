@@ -225,8 +225,10 @@ export type Failure =
   | { kind: "account" }
   /** The provider was overloaded or the connection broke. After the third time in a row on an account that is held as well. */
   | { kind: "transient" }
-  /** The server stopped during the turn: `planned` when it was asked to, otherwise it crashed. */
+  /** TJorch stopped on the agent's machine during the turn: `planned` when it was asked to, otherwise it crashed. */
   | { kind: "restart"; planned: boolean }
+  /** Nobody knows: a person has declared the agent's machine lost. */
+  | { kind: "lost" }
   | { kind: "killed"; signal: string }
   | { kind: "timeout" }
   /** The agent printed nothing for too long. */

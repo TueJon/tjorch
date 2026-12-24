@@ -142,7 +142,7 @@ describe("whatever keeps turns from starting", () => {
   it("is told apart: a pause, the disk, a planned stop and an account", async () => {
     disk.free = 1.5;
     const { api, engine, create } = await start({ minFreeGb: 2 });
-    engine.tx(() => engine.run("insert into accounts (account, held_until, trouble) values ('a', ?, ?)", engine.hoursFromNow(1), JSON.stringify({ text: "please log in again", since: engine.stamp() })));
+    engine.tx(() => engine.run("insert into accounts (runner_id, account, held_until, trouble) values (?, 'a', ?, ?)", engine.firstRunner(), engine.hoursFromNow(1), JSON.stringify({ text: "please log in again", since: engine.stamp() })));
     create();
     await api.pause("we move");
     await until(async () => (await api.status()).blocked, "the disk");
@@ -298,6 +298,7 @@ describe("copies of the database", () => {
     expect(again.engine.db.prepare("pragma integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
     expect(() => again.engine.getTask(lost)).toThrow();
     // The turn that ran while the copy was made was cut off, as after a crash.
+    await until(() => again.engine.lastTurn(kept)?.endedAt, "what the runner knows of it");
     expect(again.engine.listTurns(kept).at(-1)).toMatchObject({ exit: "interrupted" });
     expect(statSync(join(home, "tjorch.db")).mode & 0o077).toBe(0);
   });

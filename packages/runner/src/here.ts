@@ -1,11 +1,12 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { accountsOf, within, type AgentThere, type ClaimedTurn, type Docks, type Ended, type Engine, type Order, type Probes, type RunningTurn, type Services, type Task } from "@tjorch/core";
+import { accountsOf, within, type AgentThere, type Docks, type Ended, type Engine, type Probes, type Services, type StartOrder, type Task } from "@tjorch/core";
 import { adapterOf, opensTerminal, type AgentConfig } from "./adapters/index.js";
 import { lookAt, startDirectory, type Checkouts } from "./checkouts.js";
 import { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 import { turnOutputFile, type OutputHub } from "./output.js";
-import { endMarked, supervise } from "./process.js";
+import { endMarked, markersOf, supervise } from "./process.js";
+import type { Launcher } from "./runner.js";
 import { runTurn } from "./turn.js";
 import { checkUser } from "./user.js";
 
@@ -35,8 +36,8 @@ export interface HereOptions {
 }
 
 /** The runner on the machine of the server: agents, docks, repositories and programs, as the core asks for them. */
-export class Here implements Services, Probes {
-  private readonly users = new Map<string, Promise<{ home: string }>>();
+export class Here implements Services, Probes, Launcher {
+  private readonly checked = new Map<string, Promise<{ home: string }>>();
 
   constructor(private readonly engine: Engine, private readonly options: HereOptions) {}
 
@@ -61,24 +62,32 @@ export class Here implements Services, Probes {
     return this.options.checkouts.of(task);
   }
 
-  async run(claim: ClaimedTurn, order: Order, stopped: () => boolean): Promise<RunningTurn | null> {
-    const { task, turn, session, token } = claim;
-    const { brief, resume, model, cwd } = order;
-    const config = this.options.agents[task.agent]!;
+  async ready(order: StartOrder, marker: string): ReturnType<Launcher["ready"]> {
+    const { task, turn, brief, resume, model, cwd } = order;
+    const config = this.options.agents[order.agent];
+    const adapter = config && adapterOf(config);
+    if (!adapter) throw new Error(`no agent named "${order.agent}" is configured on this machine`);
     const user = config.user ?? null;
-    const adapter = adapterOf(config)!;
     const home = await this.homeOf(user);
     const headless = adapter.headless(config, { brief, resume, model });
-    const argv = await this.command(task, cwd, { command: config.command, args: headless.args, mode: "headless", sessionId: session.id });
-    if (stopped()) return null;
+    const argv = await this.command(order, cwd, { command: config.command, args: headless.args, mode: "headless", sessionId: order.session });
     // The identity of the turn comes last: it replaces whatever the layers before it carried.
-    const env = agentEnvironment(this.environment(user), config.env, order.env, argv.env, { TJORCH_URL: this.options.url(), TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: token });
-    return runTurn(
-      this.engine,
-      claim,
-      { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env }, config, brief, model, cwd }), limits: config },
-      { hub: this.options.hub, onAccount: order.onAccount, killGraceMs: this.options.killGraceMs, endProcesses: this.options.endProcesses, outputFile: turnOutputFile(this.options.dataDir, turn.id), log: this.options.log },
-    );
+    const env = agentEnvironment(this.environment(user), config.env, order.env, argv.env, { TJORCH_URL: this.options.url(), TJORCH_TASK: String(task.id), TJORCH_TURN: String(turn.id), TJORCH_TOKEN: order.token });
+    const launch = { ...argv, env, stdin: headless.stdin, parser: adapter.parser({ resume, env: home === null ? env : { HOME: home, ...env }, config, brief, model, cwd }), limits: config };
+    const { hub, killGraceMs, endProcesses, dataDir, log } = this.options;
+    return (tell) => runTurn(launch, { ...tell, turn: turn.id, marker, hub, killGraceMs, endProcesses, outputFile: turnOutputFile(dataDir, turn.id), log });
+  }
+
+  user(agent: string) {
+    return this.options.agents[agent]?.user ?? null;
+  }
+
+  users() {
+    return [...new Set([null, ...Object.values(this.options.agents).map((config) => config.user ?? null)])];
+  }
+
+  marks(user: string | null) {
+    return markersOf(user);
   }
 
   /** It comes from the same adapter and the same dock as a turn, so a person works under the same rules as the agent. */
@@ -123,17 +132,17 @@ export class Here implements Services, Probes {
   /** The home directory of the user an agent runs as, once it is certain that the user cannot read the server's secrets. Null for the server's own user. */
   private async homeOf(user: string | null): Promise<string | null> {
     if (user === null) return null;
-    let checked = this.users.get(user);
+    let checked = this.checked.get(user);
     if (!checked) {
       const { binDir, secrets = [] } = this.options;
-      this.users.set(user, (checked = checkUser(user, secrets, binDir ? join(binDir, "tjorch") : null)));
-      checked.catch(() => this.users.delete(user)); // looked at again with the next start
+      this.checked.set(user, (checked = checkUser(user, secrets, binDir ? join(binDir, "tjorch") : null)));
+      checked.catch(() => this.checked.delete(user)); // looked at again with the next start
     }
     return (await checked).home;
   }
 
-  private command(task: Task, cwd: string, start: Omit<Parameters<Docks["command"]>[1], "dock" | "docks">) {
-    return this.answer(this.options.docks.command(cwd, { ...start, dock: task.dock, docks: task.docks }), "agentdock (command)");
+  private command({ dock, docks }: Pick<Task, "dock" | "docks">, cwd: string, start: Omit<Parameters<Docks["command"]>[1], "dock" | "docks">) {
+    return this.answer(this.options.docks.command(cwd, { ...start, dock, docks }), "agentdock (command)");
   }
 
   private environment(user: string | null): EnvironmentOptions {

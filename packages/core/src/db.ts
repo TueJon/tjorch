@@ -683,6 +683,100 @@ export const MIGRATIONS: string[] = [
   create index push_notes_task on push_notes(task_id) where state in ('queued', 'sent');
   create index push_notes_due on push_notes(device) where state in ('queued', 'clearing');
   `,
+
+  // Where agents run: which runner a space, a session, a checkout and an account belong to, and what the runner on this machine keeps itself.
+  `
+  create table runners (
+    id text primary key,
+    name text not null,
+    rev integer not null default 0, -- the number of its latest record that is stored here
+    boot text, -- the start of the runner that wrote that record
+    machine text, -- what it said about its machine
+    seen_at text
+  );
+  insert into meta (key, value) values ('runner', lower(hex(randomblob(16)))); -- the one on this machine
+  insert into runners (id, name) select value, 'here' from meta where key = 'runner';
+
+  alter table spaces add column runner_id text references runners(id);
+  update spaces set runner_id = (select id from runners);
+  alter table sessions add column runner_id text references runners(id);
+  update sessions set runner_id = (select id from runners);
+
+  alter table tasks add column key text not null default ''; -- goes with its number, which means another task in a copy that was brought back
+  update tasks set key = lower(hex(randomblob(8)));
+
+  alter table turns rename column marker to run; -- its name at the runner
+  alter table turns add column runner_id text references runners(id);
+  alter table turns add column boot text; -- of the machine's runner when the order went out
+  alter table turns add column unstarted integer not null default 0; -- its agent never ran
+  alter table turns add column stop_at text; -- when it was asked to stop
+  update turns set runner_id = (select id from runners), stop_at = iif(stop_requested, coalesce(ended_at, started_at), null);
+  alter table turns drop column stop_requested;
+  create unique index turns_run on turns(run);
+
+  create table locks_new (
+    id integer primary key autoincrement,
+    runner_id text not null references runners(id),
+    path text not null,
+    task_id integer not null references tasks(id),
+    admitted integer not null, -- a turn of the task runs or is being prepared there
+    used integer not null default 0, -- a turn has run there, so there may be work that is not committed
+    since text not null default '',
+    unique (runner_id, path, task_id)
+  );
+  insert into locks_new select id, (select id from runners), path, task_id, admitted, used, since from locks;
+  drop table locks;
+  alter table locks_new rename to locks;
+  create unique index locks_admitted on locks(runner_id, path) where admitted = 1;
+
+  create table quotas_new (
+    runner_id text not null references runners(id),
+    account text not null,
+    window text not null,
+    used real not null,
+    reset_at text,
+    seen_at text not null,
+    primary key (runner_id, account, window)
+  ) without rowid;
+  insert into quotas_new select (select id from runners), account, window, used, reset_at, seen_at from quotas;
+  drop table quotas;
+  alter table quotas_new rename to quotas;
+
+  create table accounts_new (
+    id integer primary key,
+    runner_id text not null references runners(id),
+    account text not null,
+    held_until text, -- a turn found its quota used up
+    credits text,
+    trouble text, -- why it is held, if not for its quota: {text, since}
+    failures integer not null default 0, -- in a row, at the provider
+    failed_at text,
+    unique (runner_id, account)
+  );
+  insert into accounts_new (runner_id, account, held_until, credits, trouble, failures, failed_at)
+    select (select id from runners), account, held_until, credits, trouble, failures, failed_at from accounts;
+  drop table accounts;
+  alter table accounts_new rename to accounts;
+
+  -- What a runner writes down: the latest state of every run, of every account and of its machine, numbered as they changed.
+  create table runner_records (
+    kind text not null, -- run, account, machine
+    name text not null,
+    rev integer not null unique,
+    body text not null,
+    primary key (kind, name)
+  ) without rowid;
+  create table runner_boots (
+    first integer primary key, -- the number of the first record this start of the runner wrote
+    boot text not null
+  );
+  -- The agents of the turns that are open now belong to a server that has ended: the runner ends what is left of them when it starts.
+  insert into runner_records (kind, name, rev, body)
+    select 'run', n.run, row_number() over (order by n.id), json_object('task', json_object('id', t.id, 'key', t.key), 'mark', n.run, 'places', json('[]'), 'resume', null, 'phase', 'begun', 'at', 0,
+      'nativeId', null, 'usage', null, 'contextTokens', null, 'silentSince', null, 'left', null, 'outcome', null)
+    from turns n join tasks t on t.id = n.task_id where n.ended_at is null;
+  insert into runner_boots (first, boot) select 1, 'before' from runner_records limit 1;
+  `,
 ];
 
 /** Why this version cannot work with a database, null if it can. */

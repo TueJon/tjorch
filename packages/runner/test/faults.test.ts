@@ -1,0 +1,548 @@
+/** What goes wrong between a server and a runner, one case at a time. `random.test.ts` lets it happen in any order. */
+import { copyFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openDb, type NewTask } from "@tjorch/core";
+import { DAY, HOUR, PEOPLE, SECOND, stopTheClock, World, type Agent, type Machine } from "./simulator.js";
+
+const MINUTE = 60 * SECOND;
+/** Longer than a runner waits before it connects again. */
+const AGAIN = 15 * SECOND;
+
+let world: World;
+let there: Machine;
+
+beforeEach(async () => {
+  stopTheClock();
+  world = new World(null);
+  there = world.there;
+  await world.start();
+  world.startRunner(there);
+  await world.settle();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  expect(world.trouble).toBeNull();
+});
+
+const create = (input: Partial<NewTask> = {}) => world.engine.createTask({ goal: "x", agent: "fake", writes: [], space: world.elsewhere, ...input }, PEOPLE.jo).id;
+const tick = async () => {
+  world.dispatcher.tick();
+  await world.settle();
+};
+const working = (task: number): Agent => {
+  const agent = world.agents.findLast((a) => a.taskId === task);
+  if (!agent) throw new Error(`no agent works on task ${task}: ${JSON.stringify(world.rows("select state, blocked from tasks where id = ?", task))}\n${world.log.join("\n")}`);
+  return agent;
+};
+/** A task whose agent works on the other machine. */
+const begin = async (input: Partial<NewTask> = {}) => {
+  const task = create(input);
+  await tick();
+  return { task, agent: working(task) };
+};
+const choose = (agent: Agent) => world.engine.endWith(agent.turnId, agent.token, { kind: "done", result: "r" });
+const done = async (agent: Agent) => {
+  choose(agent);
+  agent.exit({ exit: "ok" });
+  await world.settle();
+};
+const back = async () => {
+  there.cut = false;
+  await world.pass(AGAIN);
+};
+const turns = (task: number) => world.rows("select exit, unstarted, diagnostic, failure ->> '$.kind' failure from turns where task_id = ? order by id", task);
+const state = (task: number) => world.engine.getTask(task).state;
+const waits = (task: number) => world.rows("select kind, reason from waits where task_id = ? and closed_at is null", task)[0];
+const events = (kind: string) => world.rows("select task_id task, payload from events where kind = ? order by id", kind).map(({ task, payload }) => ({ task, ...(JSON.parse(String(payload)) as object) }));
+const startedOf = (task: number) => [...world.started.values()].filter((s) => s.task.id === task).length;
+
+describe("an order", () => {
+  it("that was lost with the connection has started nobody, and the task is queued again", async () => {
+    const task = create();
+    there.life!.wire!.held = true;
+    await tick();
+    expect(state(task)).toBe("running");
+    there.life!.wire!.break();
+    await world.pass(AGAIN);
+    expect(turns(task)[0]).toMatchObject({ exit: "interrupted", unstarted: 1, diagnostic: expect.stringContaining("lost with the connection") });
+    await tick();
+    expect(startedOf(task)).toBe(1);
+    await done(working(task));
+    expect(state(task)).toBe("done");
+  });
+
+  it("nobody can say anything about, because the runner has been started anew, goes to a person", async () => {
+    const task = create();
+    there.life!.wire!.held = true;
+    await tick();
+    world.kill(there);
+    world.startRunner(there);
+    await world.pass(AGAIN);
+    await tick();
+    expect(turns(task)).toMatchObject([{ exit: "failed", unstarted: 0, diagnostic: expect.stringContaining("may have worked or not") }]);
+    expect(waits(task)).toMatchObject({ kind: "person" });
+    expect(startedOf(task)).toBe(0);
+  });
+
+  it("that comes twice starts one agent, also after its turn", async () => {
+    const { task, agent } = await begin();
+    world.runners.start(there.id, agent.order);
+    await world.settle();
+    await done(agent);
+    world.runners.start(there.id, agent.order);
+    await world.settle();
+    expect(startedOf(task)).toBe(1);
+    expect(state(task)).toBe("done");
+  });
+
+  it("the runner cannot write down starts nobody, and is given anew later", async () => {
+    there.full = true;
+    const task = create();
+    await tick();
+    await world.pass(MINUTE);
+    expect(startedOf(task)).toBe(0);
+    there.full = false;
+    await world.pass(AGAIN);
+    await tick();
+    expect(startedOf(task)).toBe(1);
+    expect(turns(task).at(0)).toMatchObject({ exit: "interrupted", unstarted: 1 });
+  });
+
+  it("the runner had only accepted when it was killed is given anew", async () => {
+    world.atOnce = false;
+    const task = create();
+    await tick();
+    world.open.splice(0).forEach(({ answer }) => answer(true)); // the dock
+    await world.settle();
+    expect(world.open.map(({ what }) => what)).toEqual([`what the agent of task ${task} needs`]);
+    world.atOnce = true;
+    world.kill(there);
+    world.startRunner(there);
+    await world.pass(AGAIN);
+    await tick();
+    expect(turns(task)).toMatchObject([{ exit: "interrupted", unstarted: 1 }, { exit: null }]);
+    expect(startedOf(task)).toBe(1);
+  });
+
+  it("that a runner gets while it is being stopped is refused for now, not lost, and it gets no other", async () => {
+    const { agent } = await begin();
+    there.life!.wire!.held = true;
+    const crossing = create();
+    await tick();
+    const stopped = there.life!.runner.stop();
+    there.life!.wire!.held = false;
+    await world.settle();
+    const later = create();
+    await tick();
+    agent.exit({ exit: "ok" });
+    await world.settle();
+    await tick();
+    expect(turns(crossing)).toMatchObject([{ exit: "interrupted", unstarted: 1, diagnostic: expect.stringContaining("is being stopped") }]);
+    expect(turns(later)).toEqual([]);
+    await stopped;
+    world.kill(there);
+    world.startRunner(there);
+    await world.pass(AGAIN);
+    await tick();
+    expect(world.agents.filter(({ alive }) => alive)).toHaveLength(2);
+  });
+
+  it("that crosses the stop of a runner with nothing to do is not lost with its connection", async () => {
+    there.life!.wire!.held = true;
+    const task = create();
+    await tick();
+    const stopped = there.life!.runner.stop();
+    await world.settle();
+    there.life!.wire!.held = false;
+    await world.settle();
+    await stopped;
+    expect(turns(task)).toMatchObject([{ exit: "interrupted", unstarted: 1, diagnostic: expect.stringContaining("is being stopped") }]);
+    expect(state(task)).toBe("queued");
+  });
+
+  it("refused for now is queued again, and the runner gets no other before it has said that it has room", async () => {
+    const { agent } = await begin();
+    there.places = 1; // which the server does not know yet
+    const task = create();
+    for (let i = 0; i < 3; i++) await tick();
+    expect(turns(task)).toMatchObject([{ exit: "interrupted", unstarted: 1, diagnostic: expect.stringContaining("all 1 places") }]);
+    expect(state(task)).toBe("queued");
+    await done(agent);
+    await tick();
+    expect(startedOf(task)).toBe(1);
+  });
+
+  it("that cannot be carried out at all goes to a person, with the reason", async () => {
+    world.atOnce = false;
+    const task = create();
+    await tick();
+    world.open.splice(0).forEach(({ answer }) => answer(true)); // the dock
+    await world.settle();
+    world.open.splice(0).forEach(({ answer }) => answer(false));
+    await world.settle();
+    await tick();
+    expect(turns(task)).toMatchObject([{ exit: "failed", unstarted: 1, diagnostic: "could not start: there is no such program" }]);
+    expect(waits(task)).toMatchObject({ kind: "person" });
+  });
+});
+
+describe("a line that breaks", () => {
+  it("does not disturb the agent, and its end arrives later, with the time at which it was", async () => {
+    const { task, agent } = await begin();
+    world.cut(there);
+    await world.pass(MINUTE);
+    const endedAt = Date.now();
+    await done(agent);
+    await world.pass(HOUR);
+    expect(state(task)).toBe("running");
+    await back();
+    expect(state(task)).toBe("done");
+    expect(turns(task)).toMatchObject([{ exit: "ok" }]);
+    const [turn] = world.rows("select ended_at from turns where task_id = ?", task);
+    expect(Math.abs(Date.parse(turn!.ended_at as string) - endedAt)).toBeLessThan(2 * SECOND);
+  });
+
+  it("before the server has confirmed an end brings it once more, and it counts once", async () => {
+    const { task, agent } = await begin();
+    there.life!.wire!.fate = () => "breaks after";
+    await done(agent);
+    await back();
+    expect(state(task)).toBe("done");
+    expect(events("turn.ended")).toHaveLength(1);
+    expect(events("turn.stray")).toEqual([]);
+    world.checkRunners();
+  });
+
+  it("does not keep a stop from the agent: it hears it as soon as there is a line again", async () => {
+    const { task, agent } = await begin();
+    world.cut(there);
+    await world.settle();
+    world.engine.stop(task, PEOPLE.jo);
+    await world.settle();
+    expect(agent.stop).toBeNull();
+    await back();
+    expect(agent.stop).toMatchObject({ exit: "stopped" });
+    agent.exit({ exit: "ok" });
+    await world.settle();
+    expect(turns(task)).toMatchObject([{ exit: "stopped" }]);
+    expect(waits(task)).toMatchObject({ kind: "person" });
+  });
+
+  it("does not hold up the tasks of other machines, nor does one that is full", async () => {
+    world.cut(there);
+    await world.settle();
+    const waiting = create();
+    const here = create({ space: undefined });
+    await tick();
+    expect([state(waiting), state(here)]).toEqual(["queued", "running"]);
+    await back();
+    await tick();
+    const [second, third] = [create(), create()];
+    const more = create({ space: undefined });
+    await tick();
+    await tick();
+    expect([waiting, second, third, more].map(state)).toEqual(["running", "running", "queued", "running"]);
+  });
+});
+
+describe("a stop that comes after the end", () => {
+  const late = async (command: (task: number) => unknown) => {
+    const { task, agent } = await begin();
+    world.cut(there);
+    await done(agent);
+    await world.pass(MINUTE);
+    command(task);
+    await back();
+    return task;
+  };
+
+  it("does not take the result, and the person is told", async () => {
+    const task = await late((id) => world.engine.stop(id, PEOPLE.jo));
+    expect(state(task)).toBe("done");
+    expect(events("turn.stop_too_late")).toMatchObject([{ task, ending: "done" }]);
+  });
+
+  it("does if the task was closed, or its session taken over", async () => {
+    expect(state(await late((id) => world.engine.close(id, null, PEOPLE.jo)))).toBe("closed");
+    const taken = await late((id) => world.engine.takeOver(id, "now", PEOPLE.jo));
+    expect(waits(taken)).toMatchObject({ kind: "takeover" });
+  });
+});
+
+describe("a runner that was killed", () => {
+  it("ends what it finds of its agents, and their tasks go on once", async () => {
+    const { task, agent } = await begin();
+    world.kill(there);
+    await world.pass(MINUTE);
+    expect(agent.alive).toBe(true);
+    world.startRunner(there);
+    await world.pass(AGAIN);
+    await tick();
+    expect(agent.alive).toBe(false);
+    expect(turns(task)).toMatchObject([{ exit: "interrupted", unstarted: 0 }, { exit: null }]);
+    expect(working(task).order.resume).toBe(`s${agent.order.session}-${agent.order.run.slice(0, 4)}`);
+  });
+
+  it("before the server has heard that it refused an order gets the next ones all the same", async () => {
+    world.kill(there);
+    there.hidden = true;
+    world.startRunner(there);
+    await world.pass(AGAIN);
+    const task = create();
+    there.life!.wire!.fate = () => "breaks after";
+    await tick();
+    world.kill(there);
+    there.hidden = false;
+    world.startRunner(there);
+    await world.pass(AGAIN);
+    await tick();
+    expect(turns(task)).toMatchObject([{ exit: "interrupted", unstarted: 1, diagnostic: expect.stringContaining("cannot be looked for") }, { exit: null }]);
+    expect(startedOf(task)).toBe(1);
+  });
+
+  it("together with the server leaves nothing behind either", async () => {
+    const one = await begin();
+    const two = await begin({ space: undefined });
+    world.crash();
+    world.kill(there);
+    await world.start();
+    world.startRunner(there);
+    await world.pass(AGAIN);
+    await tick();
+    expect([one.agent.alive, two.agent.alive]).toEqual([false, false]);
+    expect([startedOf(one.task), startedOf(two.task)]).toEqual([2, 2]);
+  });
+});
+
+describe("a server that was killed", () => {
+  it("finds the agents of another machine at work, and hears what became of those that have ended", async () => {
+    const [one, two] = [await begin(), await begin()];
+    world.crash();
+    one.agent.exit({ exit: "failed", diagnostic: "no more" });
+    await world.pass(HOUR);
+    await world.start();
+    await world.pass(AGAIN);
+    expect(two.agent.alive).toBe(true);
+    expect(turns(one.task)).toMatchObject([{ exit: "failed", diagnostic: "no more" }]);
+    await done(two.agent);
+    expect(state(two.task)).toBe("done");
+    expect(turns(two.task)).toHaveLength(1);
+  });
+
+  it("tries an end until its database takes it", async () => {
+    const { task, agent } = await begin();
+    choose(agent);
+    world.here.full = true;
+    agent.exit({ exit: "ok" });
+    await world.pass(MINUTE);
+    expect(state(task)).toBe("running");
+    world.here.full = false;
+    await world.pass(AGAIN);
+    expect(state(task)).toBe("done");
+  });
+});
+
+describe("a server brought back from a copy", () => {
+  const bringBack = async () => {
+    world.crash();
+    world.bringBack();
+    await world.start();
+    await world.pass(AGAIN);
+  };
+
+  it("hears again how the turns ended that are open in the copy", async () => {
+    const { task, agent } = await begin();
+    world.save();
+    agent.exit({ exit: "failed", diagnostic: "no more" });
+    await world.settle();
+    await bringBack();
+    expect(turns(task)).toMatchObject([{ exit: "failed", diagnostic: "no more" }]);
+    world.checkRunners();
+  });
+
+  it("ends the agents it knows nothing of before anything starts there, and their tasks go to a person", async () => {
+    const task = create();
+    world.save();
+    await tick();
+    const agent = working(task);
+    await bringBack();
+    const other = create();
+    await tick();
+    expect(agent.stop).toMatchObject({ exit: "stopped" });
+    expect(startedOf(other)).toBe(0);
+    expect(waits(task)).toMatchObject({ kind: "person", reason: expect.stringContaining("knows nothing of") });
+    agent.exit({ exit: "ok" });
+    await world.settle();
+    await tick();
+    expect(startedOf(other)).toBe(1);
+    expect(events("turn.stray")).toMatchObject([{ task, ended: false }, { task, ended: true, exit: "stopped" }]);
+    expect(startedOf(task)).toBe(1);
+  });
+
+  it("ends the agents of its own machine by their marks, and their tasks go on from the copy", async () => {
+    const task = create({ space: undefined });
+    world.save();
+    await tick();
+    const agent = working(task);
+    await bringBack();
+    await tick();
+    expect(agent.alive).toBe(false);
+    expect(startedOf(task)).toBe(2);
+  });
+
+  it("starts nothing on a machine before what runs there could be looked at", async () => {
+    const task = create({ space: undefined });
+    world.save();
+    await tick();
+    const agent = working(task);
+    world.here.hidden = true;
+    await bringBack();
+    await tick();
+    await tick();
+    expect(agent.alive).toBe(true);
+    expect(startedOf(task)).toBe(1);
+    world.here.hidden = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await world.settle();
+    await tick();
+    expect(agent.alive).toBe(false);
+    expect(startedOf(task)).toBe(2);
+  });
+
+  it("older than what the runner keeps asks a person, for a turn it knows and for one it does not", async () => {
+    const known = await begin();
+    const unknown = create();
+    world.save();
+    await tick();
+    await done(known.agent);
+    await done(working(unknown));
+    vi.setSystemTime(Date.now() + 31 * DAY);
+    world.kill(there);
+    world.startRunner(there);
+    await world.settle();
+    await bringBack();
+    expect(turns(known.task)).toMatchObject([{ exit: "failed", diagnostic: expect.stringContaining("knows nothing of this turn") }]);
+    for (const task of [known.task, unknown]) expect(waits(task)).toMatchObject({ kind: "person" });
+    expect(events("turn.stray")).toMatchObject([{ task: unknown, ended: true, exit: null }]);
+  });
+});
+
+describe("a runner declared lost", () => {
+  it("gives its tasks to whoever says so; if it comes back, its agents end before anything starts, and have no effect", async () => {
+    const { task, agent } = await begin();
+    expect(() => world.runners.declareLost(there.id, PEOPLE.kim)).toThrow("this runner is connected");
+    world.cut(there);
+    await world.settle();
+    world.runners.declareLost(there.id, PEOPLE.kim);
+    expect(turns(task)).toMatchObject([{ exit: "interrupted", failure: "lost" }]);
+    expect(world.engine.getTask(task).person).toBe("kim");
+    expect(waits(task)).toMatchObject({ kind: "person" });
+
+    const other = create();
+    await back();
+    await tick();
+    expect(agent.stop).toMatchObject({ exit: "stopped" });
+    expect(startedOf(other)).toBe(0);
+    agent.exit({ exit: "ok" });
+    await world.settle();
+    await tick();
+    expect(startedOf(other)).toBe(1);
+    expect(events("turn.stray")).toMatchObject([{ task, ended: false }, { task, ended: true, exit: "stopped" }]);
+    expect(turns(task)).toMatchObject([{ exit: "interrupted", failure: "lost" }]);
+    expect(waits(task)).toMatchObject({ kind: "person" });
+  });
+
+  it("is lost also for a turn that was to be stopped", async () => {
+    const { task } = await begin();
+    world.cut(there);
+    await world.settle();
+    world.engine.stop(task, PEOPLE.jo);
+    world.runners.declareLost(there.id, PEOPLE.jo);
+    expect(turns(task)).toMatchObject([{ exit: "interrupted", failure: "lost" }]);
+    expect(waits(task)).toMatchObject({ kind: "person" });
+  });
+});
+
+describe("a runner that is not the one it says", () => {
+  /** What is on the disk of the other machine now. */
+  const copyDisk = () => {
+    const file = join(world.root, `there-${++world.copies}.db`);
+    there.db.exec(`vacuum into '${file}'`);
+    return () => {
+      const own = `${file}-${++world.copies}`;
+      copyFileSync(file, own);
+      return openDb(own);
+    };
+  };
+  const letIn = () => world.runners.ready().has(there.id);
+
+  it("is not let in if its disk was set back, whatever number it has reached since", async () => {
+    await done((await begin()).agent);
+    const disk = copyDisk();
+    const { task } = await begin();
+    world.kill(there);
+    there.db = disk();
+    for (let i = 0; i < 4; i++) {
+      world.startRunner(there); // each start may write something
+      await world.pass(AGAIN);
+      expect(letIn()).toBe(false);
+      there.db.prepare("update runner_records set rev = rev + 1 where rev = (select max(rev) from runner_records)").run();
+      world.kill(there);
+    }
+    expect(state(task)).toBe("running"); // until a person says that it is lost
+  });
+
+  it("is not let in beside the one it was copied from, nor in its place once that has gone on", async () => {
+    await done((await begin()).agent);
+    const clone: Machine = { ...there, name: "clone", db: copyDisk()(), life: null };
+    world.machines.push(clone);
+    world.startRunner(clone);
+    await world.settle();
+    const { task, agent } = await begin();
+    expect(agent.machine).toBe(there);
+    world.kill(there);
+    await world.pass(AGAIN);
+    expect(letIn()).toBe(false);
+    expect(world.log.some((line) => line.includes("already connected from somewhere else"))).toBe(true);
+    expect(world.log.some((line) => line.includes("there are two of it"))).toBe(true);
+    expect(state(task)).toBe("running");
+  });
+});
+
+describe("a record", () => {
+  it("of an end that cannot be stored ends the turn all the same, and holds up nothing behind it", async () => {
+    const [one, two] = [await begin(), await begin()];
+    world.db.exec("create trigger bad before update of exit on turns when new.diagnostic = 'bad' begin select raise(abort, 'this end cannot be stored'); end");
+    world.cut(there);
+    one.agent.exit({ exit: "failed", diagnostic: "bad" });
+    await done(two.agent);
+    await back();
+    expect(turns(one.task)).toMatchObject([{ exit: "failed", diagnostic: expect.stringContaining("the end of the turn cannot be stored") }]);
+    expect(waits(one.task)).toMatchObject({ kind: "person" });
+    expect(state(two.task)).toBe("done");
+    world.checkRunners();
+  });
+
+  it("of an end is tried until the disk of the runner takes it", async () => {
+    const { task, agent } = await begin();
+    there.full = true;
+    await done(agent);
+    await world.pass(MINUTE);
+    expect(state(task)).toBe("running");
+    there.full = false;
+    await world.pass(AGAIN);
+    expect(state(task)).toBe("done");
+  });
+
+  it("never puts an end before the start of its turn, whatever the clock of the machine says", async () => {
+    const { task, agent } = await begin();
+    world.cut(there);
+    await done(agent);
+    there.db.prepare("update runner_records set body = json_set(body, '$.at', body ->> '$.at' - ?) where kind = 'run'").run(DAY);
+    await back();
+    const [turn] = world.rows("select started_at, ended_at from turns where task_id = ?", task);
+    expect(turn!.ended_at).toBe(turn!.started_at);
+    expect(state(task)).toBe("done");
+  });
+});

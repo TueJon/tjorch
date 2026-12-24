@@ -72,7 +72,8 @@ describe("while another program writes to the database", () => {
     unlock();
     await until(() => [one, two].every((id) => engine.getTask(id).state === "waiting"));
     for (const id of [one, two]) {
-      expect(engine.listTurns(id)).toMatchObject([{ exit: "failed", diagnostic: "the agent ended with exit code 3: finished" }]);
+      // A start that could not be written down was none.
+      expect(engine.all("select exit, diagnostic from turns where task_id = ? and unstarted = 0", id)).toEqual([{ exit: "failed", diagnostic: "the agent ended with exit code 3: finished" }]);
       expect(engine.activeWait(id)!.reason).toContain("exit code 3");
     }
   });

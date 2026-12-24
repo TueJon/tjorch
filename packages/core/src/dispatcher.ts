@@ -2,20 +2,21 @@ import { describeRefusal, isRefusal, type AccountRequest, type Accounts, type Ch
 import { renderBrief } from "./brief.js";
 import type { AccountState, Argv } from "@tjorch/plugin-api";
 import { spentBudgets, type Spent } from "./budgets.js";
-import type { ClaimedTurn, Engine, Queued, TurnOutcome } from "./engine.js";
+import type { Engine, Queued } from "./engine.js";
 import { Locks } from "./locks.js";
 import { databaseFails } from "./mend.js";
 import { finished } from "./records.js";
-import type { AccountReading, AgentThere, RunningTurn, Services } from "./services.js";
+import type { Ready, Runners } from "./runners.js";
+import type { AgentThere, Services } from "./services.js";
 import type { LeftWorktree, Task } from "./types.js";
 import { insist, untilStored, within } from "./patience.js";
-import { PerCheckout, unlooked } from "./writes.js";
+import { lockedPlaces, PerCheckout, unlooked } from "./writes.js";
 
 export interface DispatcherOptions {
   /** The machine with the agents. */
   services: Services;
-  /** How many turns may run at the same time. Default 2. */
-  maxParallel?: number;
+  /** Who runs the agents. */
+  runners: Runners;
   accounts: Accounts;
   /** Directory that contains the `tjorch` executable; a brief names it where that may be missing on the PATH. */
   binDir?: string;
@@ -30,30 +31,33 @@ export interface DispatcherOptions {
 /** After this long in the queue a task's checkouts are kept for it as soon as only running turns are in its way. */
 const PATIENCE_MS = 3_600_000;
 
+/** A turn that is being prepared. It has a place already, on its runner and on its account. */
 interface Slot {
+  runner: string;
   account: string;
-  run?: RunningTurn;
   started: Promise<void>;
 }
 
 /** What decides about the starts of one tick, looked up once for all queued tasks. */
 interface Round {
+  /** The runners that take orders, and how many turns still find a place there. */
+  free: Map<string, number>;
   spent: Map<number, Spent>;
   locks: Locks;
-  accounts: KnownAccounts;
+  accounts: Map<string, KnownAccounts>;
   /** What was found for tasks with the same agent and session. Forgotten when a turn starts. */
   choices: Map<string, ChosenAccount | Refusal>;
   /** What is told to a plugin that chooses, per agent. */
   states: Map<string, AccountState[]>;
   /** Checkouts that are kept for a task that has waited for long. */
-  promised: PerCheckout<{ task: number; path: string }>;
+  promised: PerCheckout<{ task: number; path: string; runner: string }>;
   /** Why tasks do not start, where that is new. */
   blocked: Map<number, string>;
 }
 
 /**
- * Starts queued tasks: urgent first, then first in, first out, within the limits. The limits are
- * counted from the turns this process is actually running, never from the database.
+ * Starts queued tasks: urgent first, then first in, first out, within the limits. Every turn counts that is open or being
+ * prepared: an open one may still have an agent, also while nobody hears of its runner.
  */
 export class Dispatcher {
   private slots = new Map<number, Slot>();
@@ -72,11 +76,11 @@ export class Dispatcher {
   constructor(private readonly engine: Engine, private readonly options: DispatcherOptions) {
     engine.onEvent((event) => {
       if (event.taskId === null) return;
-      if (event.kind === "turn.stop_requested") this.slots.get(event.taskId)?.run?.interrupt({ exit: "stopped", why: "stopped on request" });
       if (event.kind === "task.done" || event.kind === "task.closed") void this.release(event.taskId);
-      // New work does not wait for the next tick.
-      if ((event.kind === "task.created" || event.kind === "task.woken" || event.kind === "task.reopened")) this.tickSoon();
+      // New work does not wait for the next tick, nor does what waited for a place.
+      if (["task.created", "task.woken", "task.reopened", "turn.ended"].includes(event.kind)) this.tickSoon();
     });
+    options.runners.onReady(() => this.tickSoon());
   }
 
   /** Looks again without waiting for the next tick. If that takes long, half of the time stays for everything else, however much happens at once. */
@@ -91,11 +95,11 @@ export class Dispatcher {
     else setTimeout(look, this.tookMs).unref();
   }
 
-  /** Cleans up after a previous process, then starts ticking. No turn starts before recovery is through. */
+  /** Cleans up after a previous process, then starts ticking. */
   async start(): Promise<void> {
     let left: string[] = [];
-    // Read before anything new is started, or a turn of this server would be taken for a leftover.
-    await insist("the turns of the server before cannot be read", () => (this.engine.forgetStarts(), (left = this.engine.leftoverMarkers())), this.options.log);
+    // Read before anything new is started, or a terminal of this server would be taken for a leftover.
+    await insist("what the server before has left running cannot be read", () => (this.engine.forgetStarts(), (left = this.engine.leftoverMarkers())), this.options.log);
     try {
       left = await this.cleanUp(left);
     } catch (err) {
@@ -110,19 +114,13 @@ export class Dispatcher {
     this.tick();
   }
 
-  /**
-   * Ends what a previous server left running and recovers the turns of which nothing is left. The
-   * others stay open, and their checkouts locked: a new turn beside an old agent would be two writers.
-   */
+  /** Ends the terminals and probes a previous server left running. */
   private async cleanUp(markers: string[]): Promise<string[]> {
     const { killed, left, why } = await this.options.services.end(markers);
     if (this.stopping) return [];
-    const recovered = this.engine.recover(markers.filter((marker) => !left.includes(marker)));
-    if (killed || recovered) this.options.log?.(`recovered ${recovered} interrupted turns and ended ${killed} leftover processes`);
-    if (left.length) {
-      this.engine.notRecovered(left, why!);
-      this.options.log?.(`${left.length} interrupted turns or terminals cannot be recovered yet: ${why}`);
-    }
+    this.engine.recover(markers.filter((marker) => !left.includes(marker)));
+    if (killed) this.options.log?.(`ended ${killed} processes of terminals and probes the server before had left behind`);
+    if (left.length) this.options.log?.(`${left.length} terminals or probes cannot be ended yet: ${why}`);
     return left;
   }
 
@@ -145,7 +143,7 @@ export class Dispatcher {
         // Checks and automations are extras; a broken one must not keep tasks from starting.
         this.failed("tick hook", err);
       }
-      if (this.mayStart() && !this.isFull()) this.startQueued();
+      if (this.mayStart()) this.startQueued();
     } catch (err) {
       broken = true;
       this.failed("dispatcher tick", err);
@@ -159,19 +157,18 @@ export class Dispatcher {
     return !this.stopping && !this.engine.getPause() && !this.options.hold?.();
   }
 
-  private isFull(): boolean {
-    return this.slots.size >= (this.options.maxParallel ?? 2);
-  }
-
   private startQueued(): void {
     const { engine } = this;
+    const free = new Map([...this.options.runners.ready()].map(([runner, { places }]) => [runner, places - this.count({ runner })]));
+    if (![...free.values()].some((places) => places > 0)) return;
     const queue = engine.queue();
     const queued = new Set(queue.map((task) => task.id));
     for (const id of this.accounts.keys()) if (!queued.has(id)) this.accounts.delete(id);
     if (!queue.length) return;
-    const round: Round = { spent: spentBudgets(engine, "queued"), locks: new Locks(engine), accounts: new Map(), choices: new Map(), states: new Map(), promised: new PerCheckout(), blocked: new Map() };
+    const round: Round = { free, spent: spentBudgets(engine, "queued"), locks: new Locks(engine), accounts: new Map(), choices: new Map(), states: new Map(), promised: new PerCheckout(), blocked: new Map() };
     for (const task of queue) {
-      if (this.isFull()) break;
+      // One that is full or away holds up nobody who works elsewhere.
+      if ((free.get(task.runner) ?? 0) <= 0) continue;
       if (this.slots.has(task.id) || this.releasing.has(task.id) || this.looking.has(task.id)) continue;
       try {
         this.consider(task, round);
@@ -199,11 +196,11 @@ export class Dispatcher {
         .finally(() => (this.looking.delete(task.id), this.tickSoon()));
     }
     // Whoever is in a checkout already is who the others wait for.
-    const [promise] = round.locks.isIn(task.id) ? [] : task.places.flatMap((place) => round.promised.near(place));
-    const obstacle = promise ? { reason: `task ${promise.task} has waited longer for ${promise.path}`, soon: false } : round.locks.inTheWay(task.id, task.places);
+    const [promise] = round.locks.isIn(task.id) ? [] : task.places.flatMap((place) => round.promised.near(place)).filter(({ runner }) => runner === task.runner);
+    const obstacle = promise ? { reason: `task ${promise.task} has waited longer for ${promise.path}`, soon: false } : round.locks.inTheWay(task.id, task.places, task.runner);
     if (obstacle) {
       // A task that needs several checkouts would wait for ever if others always took one of them meanwhile.
-      if (obstacle.soon && engine.now().getTime() - Date.parse(task.since) > PATIENCE_MS) for (const place of task.places) round.promised.add(place, { task: task.id, path: place.path });
+      if (obstacle.soon && engine.now().getTime() - Date.parse(task.since) > PATIENCE_MS) for (const place of task.places) round.promised.add(place, { task: task.id, path: place.path, runner: task.runner });
       return waits(obstacle.reason);
     }
     const account = this.account(task, agent, round, waits);
@@ -211,12 +208,13 @@ export class Dispatcher {
     const now = engine.getTask(task.id);
     if (!engine.lockCheckouts(now)) return;
     // The slot is taken here, before anything asynchronous, so no other tick can start the task as well.
-    const slot: Slot = { account: account.account, started: Promise.resolve() };
+    const slot: Slot = { runner: task.runner, account: account.account, started: Promise.resolve() };
     this.slots.set(task.id, slot);
-    this.options.accounts.begins(account.account);
+    this.options.accounts.on(task.runner).begins(account.account);
+    round.free.set(task.runner, round.free.get(task.runner)! - 1);
     round.locks = new Locks(engine);
     round.choices.clear();
-    slot.started = this.begin(now, slot, account, agent);
+    slot.started = this.begin(now, task.runner, account, agent);
   }
 
   /** Finds out which checkouts a task writes in, where whoever created it could not wait for that. */
@@ -235,9 +233,19 @@ export class Dispatcher {
     }
   }
 
-  /** Turns running on an account. */
+  get activeTurns(): number {
+    return this.count();
+  }
+
+  /** Turns on an account of the first runner. */
   running(account: string): number {
-    return [...this.slots.values()].filter((slot) => slot.account === account).length;
+    return this.count({ runner: this.engine.firstRunner(), account });
+  }
+
+  /** Turns that are open or being prepared, on an account of a runner, on all of it or everywhere. */
+  private count({ runner, account }: { runner?: string; account?: string } = {}): number {
+    const open = this.engine.one("select count(*) n from turns where ended_at is null and runner_id = coalesce(?, runner_id) and account = coalesce(?, account)", runner ?? null, account ?? null)!.n as number;
+    return open + [...this.slots.values()].filter((slot) => slot.runner === (runner ?? slot.runner) && slot.account === (account ?? slot.account)).length;
   }
 
   /**
@@ -245,22 +253,26 @@ export class Dispatcher {
    * then. A plugin that chooses is asked first, which takes a moment; the task takes no place meanwhile.
    */
   private account(task: Queued, agent: AgentThere, round: Round, waits: (reason: string) => void): ChosenAccount | null {
-    const { accounts } = this.options;
+    const { runner } = task;
+    const accounts = this.options.accounts.on(runner);
     const request: AccountRequest = { agent: task.agent, candidates: agent.accounts, session: task.session, bound: !agent.sharedSessions && task.bound };
-    const running = (name: string) => this.running(name);
+    const running = (name: string) => this.count({ runner, account: name });
     let choice: ChosenAccount | Refusal;
     if (accounts.chosenByPlugin) {
       const said = this.accounts.get(task.id);
       if (!said || (said.choice && this.engine.now().getTime() >= said.until)) {
-        let states = round.states.get(task.agent);
-        if (!states) round.states.set(task.agent, (states = accounts.list(running, request.candidates)));
+        const key = `${runner} ${task.agent}`;
+        let states = round.states.get(key);
+        if (!states) round.states.set(key, (states = accounts.list(running, request.candidates)));
         return this.askForAccount(task, request, agent.adapter!, states), null;
       }
       if (!said.choice || isRefusal(said.choice)) return null;
-      choice = accounts.refusal(said.choice.account, this.running(said.choice.account)) ?? said.choice;
+      choice = accounts.refusal(said.choice.account, running(said.choice.account)) ?? said.choice;
     } else {
-      const same = JSON.stringify([task.agent, task.session, task.bound]);
-      choice = round.choices.get(same) ?? accounts.choose(request, running, round.accounts);
+      const same = JSON.stringify([runner, task.agent, task.session, task.bound]);
+      let known = round.accounts.get(runner);
+      if (!known) round.accounts.set(runner, (known = new Map()));
+      choice = round.choices.get(same) ?? accounts.choose(request, running, known);
       round.choices.set(same, choice);
     }
     if (!isRefusal(choice)) return this.accounts.delete(task.id), choice;
@@ -284,7 +296,7 @@ export class Dispatcher {
         this.options.log?.(`task ${task.id}: the choice of its account is lost: ${err instanceof Error ? err.message : err}`); // the next tick asks again
       }
     };
-    this.options.accounts.ask({ task: this.engine.getTask(task.id), adapter, candidates: request.candidates, session: request.session, accounts: states }, request, (name) => this.running(name)).then(
+    this.options.accounts.on(task.runner).ask({ task: this.engine.getTask(task.id), adapter, candidates: request.candidates, session: request.session, accounts: states }, request, (name) => this.count({ runner: task.runner, account: name })).then(
       (choice) =>
         answered(() => {
           const now = this.engine.now().getTime();
@@ -302,49 +314,52 @@ export class Dispatcher {
     return this.options.services.prepare(task, agent);
   }
 
-  private async begin(task: Task, slot: Slot, account: ChosenAccount, agent: AgentThere): Promise<void> {
-    const { services } = this.options;
-    let claim: ClaimedTurn | null = null;
+  private async begin(task: Task, runner: string, account: ChosenAccount, agent: AgentThere): Promise<void> {
     try {
-      const { user } = agent;
       const cwd = await this.prepare(task, agent);
-      const model = task.model ?? agent.model;
-      const sharedWith = agent.sharedSessions && agent.accounts.includes(account.account) ? agent.accounts : [];
-      // All that was known when the start began has to hold in this moment, in which the turn begins: nothing waits between the two.
-      const accountIsFree = this.options.accounts.refusal(account.account, this.running(account.account) - 1) === null;
-      if (this.mayStart() && accountIsFree) claim = this.engine.claim(task.id, { revision: task.revision, adapter: agent.adapter!, account: account.account, sharedWith, model, cwd, user });
-      if (!claim) return await this.notNow(task);
-      const turnId = claim.turn.id;
-      const run = await services.run(
-        claim,
-        {
-          cwd, model, account: account.account, env: account.env,
-          brief: renderBrief(this.engine.briefs.of(turnId), services.checkouts(task), { binDir: this.options.binDir, user }),
-          resume: claim.turn.mode === "resume" ? claim.session.nativeId : null,
-          onAccount: (said) => this.noteAccount(slot, turnId, said),
-        },
-        // A stop or take-over that came while the command was being prepared found no process to stop.
-        () => this.stopping || this.engine.getTurn(turnId).stopRequested,
-      );
-      if (!run) {
-        await settle(this.engine, turnId, this.stopping ? { exit: "interrupted", failure: { kind: "restart", planned: true }, diagnostic: "the server stopped before the agent was started", unstarted: true } : { exit: "stopped", diagnostic: "stopped before the agent was started" }, this.options.log);
-        return void this.slots.delete(task.id);
-      }
-      slot.run = run;
-      void run.done.finally(() => {
-        this.slots.delete(task.id); // the slot is freed whatever happened to the turn
-        this.tickSoon();
-      });
+      if (!this.order(task, runner, account, agent, cwd)) await this.notNow(task);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
       try {
-        if (claim) await settle(this.engine, claim.turn.id, { exit: "failed", diagnostic: `could not start: ${message}` }, this.options.log);
-        else return await this.notNow(task, databaseFails(err) ? null : message);
+        await this.notNow(task, databaseFails(err) ? null : err instanceof Error ? err.message : String(err));
       } catch (inner) {
         this.options.log?.(`task ${task.id} could not be parked: ${inner instanceof Error ? inner.message : inner}`); // it is still queued; the next tick tries again
+        this.slots.delete(task.id);
       }
-      this.slots.delete(task.id);
     }
+  }
+
+  /**
+   * The turn begins, and its runner is told to start the agent. All that was known when the start began has to hold in
+   * this moment: nothing waits between the look and the order. False if something does not any more.
+   */
+  private order(task: Task, runner: string, { account, env }: ChosenAccount, agent: AgentThere, cwd: string): boolean {
+    const { engine } = this;
+    const { services, runners, accounts, binDir } = this.options;
+    const there: Ready | undefined = runners.ready().get(runner);
+    if (!there || !this.mayStart() || accounts.on(runner).refusal(account, this.count({ runner, account }) - 1) !== null) return false;
+    const model = task.model ?? agent.model;
+    const sharedWith = agent.sharedSessions && agent.accounts.includes(account) ? agent.accounts : [];
+    // Without its brief there is no turn.
+    const begun = engine.tx(() => {
+      const claim = engine.claim(task.id, { revision: task.revision, adapter: agent.adapter!, account, sharedWith, model, cwd, boot: there.boot });
+      return claim && { ...claim, brief: renderBrief(engine.briefs.of(claim.turn.id), services.checkouts(task), { binDir, user: agent.user }) };
+    });
+    if (!begun) return false;
+    this.slots.delete(task.id); // it is counted as an open one now
+    const { turn, session, run, key, token, brief } = begun;
+    runners.start(runner, {
+      type: "start",
+      run, cwd, account, model, brief, token, env,
+      task: { id: task.id, key },
+      agent: task.agent,
+      resume: turn.mode === "resume" ? session.nativeId : null,
+      locks: lockedPlaces(task),
+      turn: { id: turn.id, number: turn.seq },
+      session: session.id,
+      dock: task.dock,
+      docks: task.docks,
+    });
+    return true;
   }
 
   /**
@@ -361,14 +376,6 @@ export class Dispatcher {
     }, this.options.log);
     this.slots.delete(task.id);
     if (finished(this.engine.getTask(task.id))) void this.release(task.id);
-  }
-
-  /** What a turn says about its account. One that goes on with credits nobody allowed is ended, unless it has already chosen how to end. */
-  private noteAccount(slot: Slot, turnId: number, said: AccountReading): void {
-    const { accounts } = this.options;
-    accounts.note(slot.account, said);
-    const over = accounts.overspends(slot.account);
-    if (over && this.engine.getTurn(turnId).ending === null) slot.run?.interrupt({ exit: "failed", why: "the account's quota is used up, and its credits are not to be spent", failure: { kind: "quota", resetAt: over.until } });
   }
 
   /** Takes the worktrees of a finished task back. */
@@ -417,37 +424,11 @@ export class Dispatcher {
     return !!this.options.services.agent(task.agent)?.opensTerminal;
   }
 
-  /**
-   * Stops claiming new work and ends every running turn as interrupted by a restart, which lets the
-   * tasks continue by themselves at the next start. Resolves when all agent processes are gone, or
-   * after `limitMs`; what is still open then is found and recovered by the next start.
-   */
+  /** Starts nothing any more. Resolves when what was being prepared has either become a turn or gone back to the queue, or after `limitMs`. */
   async stop(limitMs = 30_000): Promise<void> {
     this.stopping = true;
     clearInterval(this.timer);
     this.timer = undefined;
-    const over = [...this.slots.values()].map(async (slot) => {
-      const interrupt = () => slot.run?.interrupt({ exit: "interrupted", why: "the server stopped during the turn", failure: { kind: "restart", planned: true } });
-      interrupt();
-      await slot.started;
-      interrupt(); // it started just now
-      await slot.run?.done;
-    });
-    await within(Promise.all(over), limitMs, "stopping the running turns").catch((err: Error) => this.options.log?.(err.message));
-  }
-
-  get activeTurns(): number {
-    return this.slots.size;
+    await within(Promise.all([...this.slots.values()].map((slot) => slot.started)), limitMs, "preparing the next turns").catch((err: Error) => this.options.log?.(err.message));
   }
 }
-
-/** Ends a turn in the engine. Until that is stored the turn keeps its place among the running ones. */
-export const settle = (engine: Engine, turnId: number, outcome: TurnOutcome, log?: (message: string) => void): Promise<void> =>
-  insist(`turn ${turnId} could not be settled`, () => {
-    try {
-      engine.endTurn(turnId, outcome);
-    } catch (err) {
-      engine.mend(err); // if a record is to blame, the next try succeeds
-      throw err;
-    }
-  }, log);
