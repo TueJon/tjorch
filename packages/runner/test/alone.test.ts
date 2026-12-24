@@ -1,11 +1,13 @@
 // A runner by itself: its directory, its database, and who it is.
+import { once } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { hashedCode, openDb, type DatabaseKind } from "@tjorch/core";
 import { RUNNER_DATABASE } from "../src/identity.js";
-import { askToStop, checkRunnerHome, identityAt, LOGIN_FILE, openRunnerHome, runAlone, RunnerRecords, serverOf, statusOf } from "../src/index.js";
+import { askToStop, checkRunnerHome, identityAt, isHeld, LOGIN_FILE, openRunnerHome, runAlone, RunnerRecords, serverOf, statusOf } from "../src/index.js";
 import { RunnerState } from "../src/state.js";
 
 const directory = () => mkdtempSync(join(tmpdir(), "tjorch-alone-"));
@@ -43,6 +45,26 @@ describe("the directory of a runner by itself", () => {
     openRunnerHome(dir, { agents }).close();
   });
 
+  it("can be looked at while a runner starts, without either being in the way of the other", async () => {
+    const dir = directory();
+    expect(isHeld(dir, "runner.lock")).toBe(false);
+    openRunnerHome(dir, { agents }).close();
+    const looking = new Worker(
+      `const { DatabaseSync } = require("node:sqlite");
+       const db = new DatabaseSync(require("node:worker_threads").workerData, { readOnly: true });
+       db.exec("begin; select * from sqlite_schema");
+       require("node:worker_threads").parentPort.postMessage("reads");
+       setTimeout(() => db.close(), 500);`,
+      { eval: true, workerData: join(dir, "runner.lock") },
+    );
+    await once(looking, "message");
+    expect(isHeld(dir, "runner.lock")).toBe(false);
+    const home = openRunnerHome(dir, { agents });
+    expect(isHeld(dir, "runner.lock")).toBe(true);
+    home.close();
+    expect(isHeld(dir, "runner.lock")).toBe(false);
+  });
+
   it("keeps what is in it from agents of another user, the login of a command line too", () => {
     const dir = directory();
     writeFileSync(join(dir, LOGIN_FILE), "{}", { mode: 0o644 });
@@ -59,7 +81,7 @@ describe("the directory of a runner by itself", () => {
     await expect(runAlone({ dataDir: dir, agents, log: () => {} })).rejects.toThrow("no server has let this machine in yet; `tjorch runner invite` at the server prints the command for it");
     expect(readdirSync(dir)).toEqual([]);
     openDb(join(dir, "tjorch.db")).close();
-    expect(() => openRunnerHome(dir, { agents })).toThrow(`${dir} is the data directory of a server; a runner by itself needs one of its own, named by TJORCH_HOME`);
+    expect(() => openRunnerHome(dir, { agents })).toThrow(`${dir} is the data directory of a server. \`tjorch server export\` moves that to another machine and leaves the agents here`);
   });
 });
 

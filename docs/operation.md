@@ -57,6 +57,22 @@ docker compose restart
   docker compose up -d
   ```
 - **Stop** it with `docker compose stop`. After `tjorch stop` it starts again, as it does after the machine has.
+- **[Moving the server](setup.md#changing-the-layout)** into a container, or out of one, is done while it is stopped, so
+  that Docker does not start it again in between. It takes in no server where there is one already, so do this before the first
+  `docker compose up`:
+  ```sh
+  docker compose build
+  docker compose run --rm -T tjorch sh -c 'umask 077; cat > tjorch-moves' < tjorch-moves    # what `tjorch server export` has written
+  docker compose run --rm tjorch tjorch server import tjorch-moves
+  docker compose run --rm tjorch rm tjorch-moves
+  docker compose up -d --wait
+  ```
+  And this way out of it:
+  ```sh
+  docker compose stop
+  docker compose run --rm tjorch tjorch server export tjorch-moves
+  (umask 077; docker compose run --rm -T tjorch cat tjorch-moves > tjorch-moves)
+  ```
 - **Agents beside the server** are not what this image is for: whoever starts them needs their programs, their logins and your
   repositories. Install tjorch on the machine itself for that, as in [layout 3](setup.md#layout-3-everything-on-a-host).
 
@@ -266,6 +282,10 @@ themselves, so pause first if you want to look at them (start, then `tjorch paus
 seen later events than the copy has is told so (`cursor_ahead`) and starts anew; the web UI and the CLI do that by themselves.
 A person you removed and a runner you revoked after the copy was made are let in again. The first start with a copy says from
 when it is and names the runners, so do that once more for whoever it concerns.
+
+A copy is for going back on the machine of the server. To take the server to another machine use
+[`tjorch server export`](setup.md#changing-the-layout): its file has everything the server needs, and it sees to it that
+only one of the two goes on.
 
 To go back to an older version of TJorch after an update, build that version and restore `before-schema-<number>.db.gz`:
 it cannot read the newer database.

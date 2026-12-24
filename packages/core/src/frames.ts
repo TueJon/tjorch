@@ -139,6 +139,10 @@ export const QUESTIONS: { [Name in keyof Questions]: { body: Schema<Questions[Na
   look: { body: list(words), answer: looked },
   prepare: { body: having(prepare), answer: having({ cwd: words, checkouts: list(checkout) }) },
   commit: { body: having({ directory: words, ref: words }), answer: words },
+  unpushed: {
+    body: having({ agent: name, directories: list(words) }),
+    answer: list(having({ directory: words, branch: nullable(words), uncommitted: nullable(whole), unpushed: nullable(whole) })),
+  },
   machine: { body: nothing, answer: nothing },
   programs: { body: having({ fresh: flag }), answer: having({ agents: list(agentFound), offered: list(passedOn<OfferedAgent>()) }) },
   models: { body: having({ agent: name }), answer: list(words) },

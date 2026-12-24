@@ -8,7 +8,7 @@ import { accountsProblem, adapterOf, type AgentConfig, type Login } from "@tjorc
 import { UsageError } from "./context.js";
 
 /** The settings of a server, with their defaults. A budget of 0, `keepEventsDays = 0` and `keepFilesDays = 0` mean "no limit". */
-const SERVER = {
+export const SERVER = {
   port: 4580,
   host: "127.0.0.1",
   person: undefined as string | undefined,
@@ -87,7 +87,7 @@ probes = true              # automations may run a program here before they crea
 passEnv = []               # environment variables of tjorch that agents get besides PATH, HOME and the like, e.g. ["ANTHROPIC_API_KEY"]
 `;
 
-const SERVER_TABLES = `# How long the texts may be that you read about a task, in characters; longer ones are refused.
+export const SERVER_TABLES = `# How long the texts may be that you read about a task, in characters; longer ones are refused.
 # [texts]
 # questionTitle = 90       # a question; it ends with a question mark
 # background = 280         # what the question is about and why it comes now
@@ -126,10 +126,12 @@ terminalArgs = ["--dangerously-bypass-approvals-and-sandbox"]
 `;
 
 const HERE = "# What runs on this machine\n\n";
+/** What is said there about agents without belonging to one setting. */
+export const MACHINE_COMMENTS = HERE + MACHINE_TABLES;
 /** Of a server with agents beside it, as it is without a word about it. */
 const DEFAULT_CONFIG = ["# tjorch configuration\n", SERVER_LINES, HERE + MACHINE_LINES, SERVER_TABLES, MACHINE_TABLES].join("\n");
 /** Of a machine whose server is somewhere else. */
-const DEFAULT_MACHINE_CONFIG = ["# tjorch configuration of a machine with agents; the rest is set at its server\n", MACHINE_LINES, MACHINE_TABLES].join("\n");
+export const DEFAULT_MACHINE_CONFIG = ["# tjorch configuration of a machine with agents; the rest is set at its server\n", MACHINE_LINES, MACHINE_TABLES].join("\n");
 
 /** `$TJORCH_HOME`, or `~/.tjorch`. Holds the database, config, operator token and turn logs. */
 export function dataDir(): string {
@@ -146,8 +148,11 @@ export function loadConfig(dir = dataDir()): Config {
 export function newConfig({ agents, url, user }: { agents: "here" | "elsewhere"; url?: string; user?: string }): string {
   let text = agents === "here" ? DEFAULT_CONFIG : ["# tjorch configuration\n", SERVER_LINES.replace("# runner = false ", "runner = false   "), SERVER_TABLES].join("\n");
   if (url) text = withAddress(text, url)!;
-  return user ? text.replace(/^command = .+$/gm, (line) => `${line}\nuser = ${JSON.stringify(user)}`) : text;
+  return user ? withUser(text, user) : text;
 }
+
+/** With agents that run as another user of the machine. */
+export const withUser = (text: string, user: string): string => text.replace(/^command = .+$/gm, (line) => `${line}\nuser = ${JSON.stringify(user)}`);
 
 /** The text of a `config.toml` with a further public address in it and everything else as it was, or null if that cannot be said of what comes out. */
 export function withAddress(text: string, url: string): string | null {
@@ -178,7 +183,7 @@ export function loadMachineConfig(dir = dataDir()): MachineConfig {
 /** That one without writing anything: what holds there now, or would with the default. */
 export function machineConfig(dir = dataDir()): MachineConfig {
   const file = join(dir, "config.toml");
-  return readMachineConfig(existsSync(file) ? parsed(readFileSync(file, "utf8")) : parse(DEFAULT_MACHINE_CONFIG));
+  return readMachineConfigText(existsSync(file) ? readFileSync(file, "utf8") : DEFAULT_MACHINE_CONFIG);
 }
 
 function writeOnce(dir: string, text: string): void {
@@ -188,6 +193,7 @@ function writeOnce(dir: string, text: string): void {
 
 /** Reads and checks the configuration of a server that is there. */
 export const readConfigText = (text: string): Config => readConfig(parsed(text));
+export const readMachineConfigText = (text: string): MachineConfig => readMachineConfig(parsed(text));
 export const readConfigFile = (file: string): Config => readConfigText(readFileSync(file, "utf8"));
 
 function parsed(text: string): Record<string, unknown> {

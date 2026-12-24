@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { checkMachine, serverOf, statusOf, type SetupProblem } from "@tjorch/runner";
-import { checkSetup } from "@tjorch/server";
+import { checkSetup, whyNoServer } from "@tjorch/server";
 import { dataDir, machineConfig, readConfig, readConfigFile, type Config } from "./config.js";
 import { out, readOptions, UsageError } from "./context.js";
 import { healthOf, serverIn } from "./health.js";
@@ -44,6 +44,8 @@ async function lookAtRunner(dir: string, report: Report): Promise<void> {
 }
 
 async function lookAtServer(dir: string, report: Report): Promise<void> {
+  const whyNot = whyNoServer(dir);
+  if (whyNot) return void report.problems.push({ about: "the server", text: whyNot, stops: true });
   const file = join(dir, "config.toml");
   const there = existsSync(file);
   if (!there) report.notes.push(`there is no ${file} yet; the first start writes one`);
@@ -72,6 +74,6 @@ async function lookAtRunning(dir: string, config: Config, { problems, notes }: R
   const machines = runners.filter(({ builtIn, revokedAt }) => !builtIn && !revokedAt);
   const away = machines.filter(({ connected }) => !connected);
   if (config.runner || away.length < machines.length) for (const { name, seenAt } of away) notes.push(`the machine "${name}" is not connected${seenAt ? `; it was heard last at ${seenAt}` : ""}`);
-  else if (machines.length) problems.push({ about: "the agents", text: `no machine that has some is connected: ${machines.map(({ name }) => name).join(", ")}` });
+  else if (machines.length) problems.push({ about: "the agents", text: `no machine that has some is connected: ${machines.map(({ name }) => name).join(", ")}`, ...(machines.some(({ pairedAt }) => pairedAt) ? {} : { fix: "tjorch runner invite" }) });
   else problems.push({ about: "the agents", text: "there are none on this machine, and no other one has been let in so far", fix: "tjorch runner invite" });
 }

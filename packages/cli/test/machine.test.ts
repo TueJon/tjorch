@@ -1,5 +1,5 @@
 // A machine with the agents and a server on another one, as somebody sets them up: two data directories, two processes, and what is typed at each.
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,8 @@ afterEach(async () => void (await Promise.all(running.splice(0).map(stop))));
 const AGENT = `#!/bin/sh
 brief=$(cat)
 case "$brief" in
+  *"gone to another machine"*) echo "$brief" > ../brief; tjorch turn done "dug over there" ;;
+  *"DIG"*) echo hole > hole; tjorch turn ask "How deep?" --background "There is a hole." --recommend "deep: it holds" --option "flat: it is quick" --notes "the place is marked" ;;
   *"WHERE"*) echo "$(pwd) for $TJORCH_URL" > said; tjorch turn done "worked on over there" ;;
   *"PAIR"*) for what in "runner pair http://127.0.0.1:1 AAAA-BBBB" runner "runner stop" "login http://127.0.0.1:1" logout; do tjorch $what; done > said 2>&1; tjorch turn done "tried" ;;
   *"WAIT"*) echo $$ >> said; while [ ! -e go ]; do sleep 0.1; done; rm go; tjorch turn done "waited" ;;
@@ -92,7 +94,7 @@ describe("a server and the machine with the agents apart", () => {
     // What belongs to the server is asked there, and what belongs to this machine here.
     expect(await laptop.tjorch("task", "list")).toEqual({ code: 1, text: expect.stringContaining(`this machine works for ${server.url}; to give commands from here as well, log in: tjorch login ${server.url}`) });
     expect(await laptop.tjorch("check")).toEqual({ code: 0, text: "nothing is wrong\n" });
-    expect(await laptop.tjorch("serve")).toEqual({ code: 1, text: expect.stringContaining("is the data directory of a runner, which works for") });
+    expect(await laptop.tjorch("serve")).toEqual({ code: 1, text: expect.stringContaining("the agents of this machine work for http") });
     expect(await server.tjorch("runner")).toEqual({ code: 1, text: expect.stringContaining("is the data directory of a server") });
     expect(await laptop.tjorch(...(await server.invite()), "--yes")).toEqual({ code: 1, text: expect.stringMatching(/runs|running/) });
 
@@ -157,6 +159,61 @@ describe("a server with agents of its own and a laptop", () => {
     writeFileSync(join(laptop.home, "dock/go"), "");
     await said("waited", "task", "show", "2");
     await said("worked on over there", "task", "show", "3");
+  }, 90_000);
+});
+
+describe("tjorch space update --runner", () => {
+  /** Makes a repository of what is in the first dock of a machine. */
+  const committed = ({ home }: { home: string }) => {
+    const git = (...args: string[]) => execFileSync("git", ["-C", join(home, "dock"), "-c", "user.name=x", "-c", "user.email=x@example.com", ...args]);
+    git("init", "-q", "-b", "main"), git("add", "-A"), git("commit", "-q", "--allow-empty", "-m", "all of it");
+  };
+
+  it("says what a move means, moves nothing without a yes, and lets every task go on over there with its notes", async () => {
+    const server = await host(withAgent(SERVER));
+    const laptop = withAgent();
+    await laptop.tjorch(...(await server.invite("--name", "laptop")), "--yes");
+    const runner = await laptop.start("connected to", "runner");
+    const move = (to: string, ...args: string[]) => server.tjorch("space", "update", "jo", "--runner", to, ...args);
+    const said = (what: string | RegExp, ...args: string[]) => vi.waitFor(async () => expect((await server.tjorch(...args)).text).toMatch(what), 20_000);
+
+    await server.tjorch("task", "new", "WAIT");
+    await vi.waitFor(() => server.said(), 20_000);
+    expect(await move("laptop", "--yes")).toEqual({ code: 1, text: expect.stringMatching(/^tjorch: the space "jo" cannot go to laptop now, and nothing has been changed: task 1 is running; wait for the end of the turn or stop it\n/) });
+    writeFileSync(join(server.home, "dock/go"), "");
+    await said("waited", "task", "show", "1");
+
+    committed(server), committed(laptop);
+    const [here, there] = [server, laptop].map(({ home }) => realpathSync(join(home, "dock"))) as [string, string];
+    await server.tjorch("task", "new", "DIG", "--writes", here);
+    await said("How deep", "decision", "list");
+    const meaning = [
+      "Tasks, notes, questions and automations go along to laptop; the contexts of the agents do not: each goes on from its notes.",
+      `works in:     ${here} on here, then ${there} on laptop`,
+      `stays behind: task 2 "DIG": ${here}, on branch main: 1 changed file not committed, 1 commit not pushed`,
+    ];
+    const unsure = await move("laptop");
+    expect(unsure.code).toBe(1);
+    for (const line of [...meaning, "nothing has been changed; --yes says that this is meant"]) expect(unsure.text).toContain(line);
+    expect((await server.tjorch("space", "show", "jo")).text).toContain("(revision 1)");
+    expect(await move("laptop", "--yes")).toEqual({ code: 0, text: [...meaning, "space jo is on laptop now; its tasks start in tjorch", ""].join("\n") });
+    expect(await move("laptop")).toEqual({ code: 0, text: "space jo updated\n" });
+
+    await server.tjorch("decision", "answer", "1@1=deep");
+    await said("dug over there", "task", "show", "2");
+    expect(readFileSync(join(laptop.home, "brief"), "utf8")).toContain(`This task has gone to another machine: you worked on "here" before, and your files, processes and context of there are not here. What was pushed can be fetched; the rest has to be done again, unless somebody brings it. What you left there:\n- ${meaning[2]!.split('"DIG": ')[1]}\n`);
+    expect(readFileSync(join(laptop.home, "brief"), "utf8")).toContain("the place is marked");
+
+    // The machine it is on now does not come back: what lies there cannot be known, which keeps nobody from leaving it.
+    await server.tjorch("task", "new", "DIG", "--runner", "laptop", "--writes", there);
+    await said("How deep", "decision", "list");
+    runner.child.kill("SIGKILL");
+    await said(/laptop: not connected/, "runner", "list");
+    const back = await move("here", "--yes");
+    expect(back).toEqual({ code: 0, text: expect.stringMatching(/\nstays behind: whatever has not been pushed\. Nobody can say what that is: the machine "laptop" has not been connected since .*\nspace jo is on here now; its tasks start in tjorch\n$/) });
+    await server.tjorch("decision", "answer", "2@1=deep");
+    await said("dug over there", "task", "show", "3");
+    expect(readFileSync(join(server.home, "brief"), "utf8")).toContain(`- ${there}: nobody could look what of it is nowhere else\n`);
   }, 90_000);
 });
 

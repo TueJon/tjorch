@@ -5,13 +5,14 @@ import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { Accounts, AgentCalls, Automations, broughtBack, BUILD, Checks, Dispatcher, Engine, Inquiries, Pairing, Runners, Terminals, commitCheck, countOn, forgetFiles, openDb, pair, VERSION, within } from "@tjorch/core";
-import { lockDirectory, openMachine, protect, serverOf, type Machine, type MachineOptions, type MachineSettings } from "@tjorch/runner";
+import { leftBehind, lockDirectory, openMachine, protect, type Machine, type MachineOptions, type MachineSettings } from "@tjorch/runner";
 import type { TextLimits } from "@tjorch/client";
 import { agentdock, AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { Absences } from "./absences.js";
 import { createApi } from "./api.js";
 import { Backups, damagedDatabase } from "./backups.js";
 import { Gate } from "./gate.js";
+import { PUSH_KEY, SERVER_LOCK, whyNoServer } from "./home.js";
 import { AllowedHosts } from "./hosts.js";
 import { Authentication } from "./identity.js";
 import { Memory } from "./memory.js";
@@ -93,8 +94,6 @@ export interface Running {
   close(): Promise<void>;
 }
 
-const PUSH_KEY = "push-key";
-
 /** Reads the operator token of a data directory, creating it on first use (file mode 600). */
 export function operatorToken(dataDir: string): string {
   const file = join(dataDir, "operator-token");
@@ -109,9 +108,6 @@ export function operatorToken(dataDir: string): string {
   return token;
 }
 
-/** Held by the server that runs on a data directory. */
-export const SERVER_LOCK = "server.lock";
-
 const KEPT = {
   directories: ["turns", "attachments", PLUGIN_DATA],
   files: ["operator-token", PUSH_KEY, "config.toml"],
@@ -124,14 +120,14 @@ const KEPT = {
  */
 export async function serve(options: ServeOptions): Promise<Running> {
   const { runner: builtIn = true, dataDir } = options;
-  const elsewhere = serverOf(dataDir);
-  if (elsewhere) throw new Error(`${dataDir} is the data directory of a runner, which works for ${elsewhere}; a server needs one of its own, named by TJORCH_HOME`);
+  const whyNot = whyNoServer(dataDir);
+  if (whyNot) throw new Error(whyNot);
   // Before anything is created: without agentdock no task could ever start.
   if (builtIn && !options.docks) await agentdock().check();
   const host = options.host ?? "127.0.0.1";
   const ui = createUi(options.ui && resolve(dataDir, options.ui));
   const log = options.log ?? ((message: string) => process.stderr.write(message + "\n"));
-  const secrets = [...protect(dataDir, builtIn && Object.values(options.agents).some((agent) => agent.user), KEPT), join(dataDir, "backups")];
+  const secrets = [...protect(dataDir, builtIn && Object.values(options.agents).some((agent) => agent.user), KEPT), join(dataDir, "backups"), ...leftBehind(dataDir)];
   const unlock = lockDirectory(dataDir, SERVER_LOCK);
   const backups = new Backups({ dataDir, keep: options.keepBackups ?? 0, minFreeGb: options.minFreeGb ?? 0, maxBytes: options.maxStorageGb ? (options.maxStorageGb * 1e9) / 4 : Infinity, log });
   let db: DatabaseSync;
@@ -322,9 +318,11 @@ export async function serve(options: ServeOptions): Promise<Running> {
       await within(Promise.all([checks.idle(), plugins.idle()]), options.stopWithinMs ?? 5000, "plugins").catch((err: Error) => log(`stopping anyway: ${err.message}`));
       await plugins.close();
       for (const event of mistakes) process.off(event, uncaught);
+      // Nobody gets in any more, and it is over when the last connection is: those of the runners do not end by themselves.
+      const over = new Promise<void>((resolve) => api.close(() => resolve()));
       api.closeAllConnections();
-      await new Promise<void>((resolve) => api.close(() => resolve()));
       runners.close();
+      await over;
       db.close();
       unlock();
     },

@@ -1,5 +1,6 @@
 import type { Spaces as Named } from "@tjorch/plugin-api";
 import type { Engine } from "./engine.js";
+import { relocateSpace, whyNot, type Scouted } from "./relocation.js";
 import { rowToSpace } from "./rows.js";
 import { blank } from "./store.js";
 import { CommandError, type Actor, type NewSpace, type Space, type SpaceDock, type SpacePatch, type Task } from "./types.js";
@@ -120,22 +121,37 @@ export class Spaces {
     });
   }
 
-  /** Changes a space; what the patch does not name stays. Tasks keep the entry dock they were created with. */
-  update(id: string, patch: SpacePatch, by: Actor): Space {
+  /**
+   * Changes a space; what the patch does not name stays. Tasks keep the entry dock they were created with, unless the
+   * space goes to another machine: `scouted` is what the two have said, and what is not known there is found out later.
+   */
+  update(id: string, patch: SpacePatch, by: Actor, scouted: Scouted | null = null): Space {
     if (by.kind !== "person") throw new CommandError("forbidden", "only a person can change a space");
     return this.engine.tx(() => {
       const current = this.seenBy(by, id);
       if (patch.revision !== current.revision) throw new CommandError("conflict", `the space "${id}" was changed meanwhile (it is at revision ${current.revision}); load it again`);
-      const s = this.validate({ ...current, ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) }, by, current.runner, current);
+      const s = this.patched(current, patch, by);
       if (current.owner !== null && !s.members.includes(current.owner)) throw new CommandError("invalid_input", `this is ${current.owner}'s own space; they stay a member`);
       if (!s.members.length) throw new CommandError("invalid_input", "a space needs at least one member, or nobody sees what is in it");
       const working = this.outsider(id, s.members);
       if (working) throw new CommandError("invalid_state", `unfinished tasks, open questions or automations here are ${working}'s; end them or hand them over first`);
-      this.engine.run("update spaces set title = ?, dock = ?, docks = ?, agent = ?, model = ?, language = ?, worktree = ?, revision = revision + 1 where id = ?", s.title, s.dock, JSON.stringify(s.docks), s.agent, s.model, s.language, s.worktree ? 1 : 0, id);
+      const moves = s.runner !== current.runner;
+      if (moves) {
+        const reasons = whyNot(this.engine, id);
+        if (reasons.length) throw new CommandError("invalid_state", `the space "${id}" cannot go to another machine now: ${reasons.join("; ")}`);
+        relocateSpace(this.engine, current, s, by, scouted);
+      }
+      this.engine.run("update spaces set runner_id = ?, title = ?, dock = ?, docks = ?, agent = ?, model = ?, language = ?, worktree = ?, revision = revision + 1 where id = ?", s.runner, s.title, s.dock, JSON.stringify(s.docks), s.agent, s.model, s.language, s.worktree ? 1 : 0, id);
       this.setMembers(id, s.members);
-      this.engine.emit(null, null, by, "space.changed", { space: id, change: "updated" });
+      this.engine.emit(null, null, by, "space.changed", moves ? { space: id, change: "moved", from: current.runner, runner: s.runner } : { space: id, change: "updated" });
       return this.get(id);
     });
+  }
+
+  /** What a space would be with a patch, which is refused as it would be then. */
+  patched(current: Space, patch: Omit<SpacePatch, "revision">, by: Actor): ReturnType<Spaces["validate"]> & { runner: string } {
+    const runner = patch.runner ?? current.runner;
+    return { runner, ...this.validate({ ...current, ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) }, by, runner, runner === current.runner ? current : null) };
   }
 
   /**

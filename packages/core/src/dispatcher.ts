@@ -200,9 +200,14 @@ export class Dispatcher {
   private look(taskId: number, failed: (err: unknown) => unknown): void {
     this.looking.add(taskId);
     const look = async () => {
-      const { space, writes } = this.engine.getTask(taskId);
-      const looked = await this.options.runners.look({ runner: this.engine.runnerOf(space), directories: unlooked(writes) });
-      if (!this.stopping) this.engine.setWrites(taskId, looked);
+      const where = () => this.engine.runnerOf(this.engine.getTask(taskId).space);
+      const runner = where();
+      // It may have gone to another machine meanwhile. What this one says counts for nothing then, not even that something is missing.
+      const counts = () => !this.stopping && where() === runner;
+      const looked = await this.options.runners.look({ runner, directories: unlooked(this.engine.getTask(taskId).writes) }).catch((err) => {
+        if (counts()) throw err;
+      });
+      if (looked && counts()) this.engine.setWrites(taskId, looked);
     };
     void look()
       .catch(failed)

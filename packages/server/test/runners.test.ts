@@ -2,6 +2,7 @@
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TjorchClient } from "@tjorch/client";
 import { newKey, PROTOCOL, signed, type End, type FromRunner, type ToRunner } from "@tjorch/core";
@@ -65,6 +66,22 @@ describe("a runner on another machine", () => {
     expect(await operator.declareRunnerLost("laptop")).toEqual({ tasks: [] });
   });
 
+  it("does not keep the server from ending, whether it has said who it is or not", async () => {
+    const { url, dataDir, operator, nobody } = await start();
+    await nobody.pairRunner((await operator.inviteRunner({})).code, machine);
+    const line = await connect(url);
+    const silent = await connectTo(doorOf(url).address);
+    const cut = new Promise((closed) => silent.open({ message: () => {}, closed }));
+    const begun = Date.now();
+    await server!.close();
+    server = undefined;
+    expect(Date.now() - begun).toBeLessThan(5000);
+    expect([await line.gone(), await cut]).toEqual(Array(2).fill("the server is being stopped"));
+    const db = new DatabaseSync(join(dataDir, "tjorch.db"));
+    expect(Date.parse(db.prepare("select seen_at from runners where id = 'far'").get()!.seen_at as string)).toBeGreaterThanOrEqual(begun);
+    db.close();
+  });
+
   it("is a matter of operators, and of nobody without a code", async () => {
     const { operator, nobody } = await start();
     for (const refused of [nobody.runners(), nobody.inviteRunner({}), nobody.revokeRunner("here"), nobody.declareRunnerLost("here")]) await expect(refused).rejects.toMatchObject({ status: 401 });
@@ -90,6 +107,30 @@ describe("a runner on another machine", () => {
     expect((await operator.createSpace({ id: "yard", title: "Yard", dock, runner: "here" })).space.runner).toBe(own.id);
     expect((await operator.status()).runners).toEqual([{ ...own, spaces: ["jo", "yard"] }, { id: "far", name: "laptop", connected: false, seenAt: expect.any(String), spaces: ["field"] }]);
     await expect(operator.agents(false, "laptop")).rejects.toMatchObject({ code: "away", status: 409, message: expect.stringMatching(/^the machine "laptop" has not been connected since /) });
+  });
+
+  it("takes over a space whose machine is away, once a person has heard what that means; one that is away itself gets none", async () => {
+    const { url, operator, nobody } = await start();
+    await nobody.pairRunner((await operator.inviteRunner({ name: "laptop" })).code, machine);
+    await connect(url);
+    const own = server!.engine.firstRunner();
+    server!.engine.machines.says("far", server!.engine.machines.known(own));
+    open.pop()!.close("the lid is shut");
+    await vi.waitFor(async () => expect((await operator.runners()).runners).toMatchObject([{ connected: true }, { connected: false }]));
+    const dock = (await operator.docks()).docks[0]!.id;
+    await operator.createSpace({ id: "field", title: "Field", dock, runner: "laptop" });
+    const away = { code: "away", status: 409, message: expect.stringMatching(/^the machine "laptop" has not been connected since /) };
+
+    await expect(operator.updateSpace("jo", { runner: "laptop", revision: (await operator.space("jo")).space.revision })).rejects.toMatchObject(away);
+    expect((await operator.space("jo")).space.runner).toBe(own);
+
+    await expect(nobody.spaceMove("field", { runner: "here" })).rejects.toMatchObject({ status: 401 });
+    await expect(operator.spaceMove("field", { runner: "laptop" })).rejects.toMatchObject({ code: "invalid_input", message: expect.stringMatching(/is on the machine "laptop" already/) });
+    await expect(operator.spaceMove("field", { runner: "attic" })).rejects.toMatchObject({ status: 404 });
+    expect(await operator.spaceMove("field", { runner: "here", docks: ["cellar"] })).toMatchObject({ refused: [expect.stringMatching(/cellar/)] });
+    expect(await operator.spaceMove("field", { runner: "here" })).toEqual({ runner: own, name: "here", refused: [], away: null, places: [], left: [], missing: [] });
+    const { revision } = (await operator.space("field")).space;
+    expect((await operator.updateSpace("field", { runner: "here", revision })).space).toMatchObject({ runner: own, dock, revision: revision + 1 });
   });
 
   it("gets no connection through a page of somebody else", async () => {
@@ -119,7 +160,7 @@ describe("a server without a runner of its own", () => {
     identity.ask();
     identity.letIn({ server: "https://tjorch.example.com", id: "one", code: "AAAA" });
     close();
-    await expect(start({ dataDir })).rejects.toThrow(`${dataDir} is the data directory of a runner, which works for https://tjorch.example.com; a server needs one of its own, named by TJORCH_HOME`);
+    await expect(start({ dataDir })).rejects.toThrow(`the agents of this machine work for https://tjorch.example.com, and ${dataDir} belongs to that`);
     expect(existsSync(join(dataDir, "tjorch.db"))).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { BUILD, CommandError, fits, insist, ORDERS, passes, PerCheckout, PROTOCOL, QUESTIONS, toRunner, userOf, type AccountLimits, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type FromRunner, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type Stop, type TaskRef, type TerminalOrder, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
+import { BUILD, CommandError, fits, insist, ORDERS, passes, PerCheckout, PROTOCOL, QUESTIONS, toRunner, userOf, type AccountLimits, type AccountReading, type AccountSaid, type AgentThere, type Ask, type Credits, type DockInfo, type End, type FromRunner, type LeftBehind, type MachineRecord, type NamedCommit, type Place, type Prepare, type Prepared, type ProbeOrder, type Questions, type Quota, type RunOutcome, type RunPhase, type RunRecord, type RunnerRecord, type StartOrder, type Stop, type TaskRef, type TerminalOrder, type ToRunner, type TurnOrder, type Usage, type Welcome } from "@tjorch/core";
 import type { Schema } from "@tjorch/client/schema";
 import { Desk } from "./desk.js";
 import { newest, overspends } from "./logins.js";
@@ -57,6 +57,8 @@ export interface Launcher {
   look(directories: string[]): Promise<Questions["look"]["answer"]>;
   prepare(task: Prepare): Promise<Prepared>;
   commit(named: NamedCommit): Promise<string>;
+  /** What checkouts an agent has worked in have that is nowhere else. */
+  unpushed(agent: string, directories: string[]): Promise<LeftBehind[]>;
   programs(fresh: boolean): Promise<Questions["programs"]["answer"]>;
   models(agent: string): Promise<string[]>;
   /** Asks the program of an agent how much of an account is used. */
@@ -439,6 +441,8 @@ export class Runner {
         return launcher.prepare(ask.body);
       case "commit":
         return launcher.commit(ask.body);
+      case "unpushed":
+        return launcher.unpushed(ask.body.agent, ask.body.directories);
       case "machine":
         this.sayMachine();
         return null;

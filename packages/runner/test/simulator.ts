@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { vi } from "vitest";
 import { beginAt, dockedAt, directoryDocks, agentThere } from "../../core/test/docks.js";
-import { Accounts, Automations, Checks, commitCheck, CommandError, Dispatcher, Engine, Inquiries, isDue, openDb, parseCron, person, Runners, service, Terminals, untilStored, userOf, type AccountReading, type Actor, type Answer, type Checkout, type End, type EndTurn, type EngineOptions, type RunRecord, type ProbeOrder, type Screen as Seen, type Stop, type TaskEvent, type TerminalOrder, type TreeRecord, type TurnOrder } from "@tjorch/core";
+import { Accounts, Automations, Checks, commitCheck, CommandError, Dispatcher, Engine, Inquiries, isDue, openDb, parseCron, person, Relocation, Runners, service, Terminals, untilStored, userOf, type AccountReading, type Actor, type Answer, type Checkout, type End, type EndTurn, type EngineOptions, type RunRecord, type ProbeOrder, type Screen as Seen, type Stop, type TaskEvent, type TerminalOrder, type TreeRecord, type TurnOrder } from "@tjorch/core";
 import { lookAt, Runner, RunnerRecords, type Launcher, type Outcome, type Running, type Screen, type Tell } from "../src/index.js";
 import type { Caller, Desk } from "../src/desk.js";
 import type { Tree } from "../src/records.js";
@@ -315,9 +315,9 @@ export class World {
   get there(): Machine {
     return this.machines[1]!;
   }
-  /** The space whose agents work on the other machine. */
+  /** The space whose agents work on the other machine, as long as nobody takes it to this one. */
   get elsewhere(): string {
-    return String(this.rows("select id from spaces where runner_id = ?", this.there.id)[0]!.id);
+    return String(this.rows("select id from spaces where title = 'There'")[0]!.id);
   }
   get down(): boolean {
     return this.engine.dead;
@@ -553,7 +553,7 @@ export class World {
   }
 
   /** Keeps the worktrees of a machine by the rules of `Checkouts`, on a disk that is only a list. What git makes of it is in `checkouts.test.ts`. */
-  private keeper(machine: Machine, life: Life, records: RunnerRecords): Pick<Launcher, "worktrees" | "look" | "prepare" | "commit" | "release" | "tidy"> {
+  private keeper(machine: Machine, life: Life, records: RunnerRecords): Pick<Launcher, "worktrees" | "look" | "unpushed" | "prepare" | "commit" | "release" | "tidy"> {
     const { r } = this;
     const worktrees = `/worktrees/${machine.name}`;
     const order = new Map<string, Promise<unknown>>();
@@ -625,6 +625,7 @@ export class World {
           if (at === HEAD) this.books.premises.set(ref, Date.now());
           resolve(at);
         }),
+      unpushed: async (_, directories) => done("what is only here", directories.map((directory) => ({ directory, branch: "own", uncommitted: 1, unpushed: 0 })), "git does not say it"),
       release: async (task, busy) => {
         await inOrder(task.key, () => untilStored("that a task is over is not written down", () => {
           if (!life.dead) for (const tree of records.trees(task.key)) if (!tree.over) set(tree, { over: true });
@@ -690,12 +691,21 @@ export class World {
     return [...this.agents, ...this.looks, ...this.sittings].filter((program) => program.alive && program.machine === machine);
   }
 
+  /**
+   * What is alive, as far as a start on this machine has to mind it. The server cannot know of a program on the other one that it
+   * has given up, or that is younger than the copy it was brought back from. Such a program is stopped when its machine connects.
+   */
+  private minded<P extends Program & ({ run: string } | { order: { run: string } })>(programs: P[], machine: Machine): P[] {
+    const open = this.rows("select run from turns where ended_at is null union select run from automation_runs where outcome = 'running' union select run from terminals").map(({ run }) => run);
+    return programs.filter((program) => program.alive && (program.machine === machine || open.includes("order" in program ? program.order.run : program.run)));
+  }
+
   /** A probe begins. */
   private look(machine: Machine, life: Life, { run, command }: ProbeOrder, mark: string, tell: Tell): Running {
     const name = command[1]!;
     this.note(`  the probe ${name} begins (${run.slice(0, 8)}, ${machine.name})`);
     if (this.looks.some((other) => other.run === run)) this.breaks(`the probe of ${run} was started twice`);
-    if (this.looks.some((other) => other.alive && other.name === name)) this.breaks(`the probe ${name} runs twice at the same time`);
+    if (this.minded(this.looks, machine).some((other) => other.name === name)) this.breaks(`the probe ${name} runs twice at the same time`);
     let done!: (outcome: Outcome) => void;
     const over = new Promise<Outcome>((resolve) => (done = resolve));
     const look: Look = {
@@ -728,8 +738,8 @@ export class World {
     const { task, run, resume } = order;
     this.note(`  the terminal of task ${task.id} begins (${run.slice(0, 8)}, ${machine.name})`);
     if (this.sittings.some((other) => other.order.run === run)) this.breaks(`the terminal of ${run} was started twice`);
-    if (this.sittings.some((other) => other.alive && other.order.resume === resume)) this.breaks(`the session ${resume} is open in two terminals`);
-    if (this.agents.some((agent) => agent.alive && (agent.order.resume === resume || (agent.taskId === task.id && agent.order.task.key === task.key)))) this.breaks(`the session of task ${task.id} is opened in a terminal while an agent works in it`);
+    if (this.minded(this.sittings, machine).some((other) => other.order.resume === resume)) this.breaks(`the session ${resume} is open in two terminals`);
+    if (this.minded(this.agents, machine).some((agent) => agent.order.resume === resume || (agent.taskId === task.id && agent.order.task.key === task.key))) this.breaks(`the session of task ${task.id} is opened in a terminal while an agent works in it`);
     let done!: (outcome: Outcome) => void;
     const over = new Promise<Outcome>((resolve) => (done = resolve));
     let listener = (_: string) => {};
@@ -799,6 +809,21 @@ export class World {
     return viewer;
   }
 
+  /** Somebody takes a space to the other machine: after a look at both, as the server does it, or blindly. */
+  async takesAway(id: string, look: boolean): Promise<void> {
+    const { engine } = this;
+    const space = engine.spaces.get(id);
+    const runner = this.machines.find((machine) => machine.id !== space.runner)!.id;
+    const what = `take the space ${id} to the machine ${runner}`;
+    let scouted = null;
+    try {
+      if (look) scouted = await new Relocation(engine, this.runners).space(space, runner, space.dock);
+    } catch (err) {
+      return void this.tryTo(what, () => { throw err; });
+    }
+    if (!engine.dead) this.tryTo(what, () => engine.spaces.update(id, { runner, revision: space.revision }, person(space.owner ?? "jo"), scouted));
+  }
+
   /** An agent begins. */
   private launch(machine: Machine, life: Life, order: TurnOrder, mark: string, token: string, tell: Agent["tell"]): Running {
     const { task, run } = order;
@@ -806,13 +831,13 @@ export class World {
     this.note(`  the agent of task ${task.id} begins (${run.slice(0, 8)}, ${machine.name})`);
     if (this.started.has(run)) this.breaks(`the agent of ${run} was started twice`);
     this.started.set(run, { machine, task });
-    for (const other of this.agents.filter((agent) => agent.alive)) {
+    for (const other of this.minded(this.agents, machine)) {
       if (other.taskId === task.id && other.order.task.key === task.key) this.breaks(`two agents work on task ${task.id}`);
       if (order.resume !== null && other.order.resume === order.resume) this.breaks(`two agents go on in the session ${order.resume}`);
       if (other.machine !== machine) continue;
       for (const a of paths) for (const b of other.paths) if (inside(a, b)) this.breaks(`tasks ${task.id} and ${other.taskId} both write in ${a}`);
     }
-    if (this.sittings.some((sitting) => sitting.alive && (sitting.order.resume === order.resume || (sitting.order.task.id === task.id && sitting.order.task.key === task.key)))) this.breaks(`the agent of task ${task.id} begins while its session is open in a terminal`);
+    if (this.minded(this.sittings, machine).some((sitting) => sitting.order.resume === order.resume || (sitting.order.task.id === task.id && sitting.order.task.key === task.key))) this.breaks(`the agent of task ${task.id} begins while its session is open in a terminal`);
     // What it is told to work in has to be there, and its own.
     for (const [, path = ""] of `${order.brief}\n- ${order.cwd}`.matchAll(/^- \/worktrees\/\w+\/([^\s,]+)/gm)) if (machine.trees.get(path)?.key !== task.key) this.breaks(`the agent of task ${task.id} begins in ${path}, which is not there or another task's`);
     let done!: (outcome: Outcome) => void;
@@ -1074,6 +1099,7 @@ export class World {
       ],
       [1, () => { const id = task(); return this.tryTo(`assign ${id}`, () => engine.assign(id, { agent: r.pick(["fake", "other"]) }, who())); }],
       [1, () => (engine.getPause() ? this.tryTo("unpause", () => engine.unpause(PEOPLE.jo)) : r.chance(0.3) && this.tryTo("pause", () => engine.pause("p", PEOPLE.jo)))],
+      [3, () => void this.takesAway(String(r.pick(this.rows("select id from spaces")).id), r.chance(0.7))],
       [1, () => this.crash()],
       [1, () => this.stop()],
       [1.5, () => this.save()],
@@ -1164,6 +1190,10 @@ export class World {
     none("a finding was handed over twice", "select title, count(*) n from tasks where title like 'F%' group by title having n > 1");
     none("a task is done although nobody has read a message", "select m.id, m.task_id from messages m join tasks t on t.id = m.task_id where m.state = 'queued' and t.state = 'done'");
     none("a terminal is open that nobody has taken over", "select t.run, s.task_id from terminals t join sessions s on s.id = t.session_id where stop_at is null and not exists (select 1 from waits w where w.task_id = s.task_id and w.kind = 'takeover' and w.closed_at is null)");
+    const other = "s.id = t.space_id where s.runner_id != x.runner_id";
+    none("a turn runs on a machine its space is not on", `select t.id, x.runner_id from turns x join tasks t on t.id = x.task_id join spaces s on ${other} and x.ended_at is null`);
+    none("a checkout is kept on a machine the space is not on", `select t.id, x.runner_id, x.path from locks x join tasks t on t.id = x.task_id join spaces s on ${other}`);
+    none("a terminal is open on a machine the space is not on", `select t.id, x.runner_id from terminals x join sessions c on c.id = x.session_id join tasks t on t.id = c.task_id join spaces s on ${other}`);
     for (const { order, alive } of this.sittings) {
       if (alive && !this.unknown.has(order.run) && !this.rows("select 1 from terminals where run = ?", order.run).length) throw new Error(`BROKEN: the terminal of task ${order.task.id} is over, but its program is alive`);
     }

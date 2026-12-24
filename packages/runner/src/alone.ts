@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { agentdock } from "@tjorch/agentdock";
@@ -15,6 +15,11 @@ export const LOGIN_FILE = "login.json";
 
 const KEPT: Kept = { directories: ["turns"], files: ["config.toml", LOGIN_FILE], databases: ["runner.db", RUNNER_LOCK] };
 
+/** What a server that moves leaves in a data directory: itself, where it has gone away from; where it comes to, what is on its way in, and what was there before. */
+export const [MOVED, INCOMING, REPLACED] = ["moved", "incoming", "before-import-"] as const;
+/** Those that stay there. They hold what a server holds, keys and the hashes of passwords. */
+export const leftBehind = (dataDir: string): string[] => readdirSync(dataDir).filter((name) => name === MOVED || name.startsWith(REPLACED)).map((name) => join(dataDir, name));
+
 /** How often a runner looks whether somebody has asked it to stop. */
 const LOOK_MS = 1000;
 
@@ -27,19 +32,19 @@ export interface RunnerHome {
   close(): void;
 }
 
-/** Whether a data directory is that of a server. */
-export const isServerHome = (dataDir: string): boolean => (statSync(join(dataDir, "tjorch.db"), { throwIfNoEntry: false })?.size ?? 0) > 0;
+/** Whether a data directory is that of a server, or is becoming that. */
+export const isServerHome = (dataDir: string): boolean => (statSync(join(dataDir, "tjorch.db"), { throwIfNoEntry: false })?.size ?? 0) > 0 || existsSync(join(dataDir, INCOMING));
 
 /** Refuses a directory that is not one for a runner, or is held by one. Makes nothing. */
 export function checkRunnerHome(dataDir: string): void {
   // Two sets of records for one set of worktrees: neither could tell what the other one has left.
-  if (isServerHome(dataDir)) throw new Error(`${dataDir} is the data directory of a server; a runner by itself needs one of its own, named by TJORCH_HOME`);
+  if (isServerHome(dataDir)) throw new Error(`${dataDir} is the data directory of a server. \`tjorch server export\` moves that to another machine and leaves the agents here; a runner beside it needs a directory of its own, named by TJORCH_HOME`);
   if (existsSync(join(dataDir, RUNNER_LOCK))) lockDirectory(dataDir, RUNNER_LOCK)();
 }
 
 export function openRunnerHome(dataDir: string, { agents }: Pick<MachineSettings, "agents">): RunnerHome {
   checkRunnerHome(dataDir);
-  const secrets = protect(dataDir, Object.values(agents).some((agent) => agent.user), KEPT);
+  const secrets = [...protect(dataDir, Object.values(agents).some((agent) => agent.user), KEPT), ...leftBehind(dataDir)];
   const unlock = lockDirectory(dataDir, RUNNER_LOCK);
   try {
     const db = openDb(join(dataDir, "runner.db"), undefined, RUNNER_DATABASE);

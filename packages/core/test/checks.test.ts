@@ -177,8 +177,8 @@ describe("checks", () => {
     const other = engine.spaces.create({ id: "other", title: "Other", dock: ws("other"), members: ["jo"] }, person(engine.operator)).id;
     engine.run("insert into runners (id, name) values ('far', 'far')");
     const tasks = [create("a", { writes: [] }), create("b", { writes: [] }), createTask(engine, { goal: "there", agent: "fake", space: other, writes: [] }, jo)].map((t) => t.id) as [number, number, number];
-    for (const id of tasks) turn(id, { kind: "wait", reason: "r", check: { name: "git:commit", args: {} }, until: later(3_600_000) });
     engine.run("update spaces set runner_id = 'far' where id = ?", other);
+    for (const id of tasks) turn(id, { kind: "wait", reason: "r", check: { name: "git:commit", args: {} }, until: later(3_600_000) });
     checks.poll();
     await checks.idle();
     const near = engine.firstRunner();

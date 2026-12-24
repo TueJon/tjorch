@@ -266,6 +266,7 @@ What stands below `/turn` is for the agent of a running turn. The runner answers
 ```
 {
   title?: name
+  runner?: name
   members?: [name, …]
   dock?: name
   docks?: [{ id: name; attach?: "always" or "on_request" }, …]

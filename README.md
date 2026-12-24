@@ -58,8 +58,8 @@ into its `AGENTS.md` what every agent should know. If you have several, it asks 
 `tjorch stop`, or Ctrl-C, ends the server; the next start goes on where it was.
 
 That is everything on one machine. [docs/setup.md](docs/setup.md) shows step by step how to make it a service that starts with the
-machine, and how to have the server on a host and the agents on your laptop or on several machines. For updates, copies and limits see
-[docs/operation.md](docs/operation.md).
+machine, how to have the server on a host and the agents on your laptop or on several machines, and how to change that later.
+For updates, copies and limits see [docs/operation.md](docs/operation.md).
 
 ### Without an agent
 
@@ -204,6 +204,7 @@ tjorch docks                                                 # the docks of this
 tjorch space new shop --entry shop --with tools --on-request billing --member kim --language de
 tjorch task new "Why is the import slow?" --space shop --dock billing
 tjorch task move 12 --to shop                                # begins anew there, with its notes
+tjorch space update shop --runner desktop                    # goes to another machine; asks first
 ```
 
 A dock outside of the list is refused, for people and agents alike, and nobody but the members sees a space,

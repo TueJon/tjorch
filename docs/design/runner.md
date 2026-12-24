@@ -65,8 +65,8 @@ checkout, and says whether that is git. When a person or a program creates a tas
 connected, the server asks it first, so a wrong directory is refused at once, as today. If the runner is offline, or a
 plugin creates the task inside of `once`, which cannot wait, the task is stored, and looked at before it can start: at the
 latest then, and otherwise as soon as the runner is there, because a checkout the task keeps while it waits must be known as
-one. A task is not moved to another space before both docks could be looked at. For a child task the runner looks before it
-passes the call on.
+one. On one machine a task is not moved to another space before both docks could be looked at; between two machines section 11
+says what counts. For a child task the runner looks before it passes the call on.
 
 **A start in three steps.** *Prepare*: the runner opens the docks and makes the worktree, and says where the agent will
 stand. *Claim*: the server begins the turn in one transaction if nothing has changed, as today, and only in the connection
@@ -531,7 +531,7 @@ lines, without what is only moved.
 | 7 | WebSocket, pairing, keys, several connections, `tjorch runner`, settings of server and machine told apart; the runner checks each order against its settings; declaring lost, which the engine can do since step 3, for people (built) | 14 | 1,150 | 100 | 850 |
 | 8 | What people see: offline, away, late; the runner of a space; web interface and CLI (built) | 10 | 600 | 50 | 400 |
 | 9 | Setup (section 12): `setup`, `--json`, services for systemd and launchd, the image, `tjorch login`, `check` over both machines, sleep and battery; `docs/setup.md`, whose commands a test runs (built) | 15 | 1,000 | 50 | 600 |
-| 10 | Changing the layout (section 11): export, import, moving a space to another runner | 8 | 450 | 0 | 450 |
+| 10 | Changing the layout (section 11): export, import, moving a space to another runner (built) | 8 | 450 | 0 | 450 |
 | 11 | Storage, memory and numbers (sections 15 and 16); it needs none of the others and can come first (built) | 11 | 800 | 100 | 500 |
 | 12 | The other guides, SECURITY.md, the tests on a Mac | 8 | 250 | 50 | 50 |
 
@@ -566,7 +566,8 @@ of this kind.
 
 - *Simulator* (`packages/runner/test/simulator.ts`, from step 3): engine, runner and channel in one process with a clock of the test and scripted agents. A seed
   decides after every message whether it arrives, the connection breaks before or after it, either side is thrown away and
-  built anew from its database, the server gets an older copy, or a person stops, answers or declares lost. At the end the
+  built anew from its database, the server gets an older copy, or a person stops, answers, declares lost or takes a space to the
+  other machine. At the end the
   network is good, and every task has to come to rest. What a runner is asked it mostly answers within seconds, also while the
   clock leaps; if every answer waited for a step, hardly an agent would start in between. It grows out of `runner-model.mjs`, which has the events and the
   rules, and `random.test.ts`, which has the engine, and prints the seed: `TJORCH_SEEDS=1-350` runs others than the few of
@@ -695,18 +696,38 @@ as one.
 Two operations are enough, and each works in both directions.
 
 - **The server moves** (1 to 2, 1 to 3, and back). `tjorch server export <file>` waits for the running turns, stops, and
-  writes one file: a copy of the database without the runner's tables, attachments, plugins with their data, and the
-  server's settings. What belongs to the machine stays: the runner's tables, now in `runner.db`, output, worktrees, docks
-  and logins. The old `tjorch.db` is kept under another name, and `tjorch serve` refuses the directory as *moved*: two
-  servers that both know the same tasks would both give orders. `tjorch server import <file>` puts it in place on the other
-  machine, and if there is a `runner.db`, takes its tables in. If something fails, `tjorch server export --undo` takes
-  everything back, as long as no runner has connected to the new server.
-- **A space moves to another runner** (1 to 3, 2 to 3 and back). `tjorch space update <id> --runner <name>`; before that,
-  both runners are connected. The command first says what would not come along, and changes nothing without `--yes`: docks
-  of the space the other runner does not have (then it is refused), worktrees with work that is not pushed, checkouts that
-  do not exist there. Tasks, notes, questions, messages and automations stay. Sessions do not go along: every task begins
-  with an empty context and its notes, and the brief says that it is on another machine, on which branch it was, and what
-  was not pushed. A running turn ends first.
+  writes one file: a copy of the database without what the runner has written down, attachments, plugins with their data, the key
+  for push, and the server's settings. What belongs to the machine stays: the runner's records, now in `runner.db`, output,
+  worktrees, docks, logins, and the settings about agents, which are the `config.toml` of a runner from then on. Everything of the
+  server is set aside in `moved/`, and `tjorch serve` refuses the directory as *moved*: two servers that both know the same
+  tasks would both give orders. `tjorch server import <file>` puts it in place on the other machine. If the server knows the runner
+  that is there, its records and settings are taken in and it becomes the built-in one; what was in the way is set aside in
+  `before-import-<time>/`. A file that is damaged, of a newer version or not made by an export is refused before anything
+  changes, and either command, cut off by a crash, is finished by typing it again.
+
+  `tjorch server export --undo` takes everything back as long as this machine works for no other server. Whether the other one has
+  been started nobody here can know, so the command says that it has to be ended for good. Once this machine has been paired
+  with it, the new server knows more than the old one, and only its export leads back.
+- **A space moves to another runner** (1 to 3, 2 to 3 and back) with `tjorch space update <id> --runner <runner>`. The command first
+  says what that means, and changes nothing before a yes, `--yes` or typed: where each checkout will be over there, what cannot be
+  found there, and what stays behind because it is not committed or not pushed. Tasks, notes, questions, messages and automations go
+  along. Sessions do not: every task begins with an empty context and its notes, and the brief says that it is on another machine,
+  on which branch it was, and what was not pushed.
+
+  It is refused while a turn runs, a session is taken over or a terminal is open, and if the other machine lacks a dock of the
+  space or its agent; `--entry`, `--with`, `--on-request` and `--agent` name others in the same command. Docks are matched by their ids,
+  and a checkout is looked for at the same place relative to its dock. One that is not there refuses nothing: the task goes along, and
+  is set aside to a person when it would start, as with any directory that is gone.
+
+  Only the machine it goes to has to be connected. The one it leaves may be broken or gone, and that is when a move is needed
+  most: then the command says that nobody can know what lies there. If a turn was running on it, `tjorch runner lost` ends that first.
+  Its agent may still be at work there while the task goes on at the new place. So may one that was started after a copy from which
+  the server has been brought back. Each works in the files of its own machine, the server takes nothing from the old one, and
+  it is stopped as soon as its machine connects.
+
+  Nothing is deleted on the old machine by this. A worktree there stays until its task is finished, and after that as long as it has something that
+  is nowhere else. Finished tasks go along as well, without a look at their directories, so that one can be opened again.
+  `tjorch task move` into a space on another machine follows the same rules for the one task.
 
 A runner is known by the identity in its tables, whether it is built in or not. So the way back needs no pairing: when a
 server is imported on the machine that has the runner, the database knows it already, and it becomes the built-in one.
@@ -734,8 +755,9 @@ Nothing is written before it is known that the server would start with it. Other
 leave a file behind that refuses the other answer.
 
 **A `config.toml` that is there belongs to its owner.** `setup` adds an address to `publicUrls`, because that is one line,
-and comments and everything else stay as they are. Whatever would change more is refused, with the setting that says
-otherwise. If the server runs already, the command that starts it anew is in `next`: `setup` cuts off no turn.
+and comments and everything else stay as they are. In the same way `--agents here` turns the runner of a server on that had none,
+and adds the agents it finds if none are named. Whatever would change more is refused, with the setting that says otherwise.
+If the server runs already, the command that starts it anew is in `next`: `setup` cuts off no turn.
 
 **On the machine with the agents** `tjorch runner pair <url> <code>` shows the server's address, its operator, and which
 agents, docks and users it will be able to use, and asks one question: *"Let this server start agents here? [y/N]"*. If the
@@ -756,6 +778,8 @@ named.
 | `tjorch runner invite [--name <name>] [--replaces <runner>] [--json]` | | the same |
 | `tjorch runner pair <url> <code> [--name <name>] [--service] [--yes] [--json]` | the runner | the same |
 | `tjorch check [--json]` | nothing; says whether all of it works, from address and login to a runner that is connected | the same |
+| `tjorch server export <file> [--when-idle <minutes>] [--json]`, `export --undo`, `import <file>` | where the server is (section 11) | the same |
+| `tjorch space update <id> --runner <runner> [--yes]` | on which machine a space is (section 11) | 0 it is there, 1 it is not |
 
 `--json` prints one object and nothing else, with the same shape everywhere:
 

@@ -29,8 +29,8 @@ export function protect(dataDir: string, otherUsers: boolean, kept: Kept): strin
  * SQLite holds a lock of the operating system on the file, which is gone the moment the process is.
  */
 export function lockDirectory(dataDir: string, file: string): () => void {
-  // Whoever only looks whether it is held holds it for a moment.
-  const lock = new DatabaseSync(join(dataDir, file), { timeout: 200 });
+  // Whoever only looks is in the way for a moment, on a busy machine for longer.
+  const lock = new DatabaseSync(join(dataDir, file), { timeout: 2000 });
   try {
     lock.exec("pragma locking_mode = exclusive; begin exclusive");
   } catch {
@@ -40,13 +40,16 @@ export function lockDirectory(dataDir: string, file: string): () => void {
   return () => lock.close();
 }
 
-/** Whether a process is running on a data directory. */
+/** Whether a process is running on a data directory. It reads, which the lock does not let anybody do: taking it to find out would keep a process from starting just then. */
 export function isHeld(dataDir: string, file: string): boolean {
   if (!existsSync(join(dataDir, file))) return false;
+  const lock = new DatabaseSync(join(dataDir, file), { readOnly: true, timeout: 0 });
   try {
-    lockDirectory(dataDir, file)();
+    lock.exec("select * from sqlite_schema");
     return false;
   } catch {
     return true;
+  } finally {
+    lock.close();
   }
 }

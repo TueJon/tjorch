@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { pipeline } from "node:stream";
 import { API_PREFIX, type AccountResponse, type Actor, type Attachment, type Automation, type Body, type DocksResponse, type HealthResponse, type InstructionsResponse, type OutputResponse, type PluginsResponse, type QuotasResponse, type SearchHit, type Space, type StatusResponse, type StopResponse, type TaskCommand, type TaskDetail, type TaskEvent, type TaskResponse, type TaskState } from "@tjorch/client";
-import { CommandError, MAX_EVENT, pageLimit, passes, protocol, renderBrief, usageReport, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type Looked, type Machine, type PageRequest, type Pairing, type Runners, type ToLookAt } from "@tjorch/core";
+import { CommandError, MAX_EVENT, pageLimit, passes, protocol, Relocation, renderBrief, usageReport, type Accounts, type Automations, type Checks, type Dispatcher, type Engine, type Entry, type Looked, type Machine, type PageRequest, type Pairing, type Runners, type ToLookAt } from "@tjorch/core";
 import { fileHeaders, send } from "@tjorch/runner";
 import type { Absences } from "./absences.js";
 import type { Backups } from "./backups.js";
@@ -81,6 +81,7 @@ const KINDS = ["task", "decision", "automation"] as const satisfies Array<Search
 export function createApi(options: ApiOptions): Server {
   const { engine, automations } = options;
   const { decisions, references, attachments, lists, spaces } = engine;
+  const relocation = new Relocation(engine, options.runners);
   const startedAt = new Date().toISOString();
   /** What cannot be asked now is looked at as soon as it can be, before the task starts. */
   const look = (what: ToLookAt): Promise<Looked> => options.runners.look(what).catch((err) => (passes(err) ? new Map() : Promise.reject(err)));
@@ -91,7 +92,7 @@ export function createApi(options: ApiOptions): Server {
   const route: Router["add"] = (method, path, handler, more) => {
     const kind = path.split("/")[1] as Parameters<typeof spaces.require>[1];
     const inside = <T>(run: (r: Parameters<typeof handler>[0]) => T) => (path.includes("/:id") ? (r: Parameters<typeof handler>[0]) => (spaces.require(r.by, kind, id(r)), run(r)) : run);
-    router.add(method, path, inside(handler), { ...more, look: more?.look && inside(more.look) });
+    router.add(method, path, inside(handler), { ...more, look: more?.look && inside(more.look), scout: more?.scout && inside(more.scout) });
   };
   const text = (r: Request, name: string) => r.query.get(name) || undefined;
   /** What cannot be read is refused: a list that ignores it would answer another question than was asked. */
@@ -214,7 +215,22 @@ export function createApi(options: ApiOptions): Server {
   route("GET", "/spaces", ({ by }) => ({ spaces: spaces.list(by) }));
   route("POST", "/spaces", ({ body, by }) => checkSpaceAgent(spaces.create({ ...body, runner: runnerOf(body.runner) }, by)), { look: ({ body }) => machineOf(runnerOf(body.runner)) });
   route("GET", "/spaces/:name", (r) => ({ space: spaces.seenBy(r.by, r.params.name!) }));
-  route("POST", "/spaces/:name/update", (r) => checkSpaceAgent(spaces.update(r.params.name!, r.body, r.by)), { look: (r) => machineOf(engine.runnerOf(spaces.seenBy(r.by, r.params.name!).id)) });
+  /** The space a request changes, and the machine it is on afterwards. */
+  const changed = (r: Request<Body<"POST /spaces/:name/update">>) => {
+    const space = spaces.seenBy(r.by, r.params.name!);
+    return { space, runner: r.body.runner === undefined ? space.runner : runnerOf(r.body.runner) };
+  };
+  route("POST", "/spaces/:name/update", (r) => checkSpaceAgent(spaces.update(r.params.name!, { ...r.body, runner: changed(r).runner }, r.by, r.scouted)), {
+    look: (r) => machineOf(changed(r).runner),
+    scout: (r) => {
+      const { space, runner } = changed(r);
+      return runner === space.runner ? null : relocation.space(space, runner, r.body.dock ?? space.dock);
+    },
+  });
+  route("GET", "/spaces/:name/move", (r) => {
+    const docks = r.query.get("docks")?.split(",").filter(Boolean).map((id) => ({ id, attach: "always" as const }));
+    return relocation.preview(r.params.name!, { runner: runnerOf(text(r, "runner")), dock: text(r, "dock"), docks, agent: text(r, "agent"), model: text(r, "model") }, r.by);
+  });
   /** The operator, who gives docks to spaces, sees all of them. */
   route("GET", "/docks", async ({ by }): Promise<DocksResponse> => {
     await Promise.all(machines.all().map(({ runner }) => look(machineOf(runner))));
@@ -296,12 +312,18 @@ export function createApi(options: ApiOptions): Server {
   route("POST", "/tasks/:id/references", (r) => ({ reference: references.link(id(r), r.body, r.by) }));
   route("DELETE", "/tasks/:id/references", (r) => (references.unlink(id(r), r.body.kind, r.body.id, r.by), answer(id(r))));
   /** A command on a task, which answers with the task as it is then. */
-  const command = <C extends TaskCommand["command"]>(name: C, run: (r: Request<Body<`POST /tasks/:id/${C}`>>) => unknown, look?: (r: Request<Body<`POST /tasks/:id/${C}`>>) => ToLookAt) => route("POST", `/tasks/:id/${name}`, (r) => (run(r), answer(id(r))), { look });
+  const command = <C extends TaskCommand["command"]>(name: C, run: (r: Request<Body<`POST /tasks/:id/${C}`>>) => unknown, before: Parameters<typeof route<"POST", `/tasks/:id/${C}`>>[3] = {}) => route("POST", `/tasks/:id/${name}`, (r) => (run(r), answer(id(r))), before);
   command("resume", (r) => engine.resume(id(r), r.by));
   command("stop", (r) => engine.stop(id(r), r.by));
   command("restart", (r) => engine.restart(id(r), r.by));
   command("close", (r) => engine.close(id(r), r.body.reason ?? null, r.by, r.body.children));
-  command("move", (r) => engine.move(id(r), r.body, r.by, r.looked), (r) => engine.docksOfMove(engine.getTask(id(r)), spaces.seenBy(r.by, r.body.space)));
+  command("move", (r) => engine.move(id(r), r.body, r.by, r.looked, r.scouted), {
+    look: (r) => engine.docksOfMove(engine.getTask(id(r)), spaces.seenBy(r.by, r.body.space)),
+    scout: (r) => {
+      const [task, to] = [engine.getTask(id(r)), spaces.seenBy(r.by, r.body.space)];
+      return engine.runnerOf(task.space) === to.runner ? null : relocation.task(task, to);
+    },
+  });
   command("reopen", (r) => engine.reopen(id(r), r.body.instructions, r.by));
   command("urgent", (r) => engine.setUrgent(id(r), r.body.urgent, r.by));
   command("assign", (r) => {

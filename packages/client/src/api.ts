@@ -393,7 +393,7 @@ export interface SpacesResponse {
   spaces: Space[];
 }
 
-/** GET /spaces/:id; POST /spaces (NewSpace); POST /spaces/:id/update (SpacePatch) */
+/** GET /spaces/:id; POST /spaces (NewSpace); POST /spaces/:id/update (SpacePatch). GET /spaces/:id/move?runner=&dock=&docks=&agent=&model= answers with SpaceMove: what it would mean to update the space with these */
 export interface SpaceResponse {
   space: Space;
 }

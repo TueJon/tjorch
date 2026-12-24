@@ -164,6 +164,11 @@ export class Here implements Launcher {
     return this.answer(commitNamed(named), "git");
   }
 
+  async unpushed(agent: string, directories: string[]) {
+    this.allow(directories);
+    return this.answer(this.options.checkouts.unpushed(directories, this.options.agents[agent]?.user ?? null), "git");
+  }
+
   release(task: TaskRef, busy: (key: string) => boolean) {
     return this.options.checkouts.release(task, busy);
   }

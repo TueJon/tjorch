@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { describeActor } from "./actors.js";
 import type { BriefData } from "./briefs.js";
-import type { Checkout, TextLimits, Turn } from "./types.js";
+import type { Checkout, LeftBehind, TextLimits, Turn } from "./types.js";
 
 /**
  * The core instructions: everything an agent has to know to work on a task. Kept below 2 KB; the
@@ -74,6 +74,15 @@ function places(checkouts: Checkout[]): string[] {
   return checkouts.map((c) => c.path === null ? `- your own worktree of ${c.checkout}, which is made when your turn starts` : `- ${c.path}${c.branch ? `, your own worktree of ${c.checkout} on the branch ${c.branch}${c.outdated ? `. What is new at origin could not be fetched (${c.outdated}), so it may start from an old state: try \`git fetch\`, and say in your result if you built on it` : ""}` : ", reserved for you until this task is finished"}`);
 }
 
+/** What a checkout on a machine a task has gone away from still holds, in words. */
+export function leftBehind({ directory, branch, uncommitted, unpushed }: LeftBehind): string {
+  const where = `${directory}${branch === null ? "" : `, on branch ${branch}`}`;
+  if (uncommitted === null && unpushed === null) return `${where}: nobody could look what of it is nowhere else`;
+  const files = uncommitted === null ? "nobody could look for changes that are not committed" : uncommitted === 0 ? null : `${uncommitted} changed ${uncommitted === 1 ? "file" : "files"} not committed`;
+  const commits = unpushed === null ? "nobody could look for commits that are not pushed" : unpushed === 0 ? null : `${unpushed} ${unpushed === 1 ? "commit" : "commits"} not pushed`;
+  return `${where}: ${[files, commits].filter(Boolean).join(", ") || "everything is pushed"}`;
+}
+
 function reasons(data: BriefData): string[] {
   const { turn, previous } = data;
   const lines: string[] = [];
@@ -83,6 +92,10 @@ function reasons(data: BriefData): string[] {
     if (previous.ending) lines.push(`It had chosen "${previous.ending.kind}", which did not take effect. Choose again when you are done.`);
   }
   if (data.replaced) lines.push("The machine you worked on has been replaced since, or was brought back from an older copy. What had not been pushed or saved elsewhere may be gone, and its processes are. Look at what is there before you continue.");
+  for (const { machine, left } of data.moved) {
+    lines.push(`This task has gone to another machine: you worked on "${machine}" before, and your files, processes and context of there are not here. What was pushed can be fetched; the rest has to be done again, unless somebody brings it.${left.length ? " What you left there:" : ""}`);
+    lines.push(...left.map((checkout) => `- ${leftBehind(checkout)}`));
+  }
   if (turn.reminder) lines.push(`${data.refused ? `Your previous turn chose "${data.refused.ending}" while the server could not be reached. It was refused afterwards: ${data.refused.why}.` : "Your previous turn ended without a next action."} Do not redo the work. Choose the next action now.`);
   const chosen = data.superseded ? previous?.ending : null;
   if (chosen && chosen.kind !== "fresh") {

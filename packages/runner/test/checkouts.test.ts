@@ -47,6 +47,34 @@ describe("a commit", () => {
   });
 });
 
+describe("what is nowhere else", () => {
+  it("is what is not committed, and what is at no remote; a checkout that is gone has nothing, and what git does not say is not known", async () => {
+    const { repo, root, install } = repository();
+    const { checkouts, create, prepare } = install();
+    const origin = join(root, "origin.git");
+    git(root, "clone", "-q", "--bare", repo, origin);
+    git(repo, "remote", "add", "origin", origin), git(repo, "fetch", "-q", "origin");
+    const path = await prepare(create());
+    const branch = git(path, "symbolic-ref", "--short", "HEAD");
+    expect(await checkouts.unpushed([path, repo], null)).toEqual([
+      { directory: path, branch, uncommitted: 0, unpushed: 0 },
+      { directory: repo, branch: "main", uncommitted: 0, unpushed: 0 },
+    ]);
+    commit(path, "file.txt", "one"), commit(path, "file.txt", "two");
+    writeFileSync(join(path, "new.txt"), "x"), writeFileSync(join(path, "file.txt"), "three");
+    git(repo, "checkout", "-q", "--detach");
+    const plain = join(root, "plain");
+    mkdirSync(plain);
+    expect(await checkouts.unpushed([path, repo, plain, join(root, "gone")], null)).toEqual([
+      { directory: path, branch, uncommitted: 2, unpushed: 2 },
+      { directory: repo, branch: null, uncommitted: 0, unpushed: 0 },
+      { directory: plain, branch: null, uncommitted: null, unpushed: null },
+    ]);
+    git(path, "push", "-q", "origin", "HEAD");
+    expect(await checkouts.unpushed([path], null)).toMatchObject([{ uncommitted: 2, unpushed: 0 }]);
+  });
+});
+
 describe("the worktree of a task", () => {
   it("stays its own when the agent goes on on a branch of its own, on none, or in the middle of a rebase", async () => {
     const { create, prepare, branch } = repository().install();

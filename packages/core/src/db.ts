@@ -880,6 +880,19 @@ export const MIGRATIONS: string[] = [
   `
     alter table logins add column device text; -- what the machine of that command line is called; null for a browser
   `,
+
+  // A task can go to another machine. What it leaves behind is told to its agent there.
+  `
+    create table left_behind (
+      task_id integer not null references tasks(id),
+      runner_id text not null references runners(id),
+      directory text not null,
+      branch text,
+      uncommitted integer, -- files; null: nobody could look
+      unpushed integer, -- commits that are at no remote; null: nobody could look
+      primary key (task_id, runner_id, directory)
+    ) without rowid;
+  `,
 ];
 
 const SERVER: DatabaseKind = { applicationId: 0x746a6f72 /* "tjor" */, migrations: MIGRATIONS, prepare: (db, found) => (found === 1 ? takeOutUnreadable(db) : () => {}) };

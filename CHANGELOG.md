@@ -23,10 +23,15 @@ What is there:
 - Several such machines: a space is on one of them, and as soon as there are two, lists name them. If one is not connected, one line
   says what waits for it; what people do counts at once and takes effect when it is back. A task that is typed in a repository is
   refused if its space works on another machine, instead of writing at the same path there.
+- A space can go to another machine: `tjorch space update <id> --runner <runner>` says what stays behind there because it was not
+  pushed, asks, and takes tasks, notes, questions and automations along. The agents go on from the notes, and their briefs say what was
+  left. This works too when the old machine is gone. `tjorch task move` does the same for one task.
 - `tjorch setup` writes the configuration for a server with agents or without, makes it a service of systemd or launchd with
   `--service`, and says what comes next, down to the command for the machine with the agents. `tjorch check` says whether all of it
   works. Both ask nothing without a terminal, and `--json` prints what an agent that sets a machine up has to know. The web UI shows the
   command that lets the first machine in as long as there is none.
+- A server that moves to another machine with all it has, in one file (`tjorch server export` and `import`, `--undo` as long as
+  it goes on nowhere else). The agents stay where they are, with their worktrees and sessions.
 - An image for a server without agents (`contrib/Dockerfile`, 340 MB), and Docker Compose around it. The image that was there before had
   room for agents beside the server; install tjorch on the machine itself for that.
 - A command line, an HTTP API with a client for TypeScript, a small web UI, a terminal to take a session over. The terminal needs

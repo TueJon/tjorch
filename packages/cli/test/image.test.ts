@@ -48,8 +48,21 @@ describe.skipIf(!process.env.TJORCH_DOCKER)("the image", () => {
     expect(await report("setup")).toMatchObject({ ok: true, done: [], next: [{ run: expect.stringContaining(address) }, {}] });
   });
 
+  it("moves a server out of its container and into one, while it is stopped", { timeout: MINUTES }, async () => {
+    const once = (...command: string[]) => compose("run", "--rm", "-T", "tjorch", ...command);
+    const space = async () => (await inside("tjorch", "person", "list")).text;
+    expect((await inside("tjorch", "person", "invite", "sam")).text).toContain("/#");
+    const before = await space();
+    expect(await compose("stop")).toMatchObject({ code: 0 });
+    expect((await once("tjorch", "server", "export", "moves")).text).toContain("wrote /home/node/moves");
+    expect((await once("tjorch", "serve")).text).toContain("moved to another machine");
+    expect((await once("tjorch", "server", "import", "moves")).text).toContain("the server is in /home/node/.tjorch now");
+    expect(await compose("up", "--wait")).toMatchObject({ code: 0 });
+    expect(await space()).toBe(before);
+  });
+
   it("has nothing for agents in it, and says so when they are to work there", { timeout: MINUTES }, async () => {
-    expect(await report("setup", "--agents", "here")).toMatchObject({ code: 1, ok: false, done: [], problems: [{ text: expect.stringContaining("agents only work on others") }] });
+    expect(await report("setup", "--agents", "here")).toMatchObject({ code: 1, ok: false, done: [], problems: [{ about: "agentdock", stops: true, text: expect.stringContaining("needs Python") }, { about: "agent claude" }, { about: "agent codex" }] });
     expect((await inside("sh", "-c", "for name in git python3 make g++; do command -v $name; done; find / -name 'node-pty*' -not -path '/proc/*' 2>/dev/null; id -un")).text).toBe("node\n");
   });
 });

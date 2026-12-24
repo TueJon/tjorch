@@ -173,9 +173,9 @@ const newSpace = object({
 });
 export type NewSpace = Infer<typeof newSpace>;
 
-const { id: _, runner: __, ...changeable } = newSpace.fields;
+const { id: _, ...changeable } = newSpace.fields;
 const spacePatch = object({ ...partial(object(changeable)).fields, revision: whole });
-/** `revision` is the one the edit was based on. */
+/** `revision` is the one the edit was based on. With another `runner` the space goes to that machine at once; GET /spaces/:id/move says before what that means. */
 export type SpacePatch = Infer<typeof spacePatch>;
 
 const newAutomation = object({

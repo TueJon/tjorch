@@ -516,6 +516,34 @@ export interface Checkout {
   outdated: string | null;
 }
 
+/** A checkout on a machine its task has gone away from. It stays there, and with it what is nowhere else. */
+export interface LeftBehind {
+  directory: string;
+  /** Null if none is checked out, or nobody knows. */
+  branch: string | null;
+  /** How many files are not committed; null if nobody could look. */
+  uncommitted: number | null;
+  /** How many commits are at no remote; null if nobody could look. */
+  unpushed: number | null;
+}
+
+/** What it would mean if a space went to another machine now. Nothing has changed yet. */
+export interface SpaceMove {
+  /** The machine it would come to, and what that is called. */
+  runner: string;
+  name: string;
+  /** Why it cannot go as things are, each a sentence. Empty: it can. */
+  refused: string[];
+  /** Why what lies on the machine it is on cannot be known; null if that was asked. */
+  away: string | null;
+  /** Where its tasks and automations write now, and where they would. */
+  places: Array<{ from: string; to: string }>;
+  /** Per task what would stay behind and is nowhere else, or may be. */
+  left: Array<{ task: number; title: string; checkouts: LeftBehind[] }>;
+  /** What its tasks and automations need and would not find there, each a sentence. They go nevertheless, and a person hears of it when they start. */
+  missing: string[];
+}
+
 export interface Task {
   id: number;
   title: string;
