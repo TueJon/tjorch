@@ -5,6 +5,7 @@ export { Runner, type Launcher, type Outcome, type Progress, type RunnerOptions,
 export { endMarked, insistEnded, signalMarked, supervise } from "./process.js";
 export { agentEnvironment, type EnvironmentOptions } from "./environment.js";
 export { OutputHub, Recorder, turnOutputFile } from "./output.js";
+export { RunnerRecords } from "./records.js";
 export { Checkouts, canonicalDirectory, lookAt, startDirectory } from "./checkouts.js";
 export { Inquiries } from "./inquiries.js";
 export { Agents } from "./agents.js";

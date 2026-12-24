@@ -4,14 +4,15 @@
  * its own. Both can be killed and built anew from what they have written down, a line can break before or after any
  * message, the server can be brought back from a copy. After each step it is checked whether what tjorch promises holds.
  */
-import { copyFileSync, mkdirSync, mkdtempSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { vi } from "vitest";
 import { directoryDocks } from "../../core/test/docks.js";
-import { Accounts, Automations, Checks, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, Runners, service, userOf, type AccountReading, type Actor, type Answer, type End, type EndTurn, type EngineOptions, type RunRecord, type StartOrder, type Stop, type TaskEvent } from "@tjorch/core";
-import { Checkouts, Here, Runner, type Launcher, type Outcome, type Progress, type RunningTurn } from "../src/index.js";
+import { Accounts, Automations, Checks, CommandError, Dispatcher, Engine, isDue, openDb, parseCron, person, Runners, service, untilStored, userOf, type AccountReading, type Actor, type Answer, type Checkout, type End, type EndTurn, type EngineOptions, type RunRecord, type StartOrder, type Stop, type TaskEvent, type TreeRecord } from "@tjorch/core";
+import { Checkouts, Here, lookAt, Runner, RunnerRecords, type Launcher, type Outcome, type Progress, type RunningTurn } from "../src/index.js";
+import type { Tree } from "../src/records.js";
 
 export const PEOPLE = { jo: person("jo"), kim: person("kim"), ann: person("ann") }; // ann is the operator
 export const SECOND = 1000;
@@ -73,7 +74,7 @@ class Wire {
   /** Nothing gets through for now, and nobody knows. */
   held = false;
 
-  constructor(public fate: () => "arrives" | "breaks before" | "breaks after" | "waits", private readonly noticed: () => number) {}
+  constructor(public fate: (message: { type: string }) => "arrives" | "breaks before" | "breaks after" | "waits", private readonly noticed: () => number) {}
 
   end(own: 0 | 1): End<never, never> {
     const here = this.ends[own]!;
@@ -112,11 +113,12 @@ class Wire {
     let moved = false;
     for (const end of this.ends) {
       if (this.broken || this.held || !end.on || end.inbox.length === 0) continue;
-      const fate = this.fate();
+      const message = JSON.parse(end.inbox[0]!) as { type: string };
+      const fate = this.fate(message);
       if (fate === "waits") this.held = true;
       if (fate === "breaks before") this.break();
       if (fate === "arrives" || fate === "breaks after") {
-        const message = JSON.parse(end.inbox.shift()!) as { type: string };
+        end.inbox.shift();
         end.on.message(message);
         if (fate === "breaks after") this.break();
       }
@@ -146,6 +148,8 @@ export interface Machine {
   full: boolean;
   /** What runs there cannot be listed. */
   hidden: boolean;
+  /** The worktrees on its disk, whose they are, and whether something in them is nowhere else. */
+  trees: Map<string, { key: string; dirty: boolean }>;
 }
 
 /** An agent process. It outlives the runner that has started it. */
@@ -184,12 +188,14 @@ export class World {
   readonly r;
   db = openDb(":memory:");
   readonly root = mkdtempSync(join(tmpdir(), "tjorch-random-"));
-  readonly dirs = ["a", "b", "b/inner", "c"].map((name) => (mkdirSync(join(this.root, name), { recursive: true }), join(this.root, name)));
+  readonly dirs = ["a", "b", "b/inner", "c"].map((name) => this.directory(name));
+  /** A repository, as far as anybody looks here: tasks have worktrees of it. */
+  readonly repository = (this.directory("repo/.git"), writeFileSync(join(this.root, "repo/.git/HEAD"), ""), join(this.root, "repo"));
   readonly log: string[] = [];
   /** The first is part of the server. */
   readonly machines: Machine[] = [
-    { name: "here", id: "", db: this.db, places: 3, life: null, cut: false, full: false, hidden: false },
-    { name: "there", id: "there", db: openDb(":memory:"), places: 2, life: null, cut: false, full: false, hidden: false },
+    { name: "here", id: "", db: this.db, places: 3, life: null, cut: false, full: false, hidden: false, trees: new Map() },
+    { name: "there", id: "there", db: openDb(":memory:"), places: 2, life: null, cut: false, full: false, hidden: false, trees: new Map() },
   ];
   engine!: MortalEngine;
   runners!: Runners;
@@ -219,6 +225,10 @@ export class World {
   constructor(readonly seed: number | null, public chaos = seed === null ? 0 : 0.002) {
     this.r = random(seed ?? 1);
     this.atOnce = seed === null;
+  }
+
+  private directory(name: string): string {
+    return mkdirSync(join(this.root, name), { recursive: true }), join(this.root, name);
   }
 
   get here(): Machine {
@@ -253,9 +263,7 @@ export class World {
     for (let quiet = 0, n = 0; quiet < 4; n++) {
       await new Promise((r) => setImmediate(r));
       const moved = this.machines.filter(({ life }) => life?.wire?.deliver()).length > 0;
-      // How long the disk takes must not change what a seed does.
-      const reading = process.getActiveResourcesInfo().some((what) => /^FSReq|^ProcessWrap/.test(what));
-      quiet = moved || reading ? 0 : quiet + 1;
+      quiet = moved ? 0 : quiet + 1;
       if (n > 1_000_000) throw new Error("BROKEN: the server and a runner talk without an end");
     }
   }
@@ -264,7 +272,13 @@ export class World {
   async pass(ms: number): Promise<void> {
     for (const part of [Math.min(ms, SECOND), Math.min(Math.max(0, ms - SECOND), 14 * SECOND), Math.max(0, ms - 15 * SECOND)]) {
       if (!part) continue;
-      await vi.advanceTimersByTimeAsync(part);
+      // Timer by timer, each with what follows from it at once. (`advanceTimersByTimeAsync` waits in real time in between, so that a busy computer would change what a seed does.)
+      let over = false;
+      setTimeout(() => (over = true), part);
+      while (!over) {
+        vi.advanceTimersToNextTimer();
+        for (let i = 0; i < 2; i++) await new Promise((r) => setImmediate(r));
+      }
       await this.settle();
     }
   }
@@ -289,7 +303,7 @@ export class World {
     this.note("the server starts");
     this.monthPassed = false;
     let begun = false; // a server that cannot even begin does not start
-    const docks = directoryDocks({ open: () => this.answers("dock", here, (well, resolve, reject) => (well || r.chance(0.7) ? resolve({ directory: this.root }) : reject(new Error("no such dock")))) });
+    const docks = directoryDocks();
     const engine = (this.engine = new MortalEngine(this.db, { docks, operator: "ann", holdSeconds: 8, waitHours: 12, personWaitHours: 72 }, () => begun && (here.full || this.fails())));
     engine.spaces.begin(this.root);
     here.db = this.db;
@@ -321,8 +335,8 @@ export class World {
         }),
     });
     this.automations = new Automations(engine);
-    const services = new Here(engine, {
-      agents: { fake: { command: "fake" }, other: { command: "other" } }, docks, checkouts: new Checkouts(engine, join(this.root, "worktrees")), accountEnv: () => ({}), dataDir: this.root, url: () => "http://x",
+    const services = new Here({
+      agents: { fake: { command: "fake" }, other: { command: "other" } }, docks, checkouts: new Checkouts(new RunnerRecords(engine.db), join(this.root, "worktrees")), accountEnv: () => ({}), dataDir: this.root, url: () => "http://x",
       endProcesses: async () => ({ killed: 0, left: [] }),
     });
     const log = (m: string) => engine.dead || this.note(`  server: ${m}`);
@@ -367,6 +381,9 @@ export class World {
     this.db.exec("pragma synchronous = off");
     this.books = copyOf(books);
     for (const [run, { machine }] of this.started) if (machine === this.here && !started.has(run)) this.forgotten.add(run);
+    // Whoever brings a copy back moves away the worktrees it does not know.
+    const known = new Map(this.rows("select body ->> 'path' path, body ->> '$.task.key' key from runner_records where kind = 'tree' and body ->> 'state' != 'merged'").map((row) => [row.path, row.key]));
+    for (const [path, { key }] of this.here.trees) if (known.get(path) !== key) this.here.trees.delete(path);
   }
 
   /* The runners */
@@ -382,8 +399,9 @@ export class World {
         return machine.db.prepare(sql);
       },
     } as unknown as DatabaseSync;
+    const records = new RunnerRecords(db);
     life.runner = new Runner({
-      id: machine.id, db, get places() { return machine.places; }, launcher: this.launcher(machine, life),
+      id: machine.id, records, get places() { return machine.places; }, launcher: { ...this.keeper(machine, life, records), ...this.launcher(machine, life) },
       log: (m) => life.dead || this.note(`  ${machine.name}: ${m}`),
       dial: async () => {
         if (life.dead) return never();
@@ -441,7 +459,83 @@ export class World {
     machine.life?.wire?.break();
   }
 
-  private launcher(machine: Machine, life: Life): Launcher {
+  /** Keeps the worktrees of a machine by the rules of `Checkouts`, on a disk that is only a list. What git makes of it is in `checkouts.test.ts`. */
+  private keeper(machine: Machine, life: Life, records: RunnerRecords): Pick<Launcher, "worktrees" | "look" | "prepare" | "release" | "tidy"> {
+    const { r } = this;
+    const worktrees = `/worktrees/${machine.name}`;
+    const order = new Map<string, Promise<unknown>>();
+    const inOrder = <T>(key: string, what: () => Promise<T>): Promise<T> => {
+      const mine = (order.get(key) ?? Promise.resolve()).then(what);
+      order.set(key, mine.catch(() => {}));
+      return mine;
+    };
+    const done = <T>(what: string, value: T, whyNot: string) => this.answers<T>(what, machine, (well, resolve, reject) => (well || r.chance(0.7) ? resolve(value) : reject(new Error(whyNot))));
+    const set = (tree: Tree, change: Partial<Tree>) => records.writeTree(Object.assign(tree, change));
+    const tidy = async (busy: (key: string) => boolean, only?: string) => {
+      for (const key of new Set(records.treesOver(only).map(({ task }) => task.key))) {
+        await inOrder(key, async () => {
+          for (const tree of records.treesOver(key)) {
+            // Its branch goes when it has been merged.
+            if (tree.state === "gone") {
+              if (r.chance(0.3)) set(tree, { state: "merged" });
+              continue;
+            }
+            if (busy(key)) continue;
+            const stays = (uncommitted: number, why: string) => void (tree.why !== why && set(tree, { uncommitted, why }));
+            if (machine.trees.get(tree.path)?.dirty) {
+              stays(1, "1 file is not committed");
+              continue;
+            }
+            const goes = await done(`the end of a worktree of task ${tree.task.id}`, true, "").catch(() => false);
+            if (life.dead) return never();
+            if (!goes) {
+              stays(0, "git cannot remove it");
+              continue;
+            }
+            if (this.agents.some((agent) => agent.alive && agent.machine === machine && agent.order.task.key === key)) this.breaks(`a worktree of task ${tree.task.id} is removed while its agent works there`);
+            machine.trees.delete(tree.path);
+            set(tree, { state: "gone", uncommitted: 0, why: null });
+          }
+        });
+      }
+    };
+    return {
+      worktrees,
+      look: async (directories) => [...(await lookAt(await done("where directories are", directories, "nobody knows")))],
+      prepare: async ({ task, writes }) => {
+        await done("dock", null, "no such dock");
+        const checkouts = await inOrder(task.key, async () => {
+          for (const tree of records.trees(task.key)) if (tree.over) set(tree, { over: false, uncommitted: 0, why: null });
+          const all: Checkout[] = [];
+          for (const { directory, worktree } of writes) {
+            const taken = new Set(records.treesOfNumber(task.id).filter((tree) => tree.task.key !== task.key).map(({ path }) => path));
+            let path = "";
+            for (let n = 1; !path || taken.has(path); n++) path = `task-${task.id}-${n}`;
+            const tree: Tree = records.trees(task.key).find(({ checkout }) => checkout === directory) ?? { task, checkout: directory, path, branch: `tjorch/${path}`, base: "0", outdated: null, mark: "m", user: null, state: "making", over: false, uncommitted: 0, why: null };
+            if (worktree && (tree.state !== "there" || !machine.trees.has(tree.path))) {
+              set(tree, { state: "making" });
+              await done(`a worktree of task ${task.id}`, null, "git does not make it");
+              if (life.dead) return never<Checkout[]>();
+              machine.trees.set(tree.path, { key: task.key, dirty: false });
+              set(tree, { state: "there" });
+            }
+            all.push(worktree ? { checkout: directory, path: `${worktrees}/${tree.path}`, branch: tree.branch, base: tree.base, outdated: null } : { checkout: directory, path: directory, branch: null, base: null, outdated: null });
+          }
+          return all;
+        });
+        return { cwd: checkouts.find(({ branch }) => branch)?.path ?? this.root, checkouts };
+      },
+      release: async (task, busy) => {
+        await inOrder(task.key, () => untilStored("that a task is over is not written down", () => {
+          if (!life.dead) for (const tree of records.trees(task.key)) if (!tree.over) set(tree, { over: true });
+        }));
+        if (!life.dead) await tidy(busy, task.key);
+      },
+      tidy,
+    };
+  }
+
+  private launcher(machine: Machine, life: Life): Omit<Launcher, keyof ReturnType<World["keeper"]>> {
     const { r } = this;
     const living = (is: (agent: Agent) => boolean) => this.agents.filter((agent) => agent.alive && agent.machine === machine && is(agent));
     return {
@@ -484,6 +578,8 @@ export class World {
       if (other.machine !== machine) continue;
       for (const a of paths) for (const b of other.paths) if (inside(a, b)) this.breaks(`tasks ${task.id} and ${other.taskId} both write in ${a}`);
     }
+    // What it is told to work in has to be there, and its own.
+    for (const [, path = ""] of `${order.brief}\n- ${order.cwd}`.matchAll(/^- \/worktrees\/\w+\/([^\s,]+)/gm)) if (machine.trees.get(path)?.key !== task.key) this.breaks(`the agent of task ${task.id} begins in ${path}, which is not there or another task's`);
     let done!: (outcome: Outcome) => void;
     const over = new Promise<Outcome>((resolve) => (done = resolve));
     const agent: Agent = {
@@ -491,6 +587,7 @@ export class World {
       exit: (outcome) => {
         agent.alive = false;
         const { stop } = agent;
+        for (const tree of machine.trees.values()) if (tree.key === task.key && this.chaos > 0) tree.dirty = this.r.chance(0.2);
         if (!life.dead) done(stop ? { exit: stop.exit, diagnostic: stop.why, failure: stop.failure } : outcome);
       },
     };
@@ -617,7 +714,7 @@ export class World {
     const steps: Array<[weight: number, what: () => unknown]> = [
       [ // as many tasks as get done
         this.ids("select id from tasks where finished_at is null").length < 12 ? 8 : 0,
-        () => this.tryTo("create", () => engine.createTask({ goal: "g", ...(r.chance(0.5) ? { space: this.elsewhere } : {}), agent: r.pick(["fake", "fake", "other"]), writes: r.chance(0.2) ? [] : [...new Set([r.pick(this.dirs), ...(r.chance(0.2) ? [r.pick(this.dirs)] : [])])].map((directory) => ({ directory })), project: r.pick(["p", "q", undefined]), urgent: r.chance(0.1), ...(r.chance(0.2) ? { budget: { turns: r.int(1, 4) } } : {}) }, r.pick([PEOPLE.jo, PEOPLE.jo, PEOPLE.kim]))),
+        () => this.tryTo("create", () => engine.createTask({ goal: "g", ...(r.chance(0.5) ? { space: this.elsewhere } : {}), agent: r.pick(["fake", "fake", "other"]), writes: r.chance(0.2) ? [] : r.chance(0.3) ? [{ directory: this.repository, worktree: true }, ...(r.chance(0.2) ? [{ directory: r.pick(this.dirs) }] : [])] : [...new Set([r.pick(this.dirs), ...(r.chance(0.2) ? [r.pick(this.dirs)] : [])])].map((directory) => ({ directory })), project: r.pick(["p", "q", undefined]), urgent: r.chance(0.1), ...(r.chance(0.2) ? { budget: { turns: r.int(1, 4) } } : {}) }, r.pick([PEOPLE.jo, PEOPLE.jo, PEOPLE.kim]))),
       ],
       [14, () => this.pass(r.pick([1, 5, 20, 20, 60, 600, 3600, 3600 * 9]) * SECOND)],
       [20, () => this.dispatcher.tick()],
@@ -667,7 +764,11 @@ export class World {
       [1, () => this.stop()],
       [1.5, () => this.save()],
       ...this.stepsOfRunner(),
-      [!there.life?.wire || there.life.wire.broken ? 0.7 : 0, () => this.tryTo("the machine there is declared lost", () => this.runners.declareLost(there.id, PEOPLE.ann))],
+      [!there.life?.wire || there.life.wire.broken ? 0.7 : 0, () => {
+        const lost = this.tryTo("the machine there is declared lost", () => this.runners.declareLost(there.id, PEOPLE.ann));
+        // Its agents may still be at work when it comes back.
+        for (const { id } of lost ?? []) if (r.chance(0.5)) this.tryTo(`close ${id}`, () => engine.close(id, null, PEOPLE.ann, "keep"));
+      }],
     ];
     await this.oneOf(steps);
   }
@@ -689,6 +790,11 @@ export class World {
     ]);
   }
 
+  /** Somebody commits what lies about in the worktrees. */
+  private tidyUp(): void {
+    for (const { trees } of this.machines) for (const tree of trees.values()) tree.dirty = false;
+  }
+
   /** What can happen to a runner on a machine of its own, whether there is a server or not. */
   private stepsOfRunner(): Array<[weight: number, what: () => unknown]> {
     const { r, there } = this;
@@ -700,6 +806,8 @@ export class World {
       [there.cut ? 0 : 1, () => this.cut(there)],
       [there.cut ? 10 : 0, () => (there.cut = false)],
       [life?.wire?.held ? 12 : 0, () => (life!.wire!.held = false)],
+      [there.full ? 12 : 0.5, () => (there.full = !there.full)],
+      [1, () => this.tidyUp()],
       [life ? 0.3 : 0, () => { there.places = r.int(1, 3); return r.chance(0.5) && this.stopRunner(there); }],
     ];
   }
@@ -739,18 +847,18 @@ export class World {
       if (turn.exit !== "ok") continue;
       for (const { text } of this.rows("select text from messages where turn_id = ?", turn.id as number)) if (!agent.brief.includes(text as string)) throw new Error(`BROKEN: turn ${turn.id} was never told ${text}`);
     }
-    this.agents = this.agents.filter((a) => a.alive || a.brief.includes("Q") || this.rows("select 1 from turns where run = ? and ended_at is null", a.order.run).length);
+    this.agents = this.agents.filter((a) => a.alive || a.brief.includes("Question: ") || this.rows("select 1 from turns where run = ? and ended_at is null", a.order.run).length);
   }
 
   /** What has to hold once everything that can start has been looked at. */
   checkReasons(): void {
     const { engine } = this;
     if (engine.getPause()) return;
-    const inside = this.dispatcher as unknown as { slots: Map<number, { runner: string }>; releasing: Set<number>; looking: Set<number>; accounts: Map<number, unknown> };
+    const inside = this.dispatcher as unknown as { slots: Map<number, { runner: string }>; looking: Set<number>; accounts: Map<number, unknown> };
     const ready = this.runners.ready();
     const free = (runner: string) => (ready.get(runner)?.places ?? 0) > [...inside.slots.values()].filter((slot) => slot.runner === runner).length + engine.all("select 1 from turns where ended_at is null and runner_id = ?", runner).length;
     for (const task of engine.queue()) {
-      if (!free(task.runner) || inside.slots.has(task.id) || inside.releasing.has(task.id) || inside.looking.has(task.id) || inside.accounts.has(task.id)) continue;
+      if (!free(task.runner) || inside.slots.has(task.id) || inside.looking.has(task.id) || inside.accounts.has(task.id)) continue;
       if (task.blocked === null) throw new Error(`BROKEN: task ${task.id} does not start and does not say why`);
       const [, holder] = /^task (\d+) is working in/.exec(task.blocked) ?? [];
       if (holder && !engine.one("select 1 from locks where task_id = ?", Number(holder))) throw new Error(`BROKEN: task ${task.id} waits for task ${holder}, which works nowhere`);
@@ -786,11 +894,17 @@ export class World {
       this.answerAll();
       await this.settle();
       if (there.life?.wire) there.life.wire.held = false;
+      there.full = false;
       await this.pass(10 * 60 * SECOND);
       this.dispatcher.tick();
       await this.settle();
       this.check();
     }
+    // The worktrees are looked at within the hour.
+    this.tidyUp();
+    this.atOnce = true;
+    this.answerAll();
+    await this.settle();
     await this.pass(HOUR);
   }
 
@@ -818,11 +932,16 @@ export class World {
     }
   }
 
-  /** What the runners know has to have arrived, and nothing may be left of what they have started. */
+  /** What the runners know has to have arrived, and nothing may be left of what they have started and made. */
   checkRunners(): void {
     const alive = this.agents.find((agent) => agent.alive);
     if (alive) throw new Error(`BROKEN: every task is finished, but an agent of task ${alive.taskId} is alive`);
-    for (const { id, name, db } of this.machines) {
+    for (const { id, name, db, trees } of this.machines) {
+      for (const [path] of trees) throw new Error(`BROKEN: every task is finished, but the worktree ${path} is left on ${name}`);
+      const own = db.prepare("select body from runner_records where kind = 'tree' and body ->> 'state' != 'merged'").all().map(({ body }) => JSON.parse(String(body)) as TreeRecord);
+      const told = own.filter(({ task }) => this.rows("select 1 from tasks where id = ? and key = ?", task.id, task.key).length).map(({ task, state, over, why }) => `${task.id} ${state} ${over ? 1 : 0} ${why}`);
+      const heard = this.rows("select * from worktrees where runner_id = ?", id).map((row) => `${row.task_id} ${row.state} ${row.over} ${row.why}`);
+      if (told.sort().join() !== heard.sort().join()) throw new Error(`BROKEN: the worktrees on ${name} are ${told.join()}, the server knows of ${heard.join()}`);
       const rev = Number(db.prepare("select max(rev) rev from runner_records").get()!.rev);
       const [known] = this.rows("select rev from runners where id = ?", id);
       if (known!.rev !== rev) throw new Error(`BROKEN: the server knows the records of ${name} up to ${known!.rev}, there are ${rev}`);

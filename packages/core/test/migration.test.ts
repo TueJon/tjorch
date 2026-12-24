@@ -49,11 +49,13 @@ it("a database of the first version goes through every migration with all that i
   expect(engine.getTask(1)).toMatchObject({ space: "jo", dock: dir, docks: [], state: "waiting" });
   expect(engine.getTask(2)).toMatchObject({ space: "jo", dock: "shop", docks: ["lab"], result: "Repaired" });
   expect(new Automations(engine).get(1)).toMatchObject({ space: "jo", trigger: "schedule", schedule: "0 3 * * *", docks: ["lab"], removedAt: null });
-  const own = { task_id: 3, user: "agent", state: "there", branch: "tjorch/task-3", mark: expect.stringMatching(/^[0-9a-f]{16}$/) };
-  expect(engine.all("select * from worktrees order by id")).toEqual([
-    expect.objectContaining({ ...own, checkout: "/src/api", path: "task-3/api" }),
-    expect.objectContaining({ ...own, checkout: "/src/the shop", path: "task-3/2-the shop" }),
-  ]);
+  const places = [{ checkout: "/src/api", path: "task-3/api" }, { checkout: "/src/the shop", path: "task-3/2-the shop" }];
+  const own = { state: "there", branch: "tjorch/task-3" };
+  // The runner has the worktrees among its records, as something the server has not heard of yet.
+  expect(engine.all("select * from worktrees")).toEqual([]);
+  expect(engine.one("select min(r.rev) > (select max(rev) from runners) as unheard from runner_records r where kind = 'tree'")).toEqual({ unheard: 1 });
+  const trees = engine.all("select body from runner_records where kind = 'tree' order by rev").map(({ body }) => JSON.parse(body as string));
+  expect(trees).toEqual(places.map((place) => expect.objectContaining({ ...own, ...place, task: engine.refOf(3), over: false, user: "agent", mark: expect.stringMatching(/^[0-9a-f]{16}$/) })));
   expect(engine.one("select after_message from waits where task_id = 3")).toEqual({ after_message: 1 }); // the second one was said during the wait
   expect(engine.all("select * from attachments")).toEqual([{ id: 1, task_id: 3, message_id: 1, name: "shot.png", media_type: "image/png", size: 5, hash: null, gone: 0, actor: "person:jo", created_at: at }]);
   for (const id of [1, 2]) expect(engine.references.of(id)).toMatchObject([{ kind: "pull_request", id: "acme/web#1", title: "Login", state: "open" }]);

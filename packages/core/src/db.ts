@@ -777,6 +777,30 @@ export const MIGRATIONS: string[] = [
     from turns n join tasks t on t.id = n.task_id where n.ended_at is null;
   insert into runner_boots (first, boot) select 1, 'before' from runner_records limit 1;
   `,
+  // The runner keeps its worktrees among its records. It says at its next connection which ones there are.
+  `
+  insert into runner_records (kind, name, rev, body)
+    select 'tree', t.key || '/' || w.checkout, (select coalesce(max(rev), 0) from runner_records) + row_number() over (order by w.id),
+      json_object('task', json_object('id', t.id, 'key', t.key), 'checkout', w.checkout, 'path', w.path, 'branch', w.branch, 'base', w.base, 'outdated', w.outdated, 'mark', w.mark, 'user', w.user,
+        'state', w.state, 'over', json(iif(t.finished_at is null, 'false', 'true')), 'uncommitted', 0, 'why', null, 'at', 0)
+    from worktrees w join tasks t on t.id = w.task_id;
+  insert into runner_boots (first, boot) select 1, 'before' where exists (select 1 from runner_records) and not exists (select 1 from runner_boots);
+  drop table worktrees;
+  create table worktrees (
+    task_id integer not null references tasks(id),
+    checkout text not null,
+    runner_id text not null references runners(id),
+    path text not null, -- within the directory of all worktrees of the runner
+    branch text not null,
+    base text, -- the commit it began from; null for those from before
+    outdated text,
+    state text not null, -- making, there, gone
+    over integer not null, -- the runner knows that the task is over
+    uncommitted integer not null,
+    why text, -- it stays although the task is over
+    primary key (task_id, checkout, runner_id)
+  ) without rowid;
+  `,
 ];
 
 /** Why this version cannot work with a database, null if it can. */

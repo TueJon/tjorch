@@ -54,7 +54,7 @@ export function measure(dataDir: string): Measured {
     add("output", [{ task: Number(taskOf.get(parseInt(name, 10) || 0)?.task_id), bytes }]);
   }
   const worktrees = worktreesIn(join(dataDir, "worktrees"));
-  for (const [name, bytes] of worktrees ?? []) add("worktrees", [{ task: Number(/^task-(\d+)$/.exec(name)?.[1]), bytes }]);
+  for (const [name, bytes] of worktrees ?? []) add("worktrees", [{ task: Number(/^task-(\d+)(?:-\d+)?$/.exec(name)?.[1]), bytes }]);
   db.close();
 
   const all = [...tasks.values()];

@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTask, move, directoryDocks, spaceAt } from "../../core/test/docks.js";
-import { Accounts, CommandError, Dispatcher, Engine, MARKER, openDb, renderBrief, type DispatcherOptions, type Ended, type Task, type Docks } from "@tjorch/core";
-import { Checkouts, endMarked, type AgentConfig } from "../src/index.js";
+import { Accounts, CommandError, Dispatcher, Engine, MARKER, openDb, renderBrief, type Checkout, type DispatcherOptions, type Ended, type Task, type Docks } from "@tjorch/core";
+import { Checkouts, endMarked, RunnerRecords, type AgentConfig } from "../src/index.js";
 import { jo } from "../../core/test/helpers.js";
-import { dispatcherOf, leaveBehind, readEntries, type Together } from "./helpers.js";
+import { dispatcherOf, leaveBehind, placeOf, readEntries, type Together } from "./helpers.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(check: () => boolean, what: string, ms = 5000) {
@@ -477,8 +477,10 @@ describe("a tick", () => {
     accounts.register(async () => (await sleep(5 * Math.random()), answers++, answers % 2 ? { account: "a" } : null));
     engine.run("insert into accounts (runner_id, account, held_until) values (?, 'a', '2099-01-01T00:00:00.000Z')", engine.firstRunner());
     engine.tx(() => { for (let i = 0; i < 500; i++) createTask(engine, { goal: "g", agent: "a", space, writes: [] }, jo); });
-    let [worst, last] = [0, performance.now()];
-    const timer = setInterval(() => (([worst, last] = [Math.max(worst, performance.now() - last), performance.now()])), 5);
+    // What this process works, not what a busy machine makes it wait.
+    const worked = () => (process.cpuUsage().user + process.cpuUsage().system) / 1000;
+    let [worst, last] = [0, worked()];
+    const timer = setInterval(() => (([worst, last] = [Math.max(worst, worked() - last), worked()])), 5);
     await make({ accounts, tickMs: 1000 }).start();
     await until(() => engine.queue().every((t) => t.blocked !== null), "an answer for every task", 20_000);
     clearInterval(timer);
@@ -625,48 +627,57 @@ describe("worktrees", () => {
     writeFileSync(join(repo, "api/file.txt"), "hello\n");
     git("add", "."), git("commit", "-q", "-m", "main work");
     const create = (extra: object = {}, base?: string) => createTask(s.engine, { goal: "g", agent: "a", space: spaceAt(s.engine, repo), writes: [{ directory: ".", worktree: true, base }], ...extra }, jo);
-    const checkouts = new Checkouts(s.engine, join(s.root, "worktrees"));
-    const prepare = async (task: Task) => (await checkouts.prepare(task), checkouts.of(task)[0]!);
-    return { ...s, repo, git, create, prepare, checkouts };
+    const records = new RunnerRecords(s.engine.db);
+    const checkouts = new Checkouts(records, join(s.root, "worktrees"));
+    const prepare = async (task: Task, by = checkouts) => {
+      const [{ path, ...rest }] = (await by.prepare(placeOf(s.engine, task))) as [Checkout];
+      return { ...rest, path: path! };
+    };
+    return { ...s, repo, git, create, prepare, checkouts, records };
   }
 
   it("let tasks work on one repository at the same time, start their agents there, and go when the task is done", async () => {
-    const { engine, root, repo, git, create, make, finish, order, checkouts } = repository();
+    const { engine, root, repo, git, create, make, finish, order } = repository();
     const [one, two] = [create({ space: spaceAt(engine, join(repo, "api")) }), create()];
     await make().start();
     await until(() => order().length === 2, "both tasks running");
-    const [checkout] = checkouts.of(one);
+    const [checkout] = engine.worktrees.of(one);
     expect(checkout).toMatchObject({ checkout: repo, path: join(root, "worktrees", `task-${one.id}`, "repo"), branch: `tjorch/task-${one.id}` });
-    expect(engine.currentSession(one.id)!.cwd).toBe(join(checkout!.path, "api")); // the same place, in the worktree
-    expect(renderBrief(engine.briefs.of(engine.activeTurn(one.id)!.id), checkouts.of(one))).toContain(`- ${checkout!.path}, your own worktree of ${repo} on the branch tjorch/task-${one.id}`);
-    git("-C", checkout!.path, "commit", "-q", "--allow-empty", "-m", "the work");
+    expect(engine.currentSession(one.id)!.cwd).toBe(join(checkout!.path!, "api")); // the same place, in the worktree
+    expect(renderBrief(engine.briefs.of(engine.activeTurn(one.id)!.id), engine.worktrees.of(one))).toContain(`- ${checkout!.path}, your own worktree of ${repo} on the branch tjorch/task-${one.id}`);
+    git("-C", checkout!.path!, "commit", "-q", "--allow-empty", "-m", "the work");
     finish(one.id);
-    await until(() => !existsSync(checkout!.path), "the release");
+    await until(() => !existsSync(checkout!.path!), "the release");
     expect(git("branch", "--list", "tjorch/*")).toContain(`tjorch/task-${one.id}`); // it is nowhere else yet
     finish(two.id);
     await until(() => !git("branch", "--list", "tjorch/*").includes(`tjorch/task-${two.id}`), "the end of a branch without work of its own");
   });
 
   it("and their branches go later as well, once the work is committed and merged", async () => {
-    const { engine, repo, git, create, make, checkouts, prepare } = repository();
+    const { engine, repo, git, create, make, prepare } = repository();
     const [merged, open, dirty] = [create(), create(), create()];
+    const paths: string[] = [];
     for (const task of [merged, open, dirty]) {
       const { path } = await prepare(task);
       git("-C", path, "commit", "-q", "--allow-empty", "-m", `work of ${task.id}`);
+      paths.push(path);
     }
-    const { path } = checkouts.of(dirty)[0]!;
+    const path = paths[2]!;
     writeFileSync(join(path, "new.txt"), "not committed");
     for (const task of [merged, open, dirty]) engine.close(task.id, null, jo);
     git("merge", "-q", "--no-edit", `tjorch/task-${merged.id}`, `tjorch/task-${dirty.id}`);
-    const dispatcher = make();
     const branches = () => git("branch", "--list", "--format=%(refname:short)", "tjorch/*").split("\n");
-    await dispatcher.tidy();
+    // Nobody has told the runner that they are finished: it has them, and the server says so when it hears of them.
+    const first = make();
+    await first.start();
+    await until(() => engine.worktrees.left()[0]?.why != null && engine.worktrees.left().length === 1 && branches().length === 2, "the release");
     expect(branches()).toEqual([`tjorch/task-${open.id}`, `tjorch/task-${dirty.id}`]);
-    expect(await dispatcher.leftWorktrees()).toEqual([{ task: { id: dirty.id, title: "g" }, path, branch: `tjorch/task-${dirty.id}`, uncommitted: 1, why: "1 file is not committed" }]);
-    expect(await dispatcher.leftWorktrees(["somewhere else"])).toEqual([]);
+    expect(engine.worktrees.left()).toEqual([{ task: { id: dirty.id, title: "g" }, path, branch: `tjorch/task-${dirty.id}`, uncommitted: 1, why: "1 file is not committed" }]);
+    expect(engine.worktrees.left(["somewhere else"])).toEqual([]);
     rmSync(join(path, "new.txt"));
-    await dispatcher.tidy();
-    expect(await dispatcher.leftWorktrees()).toEqual([]);
+    await first.stop();
+    await make().start();
+    await until(() => engine.worktrees.left().length === 0 && branches().length === 1, "the next look");
     expect(branches()).toEqual([`tjorch/task-${open.id}`]);
     expect(existsSync(repo)).toBe(true);
   });
@@ -689,31 +700,30 @@ describe("worktrees", () => {
   });
 
   it("start from what is at the remote now; if it cannot be reached, the agent is told", async () => {
-    const { git, create, checkouts, repo, root, engine } = repository();
+    const { git, create, prepare, records, repo, root, engine } = repository();
     const remote = join(root, "remote.git");
     git("clone", "-q", "--bare", repo, remote), git("remote", "add", "origin", remote), git("fetch", "-q", "origin");
     git("commit", "-q", "--allow-empty", "-m", "news"), git("push", "-q", remote, "main"), git("reset", "-q", "--hard", "HEAD~1");
     const subject = (task: Task) => git("log", "-1", "--format=%s", `tjorch/task-${task.id}`);
-    const brief = (task: Task, from = checkouts) => renderBrief(engine.briefs.of(engine.claim(task.id, { adapter: "a", account: "a", cwd: "/" })!.turn.id), from.of(task));
+    const brief = async (task: Task, by?: Checkouts) => {
+      const checkout = await prepare(task, by);
+      return renderBrief(engine.briefs.of(engine.claim(task.id, { adapter: "a", account: "a", cwd: "/" })!.turn.id), [checkout]);
+    };
     const [one, two] = [create(), create()];
-    await Promise.all([checkouts.prepare(one), checkouts.prepare(two)]);
+    await Promise.all([prepare(one), prepare(two)]);
     expect([subject(one), subject(two)]).toEqual(["news", "news"]);
-    expect(brief(one)).not.toContain("could not be fetched");
+    expect(await brief(one)).not.toContain("could not be fetched");
     git("remote", "set-url", "origin", join(root, "gone.git"));
     const three = create();
-    await checkouts.prepare(three);
+    const told = await brief(three);
     expect(subject(three)).toBe("news");
-    expect(brief(three)).toMatch(/What is new at origin could not be fetched \(fatal: .*gone\.git.*\), so it may start from an old state/);
+    expect(told).toMatch(/What is new at origin could not be fetched \(fatal: .*gone\.git.*\), so it may start from an old state/);
     // A remote that does not answer is not waited for.
     git("remote", "set-url", "origin", "ext::sleep 60"), git("config", "protocol.ext.allow", "always");
-    const impatient = new Checkouts(engine, join(root, "worktrees"), 200);
-    const four = create();
-    await impatient.prepare(four);
-    expect(brief(four, impatient)).toContain("could not be fetched (no answer within 0.2 seconds)");
+    const impatient = new Checkouts(records, join(root, "worktrees"), undefined, 200);
+    expect(await brief(create(), impatient)).toContain("could not be fetched (no answer within 0.2 seconds)");
     // A child starts from its parent's branch, for which nothing has to be fetched.
-    const child = create({ parentId: one.id });
-    await impatient.prepare(child);
-    expect(impatient.of(child)[0]!.outdated).toBeNull();
+    expect((await prepare(create({ parentId: one.id }), impatient)).outdated).toBeNull();
   });
 
   it("are not taken for a task's own just because the directory has the right name", async () => {
@@ -724,11 +734,12 @@ describe("worktrees", () => {
   });
 
   it("stay when they hold work that is not committed", async () => {
-    const { create, prepare, checkouts } = repository();
+    const { engine, create, prepare, checkouts, records } = repository();
     const task = create();
     const checkout = await prepare(task);
     writeFileSync(join(checkout.path, "new.txt"), "not committed");
-    await expect(checkouts.release(task)).rejects.toThrow(/repo: 1 file is not committed$/);
+    await checkouts.release(engine.refOf(task.id), () => false);
+    expect(records.trees(engine.refOf(task.id).key)).toMatchObject([{ state: "there", over: true, uncommitted: 1, why: "1 file is not committed" }]);
     expect(existsSync(join(checkout.path, "new.txt"))).toBe(true);
   });
 

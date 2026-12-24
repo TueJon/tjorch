@@ -168,6 +168,7 @@ A checkout is free when its task is finished: `tjorch task close <id>` if nothin
 A worktree of a finished task stays while something would be lost with it: files that are not committed, files that
 git ignores (`.env`, a report in an ignored directory), commits in a submodule that no remote has. Commit it, move it or
 delete it, and the worktree is removed within the hour; `git worktree remove --force <path>` throws all of it away at once.
+The list says what was there at the last look, once an hour.
 
 These do not keep a worktree, if git ignores them, because tools make them again: `node_modules`, `bower_components`,
 `vendor`, `.venv`, `venv`, `__pycache__`, `*.pyc`, `*.egg-info`, `.tox`, `.nox`, `.gradle`, `.terraform`, `dist`, `build`,

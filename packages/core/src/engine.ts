@@ -12,14 +12,15 @@ import { Holds } from "./holds.js";
 import { Instructions } from "./instructions.js";
 import { inSpaces, Lists } from "./lists.js";
 import { IS_GIT, Locks } from "./locks.js";
-import { databaseFails, mend } from "./mend.js";
+import { passes, mend } from "./mend.js";
 import { finished, NEEDS_PERSON, Records, type OpenCheck } from "./records.js";
 import { References } from "./references.js";
 import { rowToTask, toWrites } from "./rows.js";
 import { Settling } from "./settling.js";
 import { Spaces } from "./spaces.js";
 import { blank, hash } from "./store.js";
-import { lockedPlaces, PerCheckout, readWrites, storeWrites, unlooked, type Looked, type Place, type StoredWrite } from "./writes.js";
+import { lockedPlaces, PerCheckout, readWrites, storeWrites, unlooked, type Looked, type Place, type StoredWrite, type ToLookAt } from "./writes.js";
+import { Worktrees } from "./worktrees.js";
 import { checkResult, checkText, cut, TEXT_LIMITS } from "./texts.js";
 import { CommandError, type Actor, type Attachment, type CheckEvidence, type CheckRef, type DockInfo, type EndTurn, type Ending, type Failure, type Lock, type Message, type NewTask, type Pause, type PersonCause, type Session, type Space, type Task, type TaskState, type TextLimits, type Turn, type TurnExit, type Usage, type Wait, type WaitKind, type WakeCause, type Write, type WriteInput } from "./types.js";
 
@@ -126,6 +127,7 @@ export class Engine extends Records {
   /** Accounts on which no turn starts for now. */
   readonly holds: Holds;
   readonly briefs: Briefs;
+  readonly worktrees: Worktrees;
   /** Ends the waits that are over. */
   readonly settling: Settling;
   readonly operator: string;
@@ -150,6 +152,7 @@ export class Engine extends Records {
     this.lists = new Lists(this);
     this.holds = new Holds(this);
     this.briefs = new Briefs(this);
+    this.worktrees = new Worktrees(this);
     this.settling = new Settling(this, options.personWaitHours ?? 168);
     this.decisions = new Decisions(this, { holdSeconds: this.holdSeconds, holdLimitSeconds: this.holdLimitSeconds, personWaitHours: options.personWaitHours ?? 168 });
   }
@@ -164,10 +167,10 @@ export class Engine extends Records {
     return own ? cut(goal, limit) : checkText("the title, here the first line of the goal,", goal.trim().split("\n")[0]!, limit, { rest: "goal" });
   }
 
-  /** The directories a new task or automation names, for whoever asks the machine about them before it is stored. */
-  directoriesOf(input: Pick<NewTask, "space" | "parentId" | "writes">, by: Actor): string[] {
-    const { dock } = this.spaceFor(input.space ?? (input.parentId === undefined ? undefined : this.getTask(input.parentId).space), by);
-    return unlooked(readWrites(input.writes, this.spaces.directoryOf(dock)));
+  /** The directories a new task or automation names, and whom to ask about them before it is stored. */
+  directoriesOf(input: Pick<NewTask, "space" | "parentId" | "writes">, by: Actor): ToLookAt {
+    const { id, dock } = this.spaceFor(input.space ?? (input.parentId === undefined ? undefined : this.getTask(input.parentId).space), by);
+    return { runner: this.runnerOf(id), directories: unlooked(readWrites(input.writes, this.spaces.directoryOf(dock))) };
   }
 
   /**
@@ -239,8 +242,8 @@ export class Engine extends Records {
       if (task.state === "running") throw new CommandError("invalid_state", "the task is running; stop it or wait for the end of its turn before you move it");
       if (this.activeWait(taskId)?.kind === "takeover") throw new CommandError("invalid_state", "the session is taken over; hand it back first");
       const decision = this.activeDecision(taskId);
-      const [before, after] = this.docksOfMove(task, space).map((directory) => looked.get(directory));
-      if (!before || !after) throw new CommandError("conflict", "the dock of the task or of the space has changed in this moment; try again");
+      const [before, after] = this.docksOfMove(task, space).directories.map((directory) => looked.get(directory));
+      if (!before || !after) throw new CommandError("conflict", "it is not known which checkouts the docks of the task and of the space are in: the runner is away, or a dock has changed in this moment; try again");
       const writes = task.writes.map((w) => (w.directory === before.path ? { ...w, directory: after.path, git: after.git } : w)).filter((w, i, all) => all.findIndex((other) => other.directory === w.directory) === i);
       const stays = (person: string) => (space.members.includes(person) ? person : by.id);
       this.run("update tasks set space_id = ?, dock = ?, docks = ?, writes = ?, person = ?, fresh_next = 1, updated_at = ?, revision = revision + 1 where id = ?", space.id, space.dock, JSON.stringify(docks), JSON.stringify(writes), stays(task.person), this.stamp(), taskId);
@@ -254,8 +257,8 @@ export class Engine extends Records {
   }
 
   /** The directories of the dock a task is in and of the one it would come to. */
-  docksOfMove(task: Task, to: Space): [string, string] {
-    return [this.docks.find(task.dock)?.directory ?? "/", this.spaces.directoryOf(to.dock)];
+  docksOfMove(task: Task, to: Space): ToLookAt {
+    return { runner: this.runnerOf(to.id), directories: [this.docks.find(task.dock)?.directory ?? "/", this.spaces.directoryOf(to.dock)] };
   }
 
   /**
@@ -994,7 +997,7 @@ export class Engine extends Records {
    * tried again with the next tick; otherwise the task goes to a person. A database that does not work is neither.
    */
   failed(taskId: number, err: unknown): void {
-    if (databaseFails(err)) throw err;
+    if (passes(err)) throw err;
     this.tx(() => {
       if (!mend(this)) this.setAside(taskId, `it cannot go on: ${err instanceof Error ? err.message : err}`);
     });
@@ -1008,7 +1011,7 @@ export class Engine extends Records {
   /** Mends what cannot be read: at the start, and after an error of which nobody knows what it was about, once a minute at most. Returns how much that was. */
   mend(after?: unknown): number {
     const now = Date.now();
-    if (databaseFails(after) || now - this.mendedAt < 60_000) return 0;
+    if (passes(after) || now - this.mendedAt < 60_000) return 0;
     const found = mend(this);
     if (!found && after !== undefined) this.mendedAt = now;
     return found;

@@ -5,7 +5,7 @@ import { TJORCH } from "./actors.js";
 import type { Engine } from "./engine.js";
 import { Findings, parseReports, type Report } from "./findings.js";
 import { inSpaces, page, type PageRequest } from "./lists.js";
-import { databaseFails } from "./mend.js";
+import { passes } from "./mend.js";
 import { insist, untilStored } from "./patience.js";
 import { newMarker } from "./marker.js";
 import { noProbes, type Probes } from "./services.js";
@@ -503,7 +503,7 @@ export class Automations {
           if (due.length > now.length) output = `${due.length - now.length} more findings wait for the next run; one run creates at most ${now.length} tasks`;
         }
       } catch (err) {
-        if (databaseFails(err)) throw err;
+        if (passes(err)) throw err;
         outcome = "error";
         output = `the task could not be created: ${(err as Error).message}`;
       }

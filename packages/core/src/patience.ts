@@ -1,4 +1,4 @@
-import { databaseFails } from "./mend.js";
+import { passes } from "./mend.js";
 
 /**
  * Waits for something a plugin does, but not for ever. A call that never returns counts as failed
@@ -28,4 +28,4 @@ export async function insist<T>(what: string, command: () => T, log: (message: s
 }
 
 /** The same for what follows from something that has happened and cannot be asked for again. Any other error is the caller's. */
-export const untilStored = <T>(what: string, command: () => T, log?: (message: string) => void): Promise<T> => insist(what, command, log, databaseFails);
+export const untilStored = <T>(what: string, command: () => T, log?: (message: string) => void): Promise<T> => insist(what, command, log, passes);

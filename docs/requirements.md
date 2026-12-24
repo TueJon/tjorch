@@ -40,7 +40,7 @@ that every test named here exists.
 | 75 | A stop that comes after the agent has finished does not fail the turn | **Differently**: whoever asked for the stop gets it, and what the agent had chosen is kept and named `lifecycle › even if the agent exits cleanly first` |
 | 76 | An adapter can end a turn at once on a line that means there is no hope | **No**: an adapter reports such a line as the cause when the CLI ends, which the CLIs do by themselves `adapters › reads a rejected rate limit` |
 | 77 | stdin is closed unless the brief goes through it | **Yes** `runner › only when the configuration asks for {prompt}` |
-| 78 | A scratch directory per turn, gone afterwards | **No**: a task that wants its own place gets a worktree `dispatcher › go when the task is done`; temporary files are the agent's and the system's business |
+| 78 | A scratch directory per turn, gone afterwards | **No**: a task that wants its own place gets a worktree `dispatcher › go when the task is done` `faults › goes with its task, also when the runner could not be told` `faults › stays while an agent works in it whose turn was given up`; temporary files are the agent's and the system's business |
 | 79 | A failing listener never affects the turn | **Yes** `lifecycle › reports events only after commit` |
 | 80 | Nothing sized by a text goes into the arguments, for any adapter | **Yes** `runner › never in the arguments`; the `{prompt}` of the generic adapter is an exception the configuration has to choose |
 | 81 | Success needs exit 0 and an explicit completion | **Yes**: the ending the agent chooses `lifecycle › gives one reminder turn` `lifecycle › hands a failed turn to a person` |
@@ -55,7 +55,7 @@ that every test named here exists.
 |---|---|---|
 | 13 | One turn per task at a time | **Yes** `lifecycle › never runs two turns of one task at once` |
 | 14 | A task has left the queue before its agent starts | **Yes**: opening the turn does both in one transaction, and what became of the order after a crash is asked of the runner `faults › the runner had only accepted when it was killed is given anew` `faults › nobody can say anything about` |
-| 15 | Free places are counted from live turns, and always come back | **Yes** `dispatcher › frees the slot when a turn is over` `faults › refused for now is queued again` |
+| 15 | Free places are counted from live turns, and always come back | **Yes** `dispatcher › frees the slot when a turn is over` `faults › refused for now is queued again` `faults › two agents could not begin with, because the disk was full` |
 | 16 | A pause stops new turns and leaves running ones alone | **Yes** `accounts › lets nothing start, with a reason and an owner` |
 | 17 | The end of a process is not the end of the work | **Yes** `lifecycle › gives one reminder turn when the agent chose nothing` |
 | 18 | The turn is closed before anything slower is written | **Yes**: closing the turn and moving the task on are one transaction `faults › tries an end until its database takes it` `busy › no turn that ends is lost` |

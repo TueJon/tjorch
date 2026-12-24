@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { CommandError, type Checkout, type Looked, type Place, type Row, type Store, type Task } from "@tjorch/core";
+import { CommandError, passes, untilStored, type Checkout, type Looked, type Place, type Prepare, type TaskRef, type Write } from "@tjorch/core";
+import type { RunnerRecords, Tree } from "./records.js";
 import { outputOf } from "./user.js";
 
 /** Git in a directory, run by the user the agent runs as: what it creates belongs to them. */
@@ -51,27 +52,6 @@ export const checkoutAt = (directory: string): Place => checkoutOf(canonicalDire
 /** The same of several, as the machine answers it. */
 export const lookAt = async (directories: string[]): Promise<Looked> => new Map(directories.map((directory) => [directory, checkoutAt(directory)]));
 
-/** A worktree as the database knows it. Only that says whose a directory and a branch are; their names say nothing. */
-interface Owned {
-  id: number;
-  taskId: number;
-  checkout: string;
-  /** Within the directory of all worktrees. */
-  path: string;
-  /** Where the task goes on: the branch that was checked out last. */
-  branch: string;
-  /** The commit it began from; null for one from before that was written down. */
-  base: string | null;
-  /** Written beside the branches made for it, in the configuration of the repository, where another installation sees it. */
-  mark: string;
-  /** The user whose git made it, if that is not the server's. */
-  user: string | null;
-  /** `making` until git is through with it: what a crash leaves then holds nobody's work. */
-  state: "making" | "there" | "gone";
-  outdated: string | null;
-}
-const rowToOwned = (r: Row): Owned => ({ ...(r as unknown as Owned), taskId: r.task_id as number });
-
 /**
  * What tools make again from what is committed. It keeps no worktree. Everything else that git ignores does: a
  * report, a key somebody has typed, a local database. docs/operation.md has this list as well.
@@ -86,13 +66,7 @@ const madeAgain = new RegExp(`(^|/)(${MADE_AGAIN.map((name) => name.replaceAll("
 /** Prints which of some files or directories in $1 are nowhere else: no link, not empty, and not the same as in the shared checkout, $2. */
 const ONLY_HERE = 'cd "$1" || exit 1; shared=$2; shift 2; for p; do [ -L "${p%/}" ] || [ -z "$(find "$p" ! -type d | head -n 1)" ] || diff -rq -- "$p" "$shared/$p" >/dev/null 2>&1 || printf "%s\\0" "$p"; done';
 
-/** What a worktree holds that would be lost with it. */
-export interface Held {
-  /** How many files are not committed. */
-  uncommitted: number;
-  /** Why it cannot go, in words; null if it can. */
-  why: string | null;
-}
+const GONE = { state: "gone", outdated: null, uncommitted: 0, why: null } as const;
 
 const listed = (names: string[]): string => `${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}`;
 
@@ -100,43 +74,23 @@ const listed = (names: string[]): string => `${names.slice(0, 5).join(", ")}${na
  * The checkouts tasks write in. A task works in a checkout itself, which is then locked for it, or
  * in a git worktree of its own, which needs no lock: `<root>/task-<id>/<name>`, on the branch `tjorch/task-<id>`
  * at first. The agent may go on with other branches, or none; it stays the task's worktree, and nothing in it is
- * thrown away unless it is somewhere else as well.
+ * thrown away unless it is somewhere else as well. Only what is written down says whose a directory and a branch are;
+ * their names say nothing.
  */
 export class Checkouts {
   private readonly fetches = new Map<string, Promise<string | null>>();
   private readonly order = new Map<string, Promise<unknown>>();
 
   /** `fetchMs` is how long a remote may take. A start that waits for it keeps no other from starting. */
-  constructor(private readonly store: Store, private readonly root: string, private readonly fetchMs = 20_000) {}
+  constructor(private readonly records: RunnerRecords, readonly root: string, private readonly log: (message: string) => void = () => {}, private readonly fetchMs = 20_000) {}
 
-  /** Where a task writes. Creates nothing. */
-  of(task: Pick<Task, "id" | "writes">): Checkout[] {
-    const taken = new Set(this.store.all("select path from worktrees where task_id = ?", task.id).map((r) => r.path as string));
-    return task.writes.map(({ directory, worktree, base }, i) => {
-      if (!worktree) return { checkout: directory, path: directory, branch: null, base: null, outdated: null };
-      const own = this.owned(task.id, directory);
-      if (own) return { checkout: directory, path: join(this.root, own.path), branch: own.branch, base: own.base ?? base, outdated: own.outdated };
-      // Repositories may share a name; a number keeps their worktrees apart.
-      let path = "";
-      for (let n = i + 1; !path || taken.has(path); n++) path = join(`task-${task.id}`, `${n > 1 ? `${n}-` : ""}${basename(directory)}`);
-      taken.add(path);
-      return { checkout: directory, path: join(this.root, path), branch: `tjorch/task-${task.id}`, base, outdated: null };
-    });
+  private at(own: Tree): string {
+    return join(this.root, own.path);
   }
 
-  private owned(taskId: number, checkout: string): Owned | null {
-    const row = this.store.one("select * from worktrees where task_id = ? and checkout = ?", taskId, checkout);
-    return row ? rowToOwned(row) : null;
-  }
-
-  /** The worktrees of a task that are there, also of checkouts it does not write in any more. */
-  private present(taskId: number): Owned[] {
-    return this.store.all("select * from worktrees where task_id = ? and state != 'gone' order by id", taskId).map(rowToOwned);
-  }
-
-  private set(own: Owned, change: Partial<Pick<Owned, "branch" | "base" | "state" | "outdated">>): void {
+  private set(own: Tree, change: Partial<Tree>): void {
     Object.assign(own, change);
-    this.store.run("update worktrees set branch = ?, base = ?, state = ?, outdated = ? where id = ?", own.branch, own.base, own.state, own.outdated, own.id);
+    this.records.writeTree(own);
   }
 
   /** One after the other: what is done to one task's worktrees, and what changes the branches of one repository. */
@@ -147,53 +101,73 @@ export class Checkouts {
     return mine;
   }
 
-  /** Creates the worktrees that do not exist yet. Repeatable: called before every turn. */
-  async prepare(task: Task, user: string | null = null): Promise<void> {
-    if (!task.writes.some((w) => w.worktree)) return;
+  /** Creates the worktrees of a task that do not exist yet, and says where it writes. Repeatable: called before every turn. */
+  async prepare({ task, parent, writes }: Pick<Prepare, "task" | "parent" | "writes">, user: string | null = null): Promise<Checkout[]> {
+    const itself = ({ directory }: Write): Checkout => ({ checkout: directory, path: directory, branch: null, base: null, outdated: null });
+    if (!writes.some((w) => w.worktree)) return writes.map(itself);
     // Another user creates its worktrees itself, in a directory that is open to all like that for temporary files.
     mkdirSync(this.root, { recursive: true });
     if (user !== null) chmodSync(this.root, 0o1777);
-    await this.inOrder(`task ${task.id}`, async () => {
-      for (const { checkout, path, branch } of this.of(task)) if (branch !== null) await this.ready(task, checkout, path, user);
+    return this.inOrder(`task ${task.key}`, async () => {
+      for (const own of this.records.trees(task.key)) if (own.over) this.set(own, { over: false, uncommitted: 0, why: null });
+      const checkouts: Checkout[] = [];
+      for (const [i, write] of writes.entries()) {
+        if (!write.worktree) checkouts.push(itself(write));
+        else {
+          const own = await this.ready(task, parent, write, i, user);
+          checkouts.push({ checkout: own.checkout, path: this.at(own), branch: own.branch, base: own.base, outdated: own.outdated });
+        }
+      }
+      return checkouts;
     });
   }
 
-  private async ready(task: Task, checkout: string, path: string, user: string | null): Promise<void> {
+  /** Where the worktree of a checkout belongs that has none yet. */
+  private placeOf(task: TaskRef, checkout: string, index: number): string {
+    const own = this.records.trees(task.key).map((tree) => tree.path);
+    // A server that was brought back from a copy gives a number a second time. The task that had it keeps its directory.
+    const others = new Set(this.records.treesOfNumber(task.id).filter((tree) => tree.task.key !== task.key).map((tree) => dirname(tree.path)));
+    let dir = own[0] && dirname(own[0]);
+    for (let n = 1; !dir || others.has(dir); n++) dir = `task-${task.id}${n > 1 ? `-${n}` : ""}`;
+    // Repositories may share a name; a number keeps their worktrees apart.
+    let path = "";
+    for (let n = index + 1; !path || own.includes(path); n++) path = join(dir, `${n > 1 ? `${n}-` : ""}${basename(checkout)}`);
+    return path;
+  }
+
+  private async ready(task: TaskRef, parent: TaskRef | null, { directory: checkout, base }: Write, index: number, user: string | null): Promise<Tree> {
     const git = gitOf(user);
-    let own = this.owned(task.id, checkout);
-    if (own?.state === "making") await this.discard(git, own);
-    if (own?.state === "there" && own.user !== user && (await isThere(gitOf(own.user), path))) {
+    const before = this.records.trees(task.key).find((tree) => tree.checkout === checkout) ?? null;
+    if (before?.state === "making") await this.discard(git, before);
+    const path = join(this.root, before?.path ?? this.placeOf(task, checkout, index));
+    if (before?.state === "there" && before.user !== user && (await isThere(gitOf(before.user), path))) {
       const as = (name: string | null) => (name === null ? "the user of the server" : `the user "${name}"`);
-      throw new Error(`an agent that runs as ${as(own.user)} has worked on this task in ${path}, and one that runs as ${as(user)} cannot go on there. Give the task to an agent that runs as ${as(own.user)}. Or, as ${as(own.user)}, commit what is in it, remove it with \`git -C ${checkout} worktree remove ${path}\`, and send the task back to work; it goes on from the same branch then`);
+      throw new Error(`an agent that runs as ${as(before.user)} has worked on this task in ${path}, and one that runs as ${as(user)} cannot go on there. Give the task to an agent that runs as ${as(before.user)}. Or, as ${as(before.user)}, commit what is in it, remove it with \`git -C ${checkout} worktree remove ${path}\`, and send the task back to work; it goes on from the same branch then`);
     }
     if (await isThere(git, path)) {
-      if (own?.state !== "there") throw new Error(`${path} exists but is not the worktree of this task; move it away`);
+      if (before?.state !== "there") throw new Error(`${path} exists but is not the worktree of this task; move it away`);
       // The agent may have made a branch of its own, or have been cut off in the middle of a rebase: whatever is checked out, it is the task's.
       const [at, common] = await Promise.all([path, checkout].map((dir) => git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-cdup"))).catch(() => []);
       if (!at || at !== common?.split("\n")[0]) throw new Error(`${path} exists but is not a worktree of ${checkout} any more; move it away`);
-      const branch = await git(path, "symbolic-ref", "--quiet", "--short", "HEAD").catch(() => own!.branch);
-      if (branch !== own.branch) this.set(own, { branch });
-      return;
+      const branch = await git(path, "symbolic-ref", "--quiet", "--short", "HEAD").catch(() => before.branch);
+      if (branch !== before.branch) this.set(before, { branch });
+      return before;
     }
-    const before = own;
     const goOn = before && (await this.inOrder(checkout, async () => (await this.unregister(git, before), this.whereToGoOn(git, before))));
-    const start = goOn ? { from: goOn.commit, outdated: null } : await this.startOf(git, task, checkout, task.writes.find((w) => w.directory === checkout)!.base, user);
-    await this.inOrder(checkout, async () => {
+    const start = goOn ? { from: goOn.commit, outdated: null } : await this.startOf(git, parent, checkout, base, user);
+    return this.inOrder(checkout, async () => {
       const branch = goOn?.branch ?? (await this.freeName(git, task.id, checkout));
-      if (own) this.set(own, { branch, base: goOn ? own.base : start.from, state: "making", outdated: start.outdated });
-      else {
-        this.store.run("insert into worktrees (task_id, checkout, path, branch, base, mark, user, state, outdated) values (?, ?, ?, ?, ?, ?, ?, 'making', ?)", task.id, checkout, relative(this.root, path), branch, start.from, randomBytes(8).toString("hex"), user, start.outdated);
-        own = this.owned(task.id, checkout)!;
-      }
-      if (own.user !== user) this.store.run("update worktrees set user = ? where id = ?", user, own.id);
+      const own: Tree = before ?? { task, checkout, path: relative(this.root, path), branch, base: null, outdated: null, mark: randomBytes(8).toString("hex"), user, state: "making", over: false, uncommitted: 0, why: null };
+      this.set(own, { branch, base: goOn ? own.base : start.from, state: "making", outdated: start.outdated, user });
       if (!goOn?.branch) await this.create(git, own, branch, start.from);
       await git(checkout, "worktree", "add", path, branch);
       this.set(own, { state: "there" });
+      return own;
     });
   }
 
   /** Makes a branch and writes beside it for whom. */
-  private async create(git: Git, own: Owned, branch: string, commit: string): Promise<void> {
+  private async create(git: Git, own: Tree, branch: string, commit: string): Promise<void> {
     for (let tries = 1; ; tries++) {
       try {
         await git(own.checkout, "config", `branch.${branch}.tjorch`, own.mark);
@@ -227,7 +201,7 @@ export class Checkouts {
    * checked that out elsewhere. Null if the branch is gone, because it was merged, or if there is one of the same name
    * by now that is somebody else's: then the task starts anew.
    */
-  private async whereToGoOn(git: Git, own: Owned): Promise<{ branch: string | null; commit: string } | null> {
+  private async whereToGoOn(git: Git, own: Tree): Promise<{ branch: string | null; commit: string } | null> {
     const commit = await commitOf(git, own.checkout, `refs/heads/${own.branch}`);
     if (commit === null || ((await this.marks(git, own.checkout)).get(own.branch) ?? own.mark) !== own.mark) return null;
     const elsewhere = await git(own.checkout, "for-each-ref", "--format=%(worktreepath)", `refs/heads/${own.branch}`);
@@ -239,16 +213,16 @@ export class Checkouts {
    * created from, else the repository's default branch. Never what happens to be checked out in the
    * shared checkout: that may be somebody's half-done work.
    */
-  private async startOf(git: Git, task: Task, checkout: string, base: string | null, user: string | null): Promise<{ from: string; outdated: string | null }> {
+  private async startOf(git: Git, parent: TaskRef | null, checkout: string, base: string | null, user: string | null): Promise<{ from: string; outdated: string | null }> {
     if (base) {
       const outdated = await this.fetch(user, checkout);
       const from = await commitOf(git, checkout, base);
       if (from) return { from, outdated };
       throw new Error(`${checkout} has no branch or commit "${base}" to start from`);
     }
-    const parent = task.parentId === null ? null : this.owned(task.parentId, checkout);
-    if (parent) {
-      const from = (parent.state === "there" && (await commitOf(git, join(this.root, parent.path), "HEAD"))) || (await this.inOrder(checkout, () => this.whereToGoOn(git, parent)))?.commit;
+    const above = parent && this.records.trees(parent.key).find((tree) => tree.checkout === checkout);
+    if (above) {
+      const from = (above.state === "there" && (await commitOf(git, this.at(above), "HEAD"))) || (await this.inOrder(checkout, () => this.whereToGoOn(git, above)))?.commit;
       if (from) return { from, outdated: null };
     }
     const outdated = await this.fetch(user, checkout);
@@ -292,9 +266,9 @@ export class Checkouts {
    * there is another commit to git, so such a branch stays. So does one that is checked out somewhere, and every one
    * that an agent or a person has made.
    */
-  async forgetMerged(checkout: string): Promise<void> {
+  private async forgetMerged(checkout: string): Promise<void> {
     await this.inOrder(checkout, async () => {
-      const gone = this.store.all("select w.* from worktrees w join tasks t on t.id = w.task_id where w.checkout = ? and w.state = 'gone' and t.finished_at is not null", checkout).map(rowToOwned);
+      const gone = this.records.treesOver().filter((own) => own.checkout === checkout && own.state === "gone");
       for (const user of new Set(gone.map((own) => own.user))) {
         const git = gitOf(user);
         const main = await this.mainOf(git, checkout);
@@ -304,48 +278,65 @@ export class Checkouts {
         // Those from before there were marks are known by their names.
         for (const branch of free.split("\n").filter(Boolean)) if (gone.some((own) => (marks.get(branch) ?? (own.branch === branch ? own.mark : null)) === own.mark)) await git(checkout, "branch", "-D", branch);
         const left = new Set((await git(checkout, "for-each-ref", "--format=%(refname:short)", "refs/heads/")).split("\n"));
-        for (const own of gone) if (own.user === user && !left.has(own.branch)) this.store.run("delete from worktrees where id = ?", own.id);
+        for (const own of gone) if (own.user === user && !left.has(own.branch)) this.set(own, { state: "merged" });
       }
     });
   }
 
-  /** The worktrees of a task that are there, with what would be lost with them. */
-  async worktrees({ id }: Pick<Task, "id">): Promise<Array<{ path: string; branch: string } & Held>> {
-    const found = [];
-    for (const own of this.present(id)) {
-      const [git, path] = [gitOf(own.user), join(this.root, own.path)];
-      if (await isThere(git, path)) found.push({ path, branch: own.branch, ...(await this.heldBy(git, own).catch((err: Error) => ({ uncommitted: 0, why: `git cannot say what is in it: ${err.message.trim()}` }))) });
+  /**
+   * A task is over: its worktrees go. They stay while an agent of it still works, which `busy` says of the key of a task,
+   * and as long as they hold what is nowhere else. `tidy` looks again.
+   */
+  async release({ id, key }: TaskRef, busy: (key: string) => boolean): Promise<void> {
+    // Nobody says so again while the connection holds.
+    await this.inOrder(`task ${key}`, () => untilStored(`that task ${id} is over could not be written down`, () => {
+      for (const own of this.records.trees(key)) if (!own.over) this.set(own, { over: true });
+    }, this.log));
+    await this.tidy(busy, key);
+  }
+
+  /** Removes what the task, or every one, has left that is over. */
+  async tidy(busy: (key: string) => boolean, key?: string): Promise<void> {
+    const over = () => this.records.treesOver(key);
+    for (const each of new Set(over().map((own) => own.task.key))) {
+      await this.inOrder(`task ${each}`, async () => {
+        for (const own of this.records.treesOver(each)) if (own.state !== "gone" && !busy(each)) await this.takeBack(own);
+      });
     }
-    return found;
+    for (const checkout of new Set(over().filter((own) => own.state === "gone" && existsSync(own.checkout)).map((own) => own.checkout))) {
+      await this.forgetMerged(checkout).catch((err: Error) => this.log(`merged branches of ${checkout} stay: ${err.message.trim()}`));
+    }
   }
 
-  /** Removes the task's worktrees. One that holds what is nowhere else stays, and the error says what that is. */
-  async release({ id }: Pick<Task, "id">): Promise<void> {
-    await this.inOrder(`task ${id}`, async () => {
-      const stays: string[] = [];
-      for (const own of this.present(id)) await this.takeBack(own).catch((err: Error) => stays.push(err.message.trim()));
-      if (stays.length) throw new Error(stays.join("; "));
-    });
-  }
-
-  private async takeBack(own: Owned): Promise<void> {
-    const [git, path] = [gitOf(own.user), join(this.root, own.path)];
-    if (own.state === "making") return this.discard(git, own);
-    if (await isThere(git, path)) {
-      const { why } = await this.heldBy(git, own);
-      if (why) throw new Error(`${path}: ${why}`);
-    } else if (!(await isThere(git, own.checkout))) return this.set(own, { state: "gone" }); // the repository is gone as well
-    await this.inOrder(own.checkout, () => this.unregister(git, own));
-    this.set(own, { state: "gone", outdated: null });
-    await outputOf(own.user, "rmdir", [dirname(path)]).catch(() => {}); // another one is still in it
+  /** Removes a worktree. One that holds what is nowhere else stays, and it is written down what that is. */
+  private async takeBack(own: Tree): Promise<void> {
+    const [git, path] = [gitOf(own.user), this.at(own)];
+    const stays = (why: string, uncommitted = 0) => {
+      if (why === own.why && uncommitted === own.uncommitted) return;
+      this.log(`the worktree ${path} stays: ${why}`);
+      this.set(own, { uncommitted, why });
+    };
+    try {
+      if (own.state === "making") return await this.discard(git, own);
+      if (await isThere(git, path)) {
+        const { why, uncommitted } = await this.heldBy(git, own);
+        if (why) return stays(why, uncommitted);
+      } else if (!(await isThere(git, own.checkout))) return this.set(own, GONE); // the repository is gone as well
+      await this.inOrder(own.checkout, () => this.unregister(git, own));
+      this.set(own, GONE);
+      await outputOf(own.user, "rmdir", [dirname(path)]).catch(() => {}); // another one is still in it
+    } catch (err) {
+      if (passes(err)) throw err;
+      stays(`git cannot remove it: ${(err as Error).message.trim()}`);
+    }
   }
 
   /** Removes what git had not finished making. */
-  private async discard(git: Git, own: Owned): Promise<void> {
-    const path = join(this.root, own.path);
+  private async discard(git: Git, own: Tree): Promise<void> {
+    const path = this.at(own);
     await outputOf(own.user, "rm", ["-rf", path]);
     await this.inOrder(own.checkout, () => git(own.checkout, "worktree", "remove", "--force", path).catch(() => "")); // git may not know it yet
-    this.set(own, { state: "gone" });
+    this.set(own, GONE);
   }
 
   /**
@@ -353,7 +344,7 @@ export class Checkouts {
    * task goes on there when it is reopened. Commits on no branch get one, or git would delete them, unless the
    * task's own or the default branch has them.
    */
-  private async unregister(git: Git, own: Owned): Promise<void> {
+  private async unregister(git: Git, own: Tree): Promise<void> {
     const { checkout } = own;
     const path = join(existsSync(this.root) ? realpathSync(this.root) : this.root, own.path);
     const entry = (await git(checkout, "worktree", "list", "--porcelain")).split("\n\n").map((text) => text.split("\n")).find(([first]) => first === `worktree ${path}`);
@@ -363,7 +354,7 @@ export class Checkouts {
     if (!branch) {
       const commit = said("HEAD")!;
       const isIn = async (ref: string | null) => ref !== null && (await git(checkout, "merge-base", "--is-ancestor", commit, ref).then(() => true, () => false));
-      if (!(await isIn(`refs/heads/${own.branch}`)) && !(await isIn(await this.mainOf(git, checkout)))) await this.create(git, own, (branch = await this.freeName(git, own.taskId, checkout)), commit);
+      if (!(await isIn(`refs/heads/${own.branch}`)) && !(await isIn(await this.mainOf(git, checkout)))) await this.create(git, own, (branch = await this.freeName(git, own.task.id, checkout)), commit);
     }
     if (branch) this.set(own, { branch });
     // Git removes none with submodules without this; that nothing is lost has been seen to.
@@ -371,8 +362,8 @@ export class Checkouts {
   }
 
   /** What is in a worktree and nowhere else: files that are not committed, or that git ignores and nothing makes again, and commits in submodules, whose repositories go with it. */
-  private async heldBy(git: Git, own: Owned): Promise<Held> {
-    const path = join(this.root, own.path);
+  private async heldBy(git: Git, own: Tree): Promise<{ uncommitted: number; why: string | null }> {
+    const path = this.at(own);
     const submodules = (await git(path, "submodule", "--quiet", "foreach", "--recursive", "printf '%s\\n' \"$displaypath\"")).split("\n").filter(Boolean);
     const ignored: string[] = [];
     const unpushed: string[] = [];
@@ -401,5 +392,5 @@ export function startDirectory(directory: string, checkouts: Checkout[]): string
   const real = canonicalDirectory(directory);
   const { path } = checkoutOf(real);
   const own = checkouts.find((c) => c.branch !== null && c.checkout === path);
-  return own ? join(own.path, relative(path, real)) : directory;
+  return own ? join(own.path!, relative(path, real)) : directory;
 }

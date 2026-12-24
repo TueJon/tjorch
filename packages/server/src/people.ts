@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import type { Identity, Person } from "@tjorch/client";
-import { CommandError, databaseFails, person as asPerson, type Actor, type Engine } from "@tjorch/core";
+import { CommandError, passes, person as asPerson, type Actor, type Engine } from "@tjorch/core";
 import type { LoggedIn } from "@tjorch/plugin-api";
 import { sameSecret } from "./identity.js";
 
@@ -228,7 +228,7 @@ export class People {
       try {
         this.engine.run("update logins set seen_at = ? where token = ?", now, row.token as string);
       } catch (err) {
-        if (!databaseFails(err)) throw err; // whoever only wants to read is not refused for that; the next request says it again
+        if (!passes(err)) throw err; // whoever only wants to read is not refused for that; the next request says it again
       }
     }
     return { id: row.token as string, identity: { kind: "person", id: row.id as string, ...(row.name ? { name: row.name as string } : {}), ...(row.operator === 1 ? { operator: true } : {}) } };

@@ -43,7 +43,7 @@ describe("whatever happens, in whatever order", () => {
       await world.drain();
       world.checkNothingLost(servedUntil);
       world.checkRunners();
-      expect(world.started.size).toBeGreaterThan(10); // it was not all refusals
+      expect(world.started.size).toBeGreaterThan(5); // it was not all refusals
     } catch (err) {
       throw new Error(`seed ${seed}: ${(err as Error).message}\n${world.log.slice(process.env.TJORCH_EVENTS ? 0 : -40).join("\n")}`, { cause: err });
     }

@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import { createTask, move, directoryDocks, spaceAt } from "../../core/test/docks.js";
 import { jo } from "../../core/test/helpers.js";
 import { Engine, openDb, type Task } from "@tjorch/core";
-import { Checkouts, startDirectory } from "../src/index.js";
+import { Checkouts, RunnerRecords, startDirectory } from "../src/index.js";
+import { placeOf } from "./helpers.js";
 
 const git = (dir: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always", ...args], { cwd: dir, encoding: "utf8", stdio: "pipe" }).trim();
 const commit = (dir: string, file: string, message: string) => (writeFileSync(join(dir, file), message), git(dir, "add", "."), git(dir, "commit", "-q", "-m", message), git(dir, "rev-parse", "HEAD"));
@@ -22,12 +23,14 @@ function repository() {
     mkdirSync(join(root, data), { recursive: true });
     const engine = new Engine(openDb(join(root, data, "t.db")), { docks: directoryDocks(), defaultAgent: "a", holdSeconds: 0 });
     engine.spaces.begin(root);
-    const checkouts = new Checkouts(engine, join(root, data, "worktrees"));
+    const records = new RunnerRecords(engine.db);
+    const checkouts = new Checkouts(records, join(root, data, "worktrees"));
     const create = (extra: object = {}) => createTask(engine, { goal: "g", agent: "a", space: spaceAt(engine, repo), writes: [{ directory: ".", worktree: true }], ...extra }, jo);
-    const prepare = async (task: Task) => (await checkouts.prepare(task), checkouts.of(task).find((c) => c.branch !== null)!.path);
-    /** Ends a task and takes its worktrees back, as the dispatcher does. */
-    const end = async (task: Task) => (engine.close(task.id, null, jo, "keep"), await checkouts.release(task), await checkouts.forgetMerged(repo));
-    return { engine, checkouts, create, prepare, end, branch: (task: Task) => checkouts.of(task)[0]!.branch! };
+    const prepare = async (task: Task) => (await checkouts.prepare(placeOf(engine, task))).find((c) => c.branch !== null)!.path!;
+    const release = (task: Task) => checkouts.release(engine.refOf(task.id), () => false);
+    const end = (task: Task) => (engine.close(task.id, null, jo, "keep"), release(task));
+    const written = (task: Task) => records.trees(engine.refOf(task.id).key)[0];
+    return { engine, checkouts, create, prepare, release, end, written, branch: (task: Task) => written(task)!.branch };
   };
   return { root, repo, install, branches: () => git(repo, "branch", "--list", "--format=%(refname:short)").split("\n") };
 }
@@ -144,14 +147,14 @@ describe("the worktree of a task", () => {
 
   it("goes with the task when that is moved to another space", async () => {
     const { root, repo, install } = repository();
-    const { engine, checkouts, prepare } = install();
+    const { engine, prepare, release } = install();
     const [a, b] = ["one", "two"].map((name) => (mkdirSync(join(root, name)), spaceAt(engine, join(root, name))));
     const task = createTask(engine, { goal: "g", agent: "a", space: a, writes: [{ directory: "." }, { directory: join(root, "two") }, { directory: repo, worktree: true }] }, jo);
     const path = await prepare(task);
     const moved = move(engine, task.id, { space: b! }, jo);
     expect(moved.writes).toHaveLength(2);
     expect(await prepare(moved)).toBe(path);
-    await checkouts.release(moved);
+    await release(moved);
     expect(existsSync(path)).toBe(false);
   });
 
@@ -160,32 +163,32 @@ describe("the worktree of a task", () => {
     const { engine, create, prepare } = install();
     const task = create();
     const path = await prepare(task);
-    engine.run("update worktrees set state = 'making'");
+    engine.run("update runner_records set body = json_set(body, '$.state', 'making') where kind = 'tree'");
     rmSync(join(path, "file.txt")), rmSync(join(path, ".git"));
     expect(await prepare(task)).toBe(path);
     expect(git(path, "status", "--porcelain")).toBe("");
   });
 
   it("is not shared by agents that run as different users, and whoever hears of it can read what to do", async () => {
-    const { create, prepare, checkouts } = repository().install();
+    const { engine, create, prepare, checkouts } = repository().install();
     const task = create();
     await prepare(task);
-    await expect(checkouts.prepare(task, "nobody")).rejects.toThrow(/^an agent that runs as the user of the server has worked on this task in .*, and one that runs as the user "nobody" cannot go on there\. Give the task to an agent that runs as the user of the server\. Or, .* commit what is in it, remove it with `git -C .* worktree remove .*`, and send the task back to work/);
+    await expect(checkouts.prepare(placeOf(engine, task), "nobody")).rejects.toThrow(/^an agent that runs as the user of the server has worked on this task in .*, and one that runs as the user "nobody" cannot go on there\. Give the task to an agent that runs as the user of the server\. Or, .* commit what is in it, remove it with `git -C .* worktree remove .*`, and send the task back to work/);
   });
 });
 
 describe("a finished task's worktree", () => {
-  /** What its release says, and whether it is still there. */
+  /** What keeps it, null if nothing does. */
   async function released(fill: (path: string, repo: string) => void) {
     const { repo, install } = repository();
-    const { create, prepare, checkouts } = install();
+    const { create, prepare, release, written } = install();
     const task = create();
     const path = await prepare(task);
     fill(path, repo);
-    const [seen] = await checkouts.worktrees(task);
-    const said = await checkouts.release(task).then(() => null, (err: Error) => err.message.replace(`${path}: `, ""));
-    expect([said, existsSync(path)]).toEqual([seen!.why, said !== null]);
-    return said;
+    await release(task);
+    const { state = "merged", why = null } = written(task) ?? {};
+    expect([existsSync(path), state === "there"]).toEqual([why !== null, why !== null]);
+    return why;
   }
 
   it("stays for a file that git ignores and that is nowhere else", async () => {
