@@ -96,7 +96,8 @@ afterEach(async () => {
   await server?.close();
 });
 
-const tjorch = async (...args: string[]) => (await run(join(binDir, "tjorch"), args, { cwd: directory, maxBuffer: 20_000_000, env: { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "" } })).stdout;
+const tjorchWith = async (env: Record<string, string>, ...args: string[]) => (await run(join(binDir, "tjorch"), args, { cwd: directory, maxBuffer: 20_000_000, env: { ...process.env, TJORCH_HOME: home, TJORCH_URL: "", TJORCH_TASK: "", ...env } })).stdout;
+const tjorch = (...args: string[]) => tjorchWith({}, ...args);
 async function until(check: () => boolean, what: string) {
   for (let i = 0; i < 400; i++) {
     if (check()) return;
@@ -255,5 +256,6 @@ describe("tjorch end to end", () => {
     const res = await fetch(server.url + "/api/v1/tasks");
     expect(res.status).toBe(401);
     await expect(tjorch("turn", "done", "x")).rejects.toThrow(/only works inside a turn/);
+    await expect(tjorchWith({ TJORCH_TASK: "1" }, "turn", "done", "x")).rejects.toThrow(/a person works with you in this session/);
   });
 });

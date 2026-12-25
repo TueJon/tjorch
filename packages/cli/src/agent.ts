@@ -86,6 +86,8 @@ export async function turnCommand(command: string, args: string[]): Promise<numb
   );
   belongs(values, "arg", command === "ask" ? "premise" : "check");
   const turn = ownTurn();
+  // An agent in a session a person has taken over knows these commands from its brief, and would look for another way.
+  if (!turn && process.env.TJORCH_TASK) throw new UsageError("there is no turn to end: a person works with you in this session, and hands it back when they are done");
   if (!turn) throw new UsageError("`tjorch turn …` only works inside a turn started by tjorch");
   if (command === "attach") {
     const { attachment } = await turn.attach(await openFile(needText(positionals[0], "a file")));
