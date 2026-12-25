@@ -68,7 +68,7 @@ function world(runner: string | null) {
  * then the line is cut in the middle of one, or stays open and brings nothing any more.
  */
 function badLine(root: string) {
-  let harm: "cut" | "hold" | null = null;
+  const harms: Array<"cut" | "hold"> = []; // one after the other: on a busy machine nothing may pass before the next is due
   const harmed = { cut: 0, hold: 0 };
   const lines = createServer((runner) => {
     const server = connect(join(root, "door"));
@@ -80,8 +80,8 @@ function badLine(root: string) {
         if (held) return;
         from.pause();
         setTimeout(() => {
-          const now = harm;
-          if (now) harm = null, harmed[now]++;
+          const now = harms.shift();
+          if (now) harmed[now]++;
           if (now === "hold") held = true;
           else if (now === "cut") to.write(chunk.subarray(0, chunk.length / 2), cut);
           else if (!to.destroyed) to.write(chunk);
@@ -92,7 +92,7 @@ function badLine(root: string) {
     bring(runner, server);
     bring(server, runner);
   }).listen(join(root, "line"));
-  return { harmed, next: (what: "cut" | "hold") => void (harm = what), close: () => lines.close() };
+  return { harmed, next: (what: "cut" | "hold") => void harms.push(what), close: () => lines.close() };
 }
 
 /** Ends as it should, or because it was killed here; anything else is a fault. */
