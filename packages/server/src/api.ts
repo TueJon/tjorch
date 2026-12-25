@@ -364,7 +364,8 @@ export function createApi(options: ApiOptions): Server {
   });
   route("POST", "/sessions/:id/takeover", (r) => {
     const task = sessionTask(id(r));
-    if (!options.dispatcher().canTakeOver(task)) throw new CommandError("invalid_state", `the agent "${task.agent}" has no session a person could open in a terminal`);
+    const agent = engine.agentOfSession(engine.getSession(id(r)));
+    if (!engine.machines.agent(engine.runnerOf(task.space), agent)?.opensTerminal) throw new CommandError("invalid_state", `the agent "${agent}" has no session a person could open in a terminal`);
     engine.takeOver(task.id, r.body.when ?? "after_turn", r.by, r.body.from);
     return answer(task.id);
   });

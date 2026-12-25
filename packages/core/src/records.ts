@@ -191,6 +191,11 @@ export class Records extends Store {
     return row ? this.toSession(row) : null;
   }
 
+  /** Whose session it is: a task may have gone to another agent since its last turn. */
+  agentOfSession({ id, taskId }: Session): string {
+    return this.one("select agent from turns where task_id = ? and session_id = ? order by seq desc limit 1", taskId, id)!.agent as string;
+  }
+
   private toSession(row: Row): Session {
     return rowToSession(row, this.one("select 1 from terminals where session_id = ?", row.id as number) !== undefined);
   }

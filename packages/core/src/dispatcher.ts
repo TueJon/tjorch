@@ -378,15 +378,6 @@ export class Dispatcher {
     this.slots.delete(task.id);
   }
 
-  /** Whether the agent of a task has a CLI session a person could open. */
-  canTakeOver(task: Task): boolean {
-    return !!this.agentOf(task)?.opensTerminal;
-  }
-
-  private agentOf({ space, agent }: Task): AgentThere | null {
-    return this.engine.machines.agent(this.engine.runnerOf(space), agent);
-  }
-
   /** Starts nothing any more. Resolves when what was being prepared has either become a turn or gone back to the queue, or after `limitMs`. */
   async stop(limitMs = 30_000): Promise<void> {
     this.stopping = true;

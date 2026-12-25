@@ -47,13 +47,17 @@ export class Terminals {
       if (there) return { runner: there.runner_id as string, run: there.run as string };
       const runner = engine.one("select runner_id from sessions where id = ?", sessionId)!.runner_id as string;
       if (!this.runners.ready().has(runner)) throw this.runners.away(runner) ?? new CommandError("busy", "the runner of this session cannot start anything now; try again in a moment");
-      const { nativeId, account, model } = session;
+      const { nativeId, account } = session;
       if (!nativeId) throw new CommandError("invalid_state", `the session of task ${task.id} cannot be opened in a terminal`);
       engine.spaces.check(task);
       const run = randomUUID();
       engine.run("insert into terminals (run, session_id, runner_id) values (?, ?, ?)", run, sessionId, runner);
-      engine.run("update sessions set last_used_at = ? where id = ?", engine.stamp(), sessionId);
-      order = () => this.runners.start(runner, { type: "start", purpose: "terminal", run, ...engine.placeOf(task), account, model, resume: nativeId, session: sessionId });
+      // It belongs to the agent that worked in it, even if the task has gone to another one meanwhile. If it has not, a model
+      // changed since the last turn counts here too, as it would for the next turn, which then goes on in this session.
+      const agent = engine.agentOfSession(session);
+      const model = agent === task.agent ? (task.model ?? engine.machines.agent(runner, agent)?.model ?? null) : session.model;
+      engine.run("update sessions set model = ?, last_used_at = ? where id = ?", model, engine.stamp(), sessionId);
+      order = () => this.runners.start(runner, { type: "start", purpose: "terminal", run, ...engine.placeOf(task), agent, account, model, resume: nativeId, session: sessionId });
       return { runner, run };
     });
     order();

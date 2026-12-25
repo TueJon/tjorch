@@ -1012,6 +1012,30 @@ describe("a terminal", () => {
     expect(ended()).toEqual([{ task, why: "the session was handed back" }]);
   });
 
+  it("opens with the model the task has now, and the agent goes on with it in the same session", async () => {
+    const task = await takenOver();
+    world.engine.assign(task, { model: "large" }, PEOPLE.jo);
+    await look(task);
+    const sitting = world.sittings.at(-1)!;
+    expect(sitting.order.model).toBe("large");
+    await handBack(task);
+    sitting.exit({ exit: "ok" });
+    await world.settle();
+    await tick();
+    expect(working(task).order).toMatchObject({ model: "large", resume: sitting.order.resume });
+  });
+
+  it("opens a session with the agent and the model it belongs to, even if the task has gone to another agent meanwhile", async () => {
+    const { task, agent } = await begin({ model: "large" });
+    world.engine.takeOver(task, "now", PEOPLE.jo);
+    await world.settle();
+    agent.exit({ exit: "ok" });
+    await world.settle();
+    world.engine.assign(task, { agent: "other", model: "small" }, PEOPLE.jo);
+    await look(task);
+    expect(world.sittings.at(-1)!.order).toMatchObject({ agent: "fake", model: "large", resume: world.engine.currentSession(task)!.nativeId });
+  });
+
   it("that has left something running keeps the agent waiting, and the task says for what", async () => {
     const { task, sitting } = await open();
     await handBack(task);
