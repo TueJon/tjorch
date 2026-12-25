@@ -112,7 +112,7 @@ function item(item: Record<string, any>): EntryBody[] {
     case "agent_message":
       return item.text?.trim() ? [{ type: "text", text: item.text }] : [];
     case "command_execution":
-      return [{ type: "tool", name: "shell", input: item.command, output: toolText(item.aggregated_output ?? ""), ok: item.exit_code === 0 }];
+      return [{ type: "tool", name: "shell", input: withoutShell(item.command), output: toolText(item.aggregated_output ?? ""), ok: item.exit_code === 0 }];
     case "file_change":
       return [{ type: "patch", files: (item.changes ?? []).map((c: Record<string, unknown>) => ({ path: String(c.path ?? ""), change: String(c.kind ?? "update") })) }];
     case "mcp_tool_call":
@@ -227,4 +227,14 @@ function sessionFile(home: string, threadId: string): string | null {
     if (name) return join(dir, name);
   }
   return null;
+}
+
+/** `/bin/bash -lc 'npm test'` is `npm test`: Codex runs every command through a shell and names that as well. */
+function withoutShell(command: string): string {
+  const quoted = /^(?:\/\S+\/)?(?:ba|z|da)?sh -l?c (?=\S)(.+)$/s.exec(command)?.[1];
+  if (quoted === undefined) return command;
+  // Only what is one word for the shell, and the same whoever reads it, stands for the command.
+  const parts = [...quoted.matchAll(/'([^']*)'|"((?:[^"\\$`]|\\.)*)"|\\(.)|([^\s'"\\$`;&|<>()]+)/gsy)];
+  if (parts.reduce((length, [part]) => length + part.length, 0) !== quoted.length) return command;
+  return parts.map(([, single, double, escaped, bare]) => single ?? double?.replace(/\\([\\"$`])/g, "$1") ?? escaped ?? bare).join("");
 }

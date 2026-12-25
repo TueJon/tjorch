@@ -122,6 +122,15 @@ describe("codex adapter", () => {
     expect(codexAdapter.terminal!({ command: "codex" }, { nativeId: "t-1", model: null })).toEqual(["resume", "--no-daemon", "t-1"]);
   });
 
+  it("Codex: names the command and not the shell around it, unless that would change it", () => {
+    const named = (command: string) => (codexAdapter.parser({ resume: null, env: {} }).line(JSON.stringify({ type: "item.completed", item: { type: "command_execution", command, aggregated_output: "", exit_code: 0 } }), "stdout")[0] as { input: string }).input;
+    expect(named("/bin/bash -lc 'npm test && cat a.json'")).toBe("npm test && cat a.json");
+    expect(named("bash -lc ls")).toBe("ls");
+    expect(named(`/bin/bash -lc "echo 'one' \\"two\\" \\$HOME"`)).toBe(`echo 'one' "two" $HOME`);
+    expect(named(`/usr/bin/zsh -lc 'it'"'"'s'`)).toBe("it's");
+    for (const other of ["npm test", "bash -lc 'ls' extra", 'bash -lc "ls $DIR"', "bash run.sh", "bash -lc 'open"]) expect(named(other)).toBe(other);
+  });
+
   it("parses messages, commands, file changes and errors", () => {
     const parser = codexAdapter.parser({ resume: null, env: {} });
     const entries = feed(parser, [
