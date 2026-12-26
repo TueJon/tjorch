@@ -406,7 +406,7 @@ describe("API v1", () => {
 
   it("reports what is configured", async () => {
     const { api } = await start();
-    expect(await api.status()).toMatchObject({ apiVersion: 1, accounts: [{ name: "slow", running: 0, parallel: null, reserve: 0, quotas: [] }], pause: null, agents: [{ name: "slow", adapter: "generic", accounts: ["slow"], model: null, takeOver: false }], agentdock: "0.4.0", checks: ["git:commit"], plugins: [], activeTurns: 0 });
+    expect(await api.status()).toMatchObject({ apiVersion: 1, accounts: [{ name: "slow", running: 0, parallel: null, reserve: 0, quotas: [] }], pause: null, agents: [{ name: "slow", adapter: "generic", accounts: ["slow"], model: null, takeOver: false }], agentdock: AGENTDOCK_VERSION, checks: ["git:commit"], plugins: [], activeTurns: 0 });
 
   });
 });

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" role="img" aria-label="TJorch: your coding agents work, you decide">
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1020"/><stop offset="1" stop-color="#1a1833"/></linearGradient>
+    <linearGradient id="flame" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff7a3c"/><stop offset="1" stop-color="#ffc857"/></linearGradient>
+    <radialGradient id="glow"><stop offset="0" stop-color="#ffb347" stop-opacity=".38"/><stop offset="1" stop-color="#ffb347" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="1280" height="420" rx="18" fill="url(#night)"/>
+
+  <!-- the torch -->
+  <circle cx="128" cy="172" r="130" fill="url(#glow)"/>
+  <path d="M128 92c10 26 38 40 38 74a38 38 0 0 1-76 0c0-18 10-28 17-40 3 10 8 15 13 17-2-20 0-36 8-51z" fill="url(#flame)"/>
+  <path d="M128 148c5 12 16 18 16 33a16 16 0 0 1-32 0c0-12 10-18 16-33z" fill="#fff3d6"/>
+  <path d="M100 214h56l-9 20h-38z" fill="#8f7cf0"/>
+  <path d="M113 238h30l-7 86h-16z" fill="#5d4fb8"/>
+
+  <g font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif">
+    <text x="200" y="206" font-size="88" font-weight="700" letter-spacing="-3" fill="#f5f6ff">TJ<tspan fill="#ffb347">orch</tspan></text>
+    <text x="204" y="252" font-size="27" fill="#b9bde0">Your coding agents work. You decide.</text>
+  </g>
+
+  <!-- tasks, and the one that needs you -->
+  <g font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="18">
+    <g>
+      <rect x="760" y="52" width="452" height="52" rx="12" fill="#20223c"/>
+      <circle cx="788" cy="78" r="6" fill="#7c9cff"/><text x="808" y="84" fill="#dfe2fa">New search page</text>
+      <text x="1190" y="84" text-anchor="end" fill="#7c9cff">running</text>
+    </g>
+    <g>
+      <rect x="760" y="116" width="452" height="52" rx="12" fill="#20223c"/>
+      <circle cx="788" cy="142" r="6" fill="#8a8fb5"/><text x="808" y="148" fill="#dfe2fa">Update the payment library</text>
+      <text x="1190" y="148" text-anchor="end" fill="#8a8fb5">waits for the build</text>
+    </g>
+    <g>
+      <rect x="742" y="184" width="488" height="122" rx="14" fill="#2f2714" stroke="#ffb347" stroke-width="2"/>
+      <circle cx="770" cy="214" r="6" fill="#ffb347"/><text x="790" y="220" font-weight="600" fill="#fff6e2">Import in batches, or in the background?</text>
+      <rect x="766" y="244" width="184" height="42" rx="10" fill="#ffb347"/><text x="858" y="271" text-anchor="middle" font-weight="600" fill="#231a06">In batches</text>
+      <rect x="964" y="244" width="184" height="42" rx="10" fill="none" stroke="#8c6d35" stroke-width="1.5"/><text x="1056" y="271" text-anchor="middle" fill="#fff6e2">In the background</text>
+    </g>
+    <g>
+      <rect x="760" y="322" width="452" height="52" rx="12" fill="#20223c"/>
+      <circle cx="788" cy="348" r="6" fill="#5fd39a"/><text x="808" y="354" fill="#dfe2fa">Checkout button says Pay now</text>
+      <text x="1190" y="354" text-anchor="end" fill="#5fd39a">done</text>
+    </g>
+  </g>
+</svg>

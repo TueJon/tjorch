@@ -7,6 +7,7 @@ pnpm, vitest. TJorch in prose; `tjorch` as package, command and repository.
 
 - `DESIGN.md`: the model, the principles, and the decisions that could have gone the other way. It is the authority.
 - `CONTRIBUTING.md`: what a change should look like.
+- `docs/guide.md`: what people can do with it, command by command.
 - Writing a plugin: `docs/plugins.md`, with `examples/first-plugin` and `examples/company-plugin`.
 - `docs/requirements.md` names tests by their titles; rename both together.
 

@@ -9,7 +9,7 @@ plugin for one company. Its code is that of [examples/first-plugin](../examples/
 [examples/company-plugin](../examples/company-plugin), which the tests of TJorch run.
 
 Ask first whether you need one. A program of your own can do a lot from outside with the
-[API](../README.md#api), an automation can start work for a webhook, and a probe is any program that prints lines. A plugin
+[API](guide.md#api), an automation can start work for a webhook, and a probe is any program that prints lines. A plugin
 is for what has to happen inside: a condition tasks wait for, every event without a gap, the login, the choice of accounts.
 
 ## Your first plugin
