@@ -531,7 +531,7 @@ export class Runners {
     if (task && (turnId === null || wasLost) && (over ? heard.every(({ ended }) => !ended) : heard.length === 0)) {
       engine.emit(task.id as number, turnId, TJORCH, "turn.stray", { run, ended: over, exit: outcome?.exit ?? null, diagnostic: outcome?.diagnostic ?? null, ending: ending?.body ?? null, notes: notes?.text ?? null });
       const what = over ? `has ended${outcome ? ` (${outcome.exit}${outcome.diagnostic ? `: ${outcome.diagnostic}` : ""})` : ""}` : "is being ended";
-      const movedOn = engine.one("select 1 from tasks join spaces on spaces.id = tasks.space_id where tasks.id = ?1 and spaces.runner_id is not ?2 and exists (select 1 from turns where task_id = ?1 and runner_id = ?2)", task.id as number, link.hello.runner);
+      const movedOn = engine.one("select 1 from tasks join spaces on spaces.id = tasks.space_id where tasks.id = ? and spaces.runner_id is not ? and exists (select 1 from turns where task_id = tasks.id and runner_id = ?)", task.id as number, link.hello.runner, link.hello.runner);
       if (turnId === null && heard.length === 0 && !movedOn) engine.setAside(task.id as number, `an agent has worked on it that this server knows nothing of, as after it was brought back from a copy; it ${what}`);
     }
     return () => {

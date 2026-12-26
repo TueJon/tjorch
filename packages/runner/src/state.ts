@@ -52,7 +52,7 @@ export class RunnerState {
 
   /** What the start before was asked is over; what the server has is not. */
   constructor(private readonly db: DatabaseSync) {
-    db.prepare("insert into state (one, started, since, why) values (1, ?1, ?1, ?2) on conflict (one) do update set started = ?1, since = ?1, why = ?2, stop_by = null, stops_by = null").run(this.since, this.why);
+    db.prepare("insert into state (one, started, since, why) values (1, ?, ?, ?) on conflict (one) do update set started = excluded.started, since = excluded.since, why = excluded.why, stop_by = null, stops_by = null").run(this.since, this.since, this.why);
   }
 
   /** There is a connection now, or none, and why. */
