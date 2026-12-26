@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,7 +32,9 @@ export function account({ system = "linux", path = [], first = "" }: { system?: 
   // Without the registry of docks that all tests of a run share: a service starts with nothing of this environment, and both have to find the same docks.
   for (const name of ["XDG_CONFIG_HOME", "AGENTDOCK_REGISTRY", "AGENTDOCK_STATE_DIR", "TJORCH_HOME", "TJORCH_URL", "TJORCH_TASK", "TJORCH_TURN", "TJORCH_TOKEN"]) delete env[name];
   if (first) manager.preload(first);
-  const other = system === process.platform ? "" : `Object.defineProperty(process, "platform", { value: "${system}" });\n`;
+  // On a Mac node-pty has a file for each system and takes that of the pretended one, unless it is loaded before.
+  const pty = process.platform === "darwin" ? `await import(${JSON.stringify(createRequire(new URL("../../runner/package.json", import.meta.url)).resolve("node-pty"))});\n` : "";
+  const other = system === process.platform ? "" : `${pty}Object.defineProperty(process, "platform", { value: "${system}" });\n`;
   if (other || first) {
     writeFileSync(join(manager.bin, "first.mjs"), other + first);
     env.NODE_OPTIONS = `--import=${join(manager.bin, "first.mjs")}`;

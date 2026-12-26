@@ -55,6 +55,8 @@ jobs:
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm test
+        env:
+          TJORCH_TEST_BROWSER: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
 
   # What somebody does who has just cloned this: no cache, nothing in the home directory, the pnpm of their choice.
   install:

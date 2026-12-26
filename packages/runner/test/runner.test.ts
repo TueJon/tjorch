@@ -180,7 +180,7 @@ describe("runTurn", () => {
 
   it("ends a helper that moved to a session of its own, as the shell commands of agents do", async () => {
     const { run } = setup();
-    const { turn, text } = await run(sh("setsid sh -c 'echo helper=$$; exec sleep 30' & sleep 0.2"));
+    const { turn, text } = await run(sh(`perl -MPOSIX -e 'setsid; exec @ARGV' sh -c 'echo helper=$$; exec sleep 30' & sleep 0.5`));
     expect(turn.exit).toBe("ok");
     expect(alive(Number(/helper=(\d+)/.exec(text)![1]))).toBe(false);
   });

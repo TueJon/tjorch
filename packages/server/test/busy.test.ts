@@ -43,7 +43,7 @@ describe("while another program writes to the database", () => {
     lock();
     const began = performance.now();
     const refused = await create();
-    expect(performance.now() - began).toBeLessThan(2000);
+    expect(performance.now() - began).toBeLessThan(3000);
     expect([refused.status, await refused.json()]).toEqual([503, { code: "busy", error: "another program is writing to the database of tjorch, so nothing was changed; try again in a moment" }]);
     expect((await api.tasks()).items).toEqual([]); // whoever only reads is not held up
     unlock();

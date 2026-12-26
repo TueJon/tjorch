@@ -57,7 +57,7 @@ let server: Running | undefined;
 let umask: number;
 beforeAll(async () => {
   umask = process.umask(0o022); // the usual one; a stricter one would hide a file the server leaves open
-  holder = spawn("unshare", possible ? [...NAMESPACE, "sleep", "600"] : ["--version"], { stdio: "ignore" });
+  holder = possible ? spawn("unshare", [...NAMESPACE, "sleep", "600"], { stdio: "ignore" }) : spawn("true");
   await until(() => !possible || readFileSync(`/proc/${holder.pid}/uid_map`, "utf8").split("\n").length > 2, "the namespace");
   bin = mkdtempSync(join(tmpdir(), "tjorch-user-bin-"));
   mkdirSync(join(bin, "tjorch-bin"));

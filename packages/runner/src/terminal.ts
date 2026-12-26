@@ -1,3 +1,6 @@
+import { chmodSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import type * as Pty from "node-pty";
 import { MARKER, type Argv, type Stop } from "@tjorch/core";
 import { endMarked, insistEnded, signalMarked } from "./process.js";
@@ -17,7 +20,22 @@ export interface TerminalProgram extends Argv {
  * What gives a program a screen of its own: the only part of tjorch that has to be compiled. An installation may be without
  * it, for lack of a compiler or because no agents work there; then this is null, and everything else works.
  */
-export const loadPty = (): Promise<typeof Pty | null> => import("node-pty").then(({ default: pty }) => pty, () => null);
+export async function loadPty(): Promise<typeof Pty | null> {
+  try {
+    const { default: pty } = await import("node-pty");
+    if (process.platform === "darwin") makeHelperExecutable();
+    return pty;
+  } catch {
+    return null;
+  }
+}
+
+/** On a Mac node-pty starts programs through one of its own, and its package on npm (1.1.0) has that without the right to be executed. */
+function makeHelperExecutable(): void {
+  const helper = join(dirname(createRequire(import.meta.url).resolve("node-pty/package.json")), "prebuilds", `darwin-${process.arch}`, "spawn-helper");
+  const mode = statSync(helper, { throwIfNoEntry: false })?.mode; // there is none if it was compiled here
+  if (mode !== undefined && !(mode & 0o100)) chmodSync(helper, mode | 0o111);
+}
 
 /** Runs the program of an agent for a person, on a screen of its own, until it ends by itself or is ended. It has ended when nothing it started is left. */
 export function runTerminal(pty: typeof Pty, { user, marker, killGraceMs = 3000, ...argv }: TerminalProgram, left: (why: string) => void): Running & { screen: Screen } {
