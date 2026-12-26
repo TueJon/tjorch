@@ -4,6 +4,7 @@ import { Agent, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AGENTDOCK_VERSION } from "@tjorch/agentdock";
 import { person, Runners } from "@tjorch/core";
 import { API_PREFIX, BODIES, FILE, TjorchClient, TjorchError, type Entry, type TaskEvent } from "@tjorch/client";
 import { directoryDocks } from "../../core/test/docks.js";
