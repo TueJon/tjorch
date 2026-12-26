@@ -10,7 +10,7 @@
     "load-test": "node scripts/load-test.ts"
   },
   "devDependencies": {
-    "@types/node": "^24",
+    "@types/node": "^26",
     "typescript": "^5.6",
     "vitest": "^4.1.12"
   }
