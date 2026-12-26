@@ -6,8 +6,8 @@ change, open an issue and say what you want to do. Much does not belong into the
 
 ## Set up
 
-You need Node.js 24, pnpm 10.26 or newer, Python 3.9 or newer, git and a C++ compiler, on Linux.
-On a Mac nobody has seen the tests run so far: tell what happens if you do, it is what macOS waits for.
+You need Node.js 24, pnpm 10.26 or newer, Python 3.9 or newer, git and a C++ compiler, on Linux
+or [macOS](#on-a-mac).
 
 ```sh
 pnpm install
@@ -27,6 +27,18 @@ plays a second user. If your `$TMPDIR` is long or private, set another one: `TMP
 The tests of the web UI use a Chromium on the PATH, or the one `TJORCH_TEST_BROWSER` names, and are left out without one.
 One file: `pnpm vitest run packages/core/test/dispatcher.test.ts`. Run your own server beside another one with a
 `TJORCH_HOME` and a `port` of its own.
+
+## On a Mac
+
+The tests pass on the Macs of GitHub, but those run without System Integrity Protection, which yours most likely has. It may hide the
+environment of programs that come with macOS, and by that TJorch finds what an agent has started, to end it with its turn. This
+shows it in a few seconds:
+
+```sh
+pnpm vitest run packages/runner/test/ps.test.ts packages/runner/test/runner.test.ts
+```
+
+[Tell what comes out](https://github.com/TueJon/tjorch/issues/new/choose), also when all of it passes: it is what macOS waits for.
 
 ## A change
 

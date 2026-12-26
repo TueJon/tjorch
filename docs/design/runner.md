@@ -888,17 +888,17 @@ does the service of another data directory; there is one server and one runner f
 | Service | systemd user unit | LaunchAgent in `~/Library/LaunchAgents`, `KeepAlive` | none |
 | Runs without a login | after `loginctl enable-linger`, which `setup` names and does not do | no; a LaunchDaemon would not reach logins in the keychain | no |
 | Mind | | background programs are not let into Desktop, Documents and Downloads without a question: checkouts lie elsewhere | |
-| State | supported | supported once the tests run there | WSL 2 only |
+| State | supported | supported once the tests have passed with System Integrity Protection | WSL 2 only |
 
-**macOS** is code whose tests have never run on a Mac. A job of the CI does it (`mac`), and may fail until it has been
-green once; only then is macOS called supported. The first thing it has to show is that the marker is found in the
-environment of *every* process an agent starts, because all of section 3 rests on it. Without `/proc` that is asked of
-`ps`, and this way is tested on Linux (`ps.test.ts`; all other tests passed there without `/proc` once, too). The sources
-of macOS say what to expect: its `ps` prints the environment of programs of the same user, as needed here, but the kernel
-withholds it for programs that are protected (`cs_restricted`), as those that come with the system seem to be. A shell
-command that has moved to a session of its own would then not be found, while a `node` started by it is. If the job shows
-that, such processes have to be found by group and parent, and the limits of that go into the guide. This is not built in
-advance, because nobody could say whether it works.
+**macOS**: the tests passed on a Mac for the first time on 26 December 2026 (on GitHub, macOS 26 on arm64; the workflow `Mac` repeats it). What section 3 rests
+on is still open: that the marker is found in the environment of *every* process an agent starts. Without `/proc` that is
+asked of `ps`. On that Mac it showed the environment of all that were tried, also of `/bin/sh`, `/bin/sleep` and a shell in a
+session of its own, but the Macs of GitHub run with System Integrity Protection switched off. The sources of macOS say that the
+kernel withholds the environment of protected programs (`cs_restricted`), as those that come with the system seem to be, and
+that may hold only while the protection is on. A shell command that has moved to a session of its own would then not be found,
+while a `node` started by it is. Only when the tests of `ps.test.ts` and `runner.test.ts` have passed on a Mac with the protection
+is macOS called supported. If they do not, such processes have to be found by group and parent, and the limits of that go into
+the guide. This is not built in advance, because nobody could say whether it works.
 
 **Windows** itself is not supported: there is no search for markers, no `sudo`, no process group and no POSIX shell. In WSL
 2 the runner is a Linux program, if repositories, docks and agent logins lie inside of it and systemd is switched on there.
