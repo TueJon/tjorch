@@ -125,6 +125,12 @@ async function run(kind: (typeof WORLDS)[number], rounds: number) {
       await sleep(Math.random() * 300);
       for (const role of victims) processes.set(role, start(role, root, runner));
     }
+    // On a busy machine no turn may have come to its end by now: the tasks go on until enough agents were told that they may.
+    const told = () => lines(join(root, "told")).map(Number);
+    for (let i = 0; told().length <= rounds / 4; i++) {
+      if (i > 300) throw new Error(`hardly any agent is told that it may end: ${told().length}\n${lines(join(root, "log")).slice(-40).join("\n")}`);
+      await sleep(100);
+    }
     writeFileSync(join(root, "enough"), "");
     const db = openDb(join(root, "server.db"));
     const rows = (sql: string) => db.prepare(sql).all();
@@ -141,9 +147,7 @@ async function run(kind: (typeof WORLDS)[number], rounds: number) {
     expect(rows("select id from turns where ended_at is null"), "never ended").toEqual([]);
     expect(rows("select id from turns where unstarted = 1").filter(({ id }) => begun.includes(id as number)), "began, and is said not to have").toEqual([]);
     expect(rows("select id from turns where exit = 'ok'").filter(({ id }) => !begun.includes(id as number)), "ended well without having begun").toEqual([]);
-    const told = lines(join(root, "told")).map(Number);
-    expect(told.length, "told that they may end").toBeGreaterThan(rounds / 4);
-    expect(rows("select id from turns where ending is null").filter(({ id }) => told.includes(id as number)), "told that it may end, and nobody knows of it").toEqual([]);
+    expect(rows("select id from turns where ending is null").filter(({ id }) => told().includes(id as number)), "told that it may end, and nobody knows of it").toEqual([]);
     const alive = ["a", "b"].flatMap((checkout) => readdirSync(join(root, checkout))).filter((name) => name.startsWith("at-work.")).filter((name) => existsSync(`/proc/${name.slice(8)}/environ`) && readFileSync(`/proc/${name.slice(8)}/environ`, "utf8").includes(root));
     expect(alive, "still at work").toEqual([]);
     if (line && rounds >= 4) expect(Math.min(...Object.values(line.harmed)), "cut and held").toBeGreaterThan(0);
