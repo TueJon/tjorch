@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 — 2026-12-26
 
-There is no release yet, and nothing is on npm. What is in the repository works and is tested, but commands, settings,
-the API and the plugin contract still change without a transition. The database is carried along: its schema is
-updated at the start, after a copy was made. From the first release on no migration is ever edited; before it that has happened, so
+The first release. It is installed from source; nothing is on npm yet. It works and is tested, but until 1.0 commands, settings,
+the API and the plugin contract may change without a transition, and this file says how. The database is carried along: its schema is
+updated at the start, after a copy was made, and from this release on no migration is ever edited. Before it that has happened, so
 a database of a commit from in between may lack something. One exception: a database of the first published source (4 December 2026) has
 nothing in common with today's and is not read. `tjorch check` and the start say so; keep the file and start with a new data
 directory.
@@ -62,5 +62,5 @@ What is there:
   word about it when the server was ended by it.
 - Numbers for Prometheus (`/metrics`), with a token of their own.
 
-What is missing or untested: a release, daily work on macOS (the tests pass on the Macs of GitHub, which
+What is missing or untested: a package on npm, daily work on macOS (the tests pass on the Macs of GitHub, which
 run without System Integrity Protection; [why that matters](CONTRIBUTING.md#on-a-mac)), Windows.

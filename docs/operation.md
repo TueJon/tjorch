@@ -213,6 +213,9 @@ attach it to its task.
 
 ## Update
 
+`main` holds what is tested. To go from release to release instead, type `git fetch --tags && git checkout v<version>` where it
+says `git pull` here; the [changelog](../CHANGELOG.md) says what has changed.
+
 ```sh
 git pull && pnpm install && pnpm build
 tjorch check                    # the configuration, the plugins, and whether the database will change

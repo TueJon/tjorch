@@ -7,7 +7,7 @@ Please do not open a public issue. Report it on GitHub under **Security → Repo
 open an issue that says only that you have something to report, without what it is.
 
 Say what somebody could do, how, and with which commit. This is a project of one person: expect an answer within
-a week or so, not a day. There is no stable release yet; corrections go into `main`.
+a week or so, not a day. Corrections go into `main` and the next release; older releases get none.
 
 ## What to know
 
