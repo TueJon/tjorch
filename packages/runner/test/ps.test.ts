@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { endMarked, markersOf, signalMarked, supervise } from "../src/process.js";
-import { alive, sleep } from "./helpers.js";
+import { alive, SETSID, sleep } from "./helpers.js";
 
 // As on a Mac, where nothing but `ps` shows the environment of other processes.
 vi.mock("node:fs", async (original) => {
@@ -34,8 +34,9 @@ describe("a machine without /proc", () => {
 
   it("ends a helper that moved to a session of its own", async () => {
     const lines: string[] = [];
-    const { ended } = supervise({ command: "sh", args: ["-c", "setsid sh -c 'echo $$; exec sleep 30' & sleep 0.3"], cwd: process.cwd(), env: { PATH: process.env.PATH! }, marker: `ps-${process.pid}/two`, stdin: null, killGraceMs: 1000, onLine: (line) => void lines.push(line) });
+    const { ended } = supervise({ command: "sh", args: ["-c", `${SETSID} sh -c 'echo $$; exec sleep 30' & sleep 0.5`], cwd: process.cwd(), env: { PATH: process.env.PATH! }, marker: `ps-${process.pid}/two`, stdin: null, killGraceMs: 1000, onLine: (line) => void lines.push(line) });
     expect(await ended).toEqual({ code: 0, signal: null });
+    expect(Number(lines[0])).toBeGreaterThan(0);
     expect(alive(Number(lines[0]))).toBe(false);
   });
 });

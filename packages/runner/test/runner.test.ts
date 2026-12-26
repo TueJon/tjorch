@@ -8,7 +8,7 @@ import { Engine, openDb, renderBrief } from "@tjorch/core";
 import { Outputs, adapterOf, agentEnvironment, endMarked, type AgentConfig, type Progress, type RunContext, type Running } from "../src/index.js";
 import { markersOf } from "../src/process.js";
 import { jo } from "../../core/test/helpers.js";
-import { alive, markOf, readEntries, runClaimed, sleep } from "./helpers.js";
+import { alive, markOf, readEntries, runClaimed, SETSID, sleep } from "./helpers.js";
 
 function setup({ maxOutputBytes, ...options }: Partial<RunContext> & { maxOutputBytes?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tjorch-runner-"));
@@ -147,7 +147,7 @@ describe("runTurn", () => {
 
   it("leaves a mark from which a later start finds everything a turn started, and only that", async () => {
     const { start } = setup();
-    const { claim, running } = start(sh("setsid sleep 30 & sleep 30"));
+    const { claim, running } = start(sh(`${SETSID} sleep 30 & sleep 30`));
     const mark = markOf(claim);
     await sleep(150);
     const bystander = spawn("sleep", ["30"], { env: { NOTE: `TJORCH_RUN=${mark}` } }); // it only mentions the mark
@@ -180,7 +180,7 @@ describe("runTurn", () => {
 
   it("ends a helper that moved to a session of its own, as the shell commands of agents do", async () => {
     const { run } = setup();
-    const { turn, text } = await run(sh(`perl -MPOSIX -e 'setsid; exec @ARGV' sh -c 'echo helper=$$; exec sleep 30' & sleep 0.5`));
+    const { turn, text } = await run(sh(`${SETSID} sh -c 'echo helper=$$; exec sleep 30' & sleep 0.5`));
     expect(turn.exit).toBe("ok");
     expect(alive(Number(/helper=(\d+)/.exec(text)![1]))).toBe(false);
   });

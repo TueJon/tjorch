@@ -98,6 +98,9 @@ export function leaveBehind(engine: Engine, claim: ClaimedTurn): string {
   return run.mark;
 }
 
+/** `setsid` for a shell, also on a Mac, which has no such program: a test that uses it there would find nothing left behind, and pass. */
+export const SETSID = `perl -MPOSIX -e 'setsid; exec @ARGV'`;
+
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Whether there is a process with this number. */

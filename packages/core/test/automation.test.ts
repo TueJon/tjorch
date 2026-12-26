@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Runner } from "../../runner/src/index.js";
-import { dispatcherOf, type Together } from "../../runner/test/helpers.js";
+import { dispatcherOf, SETSID, type Together } from "../../runner/test/helpers.js";
 import { directoryDocks, dockedAt, nobodyThere, spaceAt } from "./docks.js";
 import { Accounts, Automations, cronMatches, Engine, fieldsOf, isDue, lastDue, nextDue, openDb, parseCron, parseReports, renderBrief, type EndTurn, type TaskEvent } from "@tjorch/core";
 import { endWith, jo, kim } from "./helpers.js";
@@ -431,7 +431,7 @@ describe("the program of a probe", () => {
   it("is ended for good when it runs too long, also if it does not want to, and with all it started", async () => {
     const { automations, dir, daily, probe, connect } = setup({ probeTimeoutMs: 200 });
     await connect();
-    const a = automations.create({ ...daily, probe: probe("stubborn.sh", `trap '' TERM; setsid sleep 77 & echo $! > ${dir}/pid; while :; do sleep 0.1; done`) }, jo);
+    const a = automations.create({ ...daily, probe: probe("stubborn.sh", `trap '' TERM; ${SETSID} sleep 77 & echo $! > ${dir}/pid; while :; do sleep 0.1; done`) }, jo);
     const began = Date.now();
     expect(await automations.run(a.id, jo)).toMatchObject({ outcome: "error", output: "the probe was stopped: it ran too long" });
     expect(Date.now() - began).toBeLessThan(10_000);
