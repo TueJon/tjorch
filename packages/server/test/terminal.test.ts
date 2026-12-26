@@ -241,7 +241,9 @@ describe("terminal of a taken-over session", () => {
     stuck.pause();
     reader.type("flood");
     reader.type("after the flood");
-    await until(() => reader.screen().includes("you said: after the flood"), "the end of the output", 60_000);
+    // Only in the last messages: to put all 80 MB together each time would take longer than to print them.
+    const end = () => reader.messages.slice(-20).map((m) => (m.type === "output" ? m.data : "")).join("");
+    await until(() => end().includes("you said: after the flood"), "the end of the output", 60_000);
     stuck.resume();
     await closed;
     expect(got).toBeLessThan(40_000_000);
