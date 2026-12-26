@@ -4,6 +4,7 @@ One static hook entry per harness event lives in the root dock. The dispatcher d
 run time which dock an event belongs to (target path first, else the session's active
 dock), records the base time event, and calls that dock's locally consented hook provider.
 """
+
 from __future__ import annotations
 
 import json
@@ -14,14 +15,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from agentdock_cli import entry, state, timelog
-from agentdock_cli.cli import (
+from agentdock_cli import entry as entry_point
+from agentdock_cli import state, timelog
+from agentdock_cli.core import (
     DEFAULT_HOOK_TIMEOUT,
     MAX_CONTEXT_BYTES,
     MAX_CONTEXT_BYTES_CEILING,
     MAX_HOOK_TIMEOUT,
     entry_limit,
-    env_flag,
     find_dock_root,
     find_registry_entry_by_path,
     host_allowed,
@@ -33,8 +34,8 @@ from agentdock_cli.cli import (
     sanitize_inline,
     truncate_bytes,
 )
+from agentdock_cli.entry import HARNESSES, env_flag, hook_depth
 
-HARNESSES = ("claude", "codex", "agy")
 CANONICAL_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop")
 EVENT_ALIASES = {"PreInvocation": "UserPromptSubmit"}
 PROVIDER_TIMEOUT = DEFAULT_HOOK_TIMEOUT
@@ -58,16 +59,8 @@ PATH_KEYS = {
 PATCH_FILE_RE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.MULTILINE)
 
 
-def hook_depth() -> int:
-    try:
-        return int(os.environ.get("AGENTDOCK_HOOK_DEPTH", "0") or 0)
-    except ValueError:
-        return 0
-
-
 def _emit_empty(harness: str) -> int:
-    # Codex and agy parse hook stdout as JSON; Claude Code treats empty stdout as "no opinion".
-    if harness in ("codex", "agy"):
+    if harness in entry_point.JSON_HARNESSES:
         sys.stdout.write("{}\n")
     return 0
 
@@ -75,7 +68,7 @@ def _emit_empty(harness: str) -> int:
 def _read_payload() -> dict[str, Any] | None:
     """Harness payload from stdin; None when it is missing or not a JSON object."""
     try:
-        raw = entry.PRELOADED_STDIN
+        raw = entry_point.PRELOADED_STDIN
         if raw is None:
             if sys.stdin is None or sys.stdin.isatty():
                 return None
@@ -128,7 +121,7 @@ def extract_targets(tool_name: str, tool_input: Any, base: Path) -> list[Path]:
     elif is_patch_tool and isinstance(tool_input, str) and "*** Begin Patch" in tool_input:
         found.extend(m.strip() for m in PATCH_FILE_RE.findall(tool_input))
     targets: list[Path] = []
-    for raw in found[:64]:
+    for raw in found:
         try:
             p = Path(raw).expanduser()
             targets.append(real_path(p if p.is_absolute() else base / p))
@@ -155,7 +148,7 @@ class Topology:
         root_mf = load_manifest(root_path) or {}
         self.attached: set[str] = set()
         if root_mf.get("isolated") is not True:
-            for dock_id in ((st or {}).get("attached") or {}):
+            for dock_id in (st or {}).get("attached") or {}:
                 item = self.docks.get(dock_id)
                 if not item or dock_id == root_id or item[1].get("attach") not in ("read", "full"):
                     continue
@@ -163,7 +156,8 @@ class Topology:
                 if mf and mf.get("isolated") is not True and host_allowed(mf):
                     self.attached.add(dock_id)
         active = (st or {}).get("active") or root_id
-        self.active = active if active in self.attached else root_id
+        focusable = active in self.attached and self.docks[active][1].get("attach") == "full"
+        self.active = active if focusable else root_id
 
     def route(self, target: Path) -> str | None:
         """Dock owning `target`. Root and unattached/isolated docks never route to a child."""
@@ -271,7 +265,8 @@ def _dispatch(harness: str, native_event: str, event: str, payload: dict[str, An
         if st and st.get("root") != root_id:
             st = None
 
-    if not host_allowed(load_manifest(root_path)):
+    root_mf = load_manifest(root_path)
+    if not root_mf or not host_allowed(root_mf):
         return "allow", "", ""  # a dock on a host it does not allow gets no provider, sink or routing
 
     topo = Topology(reg, root_id, root_path, st)
@@ -335,6 +330,7 @@ def _dispatch(harness: str, native_event: str, event: str, payload: dict[str, An
             "active": topo.active,
             "session_id": sid,
             "scope": scope,
+            "attended": not env_flag("AGENTDOCK_UNATTENDED"),
             "tool": tool_name,
             "paths": rel_paths,
             "payload": payload,
@@ -385,7 +381,7 @@ def translate(harness: str, event: str, decision: str, reason: str, context: str
                 "permissionDecision": native,
                 "permissionDecisionReason": reason,
             }
-        elif context and harness == "claude":
+        elif context:
             out["hookSpecificOutput"] = {"hookEventName": "PreToolUse", "additionalContext": context}
     elif decision == "deny" and event in ("UserPromptSubmit", "PostToolUse", "Stop"):
         out = {"decision": "block", "reason": reason}
@@ -399,24 +395,16 @@ def translate(harness: str, event: str, decision: str, reason: str, context: str
 
 
 def parse_hook_args(argv: list[str]) -> tuple[str, str]:
-    harness, event = entry._option(argv, "--harness"), entry._option(argv, "--event")
+    harness, event = entry_point.option(argv, "--harness"), entry_point.option(argv, "--event")
     if harness not in HARNESSES or not re.fullmatch(r"[A-Za-z]{1,40}", event or ""):
         raise SystemExit(f"usage: dock hook --harness {'|'.join(HARNESSES)} --event <Event>")
     return harness, event
 
 
 def run_hook(harness: str, native_event: str) -> int:
-    if env_flag("AGENTDOCK_DISABLE") or hook_depth() >= 1:
-        return _emit_empty(harness)
     payload = _read_payload()
     if payload is None:
         return _emit_empty(harness)  # nothing trustworthy to route
-    if harness == "agy" and native_event == "PreInvocation":
-        try:
-            if int(payload.get("invocationNum") or 0) > 0:
-                return _emit_empty(harness)
-        except (TypeError, ValueError):
-            return _emit_empty(harness)
     event = EVENT_ALIASES.get(native_event, native_event)
     if event not in CANONICAL_EVENTS:
         return _emit_empty(harness)
@@ -430,3 +418,7 @@ def run_hook(harness: str, native_event: str) -> int:
     elif out is not None:
         sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
     return 0
+
+
+def cmd_hook(argv: list[str]) -> int:
+    return run_hook(*parse_hook_args(argv))

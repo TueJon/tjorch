@@ -398,7 +398,7 @@ args = ["--dangerously-skip-permissions"]
 env = { PATH = "/home/me/.tjorch/limited:/home/me/.local/bin:/usr/local/bin:/usr/bin:/bin" }
 ```
 
-- The name has to stay `claude` (or `codex`), because agentdock adds docks only to agents it knows by it.
+- The program can have another name; then `command` names it, with its whole path or as it is found on the PATH.
 - `--expand-environment=no` needs systemd 254. Without it systemd-run replaces `$…` in the arguments.
 - TJorch still finds and ends everything the turn has started, because a scope keeps the environment of the process.
 - When the kernel ends the agent itself, the turn counts as killed from outside and goes on once by itself. When it ends

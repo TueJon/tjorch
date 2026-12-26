@@ -212,7 +212,7 @@ export class Here implements Launcher {
     const user = config.user ?? null;
     const home = await this.homeOf(user);
     const headless = adapter.headless(config, { brief, resume, model });
-    const argv = await this.command(order, cwd, { command: config.command, args: headless.args, mode: "headless", sessionId: order.session });
+    const argv = await this.command(order, cwd, { adapter: config.adapter, command: config.command, args: headless.args, mode: "headless", sessionId: order.session });
     const { binDir } = this.options;
     // The identity of the turn comes last: it replaces whatever the layers before it carried.
     const env = agentEnvironment(this.environment(user), config.env, envOf(this.options.logins, order.account), argv.env, {
@@ -253,7 +253,7 @@ export class Here implements Launcher {
     const args = adapterOf(config)?.terminal?.(config, { nativeId: order.resume, model: order.model });
     if (!args) throw new Error(`the session of task ${order.task.id} cannot be opened in a terminal`);
     const { cwd } = await this.prepare(order);
-    const argv = await this.command(order, cwd, { command: config.command, args, mode: "terminal", sessionId: order.session });
+    const argv = await this.command(order, cwd, { adapter: config.adapter, command: config.command, args, mode: "terminal", sessionId: order.session });
     const user = config.user ?? null;
     // A person at the terminal is not a turn: there is no turn token.
     const env = agentEnvironment(this.environment(user), config.env, envOf(logins, order.account), argv.env, { TJORCH_URL: url(), TJORCH_TASK: String(order.task.id) });

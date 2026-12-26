@@ -1,4 +1,5 @@
 """Time tracking: canonical `agentdock.time.v1` events, local ledger, dock sinks, report."""
+
 from __future__ import annotations
 
 import datetime as _dt
@@ -13,7 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from agentdock_cli import state
-from agentdock_cli.cli import ID_RE, env_flag, real_path, resolve_argv, sanitize_inline
+from agentdock_cli.core import ID_RE, real_path, resolve_argv, sanitize_inline
+from agentdock_cli.entry import env_flag
 
 EVENT_VERSION = 1
 THROTTLE_SECONDS = 300
@@ -270,7 +272,9 @@ def parse_since(value: str | None) -> _dt.datetime:
         try:
             day = _dt.date.fromisoformat(value)
         except ValueError:
-            raise SystemExit(f"agentdock: invalid --since '{sanitize_inline(value, 40)}' (expected YYYY-MM-DD).")
+            raise SystemExit(
+                f"agentdock: invalid --since '{sanitize_inline(value, 40)}' (expected YYYY-MM-DD)."
+            ) from None
     else:
         day = _dt.date.today().replace(day=1)
     return _dt.datetime(day.year, day.month, day.day).astimezone()

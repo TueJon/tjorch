@@ -52,17 +52,21 @@ describe("agentdock", () => {
   it("starts agents through `dock run`, turns and terminals alike, so that the dock's own rules apply", async () => {
     const { docks, registry, paths } = machine();
     const start = await docks.command(paths.work, request());
-    expect(start).toMatchObject({ command: "python3", env: { AGENTDOCK_REGISTRY: registry, AGENTDOCK_SESSION_ID: "tjorch-3", AGENTDOCK_TIME_DISABLED: "1" } });
-    expect(start.args.slice(2)).toEqual(["run", "work", "--agent", "claude", "--", "-p", "--resume", "abc"]);
+    expect(start).toMatchObject({ command: "python3", env: { AGENTDOCK_REGISTRY: registry, AGENTDOCK_SESSION_ID: "tjorch-3" } });
+    expect(start.args.slice(2)).toEqual(["run", "work", "--agent", "claude", "--unattended", "--", "-p", "--resume", "abc"]);
     // A person at the terminal is working time; an unattended turn is not.
-    expect((await docks.command(paths.work, request({ mode: "terminal" }))).env).toEqual({ AGENTDOCK_REGISTRY: registry, AGENTDOCK_SESSION_ID: "tjorch-3" });
+    expect((await docks.command(paths.work, request({ mode: "terminal" }))).args.slice(2)).toEqual(["run", "work", "--agent", "claude", "--", "-p", "--resume", "abc"]);
   });
 
   it("attaches docks to the agents it can do that for, and does not claim to for others", async () => {
-    const { docks, paths } = machine();
-    const args = async (command: string) => (await docks.command(paths.work, request({ command, docks: ["lab"] }))).args.slice(2, -6);
-    expect(await args("claude")).toEqual(["run", "work", "--with", "lab", "--with-mcp"]);
-    expect(await args("other-agent")).toEqual(["run", "work"]); // it reads in its brief where they are
+    const { dock, docks, paths } = machine();
+    const args = async (command: string, adapter?: string) => (await docks.command(paths.work, request({ command, adapter, docks: ["lab"] }))).args.slice(2, -5);
+    expect(await args("claude")).toEqual(["run", "work", "--with", "lab", "--with-mcp", "--agent", "claude"]);
+    expect(await args("/opt/claude-2", "claude")).toEqual(["run", "work", "--with", "lab", "--with-mcp", "--agent", "claude", "--exec", "/opt/claude-2"]);
+    expect(await args("other-agent", "generic")).toEqual(["run", "work", "--agent", "other-agent"]); // it reads in its brief where they are
+    // A dock that starts agents with a command of its own is told the program, as `dock run` can name no other there.
+    dock("link", "work", paths.work, "--launch", "bin/start {agent}");
+    expect(await args("/opt/claude-2", "claude")).toEqual(["run", "work", "--with", "lab", "--with-mcp", "--agent", "/opt/claude-2"]);
   });
 
   it("starts them somewhere else as well, with all the dock gives them, and does not hide that a directory is gone", async () => {
@@ -76,7 +80,7 @@ describe("agentdock", () => {
     const said = await start(place);
     expect(said).toContain(`in ${place} as tjorch-3: `);
     expect(said).toContain(join(root, "lab")); // it is attached
-    await expect(start(join(root, "gone"))).rejects.toThrow(/No such file or directory: '.*gone'/);
+    await expect(start(join(root, "gone"))).rejects.toThrow(/--cwd is not a directory: .*gone/);
   });
 
   it("knows which docks there are, and passes on why one cannot be used", async () => {
@@ -95,6 +99,7 @@ describe("agentdock", () => {
     const { docks, root } = machine();
     const first = join(root, "data/dock");
     expect(await docks.ensure(first)).toBe("tjorch");
+    expect(readFileSync(join(first, "AGENTS.md"), "utf8")).toMatch(/^# The first dock\n/); // tjorch's text, not that of `dock init`
     writeFileSync(join(first, "AGENTS.md"), "mine\n");
     expect(await docks.ensure(first)).toBe("tjorch");
     expect(readFileSync(join(first, "AGENTS.md"), "utf8")).toBe("mine\n");

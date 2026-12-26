@@ -5,7 +5,7 @@
  * them is agentdock's business, and tjorch keeps no knowledge about it.
  *
  * The docks are those of the machine with the agents, of the user tjorch runs as there: it reads the same
- * registry as a `dock` that is installed beside it. docs/agentdock.md says what is used and what is missing.
+ * registry as a `dock` that is installed beside it. docs/agentdock.md says what is used.
  */
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -15,8 +15,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { DockInfo, Docks } from "@tjorch/core";
 
-/** The release in `agentdock/`: tag v0.4.0, commit 9c3af35. */
-export const AGENTDOCK_VERSION = "0.4.0";
+/** The release in `agentdock/`: tag v0.6.0, commit d97e7c8. */
+export const AGENTDOCK_VERSION = "0.6.0";
 
 const BIN = resolve(dirname(fileURLToPath(import.meta.url)), "../agentdock/bin");
 const PYTHON = "python3";
@@ -69,8 +69,9 @@ export function agentdock({ registry = registryPath(), python = PYTHON }: { regi
       const own = readManifest(path)?.id ?? before;
       let id = typeof own === "string" ? own : "tjorch";
       if (typeof own !== "string") for (let n = 2; taken.includes(id); n++) id = `tjorch-${n}`;
-      await dock("init", "--id", id, "--title", "tjorch", "--dir", path);
+      // Before `dock init`, which would begin these files with a text of its own.
       for (const [name, text] of Object.entries(FIRST_FILES)) if (!existsSync(join(path, name))) writeFileSync(join(path, name), text);
+      await dock("init", "--id", id, "--title", "tjorch", "--dir", path);
       await dock("link", id, path, "--attach", "full");
       return id;
     },
@@ -79,33 +80,21 @@ export function agentdock({ registry = registryPath(), python = PYTHON }: { regi
       await dock(...runArgs(id, docks), "--dry-run");
       return { directory: list().find((d) => d.id === id)!.directory };
     },
-    async command(cwd, { dock: id, docks, command, args, mode, sessionId }) {
-      // `dock run` changes into the dock itself.
-      const elsewhere = cwd === list().find((d) => d.id === id)?.directory ? [] : ["-c", START_IN, cwd];
+    async command(cwd, { dock: id, docks, adapter, command, args, mode, sessionId }) {
+      const kind = COMPOSED.find((name) => name === adapter || name === command);
+      // A dock with a launch command of its own starts the agent itself, and gets its program as the name.
+      const agent = kind && kind !== command && !readRegistry(registry)[id]?.launch ? ["--agent", kind, "--exec", command] : ["--agent", command];
+      const elsewhere = cwd === list().find((d) => d.id === id)?.directory ? [] : ["--cwd", cwd];
       return {
         command: python,
-        args: ["-B", ...elsewhere, join(BIN, "dock"), ...runArgs(id, COMPOSED.includes(command) ? docks : []), "--agent", command, "--", ...args],
+        args: ["-B", join(BIN, "dock"), ...runArgs(id, kind ? docks : []), ...agent, ...elsewhere, ...(mode === "headless" ? ["--unattended"] : []), "--", ...args],
         cwd: "/",
-        // One agentdock session per agent session, for turns and terminals alike. Unattended turns are nobody's working time.
-        env: { ...env, AGENTDOCK_SESSION_ID: `tjorch-${sessionId}`, ...(mode === "headless" ? { AGENTDOCK_TIME_DISABLED: "1" } : {}) },
+        // One agentdock session per agent session, for turns and terminals alike.
+        env: { ...env, AGENTDOCK_SESSION_ID: `tjorch-${sessionId}` },
       };
     },
   };
 }
-
-/**
- * `dock run` starts agents in the directory of the dock and knows no other. A task with a worktree of its own starts
- * there, with all that the dock gives it: this program is `dock`, but goes to the directory in its first argument
- * right before it becomes the agent. docs/agentdock.md has what would make it superfluous.
- */
-const START_IN = `import os, runpy, sys
-cwd, sys.argv = sys.argv[1], sys.argv[2:]
-become = os.execvpe
-def start(file, args, env):
-    os.chdir(cwd)
-    become(file, args, {**env, "PWD": cwd})
-os.execvpe = start
-runpy.run_path(sys.argv[0], run_name="__main__")`;
 
 /** What the first dock begins with. */
 const FIRST_FILES = {
@@ -131,8 +120,8 @@ const expand = (path: string): string => path.replace(/^~(?=\/|$)/, homedir());
 
 const readJson = (file: string): Record<string, unknown> | null => (existsSync(file) ? (JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")) as Record<string, unknown>) : null);
 
-function readRegistry(file: string): Record<string, { path?: unknown; attach?: unknown } | undefined> {
-  return (readJson(file)?.docks ?? {}) as Record<string, { path?: unknown; attach?: unknown }>;
+function readRegistry(file: string): Record<string, { path?: unknown; attach?: unknown; launch?: unknown } | undefined> {
+  return (readJson(file)?.docks ?? {}) as Record<string, { path?: unknown; attach?: unknown; launch?: unknown }>;
 }
 
 function readManifest(directory: string): Record<string, unknown> | null {

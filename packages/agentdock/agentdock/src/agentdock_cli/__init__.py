@@ -1,5 +1,5 @@
-"""agentdock — local-first workspace standard and CLI for portable agent docks."""
+"""agentdock: portable workspaces ("docks") for AI coding agents."""
 
-__version__ = "0.4.0"
+__version__ = "0.6.0"
 SPEC_VERSION = "0.1"
 REGISTRY_VERSION = 1

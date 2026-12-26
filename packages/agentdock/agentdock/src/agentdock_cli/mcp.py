@@ -1,6 +1,8 @@
 """Lightweight dock MCP discovery and launch-time composition (no proxy, no daemon)."""
+
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -8,7 +10,16 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from agentdock_cli.cli import sanitize_inline
+from agentdock_cli.core import (
+    display_path,
+    dock_path,
+    find_dock_root,
+    load_registry,
+    same_path,
+    sanitize_inline,
+    validate_attach_target,
+    validate_dock_id,
+)
 
 SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 MAX_MCP_BYTES = 262144
@@ -106,7 +117,9 @@ def _toml_value(value: Any) -> str:
     if isinstance(value, list):
         return "[" + ", ".join(_toml_value(v) for v in value) + "]"
     if isinstance(value, dict):
-        return "{" + ", ".join(f"{json.dumps(str(k))} = {_toml_value(v)}" for k, v in value.items() if v is not None) + "}"
+        return (
+            "{" + ", ".join(f"{json.dumps(str(k))} = {_toml_value(v)}" for k, v in value.items() if v is not None) + "}"
+        )
     return '""'
 
 
@@ -119,3 +132,24 @@ def codex_overrides(servers: dict[str, dict[str, Any]], roots: dict[str, str]) -
             table["cwd"] = roots[name]
         argv += ["-c", f"mcp_servers.{name}={_toml_value(table)}"]
     return argv
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    validate_dock_id(args.id)
+    reg = load_registry()
+    cwd_root = find_dock_root(Path.cwd())
+    target = dock_path(reg, args.id)
+    if not (target and cwd_root and same_path(target, cwd_root)):
+        # Another dock's tool surface is only visible with the same local consent as attach.
+        target, _mf, _entry = validate_attach_target(reg, args.id)
+    servers = load_servers(target)
+    if getattr(args, "json", False):
+        print(json.dumps({name: describe(cfg) for name, cfg in sorted(servers.items())}))
+        return 0
+    if not servers:
+        print(f"No MCP servers declared in {display_path(target / '.mcp.json')}.")
+        return 0
+    width = max(len(name) for name in servers)
+    for name, cfg in sorted(servers.items()):
+        print(f"{name:<{width}}  {describe(cfg)}")
+    return 0

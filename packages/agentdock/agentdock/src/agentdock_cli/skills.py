@@ -1,16 +1,20 @@
 """Namespaced stub skills: expose a child dock's skills in its parent without copying them."""
+
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 from pathlib import Path
 from typing import Any
 
-from agentdock_cli.cli import (
+from agentdock_cli.core import (
     ID_RE,
-    _is_link_or_junction,
+    Problem,
     display_path,
+    host_allowed,
+    is_link,
     load_manifest,
     manifest_version_ok,
     norm_key,
@@ -75,13 +79,17 @@ def skill_description(skill_md: Path) -> str:
 
 def exposed_skills(child_root: Path, expose: Any) -> list[str]:
     skills_dir = child_root / ".agents" / "skills"
-    if not expose or not skills_dir.is_dir():
+    if not expose or not skills_dir.is_dir() or _unlinked_path(child_root, Path(".agents") / "skills") is None:
+        return []
+    try:
+        items = sorted(skills_dir.iterdir())
+    except OSError:
         return []
     found: list[str] = []
-    for item in sorted(skills_dir.iterdir()):
+    for item in items:
         name = item.name
         skill_md = item / "SKILL.md"
-        if not SKILL_NAME_RE.fullmatch(name) or _is_link_or_junction(item):
+        if not SKILL_NAME_RE.fullmatch(name) or is_link(item):
             continue
         if skill_md.is_symlink() or not skill_md.is_file():
             continue  # never read a description through a link out of the child dock
@@ -104,20 +112,22 @@ def stub_text(dock_id: str, skill: str, description: str, canonical: Path) -> st
     )
 
 
-def _safe_stub_dir(parent_root: Path, rel: Path) -> Path | None:
-    """Stub directory path, or None when any existing component is a symlink/junction."""
-    cur = parent_root
+def _unlinked_path(root: Path, rel: Path) -> Path | None:
+    """`root / rel`, or None when any existing component is a symlink or junction."""
+    cur = root
     for part in rel.parts:
         cur = cur / part
-        if _is_link_or_junction(cur):
+        if is_link(cur):
             return None
     return cur
 
 
 def _is_stub(skill_md: Path) -> bool:
     try:
-        return skill_md.is_file() and not skill_md.is_symlink() and STUB_MARKER in skill_md.read_text(
-            encoding="utf-8", errors="replace"
+        return (
+            skill_md.is_file()
+            and not skill_md.is_symlink()
+            and STUB_MARKER in skill_md.read_text(encoding="utf-8", errors="replace")
         )
     except OSError:
         return False
@@ -137,7 +147,7 @@ def _git_info_exclude(parent_root: Path) -> Path | None:
                 rel = common.read_text(encoding="utf-8", errors="replace").strip()
                 gitdir = Path(rel) if Path(rel).is_absolute() else gitdir / rel
             git = gitdir
-        if not git.is_dir() or _is_link_or_junction(git):
+        if not git.is_dir() or is_link(git):
             return None
     except OSError:
         return None
@@ -177,8 +187,11 @@ def update_git_exclude(parent_root: Path, rel_dirs: list[str]) -> bool:
     return True
 
 
-def sync_stub_skills(reg: dict[str, Any], parent_id: str, parent_root: Path) -> list[str]:
-    """Generate/refresh/remove stubs in one parent dock. Mutates reg['managed_skills']."""
+def sync_stub_skills(reg: dict[str, Any], parent_id: str, parent_root: Path, add: bool = True) -> list[str]:
+    """Generate, refresh and remove stubs in one parent dock; `add=False` creates no new ones.
+
+    Mutates reg['managed_skills'].
+    """
     notes: list[str] = []
     managed_map = reg.get("managed_skills")
     if not isinstance(managed_map, dict):
@@ -187,8 +200,8 @@ def sync_stub_skills(reg: dict[str, Any], parent_id: str, parent_root: Path) -> 
     prev = {x for x in (managed_map.get(pk) or []) if isinstance(x, str)}
 
     desired: dict[str, str] = {}  # rel stub dir (posix) -> stub text
-    parent_mf = load_manifest(parent_root) or {}
-    if parent_mf.get("isolated") is not True:
+    parent_mf = load_manifest(parent_root)
+    if parent_mf and parent_mf.get("isolated") is not True and host_allowed(parent_mf):
         for child_id, entry in sorted(reg.get("docks", {}).items()):
             if not isinstance(entry, dict) or entry.get("parent") != parent_id or not entry.get("path"):
                 continue
@@ -197,7 +210,12 @@ def sync_stub_skills(reg: dict[str, Any], parent_id: str, parent_root: Path) -> 
                 continue
             child_root = real_path(entry["path"])
             child_mf = load_manifest(child_root) if child_root.is_dir() else None
-            if not child_mf or child_mf.get("isolated") is True or not manifest_version_ok(child_mf):
+            if (
+                not child_mf
+                or child_mf.get("isolated") is True
+                or not manifest_version_ok(child_mf)
+                or not host_allowed(child_mf)
+            ):
                 continue
             for skill in exposed_skills(child_root, expose):
                 stub_name = f"{child_id}-{skill}"
@@ -211,9 +229,12 @@ def sync_stub_skills(reg: dict[str, Any], parent_id: str, parent_root: Path) -> 
                         continue
                     desired[(skills_root / stub_name).as_posix()] = text
 
+    if not add:
+        desired = {rel: text for rel, text in desired.items() if rel in prev}
+
     now_managed: set[str] = set()
     for rel, text in sorted(desired.items()):
-        stub_dir = _safe_stub_dir(parent_root, Path(rel))
+        stub_dir = _unlinked_path(parent_root, Path(rel))
         if stub_dir is None:
             # e.g. .claude/skills symlinked to .agents/skills: the canonical stub already covers it
             continue
@@ -225,8 +246,14 @@ def sync_stub_skills(reg: dict[str, Any], parent_id: str, parent_root: Path) -> 
             if skill_md.read_text(encoding="utf-8", errors="replace") == text:
                 now_managed.add(rel)
                 continue
-        stub_dir.mkdir(parents=True, exist_ok=True)
-        write_lf(skill_md, text)
+        try:
+            stub_dir.mkdir(parents=True, exist_ok=True)
+            write_lf(skill_md, text)
+        except OSError as exc:
+            notes.append(Problem(f"could not write stub skill {display_path(stub_dir)}: {exc.strerror}"))
+            if rel in prev:
+                now_managed.add(rel)
+            continue
         now_managed.add(rel)
         notes.append(f"wrote stub skill {display_path(skill_md)}")
 
@@ -234,16 +261,19 @@ def sync_stub_skills(reg: dict[str, Any], parent_id: str, parent_root: Path) -> 
         rel_path = Path(rel)
         if rel_path.is_absolute() or ".." in rel_path.parts or rel in desired:
             continue
-        stub_dir = _safe_stub_dir(parent_root, rel_path)
+        stub_dir = _unlinked_path(parent_root, rel_path)
         if stub_dir is None:
             continue
         skill_md = stub_dir / "SKILL.md"
         if _is_stub(skill_md):
             try:
                 skill_md.unlink()
+            except OSError as exc:
+                notes.append(Problem(f"could not remove stub skill {display_path(stub_dir)}: {exc.strerror}"))
+                now_managed.add(rel)  # still ours, the next sync tries again
+                continue
+            with contextlib.suppress(OSError):  # somebody else's files in there stay
                 os.rmdir(stub_dir)
-            except OSError:
-                pass
             notes.append(f"removed stub skill {display_path(stub_dir)}")
 
     if now_managed:
@@ -251,6 +281,10 @@ def sync_stub_skills(reg: dict[str, Any], parent_id: str, parent_root: Path) -> 
     else:
         managed_map.pop(pk, None)
     if now_managed or prev:
-        if update_git_exclude(parent_root, sorted(now_managed)):
-            notes.append(f"updated {display_path(parent_root / '.git' / 'info' / 'exclude')}")
+        exclude = display_path(parent_root / ".git" / "info" / "exclude")
+        try:
+            if update_git_exclude(parent_root, sorted(now_managed)):
+                notes.append(f"updated {exclude}")
+        except OSError as exc:
+            notes.append(Problem(f"could not update {exclude}: {exc.strerror}"))
     return notes

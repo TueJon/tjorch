@@ -6,6 +6,8 @@ export interface DockRequest {
   dock: string;
   /** Docks to attach. */
   docks: string[];
+  /** The adapter of the agent, if it has one. */
+  adapter?: string;
   /** The agent's program as configured. */
   command: string;
   args: string[];

@@ -1,16 +1,17 @@
 """Machine-local ephemeral state: private state dir, atomic writes, per-session focus."""
+
 from __future__ import annotations
 
-import contextlib
 import datetime as _dt
 import hashlib
 import json
 import os
 import re
-import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable
+
+from agentdock_cli.core import atomic_write, file_lock
 
 SESSION_VERSION = 1
 PRUNE_SECONDS = 7 * 86400
@@ -49,26 +50,8 @@ def ensure_private_dir(path: Path) -> Path:
 
 
 def atomic_write_private(path: Path, text: str) -> None:
-    """Write text atomically; the file is 0600 on POSIX (mkstemp default)."""
     ensure_private_dir(path.parent)
-    fd, tmp_name = tempfile.mkstemp(prefix="." + path.name + "-", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
-        for attempt in range(5):
-            try:
-                os.replace(tmp_name, path)
-                break
-            except PermissionError:
-                if attempt == 4:
-                    raise
-                time.sleep(0.05 * (attempt + 1))
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+    atomic_write(path, text)
 
 
 def append_private_line(path: Path, line: str) -> None:
@@ -80,40 +63,6 @@ def append_private_line(path: Path, line: str) -> None:
         os.write(fd, (line.rstrip("\n") + "\n").encode("utf-8"))
     finally:
         os.close(fd)
-
-
-@contextlib.contextmanager
-def file_lock(lock_file: Path) -> Iterator[None]:
-    ensure_private_dir(lock_file.parent)
-    fh = lock_file.open("a+b")
-    try:
-        if os.name == "posix":
-            import fcntl
-
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        elif os.name == "nt":
-            import msvcrt
-
-            try:
-                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
-            except OSError:
-                pass
-        yield
-    finally:
-        try:
-            if os.name == "posix":
-                import fcntl
-
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            elif os.name == "nt":
-                import msvcrt
-
-                try:
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-                except OSError:
-                    pass
-        finally:
-            fh.close()
 
 
 def prune_dir(path: Path, max_age: int = PRUNE_SECONDS) -> None:
@@ -225,11 +174,15 @@ def load_session(sid: str) -> dict[str, Any] | None:
         return None
     attached = data.get("attached")
     data["attached"] = {
-        k: v for k, v in (attached.items() if isinstance(attached, dict) else []) if isinstance(k, str) and v in ATTACH_MODES
+        k: v
+        for k, v in (attached.items() if isinstance(attached, dict) else [])
+        if isinstance(k, str) and v in ATTACH_MODES
     }
     scopes = data.get("scopes")
     data["scopes"] = {
-        k: v for k, v in (scopes.items() if isinstance(scopes, dict) else []) if isinstance(k, str) and isinstance(v, str)
+        k: v
+        for k, v in (scopes.items() if isinstance(scopes, dict) else [])
+        if isinstance(k, str) and isinstance(v, str)
     }
     if not isinstance(data.get("active"), str) or not data["active"]:
         data["active"] = data["root"]
@@ -256,8 +209,54 @@ def update_session(
 
     `reset` starts from a fresh session even if a (stale) file exists for this id.
     """
-    with file_lock(sessions_dir() / ".lock"):
+    with file_lock(ensure_private_dir(sessions_dir()) / ".lock"):
         st = (None if reset else load_session(sid)) or new_session(root_id)
         mutate(st)
         save_session(sid, st)
     return st
+
+
+def _change_sessions(change: Callable[[dict[str, Any]], bool]) -> None:
+    """Apply `change` to every stored session; it returns whether there was anything to change."""
+    folder = sessions_dir()
+    if not folder.is_dir():
+        return
+    with file_lock(ensure_private_dir(folder) / ".lock"):
+        for path in folder.glob("*.json"):
+            st = load_session(path.stem)
+            if st and change(st):
+                st["generation"] += 1
+                st["updated_at"] = utc_now_iso()
+                atomic_write_private(path, json.dumps(st, indent=2) + "\n")
+
+
+def revoke_attachment(dock_id: str, mode: str) -> None:
+    """Lower a dock's attachment in every session of other docks, so that lost focus stays lost."""
+
+    def lower(st: dict[str, Any]) -> bool:
+        if st["root"] == dock_id or (dock_id not in st["attached"] and st["active"] != dock_id):
+            return False
+        if mode == "read" and dock_id in st["attached"]:
+            st["attached"][dock_id] = "read"
+        else:
+            st["attached"].pop(dock_id, None)
+            st["scopes"].pop(dock_id, None)
+        if st["active"] == dock_id:
+            st["active"] = st["root"]
+        return True
+
+    _change_sessions(lower)
+
+
+def reset_sessions_of(root_id: str) -> None:
+    """The dock became isolated: sessions started in it let go of everything else."""
+
+    def let_go(st: dict[str, Any]) -> bool:
+        if st["root"] != root_id or not (st["attached"] or st["active"] != root_id):
+            return False
+        st["attached"] = {}
+        st["scopes"] = {k: v for k, v in st["scopes"].items() if k == root_id}
+        st["active"] = root_id
+        return True
+
+    _change_sessions(let_go)
