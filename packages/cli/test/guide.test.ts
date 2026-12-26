@@ -66,7 +66,10 @@ function machines(codes: string[]) {
       });
       void ended.then(resolve);
     });
-    if (goesOn) ends.push(() => (child.kill("SIGTERM"), ended));
+    if (goesOn) {
+      ends.push(() => (child.kill("SIGTERM"), ended));
+      text = text.replace(/(web UI.*\n)[^]*/, "$1"); // what it says later, about the fake agents for one, may already be there
+    }
 
     if (answer) text = text.replace("[y/N] ", `$&${answer}\n`);
     for (const [code] of text.matchAll(/\b(?:[A-Z2-9]{4}-){4}[A-Z2-9]{4}\b/g)) if (!codes.includes(code)) codes.push(code);
