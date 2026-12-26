@@ -4,7 +4,9 @@ updates:
     directory: /
     schedule: { interval: monthly }
     groups:
-      everything: { patterns: ["*"], update-types: [minor, patch] }
+      everything: { patterns: ["*"] }
+    # A new major version is a decision, and the types of Node.js stay with the oldest version that is supported.
+    ignore: [{ dependency-name: "*", update-types: ["version-update:semver-major"] }]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }
