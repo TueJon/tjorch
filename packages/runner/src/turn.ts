@@ -141,19 +141,7 @@ export function runTurn(launch: Launch, ctx: RunContext): Running {
       }
       if (sign) (lastSign = clock.now()), (lastSignAt = new Date()), (errorsSince = 0);
       report();
-      if (!hasFinished()) {
-        clearTimeout(finishing);
-        finishing = undefined;
-      } else if (!finishing && !stop && !cleaningUp) {
-        // The CLI has delivered its result. Give it time to leave, then clean up what keeps it alive.
-        finishing = setTimeout(() => {
-          finishing = undefined;
-          if (!stop && hasFinished()) {
-            cleaningUp = true;
-            agent.stop();
-          }
-        }, killGraceMs).unref();
-      }
+      finishIfReady();
       if (parser.over && !leaving) {
         // It has nothing left to say. One that does not leave by itself is shown out; its work is done.
         agent.hangUp();
@@ -161,6 +149,21 @@ export function runTurn(launch: Launch, ctx: RunContext): Running {
       }
     },
   });
+  const finishIfReady = () => {
+    if (stop || !hasFinished()) {
+      clearTimeout(finishing);
+      finishing = undefined;
+    } else if (!finishing && !cleaningUp) {
+      // The CLI has delivered its result. Give it time to leave, then clean up what keeps it alive.
+      finishing = setTimeout(() => {
+        finishing = undefined;
+        if (!stop && hasFinished()) {
+          cleaningUp = true;
+          agent.stop();
+        }
+      }, killGraceMs).unref();
+    }
+  };
   // Later than this function returns, so that nothing the agent says meets a turn that is not there yet.
   if (parser.talk) queueMicrotask(() => attempt(() => parser.talk!((line) => agent.send(line))));
   const interrupt = (reason: Stop) => {
@@ -173,7 +176,8 @@ export function runTurn(launch: Launch, ctx: RunContext): Running {
     () => {
       const ran = clock.look();
       const silent = ran - lastSign;
-      if ((finishing || cleaningUp) && hasFinished()) return;
+      finishIfReady();
+      if (finishing || cleaningUp) return;
       if (ran >= timeout) interrupt({ exit: "failed", why: `timed out after ${timeout / MINUTE} minutes`, failure: { kind: "timeout" } });
       else if (silent >= stopAfter && errorsSince > 1) interrupt({ exit: "failed", ...because(`nothing but errors for ${stopAfter / MINUTE} minutes`, lastError), failure: { kind: "transient" } });
       else if (silent >= stopAfter) interrupt({ exit: "failed", why: `the agent printed nothing for ${stopAfter / MINUTE} minutes`, failure: { kind: "silence" } });
@@ -202,13 +206,13 @@ export function runTurn(launch: Launch, ctx: RunContext): Running {
     tell(true);
     // The turn counts as ended only once its output is on disk, so whoever reads it next sees all of it.
     await recorder.close();
-    return { ...outcome(end, stop, parser, launch.command, lastError || lastLine, cleaningUp && hasFinished()), nativeId: parser.nativeId, usage: parser.usage, contextTokens: parser.contextTokens };
+    return { ...outcome(end, stop, parser, launch.command, lastError || lastLine, cleaningUp, hasFinished()), nativeId: parser.nativeId, usage: parser.usage, contextTokens: parser.contextTokens };
   });
   return { done, interrupt };
 }
 
 /** What an ended process means for its turn. */
-function outcome(end: ProcessEnd, stop: Stop | null, parser: OutputParser, command: string, said: string, cleanedUp: boolean): RunOutcome {
+function outcome(end: ProcessEnd, stop: Stop | null, parser: OutputParser, command: string, said: string, cleanedUp: boolean, completed: boolean): RunOutcome {
   const failed = (what: string, failure?: Failure) => {
     const { why, raw } = because(what, said);
     return { exit: "failed" as const, diagnostic: why, raw, failure };
@@ -220,7 +224,10 @@ function outcome(end: ProcessEnd, stop: Stop | null, parser: OutputParser, comma
   if (parser.failure) return failed(parser.failure.kind === "account" ? "the provider refused the login or the bill" : "the provider had trouble", parser.failure);
   if (parser.over) return parser.over.error === null ? { exit: "ok" } : { exit: "failed", diagnostic: inWords(parser.over.error) || "the agent reported an error", raw: rawOf(parser.over.error) };
   if (end.code === 0) return parser.talk ? failed("the agent left in the middle of the conversation") : { exit: "ok" };
-  if (cleanedUp && (end.signal === "SIGTERM" || end.signal === "SIGKILL")) return { exit: "ok" };
+  // A CLI or its wrapper can catch a signal and report the shell exit code for it.
+  if (cleanedUp && (["SIGTERM", "SIGKILL"] as const).some((signal) => end.signal === signal || end.code === signalExitCode(signal))) {
+    return completed ? { exit: "ok" } : failed("the turn was no longer complete when cleanup ended");
+  }
   // A signal nobody here sent is a kill from outside: not the task's fault.
   if (end.signal) return { exit: "failed", diagnostic: `killed from outside by ${end.signal} (exit ${signalExitCode(end.signal)})`, failure: { kind: "killed", signal: end.signal } };
   return failed(`the agent ended with exit code ${end.code}`);

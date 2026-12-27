@@ -60,10 +60,10 @@ ends nothing; **fresh** is the ending that keeps nothing but them. `ask`, `wait`
 turn that has saved no notes, because the next turn often starts an hour later without this one's memory.
 
 The first ending stands: repeating it is harmless, changing it is refused. It takes effect after a clean turn.
-Usually the agent's process exits by itself. When Claude or Codex reports successful completion with an ending
-already saved, the runner gives the process ten seconds to exit and then stops its process group and anything
-it started. A signal from this cleanup counts as a clean exit. The runner still saves the output and waits
-for the processes to be gone before the turn can count as ended.
+Usually the agent's process exits by itself. Once Claude or Codex has reported successful completion and the
+ending is saved, the runner gives the process ten seconds to exit and then stops its process group and anything
+it started. A signal from this cleanup counts as a clean exit if the turn is still complete. The runner still
+saves the output and waits for the processes to be gone before the turn can count as ended.
 
 A `done` or `stuck` is set aside when a message arrived that the agent never saw, a `wait` or `ask` when a person
 sent it: the task gets another turn with the message. The CLI's completion report alone cannot choose an ending.

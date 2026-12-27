@@ -311,7 +311,7 @@ describe("runTurn with an adapter", () => {
     codex: { type: "item.completed", item: { type: "agent_message", text: "Ready to check." } },
   };
   const emit = (event: object) => `printf '%s\\n' '${JSON.stringify(event)}'`;
-  const hanging = (...events: object[]) => ["-c", ["cat >/dev/null", "sleep 30 &", ...events.map(emit), "wait"].join("\n")];
+  const hanging = (...events: object[]): [string, string] => ["-c", ["cat >/dev/null", "sleep 30 &", ...events.map(emit), "wait"].join("\n")];
   const limits = { silenceWarnMinutes: 0.01, silenceStopMinutes: 0.025 };
 
   it.each(["claude", "codex"] as const)("%s applies a chosen wait after completion even with a process still running", async (adapter) => {
@@ -328,6 +328,27 @@ describe("runTurn with an adapter", () => {
   it.each(["claude", "codex"] as const)("%s still times out after completion without a chosen ending", async (adapter) => {
     const { turn } = await setup().run({ adapter, command: "sh", ...limits }, undefined, hanging(finalMessage[adapter], completed[adapter]));
     expect(turn).toMatchObject({ exit: "failed", failure: { kind: "silence" } });
+  });
+
+  it("applies the ending when the CLI catches SIGTERM and exits with its shell status", async () => {
+    const { start, result, engine, task } = setup();
+    const [option, script] = hanging(finalMessage.claude, completed.claude);
+    const { claim, running } = start({ adapter: "claude", command: "sh", ...limits }, [option, `trap 'exit 143' TERM\n${script}`]);
+    endWith(engine, claim.turn.id, { kind: "done", result: "Checked." });
+    await running.done;
+    expect(result(claim.turn.id).turn.exit).toBe("ok");
+    expect(engine.getTask(task.id).state).toBe("done");
+  });
+
+  it("applies an ending saved after the CLI has reported completion", async () => {
+    const { start, result, engine, task } = setup();
+    const completionWithUsage = { ...completed.codex, usage: { input_tokens: 10, output_tokens: 2 } };
+    const { claim, running } = start({ adapter: "codex", command: "sh", ...limits }, hanging(finalMessage.codex, completionWithUsage));
+    await expect.poll(() => result(claim.turn.id).entries.some((entry) => entry.type === "usage"), { interval: 10 }).toBe(true);
+    endWith(engine, claim.turn.id, { kind: "done", result: "Checked." });
+    await running.done;
+    expect(result(claim.turn.id).turn.exit).toBe("ok");
+    expect(engine.getTask(task.id).state).toBe("done");
   });
 
   it("still times out if Claude goes back to work after reporting completion", async () => {
