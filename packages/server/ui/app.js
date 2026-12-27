@@ -421,6 +421,33 @@ async function newTaskView() {
   );
 }
 
+let answerPages = 1;
+let answerSearch = "";
+/** Every answer that was given, the latest first: to look up what was decided, when, and by whom. */
+async function answersView() {
+  const { items: decisions, next } = await pages(`/decisions?state=answered&person=*&limit=50${answerSearch && `&q=${encodeURIComponent(answerSearch)}`}`, answerPages);
+  const given = ({ answer, options }) => (answer.reject ? ["Rejected", answer.text] : [options.find((o) => o.id === answer.option)?.label, answer.text]).filter(Boolean).join(" · ");
+  const day = (d) => new Date(d.closedAt).toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+  const search = h("input", { type: "search", placeholder: "Question or answer", "aria-label": "Search the answers", value: answerSearch });
+  return h(
+    "div",
+    null,
+    h("h1", null, "Answers"),
+    h("form", { class: "inline", onsubmit: async () => {
+      [answerSearch, answerPages] = [search.value.trim(), 1];
+      await render();
+    } }, search, h("button", null, "Search")),
+    [...new Set(decisions.map(day))].map((date) => [
+      h("h2", null, date),
+      h("div", { class: "panel" }, decisions.filter((d) => day(d) === date).map((d) => h("a", { class: "row answered", "data-key": `answer ${d.id}`, href: `#/task/${d.taskId}` },
+        h("div", { class: "grow" }, d.title, h("strong", null, given(d)), h("div", { class: "meta" }, `#${d.taskId} ${d.task.title}`)),
+        h("div", { class: "meta" }, `${d.answer.by.id}, ${new Date(d.closedAt).toLocaleTimeString(undefined, { timeStyle: "short" })}`)))),
+    ]),
+    !decisions.length && h("div", { class: "panel empty" }, answerSearch ? "No answer fits that." : "No answers yet."),
+    next && h("div", { class: "actions" }, h("button", { onclick: () => (answerPages++, render()) }, "Show more")),
+  );
+}
+
 let automationPages = 1;
 async function automationsView() {
   const [{ items: automations, next }, place] = await Promise.all([pages("/automations?limit=100", automationPages), placeFields()]);
@@ -689,7 +716,7 @@ async function render({ refresh = false } = {}) {
   if (refresh && busy()) return;
   const seq = ++renderSeq;
   const route = location.hash.replace(/^#/, "") || "/";
-  for (const link of document.querySelectorAll("[data-nav]")) link.classList.toggle("active", link.dataset.nav === (/^\/(automations|instructions)/.exec(route)?.[1] ?? "tasks"));
+  for (const link of document.querySelectorAll("[data-nav]")) link.classList.toggle("active", link.dataset.nav === (/^\/(answers|automations|instructions)/.exec(route)?.[1] ?? "tasks"));
   let view;
   try {
     if (invitation) throw Object.assign(new Error(), { unauthorized: true });
@@ -699,6 +726,7 @@ async function render({ refresh = false } = {}) {
     else if (route.startsWith("/instructions")) view = refresh ? null : await instructionsView(route.split("/")[2]);
     else if (route === "/password") view = refresh ? null : await passwordView();
     else if (route === "/logins") view = refresh ? null : await loginsView();
+    else if (route === "/answers") view = await answersView();
     else if (route === "/automations") view = await automationsView();
     else if (route === "/storage") view = refresh ? null : await storageView();
     else view = await tasksView();
@@ -712,7 +740,8 @@ async function render({ refresh = false } = {}) {
 
 window.addEventListener("hashchange", () => {
   say("");
-  automationPages = 1;
+  automationPages = answerPages = 1;
+  answerSearch = "";
   window.scrollTo(0, 0);
   render();
 });

@@ -33,7 +33,7 @@ a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1; }
 .brand { font-weight: 700; font-size: 18px; color: var(--text); letter-spacing: -0.02em; }
-nav { display: flex; gap: 16px; flex: 1; }
+nav { display: flex; flex-wrap: wrap; gap: 0 16px; flex: 1; }
 #said { order: 2; flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
 #said:empty { display: none; }
 nav a { color: var(--muted); }
@@ -48,6 +48,9 @@ a.row:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); tex
 .row .id { color: var(--muted); font-family: var(--mono); font-size: 13px; min-width: 36px; }
 .row .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .sub { color: var(--muted); font-size: 13px; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row.answered { align-items: flex-start; }
+.row.answered strong { display: block; }
+.row.answered .meta { margin: 0; }
 .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .badge.needs { background: var(--warn-bg); border-color: var(--warn-line); color: var(--text); font-weight: 600; }
 .badge.running { color: var(--accent); border-color: var(--accent); }
