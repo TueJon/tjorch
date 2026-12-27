@@ -44,6 +44,7 @@ class CodexParser implements OutputParser {
   quotas: Quota[] = [];
   credits: Credits | null = null;
   failure: Failure | undefined;
+  completed = false;
   private readonly before: Tokens | null;
   /** When the thread last said something before this turn. That was about the account it ran on then. */
   private readonly saidBefore: string | null;
@@ -85,7 +86,11 @@ class CodexParser implements OutputParser {
         return [];
       case "item.completed":
         return item(event.item ?? {});
+      case "turn.started":
+        this.completed = false;
+        return [];
       case "turn.completed":
+        this.completed = true;
         this.failure = undefined;
         if (event.usage) this.total = event.usage;
         this.refresh();
@@ -100,6 +105,7 @@ class CodexParser implements OutputParser {
   }
 
   private failed(message: string): EntryBody[] {
+    this.completed = false;
     if (QUOTA.test(message)) this.failure = { kind: "quota", resetAt: null };
     else if (REFUSED.test(message)) this.failure = { kind: "account" };
     else if (TRANSIENT.test(message)) this.failure ??= { kind: "transient" };

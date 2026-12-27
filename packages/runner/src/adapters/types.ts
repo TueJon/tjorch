@@ -58,6 +58,8 @@ export interface OutputParser {
    * goes to its stdin as a line, and `line` gets what it says.
    */
   talk?(send: (line: string) => void): void;
+  /** A headless CLI reported successful completion and has not started work again. */
+  completed?: boolean;
   /** Such an agent does not end by itself. This says that the conversation is over, and with which error; then the exit code has no meaning. */
   over?: { error: string | null } | null;
 }
