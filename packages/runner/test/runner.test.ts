@@ -340,6 +340,18 @@ describe("runTurn with an adapter", () => {
     expect(engine.getTask(task.id).state).toBe("done");
   });
 
+  it.each(["claude", "codex"] as const)("%s does not apply the ending if the CLI resumes work during cleanup and exits zero", async (adapter) => {
+    const { start, result, engine, task } = setup();
+    const resumed = adapter === "claude" ? { type: "assistant", message: { content: [{ type: "text", text: "Working again." }] } } : { type: "turn.started" };
+    const [option, script] = hanging(finalMessage[adapter], completed[adapter]);
+    const resumeOnTerm = "trap 'printf \"%s\\n\" \"$RESUMED\"; exit 0' TERM";
+    const { claim, running } = start({ adapter, command: "sh", ...limits, env: { RESUMED: JSON.stringify(resumed) } }, [option, `${resumeOnTerm}\n${script}`]);
+    endWith(engine, claim.turn.id, { kind: "done", result: "Checked." });
+    await running.done;
+    expect(result(claim.turn.id).turn).toMatchObject({ exit: "failed", failure: { kind: "error" } });
+    expect(engine.activeWait(task.id)).toMatchObject({ kind: "person" });
+  });
+
   it("applies an ending saved after the CLI has reported completion", async () => {
     const { start, result, engine, task } = setup();
     const completionWithUsage = { ...completed.codex, usage: { input_tokens: 10, output_tokens: 2 } };

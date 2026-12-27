@@ -223,11 +223,10 @@ function outcome(end: ProcessEnd, stop: Stop | null, parser: OutputParser, comma
   if (parser.failure?.kind === "quota") return { exit: "failed", diagnostic: "the account's quota is used up", failure: parser.failure };
   if (parser.failure) return failed(parser.failure.kind === "account" ? "the provider refused the login or the bill" : "the provider had trouble", parser.failure);
   if (parser.over) return parser.over.error === null ? { exit: "ok" } : { exit: "failed", diagnostic: inWords(parser.over.error) || "the agent reported an error", raw: rawOf(parser.over.error) };
+  if (cleanedUp && !completed) return failed("the turn was no longer complete when cleanup ended");
   if (end.code === 0) return parser.talk ? failed("the agent left in the middle of the conversation") : { exit: "ok" };
   // A CLI or its wrapper can catch a signal and report the shell exit code for it.
-  if (cleanedUp && (["SIGTERM", "SIGKILL"] as const).some((signal) => end.signal === signal || end.code === signalExitCode(signal))) {
-    return completed ? { exit: "ok" } : failed("the turn was no longer complete when cleanup ended");
-  }
+  if (cleanedUp && (["SIGTERM", "SIGKILL"] as const).some((signal) => end.signal === signal || end.code === signalExitCode(signal))) return { exit: "ok" };
   // A signal nobody here sent is a kill from outside: not the task's fault.
   if (end.signal) return { exit: "failed", diagnostic: `killed from outside by ${end.signal} (exit ${signalExitCode(end.signal)})`, failure: { kind: "killed", signal: end.signal } };
   return failed(`the agent ended with exit code ${end.code}`);
