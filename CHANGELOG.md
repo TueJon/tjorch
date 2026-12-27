@@ -2,6 +2,7 @@
 
 ## Not released yet
 
+- Agents are told to ask for the decision, permission or step they need, and to say that they are stuck only if nothing a person could do would help.
 - The web UI has a page "Answers" beside the tasks: every answer that was given, the latest first, with a search.
 
 ## 0.1.0 — 2026-12-26

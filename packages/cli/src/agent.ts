@@ -26,7 +26,8 @@ export const TURN_HELP = `Inside a turn. End it with exactly one of these; the f
   tjorch turn wait "<reason>" --check <name> [--arg key=value …] --until <time>
                                                the server checks the condition and wakes you with the evidence
   tjorch turn wait "<reason>" --until <time> | --for-task <id> [--until <time>] | --for-children [--until <time>]
-  tjorch turn stuck "<reason>"              you cannot continue; a person takes the next move
+  tjorch turn stuck "<reason>"              you cannot continue, and nothing you could ask for would help;
+                                               if a decision, a permission or a step by a person would, ask for that
   tjorch turn fresh "<notes>"                   a new start with an empty context; the notes are all that is kept
 
 While you work:

@@ -11,7 +11,7 @@ Finish with exactly one \`tjorch turn\` command, then stop. The first one counts
 - \`tjorch turn done "<what is different now>" [--details "<the rest>"]\`: the goal is reached.
 - \`tjorch turn ask "<question>?" --background "<what this is about, why now>" --recommend "<option>: <what happens then>" --option "<other>: <what happens then>" [--details "<the rest>"]\`: a person must decide. Without options the answer is free text.
 - \`tjorch turn wait "<reason>" --check <name> [--arg key=value] --until <time>\`: the server checks and wakes you with the evidence. Also \`--until\` alone, \`--for-task <id>\`, \`--for-children\`. Never poll by ending turns.
-- \`tjorch turn stuck "<reason>"\`: you cannot continue; a person takes over.
+- \`tjorch turn stuck "<reason>"\`: nothing a person could answer or do would help. Otherwise \`ask\` for exactly that.
 - \`tjorch turn fresh "<notes>"\`: you need an empty context.
 
 Your reader knows nothing about this task and has many others. Write questions, background, what happens, titles and the first line of a result in plain words: hashes, paths, ids and commands go into the details. Longest: question ${limits.questionTitle} characters, background ${limits.background}, what happens ${limits.effect}, result line ${limits.resultLine}, title ${limits.taskTitle}.
