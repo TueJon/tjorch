@@ -1,5 +1,9 @@
 # Changelog
 
+## Not released yet
+
+- The web UI has a page "Answers" beside the tasks: every answer that was given, the latest first, with a search.
+
 ## 0.1.0 — 2026-12-26
 
 The first release. It is installed from source; nothing is on npm yet. It works and is tested, but until 1.0 commands, settings,

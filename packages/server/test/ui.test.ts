@@ -49,6 +49,14 @@ function ask(title: string) {
   return task;
 }
 
+async function answer(title: string, given: { option?: string; text?: string; reject?: boolean }) {
+  const task = ask(title);
+  const api = new TjorchClient({ url: server.url, token: server.operatorToken });
+  const [open] = (await api.decisions({ task: task.id })).items;
+  await api.answer([{ decision: open!.id, revision: open!.revision, ...given }]);
+  return task;
+}
+
 describe.skipIf(!chromium && !process.env.CI)("the web UI", () => {
   it("draws a page anew without taking away what somebody has typed, opened or chosen", async () => {
     const task = ask("Shall it go?");
@@ -192,12 +200,32 @@ describe.skipIf(!chromium && !process.env.CI)("the web UI", () => {
     expect(server.engine.all("select 1 from logins")).toEqual([]);
   }, 60_000);
 
+  it("lists every answer that was given beside the tasks, finds one by its words, and leads to its task", async () => {
+    const text = () => page.run<string>("document.getElementById('app').innerText");
+    await page.run("[...document.querySelectorAll('nav a')].find((a) => a.textContent === 'Answers').click()");
+    await sees("No answers yet.");
+    const first = await answer("Shall the harbour open?", { option: "1" });
+    await answer("Which colour?", { text: "Green, like the door" });
+    await answer("Drop the archive?", { reject: true });
+    await sees("Drop the archive?");
+    expect(await text()).toMatch(/Drop the archive\?\s+Rejected[^]*Which colour\?\s+Green, like the door[^]*Shall the harbour open\?\s+Yes/);
+    expect(await page.run("document.querySelector('nav a.active').textContent")).toBe("Answers");
+    await page.run("document.querySelector('[aria-label=\"Search the answers\"]').focus()");
+    await page.type("harbour");
+    await page.key("Enter");
+    await vi.waitUntil(async () => !(await text()).includes("Which colour?"), { timeout: 5000 });
+    expect(await text()).toContain("Shall the harbour open?");
+    await page.run("document.querySelector('.row').click()");
+    await vi.waitUntil(() => page.run(`location.hash === '#/task/${first.id}'`), { timeout: 5000 });
+  }, 60_000);
+
   it("shows all automations and names every field, and fits on a small telephone", async () => {
     ask(`${"x".repeat(80)}?`);
     for (let i = 1; i <= 120; i++) server.automations.create({ goal: `automation ${i} that looks after something`, writes: [] }, jo);
+    await answer(`${"y".repeat(80)}?`, { text: "z".repeat(80) });
     await page.size(360, 740);
     const width = () => page.run("document.documentElement.scrollWidth");
-    for (const [route, selector] of [["#/", ".row"], ["#/task/1", ".needs-box"], ["#/new", "textarea"], ["#/instructions", "textarea"], ["#/password", "form"], ["#/logins", "form"], ["#/storage", ".stored"], ["#/automations", ".row"]] as const) {
+    for (const [route, selector] of [["#/", ".row"], ["#/task/1", ".needs-box"], ["#/new", "textarea"], ["#/instructions", "textarea"], ["#/password", "form"], ["#/logins", "form"], ["#/storage", ".stored"], ["#/answers", ".row"], ["#/automations", ".row"]] as const) {
       await go(route, selector);
       await page.run("document.querySelectorAll('details').forEach((d) => (d.open = true))");
       expect([route, await width()]).toEqual([route, 360]);
