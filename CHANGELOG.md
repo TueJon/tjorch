@@ -2,6 +2,9 @@
 
 ## Not released yet
 
+- Agents are told to ask for the decision, permission or step they need, and to say that they are stuck only if nothing a person could do would help.
+- A task without a checkout is told that none is reserved for it. Until now it was told that it only reads, and did not build or record anything.
+- A turn whose agent has chosen its ending and reported completion counts, also when a background process it started keeps its CLI alive. Such a process is stopped after ten seconds.
 - The web UI has a page "Answers" beside the tasks: every answer that was given, the latest first, with a search.
 
 ## 0.1.0 — 2026-12-26

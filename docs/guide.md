@@ -35,7 +35,7 @@ Inside a turn the agent uses the same CLI:
 | `tjorch turn ask "<question>?" --background "<why now>" --recommend "<option>: <effect>" --option "<other>: <effect>"` | a person decides |
 | `tjorch turn wait "<reason>" --check <name> --arg key=value --until +2h` | wake me when the condition is true |
 | `tjorch turn wait "<reason>" --until <time>` \| `--for-task <id>` \| `--for-children` | wake me then |
-| `tjorch turn stuck "<reason>"` | I cannot continue; a person takes the next move |
+| `tjorch turn stuck "<reason>"` | I cannot continue, and nothing I could ask for would help; a person takes the next move |
 | `tjorch turn fresh "<notes>"` | start me again with an empty context |
 
 You answer questions about many tasks and know none of them by heart. So a question, its background and what

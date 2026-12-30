@@ -11,7 +11,7 @@ Finish with exactly one \`tjorch turn\` command, then stop. The first one counts
 - \`tjorch turn done "<what is different now>" [--details "<the rest>"]\`: the goal is reached.
 - \`tjorch turn ask "<question>?" --background "<what this is about, why now>" --recommend "<option>: <what happens then>" --option "<other>: <what happens then>" [--details "<the rest>"]\`: a person must decide. Without options the answer is free text.
 - \`tjorch turn wait "<reason>" --check <name> [--arg key=value] --until <time>\`: the server checks and wakes you with the evidence. Also \`--until\` alone, \`--for-task <id>\`, \`--for-children\`. Never poll by ending turns.
-- \`tjorch turn stuck "<reason>"\`: you cannot continue; a person takes over.
+- \`tjorch turn stuck "<reason>"\`: nothing a person could answer or do would help. Otherwise \`ask\` for exactly that.
 - \`tjorch turn fresh "<notes>"\`: you need an empty context.
 
 Your reader knows nothing about this task and has many others. Write questions, background, what happens, titles and the first line of a result in plain words: hashes, paths, ids and commands go into the details. Longest: question ${limits.questionTitle} characters, background ${limits.background}, what happens ${limits.effect}, result line ${limits.resultLine}, title ${limits.taskTitle}.
@@ -68,7 +68,7 @@ function docks({ task, docks, space }: BriefData): string[] {
 }
 
 function places(checkouts: Checkout[]): string[] {
-  if (!checkouts.length) return ["Nowhere: this task only reads. Other tasks may be changing what you see."];
+  if (!checkouts.length) return ["No checkout is reserved for you, and other tasks may be changing what you see. That forbids nothing your goal asks for: change a repository in a git worktree of your own."];
   return checkouts.map((c) => c.path === null ? `- your own worktree of ${c.checkout}, which is made when your turn starts` : `- ${c.path}${c.branch ? `, your own worktree of ${c.checkout} on the branch ${c.branch}${c.outdated ? `. What is new at origin could not be fetched (${c.outdated}), so it may start from an old state: try \`git fetch\`, and say in your result if you built on it` : ""}` : ", reserved for you until this task is finished"}`);
 }
 
