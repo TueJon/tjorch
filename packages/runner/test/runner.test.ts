@@ -7,7 +7,7 @@ import { createTask, spaceAt } from "../../core/test/docks.js";
 import { Engine, openDb, renderBrief } from "@tjorch/core";
 import { Outputs, adapterOf, agentEnvironment, endMarked, type AgentConfig, type Progress, type RunContext, type Running } from "../src/index.js";
 import { markersOf } from "../src/process.js";
-import { jo } from "../../core/test/helpers.js";
+import { endWith, jo } from "../../core/test/helpers.js";
 import { alive, markOf, readEntries, runClaimed, SETSID, sleep } from "./helpers.js";
 
 function setup({ maxOutputBytes, ...options }: Partial<RunContext> & { maxOutputBytes?: number } = {}) {
@@ -302,6 +302,88 @@ const fakeClaude = (lines: object[], exit = 0): AgentConfig => ({
 });
 
 describe("runTurn with an adapter", () => {
+  const completed = {
+    claude: { type: "result", subtype: "success", is_error: false },
+    codex: { type: "turn.completed" },
+  };
+  const finalMessage = {
+    claude: { type: "assistant", message: { content: [{ type: "text", text: "Ready to check." }] } },
+    codex: { type: "item.completed", item: { type: "agent_message", text: "Ready to check." } },
+  };
+  const emit = (event: object) => `printf '%s\\n' '${JSON.stringify(event)}'`;
+  const hanging = (...events: object[]): [string, string] => ["-c", ["cat >/dev/null", "sleep 30 &", ...events.map(emit), "wait"].join("\n")];
+  const limits = { silenceWarnMinutes: 0.01, silenceStopMinutes: 0.025 };
+
+  it.each(["claude", "codex"] as const)("%s applies a chosen wait after completion even with a process still running", async (adapter) => {
+    const { start, result, engine, task } = setup();
+    const until = new Date(Date.now() + 60_000).toISOString();
+    const { claim, running } = start({ adapter, command: "sh", ...limits }, hanging(finalMessage[adapter], completed[adapter]));
+    endWith(engine, claim.turn.id, { kind: "wait", reason: "Check later", notes: "Ready to check.", until });
+    await running.done;
+    expect(result(claim.turn.id)).toMatchObject({ turn: { exit: "ok", ending: { kind: "wait" } }, text: "Ready to check." });
+    expect(engine.activeWait(task.id)).toMatchObject({ kind: "time", until });
+    expect(await markersOf(null)).not.toContain(markOf(claim));
+  });
+
+  it.each(["claude", "codex"] as const)("%s still times out after completion without a chosen ending", async (adapter) => {
+    const { turn } = await setup().run({ adapter, command: "sh", ...limits }, undefined, hanging(finalMessage[adapter], completed[adapter]));
+    expect(turn).toMatchObject({ exit: "failed", failure: { kind: "silence" } });
+  });
+
+  it("applies the ending when the CLI catches SIGTERM and exits with its shell status", async () => {
+    const { start, result, engine, task } = setup();
+    const [option, script] = hanging(finalMessage.claude, completed.claude);
+    const { claim, running } = start({ adapter: "claude", command: "sh", ...limits }, [option, `trap 'exit 143' TERM\n${script}`]);
+    endWith(engine, claim.turn.id, { kind: "done", result: "Checked." });
+    await running.done;
+    expect(result(claim.turn.id).turn.exit).toBe("ok");
+    expect(engine.getTask(task.id).state).toBe("done");
+  });
+
+  it.each(["claude", "codex"] as const)("%s does not apply the ending if the CLI resumes work during cleanup and exits zero", async (adapter) => {
+    const { start, result, engine, task } = setup();
+    const resumed = adapter === "claude" ? { type: "assistant", message: { content: [{ type: "text", text: "Working again." }] } } : { type: "turn.started" };
+    const [option, script] = hanging(finalMessage[adapter], completed[adapter]);
+    const resumeOnTerm = "trap 'printf \"%s\\n\" \"$RESUMED\"; exit 0' TERM";
+    const { claim, running } = start({ adapter, command: "sh", ...limits, env: { RESUMED: JSON.stringify(resumed) } }, [option, `${resumeOnTerm}\n${script}`]);
+    endWith(engine, claim.turn.id, { kind: "done", result: "Checked." });
+    await running.done;
+    expect(result(claim.turn.id).turn).toMatchObject({ exit: "failed", failure: { kind: "error" } });
+    expect(engine.activeWait(task.id)).toMatchObject({ kind: "person" });
+  });
+
+  it("applies an ending saved after the CLI has reported completion", async () => {
+    const { start, result, engine, task } = setup();
+    const completionWithUsage = { ...completed.codex, usage: { input_tokens: 10, output_tokens: 2 } };
+    const { claim, running } = start({ adapter: "codex", command: "sh", ...limits }, hanging(finalMessage.codex, completionWithUsage));
+    await expect.poll(() => result(claim.turn.id).entries.some((entry) => entry.type === "usage"), { interval: 10 }).toBe(true);
+    endWith(engine, claim.turn.id, { kind: "done", result: "Checked." });
+    await running.done;
+    expect(result(claim.turn.id).turn.exit).toBe("ok");
+    expect(engine.getTask(task.id).state).toBe("done");
+  });
+
+  it("still times out if Claude goes back to work after reporting completion", async () => {
+    const { start, result, engine } = setup();
+    const resumed = { type: "assistant", message: { content: [{ type: "tool_use", id: "more", name: "Bash", input: { command: "echo working" } }] } };
+    const { claim, running } = start({ adapter: "claude", command: "sh", ...limits }, hanging(finalMessage.claude, completed.claude, resumed));
+    endWith(engine, claim.turn.id, { kind: "done", result: "Checked." });
+    await running.done;
+    expect(result(claim.turn.id).turn).toMatchObject({ exit: "failed", failure: { kind: "silence" } });
+  });
+
+  it("delivers an unread message before applying a chosen ending after cleanup", async () => {
+    const { start, result, engine, task, dir } = setup();
+    const { claim, running } = start({ adapter: "codex", command: "sh", ...limits }, hanging(finalMessage.codex, completed.codex));
+    endWith(engine, claim.turn.id, { kind: "done", result: "Checked." });
+    engine.message(task.id, "Please also verify the output.", jo, { holdSeconds: 0 });
+    await running.done;
+    expect(result(claim.turn.id).turn.exit).toBe("ok");
+    expect(engine.getTask(task.id).state).toBe("queued");
+    const next = engine.claim(task.id, { adapter: "codex", account: "acc", cwd: dir })!;
+    expect(renderBrief(engine.briefs.of(next.turn.id))).toContain("Please also verify the output.");
+  });
+
   const withScript = (agent: AgentConfig): AgentConfig => ({ ...agent, command: join(scriptDir, "fake-claude") });
   const scriptDir = mkdtempSync(join(tmpdir(), "tjorch-fake-"));
   it("stores the native session id at once, the entries and the usage of the turn", async () => {

@@ -59,9 +59,14 @@ token and answers at an address of its own, on its machine only; the API for peo
 ends nothing; **fresh** is the ending that keeps nothing but them. `ask`, `wait` and `stuck` are refused in a
 turn that has saved no notes, because the next turn often starts an hour later without this one's memory.
 
-The first ending stands: repeating it is harmless, changing it is refused. It takes effect when the agent's
-process has exited cleanly. A `done` or `stuck` is set aside when a message arrived that the agent never saw, a
-`wait` or `ask` when a person sent it: the task gets another turn with the message.
+The first ending stands: repeating it is harmless, changing it is refused. It takes effect after a clean turn.
+Usually the agent's process exits by itself. Once Claude or Codex has reported successful completion and the
+ending is saved, the runner gives the process ten seconds to exit and then stops its process group and anything
+it started. A signal from this cleanup counts as a clean exit if the turn is still complete. The runner still
+saves the output and waits for the processes to be gone before the turn can count as ended.
+
+A `done` or `stuck` is set aside when a message arrived that the agent never saw, a `wait` or `ask` when a person
+sent it: the task gets another turn with the message. The CLI's completion report alone cannot choose an ending.
 
 | What happened instead | Result |
 |---|---|
@@ -71,7 +76,7 @@ process has exited cleanly. A `done` or `stuck` is set aside when a message arri
 | killed from outside, or the server crashed | continues at once; one time |
 | the server was stopped on purpose | continues at the next start, however often |
 | nothing but errors for 30 minutes | as passing trouble at the provider |
-| error exit, 30 minutes of silence, 24 hours of running time, stopped by a person | a person, with the reason and what the agent had chosen |
+| error exit, 30 minutes of silence or 24 hours of running time before completion with a saved ending, stopped by a person | a person, with the reason and what the agent had chosen |
 
 **Silence and running time** count only while the server looks on: if the machine slept, or its clock was set, the time in
 between is nobody's. After a sleep an agent has as much time left as before it: enough to notice that its connection is
@@ -84,7 +89,7 @@ goes on. All it prints counts as a sign of life, kept or not.
 The limits count since the last clean turn. To continue by itself a task needs a session the CLI can resume,
 because a fresh agent would repeat work it knows nothing about. Only an account that is held is no reason to wait for
 a person: the next agent is told that the turn before was cut off, and looks at what is there. An ending of a turn
-that did not end cleanly does not take effect; the next brief names it. Why a turn failed is told in one sentence, also where the CLI wraps it in
+that failed or was interrupted does not take effect; the next brief names it. Why a turn failed is told in one sentence, also where the CLI wraps it in
 JSON; what it printed is kept beside it (`raw`) and shown on request.
 
 **The server decides, the runner runs.** The runner is the part that starts agents. It runs in the server's process, or by

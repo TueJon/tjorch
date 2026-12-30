@@ -18,7 +18,7 @@ Your reader knows nothing about this task and has many others. Write questions, 
 
 Whoever continues may start without your memory: \`ask\`, \`wait\` and \`stuck\` need \`--notes "<what is done, what is left>"\`, or \`tjorch turn checkpoint "<notes>"\` before, which does not end the turn. Save one before long steps.
 
-\`tjorch task new "<goal>" --title "<what it is about>"\` creates a child task. Being blocked by a task or a check is a wait, not a question. Everything you start ends with your turn: what must go on belongs into a service, then wait for it with a check. Times: ISO 8601 or \`+30m\`.`;
+\`tjorch task new "<goal>" --title "<what it is about>"\` creates a child task. Being blocked by a task or a check is a wait, not a question. End any background process you started before you end your turn. The runner stops processes left behind. Work that must continue belongs in a service. Wait for it with a check. Times: ISO 8601 or \`+30m\`.`;
 
 const RESUMED = "## How to end this turn\nAs before: exactly one `tjorch turn` command (`tjorch turn --help` lists them), then stop.";
 
@@ -87,7 +87,7 @@ function reasons(data: BriefData): string[] {
   if (previous && previous.exit !== "ok") {
     const how = previous.exit === "failed" ? "failed" : `was ${previous.exit}`;
     lines.push(`Your previous turn ${how}${previous.diagnostic ? `: ${previous.diagnostic}` : ""}. Check what it left behind before you continue.`);
-    if (previous.ending) lines.push(`It had chosen "${previous.ending.kind}", which did not take effect. Choose again when you are done.`);
+    if (previous.ending) lines.push(`The previous turn chose "${previous.ending.kind}". The turn had to finish successfully for that choice to take effect. Choose again when you are done.`);
   }
   if (data.replaced) lines.push("The machine you worked on has been replaced since, or was brought back from an older copy. What had not been pushed or saved elsewhere may be gone, and its processes are. Look at what is there before you continue.");
   for (const { machine, left } of data.moved) {

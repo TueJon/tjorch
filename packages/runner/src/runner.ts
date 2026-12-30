@@ -30,6 +30,7 @@ export interface Running {
 
 /** Who hears of what changes while a run goes on. */
 export interface Tell {
+  hasEnding(): boolean;
   progress(what: Progress): void;
   account(said: AccountReading): void;
 }
@@ -587,6 +588,7 @@ export class Runner {
       return notNow(`it could not be written down: ${text(err)}`);
     }
     const running = start({
+      hasEnding: () => living.run.ending !== null,
       progress: (what) => {
         this.tryTo("the state of a run", () => this.note(name, living, what));
         this.endSpent(name, living);

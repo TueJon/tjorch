@@ -31,6 +31,7 @@ class ClaudeParser implements OutputParser {
   nativeId: string | null = null;
   quotas: Quota[] = [];
   failure: Failure | undefined;
+  completed = false;
   /** The calls whose result has not come yet. */
   private calls = new Map<string, { name: string; input: any }>();
   /** What the results have said. */
@@ -53,6 +54,7 @@ class ClaudeParser implements OutputParser {
     if (typeof msg.session_id === "string" && this.nativeId === null) this.nativeId = msg.session_id;
     switch (msg.type) {
       case "assistant": {
+        this.completed = false;
         if (msg.message?.usage) {
           this.requests.set(String(msg.message.id ?? this.requests.size), msg.message.usage);
           // The last request's input plus its answer is what the session holds afterwards. A subagent has its own context.
@@ -61,6 +63,7 @@ class ClaudeParser implements OutputParser {
         return this.content(msg.message?.content);
       }
       case "user":
+        this.completed = false;
         return this.content(msg.message?.content);
       case "system":
         return msg.subtype === "api_retry" ? [{ type: "error", text: `trying again: ${msg.error ?? "the provider did not answer"}${msg.error_status ? ` (HTTP ${msg.error_status})` : ""}` }] : [];
@@ -68,6 +71,7 @@ class ClaudeParser implements OutputParser {
         this.rateLimit(msg.rate_limit_info);
         return [];
       case "result": {
+        this.completed = msg.subtype === "success" && msg.is_error === false;
         if (msg.usage) (this.totals.push(msg.usage), this.requests.clear());
         const usage: EntryBody[] = this.usage ? [{ type: "usage", usage: this.usage }] : [];
         if (!msg.is_error) {

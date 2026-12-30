@@ -85,6 +85,7 @@ export function runClaimed(engine: Engine, claim: ClaimedTurn, launch: Launch, o
       else engine.noteProgress(id, { nativeId: null, usage: null, ...said });
     },
     account: () => {},
+    hasEnding: () => engine.getTurn(id).ending !== null,
     ...options,
   });
   return { ...running, done: running.done.then((outcome) => (engine.endTurn(id, outcome), outcome)) };
