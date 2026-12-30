@@ -1,6 +1,6 @@
 {
   "name": "@tjorch/agentdock",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "agentdock as tjorch uses it: a pinned copy, and how docks are found and agents started in them.",
   "type": "module",
   "license": "Apache-2.0",
