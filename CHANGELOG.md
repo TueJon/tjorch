@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.1.1 — 2026-12-30
 
 - Agents are told to ask for the decision, permission or step they need, and to say that they are stuck only if nothing a person could do would help.
 - A task without a checkout is told that none is reserved for it. Until now it was told that it only reads, and did not build or record anything.

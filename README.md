@@ -133,7 +133,7 @@ TJorch asks you to name one. [How they work together](docs/agentdock.md)
 
 ## Where it stands
 
-TJorch is young, and its author works with it. The first [release](https://github.com/TueJon/tjorch/releases) is 0.1.0, and nothing is on npm yet.
+TJorch is young, and its author works with it. The latest [release](https://github.com/TueJon/tjorch/releases) is 0.1.1, and nothing is on npm yet.
 Until 1.0 commands, settings and the API may change, and the [changelog](CHANGELOG.md) says how. It is developed and used on Linux. On macOS it is still an experiment: the tests
 pass there, but [one question is open](CONTRIBUTING.md#on-a-mac), and nobody has worked with it yet. Windows does not work.
 

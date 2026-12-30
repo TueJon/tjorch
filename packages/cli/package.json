@@ -1,6 +1,6 @@
 {
   "name": "tjorch",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Run coding agents on tasks. One server, one SQLite file, any agent CLI.",
   "type": "module",
   "license": "Apache-2.0",
